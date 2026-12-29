@@ -60,7 +60,7 @@ union
 select other.name
 from public.github_repository_names own
 join public.github_repository_names other on other.repository_id = own.repository_id and not other.former
-where own.name = (select regexp_replace(lower(p_repo), '\.git$', '')) and not own.former -- once, and not for each row
+where own.name = (select regexp_replace(lower(p_repo), '\.git$', '')) and not own.former
 $$;
 
 revoke all on function public.repository_names_of(text) from public, dispatch_app, dispatch_row_limited;

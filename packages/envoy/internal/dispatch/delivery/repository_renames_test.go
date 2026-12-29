@@ -160,16 +160,32 @@ func TestAHiddenIssueClaimsAPullRequestUnderEveryNameOfItsRepository(t *testing.
 						step(t, database)
 					}
 					settleEveryMark(t, database)
+					requests := storetest.Request(t, database).Pool
+					reader := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{
+						Person: "reader@example.com", Sees: []string{"PUB"}, Open: true,
+					}), t.Name(), nil)
 					for _, number := range []int{linkedPull, citingPull, citingAnyPull, citingElsewherePul} {
 						closed, open, unread := pullRowsClosedTo(t, database, number)
-						if control && number != citingElsewherePul {
-							if len(open) == 0 {
-								t.Errorf("one name alone closes every row of #%d: %v, so the test proves nothing", number, closed)
+						var readable []string
+						if err := requests.QueryRow(reader, `select array(select named from (
+							select 'head of ' || repo as named from pull_request_heads where number = $1
+							union all select 'delivery of ' || repo from delivery_pull_requests where number = $1
+							union all select 'CI run of ' || repo from ci_workflow_runs where head_sha = $2
+						) visible order by named)`, number, renamedCommit(number)).Scan(&readable); err != nil {
+							t.Fatal(err)
+						}
+						if control {
+							if number == citingElsewherePul {
+								if len(closed) != 3 || len(open) != 0 || len(readable) != 0 || !slices.Equal(unread, []string{"CI run of " + names.linked}) {
+									t.Errorf("the same-address citation of #%d closes %v, opens %v and leaves %v unread; outsider reads %v, want none and only the CI run of %s unread", number, closed, open, unread, readable, names.linked)
+								}
+							} else if !slices.Contains(readable, "head of "+names.stored) || !slices.Contains(readable, "delivery of "+names.stored) {
+								t.Errorf("one name alone lets the outsider read %v of #%d; want its stored head and delivery, not merely unread rows", readable, number)
 							}
 							continue
 						}
-						if len(closed) != 4 {
-							t.Errorf("of #%d, which an issue of HIDE claims, %v are open and %v unread", number, open, unread)
+						if len(closed) != 4 || len(readable) != 0 {
+							t.Errorf("of #%d, which an issue of HIDE claims, %v are open and %v unread; outsider reads %v", number, open, unread, readable)
 						}
 					}
 					if _, open, _ := pullRowsClosedTo(t, database, freePull); !control && len(open) != 4 {

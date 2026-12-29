@@ -89,8 +89,8 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 	return tx.Commit(ctx)
 }
 
-// SettleItemClaimMarks drains committed marks without fill pacing or a completion prerequisite. It leaves the later ones,
-// which take minutes after the rename of a large repository, to SettleEveryItemClaimMark.
+// SettleItemClaimMarks drains committed marks until an empty read: a settlement can add marks for a lost name in its last
+// batch. It leaves the later ones, which take minutes after a large rename, to SettleEveryItemClaimMark.
 func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 	installed, err := s.ItemClaimMarksInstalled(ctx)
 	if err != nil || !installed {
@@ -101,7 +101,7 @@ func (s *Store) SettleItemClaimMarks(ctx context.Context, writer string) error {
 		if err != nil {
 			return err
 		}
-		if taken < ItemClaimMarksBatch {
+		if taken == 0 {
 			return nil
 		}
 		if err := ctx.Err(); err != nil {

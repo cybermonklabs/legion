@@ -42,7 +42,6 @@ var triggerWholeReads = []triggerWholeRead{
 		reason: "the newest observation that holds a name, in any of three columns, says whose name it is",
 		bound:  "one row per rename and per name that a background pass asked GitHub for; 124 took 3.5 ms",
 	},
-	{table: "people", function: "settle_renamed_item_claims", reason: "one restricted member can miss any project", bound: "one row per person"},
 	{table: "issue_external_links", function: "settle_renamed_item_claims", reason: renamedRepository, bound: renamedRepositoryCost},
 	{table: "pull_request_items", function: "settle_repository_rename", reason: renamedRepository, bound: renamedRepositoryCost},
 	{table: "issue_last_event", function: "events_issue_last_event_truncate", reason: truncated, bound: truncatedRows},

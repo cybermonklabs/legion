@@ -186,7 +186,10 @@ begin
     select i.repo, i.number, i.item_claim_issue_keys, not i.item_claims_unread and not i.item_words_unread
     from public.pull_request_items i
     where i.repo = p_name
-        or i.repo = any(v_names) and i.repo <> p_name and not exists (select from public.pull_request_heads h
+    union all
+    select i.repo, i.number, i.item_claim_issue_keys, not i.item_claims_unread and not i.item_words_unread
+    from public.pull_request_items i
+    where i.repo = any(v_names) and i.repo <> p_name and not exists (select from public.pull_request_heads h
             where regexp_replace(lower(h.repo), '\.git$', '') = i.repo and h.number = i.number)
         and not exists (select from public.delivery_pull_requests d
             where regexp_replace(lower(d.repo), '\.git$', '') = i.repo and d.number = i.number)
@@ -315,7 +318,8 @@ begin
         ) held
         cross join unnest(v_names) every(name)
         where held.names > 1 or held.cites
-            or exists (select from public.github_repository_names moved where moved.name = every.name and moved.former)
+            or every.name = any(array(select moved.name from public.github_repository_names moved
+                where moved.name = any(v_names) and moved.former))
             or exists (select from public.github_repository_names own
                 join public.github_repository_names lost on lost.repository_id = own.repository_id and lost.former
                 where own.name = every.name and not own.former)
