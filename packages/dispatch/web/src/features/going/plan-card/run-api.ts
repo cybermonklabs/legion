@@ -25,8 +25,10 @@ export type UndoAnswer = Undo;
 export interface RunContext {
   readonly block: string;
   readonly issue: string;
+  readonly issues: readonly string[];
   readonly path: string;
   readonly project: string;
+  readonly session: string;
 }
 
 export interface NewRun {

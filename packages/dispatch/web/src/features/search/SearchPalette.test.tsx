@@ -58,6 +58,7 @@ import { setSelectedIssues } from "./bar-scope";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
+import { useBarScope } from "./useBarScope";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
 
 beforeAll(async () => {
@@ -3077,7 +3078,39 @@ test("on a phone an issue shows its first hit alone, so its title and at most on
   }
 });
 
-test("issues selected on a list are not named as what the bar acts on, since a run cannot carry them", () => {
+function ScopeProbe(): ReactNode {
+  const scope = useBarScope();
+  return <output data-testid="scope-context">{JSON.stringify(scope.context)}</output>;
+}
+
+function probedContext(entries: readonly string[]): Record<string, unknown> {
+  const view = renderPalette({ control: <ScopeProbe />, entries: [...entries] });
+  try {
+    return JSON.parse(screen.getByTestId("scope-context").textContent ?? "{}") as Record<
+      string,
+      unknown
+    >;
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+}
+
+test("a run's context carries the issues ticked on the page and the agent session it shows", () => {
+  setSelectedIssues(["LEGION-1", "LEGION-2"]);
+  try {
+    expect(probedContext(["/projects/LEGION/issues"]).issues).toEqual(["LEGION-1", "LEGION-2"]);
+  } finally {
+    setSelectedIssues([]);
+  }
+  const onAList = probedContext(["/projects/LEGION/issues"]);
+  expect(onAList.issues).toEqual([]);
+  expect(onAList.session).toBe("");
+  const session = "01a2c13c-25fe-72f3-997c-fe1d775a159c";
+  expect(probedContext([`/agents/${session}/live`]).session).toBe(session);
+});
+
+test("issues selected on a list are not named in the words the bar acts on", () => {
   setSelectedIssues(["LEGION-1", "LEGION-2"]);
   const view = renderPalette({ entries: ["/projects/LEGION/issues"] });
   try {

@@ -2,14 +2,21 @@ import { type KeyboardEvent, useState } from "react";
 
 import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
+import type { RunContext } from "../going/plan-card/run-api";
 import { useIssuePageChoice } from "../issue-page/choice";
-import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";
+import {
+  documentRouteOf,
+  parseAgentLivePath,
+  routeProjectOf,
+  unknownToShell,
+} from "../refs/page-routes";
 import {
   type BarScopeLevel,
   type BarScopeName,
   type BarTargets,
   barTargets,
   issueOfPage,
+  readSelectedIssues,
   scopeAtCursor,
   scopeOfPage,
   scopeOfProject,
@@ -23,7 +30,7 @@ export interface BarScopeChip {
 
 export interface BarScope {
   readonly chip: BarScopeChip | undefined;
-  readonly context: { path: string; project: string; issue: string; block: string };
+  readonly context: RunContext;
   readonly handleKey: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
   readonly narrows: boolean;
   readonly targets: BarTargets;
@@ -42,6 +49,8 @@ export function useBarScope(): BarScope {
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [documentRoute] = useState(() => documentRouteOf(address.pathname, address.search));
   const [pageIssue] = useState(() => issueOfPage(address.pathname, address.search, newPage));
+  const pageIssues = readSelectedIssues();
+  const pageSession = parseAgentLivePath(address.pathname, address.search)?.left ?? "";
   const documentName = useProjectArtifact(documentRoute).data?.name;
   const pageScope = scopeOfPage(address.pathname, address.search, documentName, newPage);
   const scope =
@@ -64,8 +73,10 @@ export function useBarScope(): BarScope {
     context: {
       block: targets.block === undefined ? "" : (cursor?.id ?? ""),
       issue: targets.issue ?? "",
+      issues: pageIssues,
       path: address.pathname,
       project: targets.project ?? "",
+      session: pageSession,
     },
     handleKey: (event) => {
       if (event.key === "Tab" && !event.shiftKey && narrows) {
