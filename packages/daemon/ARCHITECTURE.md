@@ -53,6 +53,11 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
+- Each transaction that writes a person's kept decisions or the approval kept for a root, and locks another row too, takes the exclusive project barrier before its first row.
+  A pass over several trees locks these rows and the claims in an order of its own, so a write outside the barrier could wait for the pass while the pass waits for it.
+  A task write of the supervisor takes the barrier only where its task names some of them or its claim holds some (`store.TransactTask`).
+  A task write can join a transaction only where that transaction took the barrier itself, as those do that write owed worker events and the launch that a pause owes.
+
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.

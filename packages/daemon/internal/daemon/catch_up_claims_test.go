@@ -584,8 +584,8 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 		return record.ParkedDecision{Issue: issue, Ref: "dispatch://" + issue + "/ask/" + ask, Decision: record.DecisionAskAnswered, Actor: "user:alice", At: kept}
 	}
 	own, held := answer("INFRA-12", "ask-1"), answer(child, "ask-3")
-	stored := func(reason string) func(*publishedCatchUp) func() error {
-		return func(c *publishedCatchUp) func() error {
+	stored := func(reason string) func(*publishedCatchUp, chan error) func() error {
+		return func(c *publishedCatchUp, _ chan error) func() error {
 			c.finished()
 			last := c.publish(c.storedEnd(reason, c.sent.key))
 			return func() error {
@@ -597,15 +597,14 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 			}
 		}
 	}
-	for how, end := range map[string]func(*publishedCatchUp) (ended func() error){
+	for how, end := range map[string]func(*publishedCatchUp, chan error) (result func() error){
 		"the stored notice that it expired":            stored(listenerwire.ReasonExpired),
 		"the stored notice that its reader refused it": stored(listenerwire.ReasonRecipientRefused),
-		"the answer to its next send": func(c *publishedCatchUp) func() error {
+		"the answer to its next send": func(c *publishedCatchUp, ended chan error) func() error {
 			row, notice := leaseCatchUp(c.t, c.pool, c.runner.records, "INFRA-12", c.clock)
 			c.runner.notices = &answeredSend{answer: func(outboxPublish) (notify.Published, error) {
 				return notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}
 			}}
-			ended := make(chan error, 1)
 			go func() { ended <- c.runner.notice(context.WithoutCancel(c.t.Context()), row, notice) }()
 			return func() error { return <-ended }
 		},
@@ -627,25 +626,25 @@ func TestTheEndOfAnUnreadCatchUpAndTheConfirmationOfAStartDoNotEndEachOther(t *t
 					c.leaves(child)
 				}
 				claims := outboxTreeStore(t, c.pool)
-				var ended func() error
-				confirmed := make(chan error, 1)
+				var result func() error
+				ended, confirmed := make(chan error, 1), make(chan error, 1)
 				c.write("hold the approval until the end of the message and the confirmation wait", func(ctx context.Context, tx pgx.Tx) error {
 					if _, err := tx.Exec(ctx, "select 1 from readmitted_approvals where issue = 'INFRA-12' for update"); err != nil {
 						return err
 					}
-					ended = end(c)
-					c.awaitBlocked(ctx, "the end of the message waiting", 1)
+					result = end(c, ended)
+					c.awaitBlocked(ctx, "the end of the message waiting", 1, ended)
 					go func() {
-						confirmed <- claims.PutDelivery(context.WithoutCancel(ctx), claim.Token(start.Claim), supervise.Delivery{ID: start.Delivery,
+						confirmed <- claims.PutDelivery(context.WithoutCancel(c.t.Context()), claim.Token(start.Claim), supervise.Delivery{ID: start.Delivery,
 							Task: "the start names the decisions", Phase: phase.Implementing, Generation: 1, QueuedAt: c.clock, DeliveredAt: c.clock, ConfirmedAt: c.clock})
 					}()
-					c.awaitBlocked(ctx, "the end of the message and the confirmation both waiting", 2)
+					c.awaitBlocked(ctx, "the end of the message and the confirmation both waiting", 2, ended, confirmed)
 					return nil
 				})
 				if err := <-confirmed; err != nil {
 					t.Errorf("confirm the task of the start: %v", err)
 				}
-				if err := ended(); err != nil {
+				if err := result(); err != nil {
 					t.Errorf("end the message: %v", err)
 				}
 				var owed []string

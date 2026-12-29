@@ -554,17 +554,10 @@ func (s *Postgres) ParkedDecisions(ctx context.Context, tx pgx.Tx, tree string) 
 	return parkedDecisions(ctx, tx, tree, false)
 }
 
-func lockTreeDecisions(ctx context.Context, tx pgx.Tx, tree string) error {
+func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
 	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
 		where owner.tree = $1 order by kept.issue, kept.ref for update of kept`, tree); err != nil {
-		return fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
-	}
-	return nil
-}
-
-func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([]ParkedDecision, KeptApproval, error) {
-	if err := lockTreeDecisions(ctx, tx, tree); err != nil {
-		return nil, KeptApproval{}, err
+		return nil, KeptApproval{}, fmt.Errorf("lock the decisions owed to %s: %w", tree, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, tree); err != nil {
 		return nil, KeptApproval{}, fmt.Errorf("lock the approval kept for %s: %w", tree, err)
@@ -615,9 +608,6 @@ func parkedDecisions(ctx context.Context, tx pgx.Tx, tree string, nameable bool)
 }
 
 func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
-	if err := lockTreeDecisions(ctx, tx, root); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
 		on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
@@ -642,9 +632,6 @@ func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string,
 
 // DropReadmittedApprovalOf drops the approval kept for root where it is of one of steps.
 func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root string, steps []DesignStep) error {
-	if err := lockTreeDecisions(ctx, tx, root); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1 and coalesce(nullif(step, ''), $2) = any($3::text[])",
 		root, string(DesignStepSpec), steps); err != nil {
 		return fmt.Errorf("drop the approval kept for %s of the steps %v: %w", root, steps, err)
@@ -653,9 +640,6 @@ func (s *Postgres) DropReadmittedApprovalOf(ctx context.Context, tx pgx.Tx, root
 }
 
 func (s *Postgres) DropReadmittedApproval(ctx context.Context, tx pgx.Tx, root string) error {
-	if err := lockTreeDecisions(ctx, tx, root); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, "delete from readmitted_approvals where issue = $1", root); err != nil {
 		return fmt.Errorf("drop the approval kept for %s: %w", root, err)
 	}
@@ -724,12 +708,6 @@ func (s *Postgres) ClaimKeptDecisions(ctx context.Context, tx pgx.Tx, tree strin
 }
 
 func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, "select 1 from parked_decisions where claimed_by = $1 order by issue, ref for update", from); err != nil {
-		return fmt.Errorf("lock the decisions that outbox row %d claims: %w", from, err)
-	}
 	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
 		if _, err := tx.Exec(ctx, "update "+table+" set claimed_by = $2 where claimed_by = $1", from, to); err != nil {
 			return fmt.Errorf("move the claims of outbox row %d to %d: %w", from, to, err)
@@ -740,9 +718,6 @@ func (s *Postgres) MoveKeptClaims(ctx context.Context, tx pgx.Tx, from, to int64
 
 func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	if err := lockDecisions(ctx, tx, row, nil); err != nil {
 		return nil, err
 	}
 	trees, err := releasedTrees(ctx, tx, `with decisions as (
@@ -761,16 +736,13 @@ func (s *Postgres) ReleaseKeptClaims(ctx context.Context, tx pgx.Tx, row int64) 
 // ReleaseNoticeClaims releases what outbox row source of issue, or a copy of it, claims of named. A
 // claim of any other row stands. It locks what is named before it reads the copies: a copy that takes
 // the claims over at that moment has either committed, and is read, or finds none left to take.
-//
-// Before an approval it locks every decision of the trees that its caller can owe a catch-up, in the order of issue
-// and ref. Every transaction that locks both keeps this order. A start's task locks both outside every tree lock, so
-// two transactions in different orders would wait for each other.
 func (s *Postgres) ReleaseNoticeClaims(ctx context.Context, tx pgx.Tx, issue string, source int64, named KeptDecisions) error {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return err
 	}
-	if err := lockDecisions(ctx, tx, source, named.Decisions, issue); err != nil {
-		return err
+	refs, _ := keptMarks(named)
+	if _, err := tx.Exec(ctx, `select 1 from parked_decisions where ref = any($1::text[]) order by issue, ref for update`, refs); err != nil {
+		return fmt.Errorf("lock the decisions that the notice of outbox row %d names: %w", source, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from readmitted_approvals where issue = $1 for update`, issue); err != nil {
 		return fmt.Errorf("lock the approval that the notice of outbox row %d names: %w", source, err)
@@ -792,9 +764,6 @@ func (s *Postgres) ReleaseHeldDecisions(ctx context.Context, tx pgx.Tx, token cl
 	}
 	if len(marks) == 0 {
 		return nil, nil
-	}
-	if err := lockDecisions(ctx, tx, 0, marks); err != nil {
-		return nil, err
 	}
 	refs := make([]string, 0, len(marks))
 	for _, mark := range marks {
@@ -863,34 +832,12 @@ func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) 
 	return trees, rows.Err()
 }
 
-func lockDecisions(ctx context.Context, tx pgx.Tx, row int64, marks []DecisionMark, issues ...string) error {
-	refs := make([]string, 0, len(marks))
-	for _, mark := range marks {
-		refs, issues = append(refs, mark.Ref), append(issues, mark.Issue)
-	}
-	if _, err := tx.Exec(ctx, `select 1 from parked_decisions kept join issues owner on owner.key = kept.issue
-		where kept.ref = any($1::text[]) or owner.tree in (select tree from issues where key = any($2::text[])
-			or key in (select issue from parked_decisions where claimed_by = $3 union all select issue from readmitted_approvals where claimed_by = $3))
-		order by kept.issue, kept.ref for update of kept`, refs, issues, row); err != nil {
-		return fmt.Errorf("lock the kept decisions of the trees concerned: %w", err)
-	}
-	return nil
-}
-
 // ForgetKeptDecisions deletes what outbox row named to tree and answers what it deleted. A decision
 // whose issue has left tree, or that another row claims, is not deleted.
 func (s *Postgres) ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) (KeptDecisions, error) {
 	var forgotten KeptDecisions
 	if len(kept.Decisions) > 0 {
 		refs, at := keptMarks(kept)
-		issues := make([]string, 0, len(kept.Decisions))
-		for _, mark := range kept.Decisions {
-			issues = append(issues, mark.Issue)
-		}
-		if _, err := tx.Exec(ctx, `select 1 from parked_decisions where issue = any($1::text[]) and ref = any($2::text[])
-			order by issue, ref for update`, issues, refs); err != nil {
-			return KeptDecisions{}, fmt.Errorf("lock the decisions named to %s: %w", tree, err)
-		}
 		rows, err := tx.Query(ctx, `delete from parked_decisions kept
 			using unnest($2::text[], $3::timestamptz[]) as named (ref, at), issues owner
 			where owner.key = kept.issue and owner.tree = $1 and kept.ref = named.ref

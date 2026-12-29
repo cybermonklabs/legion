@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -133,7 +134,7 @@ func (p *projectPause) pauseStands(ctx context.Context, pauseID int64) error {
 }
 
 func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseID int64, write func(context.Context) error) error {
-	return store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	return store.TransactScoped(ctx, p.store.Pool(), "write a claim and the launch a pause owes it", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		held, err := store.LockPauseTx(ctx, tx, pauseID)
 		if err != nil {
 			return err
