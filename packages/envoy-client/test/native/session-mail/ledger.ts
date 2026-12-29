@@ -74,8 +74,10 @@ export class Ledger {
   }
 
   base(session: string, base: { readonly log_id: string; readonly list_seq: bigint } | null) {
-    if (base === null || base.log_id !== this.state.log.id) return null;
-    return base.list_seq > this.view(session).known + 1_000_000n ? null : base;
+    const { log } = this.state;
+    if (base === null || base.log_id !== log.id) return null;
+    const { floor } = this.view(session);
+    return base.list_seq > (floor > log.last ? floor : log.last) + 1_000_000n ? null : base;
   }
 
   note(
@@ -103,8 +105,8 @@ export class Ledger {
     return { kind, session, mailbox_id: this.state.mailboxes.id, ...known, ...loss };
   }
 
-  /** @internal A write rests on the list in force, and the log takes it only while it holds that list. Where it does not,
-   * that list goes back in with its gap, and the writer has to try again. */
+  /** @internal The log takes a write only once it has reached every number known for the session, and only while it holds
+   * the list in force. Where it lacks that list, the list goes back in with its gap, and the writer has to try again. */
   write(
     session: string,
     list: SessionList,
@@ -112,12 +114,14 @@ export class Ledger {
     ended = false
   ): StoredList | undefined {
     const { log, records, settings } = this.state;
-    const { current, isMissing } = listInForce(this.state, session, this.clock.now());
-    if (current !== undefined && isMissing) {
-      if (settings.canNoteGaps) {
+    const { current, isOutOfPlace, isLogShort, toldList } = this.view(session);
+    if (isLogShort) return undefined;
+    if (current !== undefined && isOutOfPlace) {
+      if (toldList === undefined) {
+        if (!settings.canNoteGaps) return undefined;
         this.noteLostList(session);
-        this.#putBack(session, current);
       }
+      this.#putBack(session, current);
       return undefined;
     }
     const entry: StoredList = {
@@ -136,6 +140,7 @@ export class Ledger {
       count: (current?.count ?? 0n) + 1n,
       write_id: (++this.state.writeSerial).toString(16).padStart(32, "0"),
       writtenLog: log.id,
+      writtenRecords: records.id,
       ended,
       writtenAt: this.clock.now(),
     };
@@ -154,23 +159,20 @@ export class Ledger {
     }
   }
 
+  /** @internal Writes what the view found, in the session's record at once and in the log where it can take it. False where a
+   * gap cannot be noted. */
   settle(session: string, base?: { readonly log_id: string; readonly list_seq: bigint }): boolean {
     this.#expire(session);
     const now = this.clock.now();
     const { log, records, mailboxes } = this.state;
     const view = serviceView(this.state, session, now, base);
-    if (!view.canWrite) {
-      if (view.named > 0n)
-        this.record(session).list_floor = { log_id: log.id, list_seq: view.named };
-      return false;
-    }
-    const { record, current, isMissing, losses, untold } = view;
+    if (!view.canSettle) return false;
+    const { record, current, isOutOfPlace, losses, untold } = view;
     records.sessions.set(session, record);
     if (view.isListLost) this.noteLostList(session, losses);
     else this.noteFound(session, losses);
-    if (view.isBaseLost) this.noteLostList(session);
     record.whole_wanted = view.wanted;
-    delete record.list_floor;
+    record.told_list = view.toldList;
     record.mailbox_id = mailboxes.id;
     record.log_id = log.id;
     record.records_id = records.id;
@@ -182,18 +184,30 @@ export class Ledger {
       this.#putBack(session, current);
       return true;
     }
-    const entry = { ...current, writtenLog: log.id, writtenAt: now };
-    if (!isMissing) log.lists.set(session, structuredClone(entry));
+    if (isOutOfPlace) {
+      const saved = records.lists.get(session);
+      if (saved !== undefined) saved.writtenAt = now;
+      return true;
+    }
+    const entry = {
+      ...current,
+      writtenLog: log.id,
+      writtenRecords: records.id,
+      writtenAt: now,
+    };
+    log.lists.set(session, structuredClone(entry));
     records.lists.set(session, structuredClone(entry));
     return true;
   }
 
   #putBack(session: string, current: StoredList): void {
     const { log, records } = this.state;
+    delete this.record(session).told_list;
     const entry: StoredList = {
       ...current,
       list: { ...current.list, log_id: log.id, list_seq: ++log.last },
       writtenLog: log.id,
+      writtenRecords: records.id,
       writtenAt: this.clock.now(),
     };
     log.lastAt = entry.writtenAt;
