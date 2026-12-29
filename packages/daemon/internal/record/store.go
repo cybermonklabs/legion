@@ -533,7 +533,7 @@ func (s *Postgres) AddParkedDecision(ctx context.Context, tx pgx.Tx, decision Pa
 // OweDecisionAgain keeps a decision that a catch-up told and nobody read. Where the same decision still
 // stands, it stays as it is, with the row that claims it or the start that holds it.
 func (s *Postgres) OweDecisionAgain(ctx context.Context, tx pgx.Tx, decision ParkedDecision) error {
-	return keepDecision(ctx, tx, decision, false)
+	return keepDecision(ctx, tx, decision, true)
 }
 
 func keepDecision(ctx context.Context, tx pgx.Tx, decision ParkedDecision, anew bool) error {
@@ -623,7 +623,10 @@ func (s *Postgres) KeepReadmittedApproval(ctx context.Context, tx pgx.Tx, root s
 func (s *Postgres) OweApprovalAgain(ctx context.Context, tx pgx.Tx, root string, approval KeptApproval) error {
 	if _, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
 		values ($1, $2, $3, $4, $5)
-		on conflict (issue) do nothing`,
+		on conflict (issue) do update set claimed_by = null, held_by_claim = null, held_by_delivery = null
+		where readmitted_approvals.step = excluded.step and readmitted_approvals.artifact = excluded.artifact
+		and readmitted_approvals.approved_version = excluded.approved_version
+		and readmitted_approvals.latest_version = excluded.latest_version`,
 		root, string(approval.Step.OrSpec()), approval.Artifact, approval.Approved, approval.Latest); err != nil {
 		return fmt.Errorf("owe the approval of %s's %s step at version %d again: %w", root, approval.Step.OrSpec(), approval.Approved, err)
 	}
