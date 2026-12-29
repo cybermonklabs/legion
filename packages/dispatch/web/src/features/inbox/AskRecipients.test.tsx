@@ -655,6 +655,33 @@ test("an Unfollow confirmed keeps the focus while its write is out, and a press 
   }
 });
 
+test("an Unfollow held by its write tells a screen reader it is busy, and stops when the write ends", async () => {
+  const out = Promise.withResolvers<void>();
+  const page = await renderRecipients({ removeFollower: () => out.promise });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const unfollow = () =>
+      within(section).getAllByRole("button", { name: /^Unfollow/ })[1] as HTMLButtonElement;
+    expect(unfollow().getAttribute("aria-busy")).toBeNull();
+    act(() => unfollow().focus());
+    await page.user.keyboard("{Enter}");
+    const dialog = screen.getByRole("dialog", { name: "Unfollow" });
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await page.user.keyboard("{Enter}");
+    await waitFor(() => expect(unfollow().textContent).toBe("Unfollowing…"));
+    expect(unfollow().getAttribute("aria-busy")).toBe("true");
+    expect(heldNotDisabled(unfollow(), "Unfollow")).toBe(true);
+
+    await act(async () => out.resolve());
+    await waitFor(() => expect(unfollow().getAttribute("aria-busy")).toBeNull());
+    expect(unfollow().textContent).toBe("Unfollow");
+    expect(unfollow().getAttribute("aria-disabled")).toBeNull();
+  } finally {
+    out.resolve();
+    page.unmount();
+  }
+});
+
 test("an Unsubscribe confirmed keeps the focus through its write and the read after it, until that read takes its chip away", async () => {
   const out = Promise.withResolvers<void>();
   const unsubscribed: string[] = [];
