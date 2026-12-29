@@ -36,6 +36,11 @@ test("a correction stopped before the server names its run keeps its card and it
   await page.keyboard.press("Enter");
   const stop = bar(page).getByRole("button", { name: "Stop" });
   await expect(stop, "the Stop of a correction the server has not named yet").toBeVisible();
+  const stopped = page.waitForResponse(
+    (answer) =>
+      answer.request().method() === "PUT" &&
+      /\/api\/v2\/going-runs\/[^/]+\/state$/u.test(new URL(answer.url()).pathname)
+  );
   await stop.click();
 
   const card = bar(page).getByTestId("plan-run").last();
@@ -48,15 +53,20 @@ test("a correction stopped before the server names its run keeps its card and it
   );
   const carryOn = bar(page).getByRole("button", { name: "Continue" });
   await expect(carryOn, "the Continue of a run stopped before the server named it").toBeVisible();
+  await stopped;
   await latency(0);
   await carryOn.click();
 
   const carried = bar(page).getByRole("region", { name: "Plan" }).last();
   await expect(planRow(carried, marker), "the row the correction asked for").toBeVisible();
   await expect(
-    planRow(carried, buoy).or(card.getByText("Not carried", { exact: false })),
-    "the row of the earlier turn, or the line that says it was not carried"
+    planRow(carried, buoy),
+    "the row of the earlier turn, which Continue carries once the stop has answered"
   ).toBeVisible();
+  await expect(
+    card.getByText("Not carried", { exact: false }),
+    "the line a conversation thrown away would draw"
+  ).toHaveCount(0);
   const approve = carried.getByRole("button", { name: /^Approve \d+ change/u });
   await expect(approve, "Approve once the continued plan can be read").toBeEnabled();
   await approve.click();
