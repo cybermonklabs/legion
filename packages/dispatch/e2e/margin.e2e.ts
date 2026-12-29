@@ -85,6 +85,7 @@ test("the Spec margin reads its thread and replies without downloading unanchore
     expect(answer.ok()).toBe(true);
     const card = marginCard(page, root.id);
     await expect(card.getByText("Visible margin thread", { exact: true })).toBeVisible();
+    await expect(card.getByRole("button", { expanded: false })).toHaveCount(1);
     await openMarginCard(page, root.id);
     await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
     const bytes = (await answer.body()).length;
@@ -930,6 +931,9 @@ test("a comment a verified service token wrote names its service account in the 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
+    await expect(marginCard(page, comment.id).getByRole("button", { expanded: false })).toHaveCount(
+      1
+    );
     const thread = await openMarginCard(page, comment.id);
     await expect(thread).toContainText("Implementer (as legion/legion-worker)");
   } finally {
