@@ -988,15 +988,6 @@ type SetPullRequestView struct {
 	Linked bool   `json:"linked"`
 }
 
-func (p SetPullRequestView) MarshalJSON() ([]byte, error) {
-	type wire PullRequestView
-	return json.Marshal(struct {
-		wire
-		Task   string `json:"task,omitempty"`
-		Linked bool   `json:"linked"`
-	}{wire: wire(p.PullRequestView), Task: p.Task, Linked: p.Linked})
-}
-
 type GateView struct {
 	ArtifactID      string `json:"artifactId"`
 	CurrentVersion  int    `json:"currentVersion"`

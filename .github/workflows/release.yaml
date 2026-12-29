@@ -540,7 +540,7 @@ jobs:
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Generate Go contracts
-        run: bun run gen:go
+        run: bun run gen:go:envoy-web
         working-directory: packages/contracts
       - name: Build the Listener archive
         if: github.event_name == 'push'

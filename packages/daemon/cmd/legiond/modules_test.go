@@ -130,6 +130,8 @@ github.com/spf13/pflag
 github.com/spf13/viper
 github.com/spiffe/go-spiffe/v2
 github.com/subosito/gotenv
+github.com/swaggest/jsonschema-go
+github.com/swaggest/refl
 github.com/therootcompany/xz
 github.com/ulikunitz/xz
 github.com/x448/float16

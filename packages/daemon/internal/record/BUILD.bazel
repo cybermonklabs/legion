@@ -106,6 +106,7 @@ go_library(
         "slot_binding.go",
         "slot_rule.go",
         "slots_reading.go",
+        "state_schema.go",
         "status_write.go",
         "status_write_ids.go",
         "step_agent.go",
@@ -165,6 +166,7 @@ go_library(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
 

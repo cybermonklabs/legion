@@ -136,7 +136,10 @@ func TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds(t *testing.T) {
 			if own := api.DaemonAPIVersion(); !maps.Equal(taken, map[string]int{"daemon": own, "caller": own}) {
 				t.Fatalf("the state route marked the body %v, want the daemon and the caller mark both at %d, the marks of a caller at this daemon's own contract", taken, own)
 			}
-			testgolden.Check(t, apifixture.Path(tc.file), json.RawMessage(body), *updateStateFixtures, apifixture.StateFixturesRewrite)
+			path := apifixture.Path(tc.file)
+			encoded := testgolden.Encode(t, path, json.RawMessage(body))
+			testgolden.Capture(t, filepath.Join("daemon-api", tc.file), encoded)
+			testgolden.CheckText(t, path, encoded, *updateStateFixtures, apifixture.StateFixturesRewrite)
 		})
 	}
 }
