@@ -28,7 +28,17 @@ _EVENT_STORE_PARTS = [
     (
         "event_store_boot_test",
         "TestDispatchAppliesTheEventStoreAtBoot",
-        "clickhouse_before_starting_state",
+        "clickhouse_migrated",
+        {"tags": [
+            "cpu:4",
+            "exclusive-if-local",
+            "resources:memory:1500",
+        ]},
+    ),
+    (
+        "event_store_delivery_test",
+        "TestDispatchSendsTheEventStoreLateCIAndEachEventOnce",
+        "clickhouse_migrated",
         {"tags": [
             "cpu:4",
             "exclusive-if-local",
@@ -260,6 +270,8 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_worker_alone",
     ":dispatch_test_plain",
     "//packages/envoy/cmd/github-native-cost",
+    "//packages/envoy/dispatchlog:testdata/json.stderr",
+    "//packages/envoy/dispatchlog:testdata/text.stderr",
     "//packages/envoy/githubrate:all_files",
     "//packages/envoy/going:decision_models.json",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
@@ -386,6 +398,18 @@ _LIVE_BINARIES = [_PLAIN_BINARY] + [
 
 # keep
 _DISPATCH_TEST_PARTS = [
+    dict(
+        cases = ["TestDispatchBootsWhileItsEventStoreRefuses"],
+        rule = dict(
+            name = "event_store_refused_boot_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            deadline = 60,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
     dict(
         args = ["-test.parallel=1"],
         cases = [
@@ -740,6 +764,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/contractshape",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
         "//packages/envoy/going",
