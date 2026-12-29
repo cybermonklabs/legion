@@ -329,6 +329,7 @@ go_library(
         "sender_transport.go",
         "server_latency.go",
         "server_network.go",
+        "server_round_trip.go",
         "server_speed.go",
         "sessions.go",
         "shapeprice.go",
@@ -2253,6 +2254,7 @@ go_test(
 # gazelle:exclude catalog_fixture_test.go
 # gazelle:exclude catalog_price_test.go
 # gazelle:exclude catalog_snapshot_test.go
+# gazelle:exclude judge_sql_proxy_test.go
 # gazelle:exclude meaning_bounds_test.go
 # gazelle:exclude mix_line_test.go
 # gazelle:exclude neighbour_compare_test.go
@@ -2277,6 +2279,7 @@ go_test(
         "catalog_snapshot_test.go",
         "cloudsql_fixture_test.go",
         "judge_fixture_test.go",
+        "judge_sql_proxy_test.go",
         "meaning_bounds_test.go",
         "mix_fixture_test.go",
         "mix_line_test.go",
@@ -2317,6 +2320,7 @@ go_test(
 # gazelle:exclude link_cost_test.go
 # gazelle:exclude pgstats_db_test.go
 # gazelle:exclude server_network_test.go
+# gazelle:exclude server_round_trip_test.go
 # gazelle:exclude server_speed_test.go
 # keep
 go_test(
@@ -2332,6 +2336,7 @@ go_test(
         "link_cost_test.go",
         "pgstats_db_test.go",
         "server_network_test.go",
+        "server_round_trip_test.go",
         "server_speed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
@@ -2350,6 +2355,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@org_golang_x_oauth2//:oauth2",
     ],
 )

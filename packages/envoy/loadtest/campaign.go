@@ -4928,7 +4928,7 @@ func speedText(dir string) string {
 }
 
 func (c *campaign) readingsAfterHourText(j *campaignJob) []string {
-	lines := []string{networkText(j.Dir), speedText(j.Dir)}
+	lines := append([]string{networkText(j.Dir), speedText(j.Dir)}, roundTripText(j.Dir)...)
 	count, unread := queueCountShipped(j.Dir)
 	switch {
 	case unread != "":
