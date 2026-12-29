@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { editRecord, RecordEditError } from "../graph/record-edit.ts";
 import {
   CRLF_RECORD,
+  FLAT_LIST_RECORD,
   FLOW_RECORD,
   front,
   RECORD,
@@ -80,4 +81,42 @@ test("editRecord refuses a text with no frontmatter", () => {
 test("editRecord refuses a status change on a record that has no status line", () => {
   const text = "---\ntype: question\n---\n\nBody.\n";
   expect(() => editRecord(text, { status: "closed" })).toThrow(RecordEditError);
+});
+
+test("the removal of a record's only link leaves an empty list, so the reverse of a write holds", () => {
+  const added = editRecord(SINGLE_QUOTE_RECORD, { addTrackedBy: ["https://x.example/9"] });
+  expect(front(editRecord(added, { removeTrackedBy: ["https://x.example/9"] })).tracked_by).toEqual(
+    []
+  );
+});
+
+test("a removal of a URL the record does not track leaves the text as it was", () => {
+  expect(editRecord(SINGLE_QUOTE_RECORD, { removeTrackedBy: ["https://x.example/9"] })).toBe(
+    SINGLE_QUOTE_RECORD
+  );
+});
+
+test("a block list indented by no space takes its new item at the indent it uses", () => {
+  const linked = editRecord(FLAT_LIST_RECORD, { addTrackedBy: ["https://x.example/2"] });
+  expect(front(linked).tracked_by).toEqual(["https://x.example/1", "https://x.example/2"]);
+  const quoted = editRecord(FLAT_LIST_RECORD, {
+    addQuote: { source: "slack:C1/2", quote: "Yes.", tier: 2 },
+  });
+  expect(front(quoted).quotes).toEqual([
+    { quote: "Can you decide?", source: "slack:C1/1", tier: 1 },
+    { quote: "Yes.", source: "slack:C1/2", tier: 2 },
+  ]);
+});
+
+test("the same URL given twice is tracked once", () => {
+  const url = "https://x.example/9";
+  expect(front(editRecord(SINGLE_QUOTE_RECORD, { addTrackedBy: [url, url] })).tracked_by).toEqual([
+    url,
+  ]);
+});
+
+test("a body that holds --- lines of its own is kept whole", () => {
+  const text = "---\ntype: question\nstatus: open\n---\n\nBody.\n\n---\n\nMore body.\n";
+  const out = editRecord(text, { status: "closed" });
+  expect(out).toBe("---\ntype: question\nstatus: closed\n---\n\nBody.\n\n---\n\nMore body.\n");
 });

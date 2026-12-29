@@ -38,8 +38,16 @@ function onlyKey(lines: string[], key: string): number {
 
 function blockEnd(lines: string[], start: number): number {
   let end = start + 1;
-  while (end < lines.length && /^\s/.test(lines[end] as string)) end += 1;
+  while (end < lines.length && /^(?:\s|-(?:\s|$))/.test(lines[end] as string)) end += 1;
   return end;
+}
+
+function itemIndent(lines: string[], start: number, end: number): string {
+  for (const line of lines.slice(start + 1, end)) {
+    const indent = /^(\s*)-(?:\s|$)/.exec(line)?.[1];
+    if (indent !== undefined) return indent;
+  }
+  return "  ";
 }
 
 function itemValue(line: string): string | null {
@@ -68,49 +76,61 @@ function editTrackedBy(
   current: string[],
   adds: string[],
   removes: string[]
-): void {
+): string[] | undefined {
   const kept = current.filter((url) => !removes.includes(url));
-  const fresh = adds.filter((url) => !kept.includes(url) && !removes.includes(url));
+  const fresh = [...new Set(adds)].filter((url) => !kept.includes(url) && !removes.includes(url));
+  const next = [...kept, ...fresh];
   const at = onlyKey(lines, "tracked_by");
   if (at === -1) {
-    if (fresh.length > 0)
-      lines.push("tracked_by:", ...fresh.map((u) => `  - ${JSON.stringify(u)}`));
-    return;
+    if (fresh.length === 0) return undefined;
+    lines.push("tracked_by:", ...fresh.map((u) => `  - ${JSON.stringify(u)}`));
+    return next;
   }
   const rest = (lines[at] as string).slice("tracked_by:".length).trim();
   const end = blockEnd(lines, at);
-  const added = fresh.map((u) => `  - ${JSON.stringify(u)}`);
+  const indent = itemIndent(lines, at, end);
+  const added = fresh.map((u) => `${indent}- ${JSON.stringify(u)}`);
+  if (next.length === 0) {
+    if (rest === "" && end === at + 1) return undefined;
+    lines.splice(at, end - at, "tracked_by: []");
+    return next;
+  }
   if (rest === "") {
     const held = lines
       .slice(at + 1, end)
       .filter((line) => !removes.includes(itemValue(line) ?? ""));
     lines.splice(at + 1, end - at - 1, ...held, ...added);
-    return;
+    return next;
   }
   lines.splice(
     at,
     end - at,
     "tracked_by:",
-    ...kept.map((u) => `  - ${JSON.stringify(u)}`),
+    ...kept.map((u) => `${indent}- ${JSON.stringify(u)}`),
     ...added
   );
+  return next;
+}
+
+function quoteItem(quote: RecordQuote, indent: string): string[] {
+  return [
+    `${indent}- quote: ${JSON.stringify(quote.quote)}`,
+    `${indent}  source: ${JSON.stringify(quote.source)}`,
+    `${indent}  tier: ${Math.trunc(quote.tier)}`,
+  ];
 }
 
 function editQuotes(lines: string[], quote: RecordQuote): void {
-  const item = [
-    `  - quote: ${JSON.stringify(quote.quote)}`,
-    `    source: ${JSON.stringify(quote.source)}`,
-    `    tier: ${Math.trunc(quote.tier)}`,
-  ];
   const at = onlyKey(lines, "quotes");
   if (at === -1) {
-    lines.push("quotes:", ...item);
+    lines.push("quotes:", ...quoteItem(quote, "  "));
     return;
   }
   if ((lines[at] as string).slice("quotes:".length).trim() !== "") {
     throw new RecordEditError("the record's quotes is not a block list");
   }
-  lines.splice(blockEnd(lines, at), 0, ...item);
+  const end = blockEnd(lines, at);
+  lines.splice(end, 0, ...quoteItem(quote, itemIndent(lines, at, end)));
 }
 
 export function editRecord(text: string, change: RecordChange): string {
@@ -134,11 +154,8 @@ export function editRecord(text: string, change: RecordChange): string {
   const removes = change.removeTrackedBy ?? [];
   if (adds.length > 0 || removes.length > 0) {
     const current = stringsOf(front.tracked_by, "tracked_by");
-    editTrackedBy(lines, current, adds, removes);
-    expected.tracked_by = [
-      ...current.filter((url) => !removes.includes(url)),
-      ...adds.filter((url) => !current.includes(url) && !removes.includes(url)),
-    ];
+    const next = editTrackedBy(lines, current, adds, removes);
+    if (next !== undefined) expected.tracked_by = next;
   }
   if (change.addQuote !== undefined) {
     if (front.quotes !== undefined && !Array.isArray(front.quotes)) {
