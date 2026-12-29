@@ -232,7 +232,11 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // reads the head whole and writes what it read, as a verify answer does, and deletes the request
 // where the key still holds it at the revision listed (cistore.Writer.DoneReading). A run GitHub
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
-// record as it was, and the listener asks again later.
+// record as it was, and the listener asks again later. A read whose write leaves the head short of
+// a completed suite's runs in the suite's first attempt, as when GitHub lists a job's check run
+// some time after the suite completed, keeps the request and reads the head again on the backoff,
+// up to readShortTries reads more, and then leaves the head to the listener's asks
+// (readShortAgain).
 //
 // For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
 // jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
@@ -278,7 +282,10 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // answers to verify requests do, apart from the pass's own ci_reconcile, in the rate reading
 // (githubrate) and the GitHub series on /metrics. Each answer logs them on its own INFO line, with
 // requests: "ci verify read a held head from GitHub", or, where the pull request moved on while
-// GitHub answered, "ci verify wrote nothing of a held head it read".
+// GitHub answered, "ci verify wrote nothing of a held head it read". Every request to GitHub of a
+// pass but its first waits Pace after the one before (answer), so a backlog of requests costs one
+// installation, and all of them together, at most 60s/Pace requests a minute and one more for each
+// pass that starts.
 //
 // A limit in force on the App's budget ends the pass with the requests it has not reached left in
 // place; a limit on one installation's budget costs that installation's heads alone. With a
@@ -297,8 +304,9 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // than one the listener has not settled; a mark that fails leaves the request for the next pass.
 //
 // Verify touches nothing a reconcile pass takes up: it reads GitHub with the Reconciler's
-// collaborators alone, so it runs beside a pass. Only its records of failed requests and
-// currentness reads are kept between its passes, and one Verify runs at a time.
+// collaborators alone, so it runs beside a pass. Only its records of failed requests, of heads left
+// short (readShort) and of currentness reads are kept between its passes, and one Verify runs at a
+// time.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
 	interval, readInterval := r.every(VerifyInterval), r.every(ReadRequestInterval)
 	next := time.Now().Add(interval)
