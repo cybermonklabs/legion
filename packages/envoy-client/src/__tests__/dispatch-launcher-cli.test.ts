@@ -4957,56 +4957,50 @@ describe("declare-wait 404/409 exits REFUSED", () => {
 });
 
 describe("report command replaces first-send", () => {
-  test("dispatch report --help exits OK and prints report usage", async () => {
+  function cliIo(): {
+    stdout: string[];
+    stderr: string[];
+    io: DispatchCliIo;
+  } {
     const stdout: string[] = [];
     const stderr: string[] = [];
-    const io: DispatchCliIo = {
-      stdout: (text) => stdout.push(text),
-      stderr: (text) => stderr.push(text),
-      readText: () => "",
-      cwd: "/tmp",
+    return {
+      stdout,
+      stderr,
+      io: {
+        stdout: (text) => stdout.push(text),
+        stderr: (text) => stderr.push(text),
+        readText: () => "",
+        cwd: "/tmp",
+      },
     };
+  }
 
+  test("dispatch report --help exits OK and prints report usage line", async () => {
+    const { io, stdout } = cliIo();
     const code = await runDispatchCli(["report", "--help"], {}, io);
-
     expect(code).toBe(0);
-    expect(stdout.join("")).toContain("dispatch report");
+    expect(stdout.join("")).toContain("dispatch report --body <json>");
   });
 
   test("dispatch first-send is not routed as a known command", async () => {
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const io: DispatchCliIo = {
-      stdout: (text) => stdout.push(text),
-      stderr: (text) => stderr.push(text),
-      readText: () => "",
-      cwd: "/tmp",
-    };
-
+    const { io } = cliIo();
     const code = await runDispatchCli(["first-send", "--help"], {}, io);
-
     expect(code).not.toBe(0);
   });
 
-  test("dispatch --help lists report and does not list first-send", async () => {
-    const stdout: string[] = [];
-    const stderr: string[] = [];
-    const io: DispatchCliIo = {
-      stdout: (text) => stdout.push(text),
-      stderr: (text) => stderr.push(text),
-      readText: () => "",
-      cwd: "/tmp",
-    };
-
+  test("dispatch --help lists the report subcommand line", async () => {
+    const { io, stdout } = cliIo();
     const code = await runDispatchCli(["--help"], {}, io);
-
     expect(code).toBe(0);
-    const output = stdout.join("");
-    expect(output).toContain("report");
-    expect(output).not.toContain("first-send");
+    const lines = stdout.join("").split("\n");
+    const reportLine = lines.find((l) => /^\s*report\s/.test(l));
+    expect(reportLine).toBeDefined();
+    const firstSendLine = lines.find((l) => /^\s*first-send\s/.test(l));
+    expect(firstSendLine).toBeUndefined();
   });
 
-  test("report saves body completed with launch and binding_id from launcher", async () => {
+  test("report completes body with launch and binding_id from launcher", async () => {
     const dir = tempDir();
     const { socketPath } = mockLauncherSocket(dir);
 
@@ -5032,37 +5026,36 @@ describe("report command replaces first-send", () => {
     const output = JSON.parse(stdout.join("").trim());
     const savedFile = join(dir, `${output.key}.json`);
     const saved = readSavedRequest(savedFile);
-    expect(saved.launch).toBe(IDENTITY.launch);
-    expect(saved.binding_id).toBe(IDENTITY.binding_id);
-    expect(saved.session).toBe(IDENTITY.session);
-    expect(JSON.parse(saved.body)).toEqual(JSON.parse(reportBody));
+    const completedBody = JSON.parse(saved.body);
+    expect(completedBody).toEqual({
+      outcome: "completed",
+      summary: "done",
+      launch: IDENTITY.launch,
+      binding_id: IDENTITY.binding_id,
+    });
     expect(sentBody).toBe(saved.body);
   });
 
-  test("report rejects body with mismatched issue", async () => {
+  test("report preserves nonidentity fields when launch and binding_id match", async () => {
     const dir = tempDir();
-    const { socketPath } = mockLauncherSocket(dir, (kind) => {
-      if (kind === "agent") {
-        return {
-          id: "",
-          state: "ok",
-          ...IDENTITY,
-          task_issue: "INFRA-999",
-          saved: dir,
-        };
-      }
-      return { id: "", state: "ok", ...IDENTITY, saved: dir };
-    });
+    const { socketPath } = mockLauncherSocket(dir);
 
-    let fetchCalled = false;
-    const { io, stderr } = collectIo();
-    io.fetchImpl = async () => {
-      fetchCalled = true;
-      return new Response("", { status: 200 });
+    let sentBody = "";
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      sentBody = typeof init?.body === "string" ? init.body : "";
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
 
+    const reportBody = JSON.stringify({
+      outcome: "completed",
+      summary: "done",
+      launch: IDENTITY.launch,
+      binding_id: IDENTITY.binding_id,
+      extra: 42,
+    });
     const code = await runFirstSendCommand(
-      ["--body", JSON.stringify({ outcome: "completed" })],
+      ["--body", reportBody],
       {
         [LAUNCHER_SOCKET_VARIABLE]: socketPath,
         DISPATCH_URL: "http://localhost:9999",
@@ -5071,13 +5064,163 @@ describe("report command replaces first-send", () => {
       io
     );
 
+    expect(code).toBe(0);
+    const output = JSON.parse(stdout.join("").trim());
+    const saved = readSavedRequest(join(dir, `${output.key}.json`));
+    const completedBody = JSON.parse(saved.body);
+    expect(completedBody).toEqual({
+      outcome: "completed",
+      summary: "done",
+      launch: IDENTITY.launch,
+      binding_id: IDENTITY.binding_id,
+      extra: 42,
+    });
+    expect(sentBody).toBe(saved.body);
+  });
+
+  test("report rejects body with wrong launch: nonzero exit, no save, no credential, no network", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let fetchCalled = false;
+    const { io } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify({ outcome: "completed", launch: 999 })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    expect(fetchCalled).toBe(false);
     const savedFiles = readdirSync(dir).filter(
       (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
     );
+    expect(savedFiles.length).toBe(0);
+  });
 
-    expect(code).toBe(0);
-    expect(savedFiles.length).toBe(1);
+  test("report rejects body with wrong binding_id: nonzero exit, no save, no credential, no network", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let fetchCalled = false;
+    const { io } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify({ outcome: "completed", binding_id: "wrong-bind" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
     expect(fetchCalled).toBe(false);
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles.length).toBe(0);
+  });
+
+  test("report rejects body with worker-supplied session: nonzero exit, no save, no network", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let fetchCalled = false;
+    const { io } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify({ outcome: "completed", session: "injected-session" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    expect(fetchCalled).toBe(false);
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles.length).toBe(0);
+  });
+
+  test("report rejects non-object body: nonzero exit, no save, no network", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let fetchCalled = false;
+    const { io } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify([1, 2, 3])],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    expect(fetchCalled).toBe(false);
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles.length).toBe(0);
+  });
+
+  test("report rejects malformed JSON body: nonzero exit, no save, no network", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let fetchCalled = false;
+    const { io } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      ["--body", "{not valid json"],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).not.toBe(0);
+    expect(fetchCalled).toBe(false);
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(savedFiles.length).toBe(0);
   });
 
   test("report without --body returns USAGE and writes no file", async () => {
@@ -5085,7 +5228,7 @@ describe("report command replaces first-send", () => {
     const { socketPath } = mockLauncherSocket(dir);
 
     let fetchCalled = false;
-    const { io, stderr } = collectIo();
+    const { io } = collectIo();
     io.fetchImpl = async () => {
       fetchCalled = true;
       return new Response("", { status: 200 });
