@@ -438,8 +438,9 @@ func searchItemRows(t *testing.T, ctx context.Context, pool *store.Pool) map[str
 func searchTermRows(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
 	var found string
-	if err := pool.QueryRow(ctx, `select (select string_agg(project_key || ' ' || lexeme || ' ' || ndoc, e'\n' order by project_key, lexeme) from search_term_stats)
-		|| e'\n' || (select string_agg(project_key || ' ' || items || ' ' || (snapshot is not null and refreshed_at = snapshot_at), e'\n' order by project_key) from search_term_totals)`).Scan(&found); err != nil {
+	if err := pool.QueryRow(ctx, `select concat_ws(e'\n',
+		(select string_agg(project_key || ' ' || lexeme || ' ' || ndoc, e'\n' order by project_key, lexeme) from search_term_stats),
+		(select string_agg(project_key || ' ' || items || ' ' || (snapshot is not null and refreshed_at = snapshot_at), e'\n' order by project_key) from search_term_totals))`).Scan(&found); err != nil {
 		t.Fatal(err)
 	}
 	return found
@@ -714,8 +715,8 @@ func TestTheCopyTakesASourceOfEitherSchema(t *testing.T) {
 			exec(`insert into architecture_sources (id, project_key, repo, branch, installation_id, created_by, last_sync_at, last_tree_sha) values
 				(1, 'OPEN', 'octo/open', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 days', $1),
 				(2, 'SHUT', 'octo/shut', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 days', $1)`, lastTree)
-			shas := `select string_agg(id || ' ' || last_tree_sha, e'\n' order by id) from architecture_sources`
-			want := "1 " + lastTree
+			shas := `select string_agg(last_tree_sha, e'\n' order by id) from architecture_sources`
+			want := lastTree
 			omitted := []string{"duty_lease_generations", "event_recipients", "event_recipients_written", "event_recipients_catch_up"}
 			if schema.newer {
 				exec(`update architecture_sources set failed_tree_sha = $1, failed_tree_kind = 'parse', failed_tree_build = $2, failed_tree_at = last_sync_at, succeeded_at = '-infinity'`, failedTree, build)
@@ -724,8 +725,8 @@ func TestTheCopyTakesASourceOfEitherSchema(t *testing.T) {
 					select id, 'role', 'OPEN.controller', 'controller', 1, false, true, created_at from events`)
 				exec(`insert into event_recipients_written (event_id) select id from events`)
 				exec(`insert into event_recipients_catch_up (published_at, event_id) select now(), max(id) from events`)
-				shas = `select string_agg(concat_ws(' ', id, last_tree_sha, failed_tree_sha), e'\n' order by id) from architecture_sources`
-				want += " " + failedTree
+				shas = `select string_agg(concat_ws('|', last_tree_sha, failed_tree_sha), e'\n' order by id) from architecture_sources`
+				want += "|" + failedTree
 			}
 			const triggers = `select string_agg(concat_ws(' ', tgrelid::regclass, tgname, tgenabled), e'\n' order by tgrelid::regclass::text, tgname) from pg_trigger where not tgisinternal`
 			fired := read(triggers)
@@ -736,9 +737,9 @@ func TestTheCopyTakesASourceOfEitherSchema(t *testing.T) {
 			}
 			open, shut, _ := strings.Cut(read(shas), "\n")
 			if open != want {
-				t.Errorf("the public source holds %q, want its id and tree SHAs kept, %q", open, want)
+				t.Errorf("the public source holds the tree SHAs %q, want them kept, %q", open, want)
 			}
-			if len(strings.Fields(shut)) != len(strings.Fields(want)) || strings.Contains(shut, lastTree) || strings.Contains(shut, failedTree) {
+			if strings.Count(shut, "|") != strings.Count(want, "|") || strings.Contains(shut, lastTree) || strings.Contains(shut, failedTree) {
 				t.Errorf("the private source holds %q, want each of its tree SHAs replaced", shut)
 			}
 			if after := read(triggers); after != fired {

@@ -26,8 +26,8 @@ var copySchemas = []struct {
 
 // openNewerSchema answers a database that also holds the tables, columns, checks and triggers that
 // Dispatch 58.2.1 adds, made with that release's own migrations (testdata/newer-schema). Its other
-// migrations change indexes, functions and grants alone. It skips a migration that this branch's
-// own set holds.
+// migrations change indexes, functions, grants and a view, or fill rows that a new database lacks.
+// It skips a migration that this branch's own set holds.
 func openNewerSchema(t testing.TB) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
