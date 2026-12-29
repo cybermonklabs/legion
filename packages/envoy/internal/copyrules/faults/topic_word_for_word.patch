@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/copyrules/topic.go
++++ b/packages/envoy/internal/copyrules/topic.go
+@@ -29,3 +29,3 @@
+ 	if lane, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
+-		if roleMark != "" || !sameRoleClaim(lane, envelopeTopic) {
++		if roleMark != "" || contracts.RoleTopicPrefix+lane != envelopeTopic {
+ 			return lane, false, ForgedTopic
+@@ -35,3 +35,3 @@
+ 	if publishedBySender(storedSubject) {
+-		if roleMark != "" || !sameSender(storedSubject, envelopeTopic) {
++		if roleMark != "" || envelopeTopic != storedSubject {
+ 			return "", false, ForgedTopic

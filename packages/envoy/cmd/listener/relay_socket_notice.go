@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
@@ -84,7 +85,7 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if err != nil {
 		return noticeHold(withheldNoticeUnread), err
 	}
-	if reason := bus.LaneMessageRefusal(original); reason != "" {
+	if reason := copyrules.LaneMessageRefusal(original.Subject, original.HeaderBlock); reason != "" {
 		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
 	if bytes.Equal(msg.Data, original.Data) {

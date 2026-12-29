@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -556,13 +557,16 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err))
 		}
-		if reason := bus.LaneMessageRefusal(message); reason != "" {
+		if reason := copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock); reason != "" {
 			refuseLaneMessage(cfg.laneRefused, cfg.logger, laneRefusedHandover, record.Previous, message.Subject, reason)
 			next = message.Sequence + 1
 			continue
 		}
 		frame, kind := takenMessage(message, record, handover, base)
-		if kind == takenNone {
+		if kind == takenForged {
+			refuseForgedTopic(cfg, frame.Envelope(), message.Subject, copyrules.ForgedTopic)
+		}
+		if kind == takenNone || kind == takenForged {
 			next = message.Sequence + 1
 			continue
 		}
@@ -712,6 +716,7 @@ const (
 	takenNone takenKind = iota
 	takenRoleCopy
 	takenDirectCopy
+	takenForged
 )
 
 func takenFrame(subject string, data []byte, role, previous string, handover bool) (roleframe.Frame, takenKind) {
@@ -719,15 +724,29 @@ func takenFrame(subject string, data []byte, role, previous string, handover boo
 		return roleframe.Frame{}, takenNone
 	}
 	frame, err := roleframe.Read(data)
-	switch {
-	case err != nil:
+	if err != nil {
 		return roleframe.Frame{}, takenNone
+	}
+	stored, refusal := storedFrameRole(subject, frame)
+	frame.Role = stored
+	switch {
+	case refusal != "":
+		return frame, takenForged
 	case frame.Role != "" && (frame.Role == role || handover):
 		return frame, takenRoleCopy
 	case frame.Role == "" && handover && messageToSession(frame, subject, previous):
 		return frame, takenDirectCopy
 	}
 	return roleframe.Frame{}, takenNone
+}
+
+func storedFrameRole(subject string, frame roleframe.Frame) (role, refusal string) {
+	name, _, refusal := copyrules.StoredRole(subject, frame.TopicText, frame.MarkText)
+	if refusal != "" || name == "" {
+		return "", refusal
+	}
+	claim, _ := contracts.RoleClaimOf(name)
+	return claim.Key, ""
 }
 
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
@@ -877,6 +896,7 @@ type roleFrameResult struct {
 	handled  bool
 	ended    bool
 	nakUntil time.Time
+	refusal  string
 }
 
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
@@ -884,10 +904,16 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 		return roleFrameResult{}
 	}
 	frame, err := roleframe.Read(msg.Data)
-	if err != nil || frame.Role == "" {
+	if err != nil {
 		return roleFrameResult{}
 	}
-	role := frame.Role
+	role, refusal := storedFrameRole(msg.Subject, frame)
+	if refusal != "" {
+		return roleFrameResult{refusal: refusal}
+	}
+	if role == "" {
+		return roleFrameResult{}
+	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
 	giveBack := func(why string, err error) roleFrameResult {
 		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)

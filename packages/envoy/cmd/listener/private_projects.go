@@ -269,6 +269,11 @@ func (p *privateProjects) absent() int64 {
 	return 0
 }
 
+func (p *privateProjects) present() bool {
+	view := p.fresh()
+	return view != nil && !view.absent
+}
+
 func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {

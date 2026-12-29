@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -20,7 +21,11 @@ import (
 
 func handOverOne(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Client, previous, successor string, item contracts.Envelope) {
 	t.Helper()
-	from := contracts.LegacyAgentSubject(previous)
+	handOverOneFrom(t, cfg, client, contracts.LegacyAgentSubject(previous), previous, successor, item)
+}
+
+func handOverOneFrom(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Client, from, previous, successor string, item contracts.Envelope) {
+	t.Helper()
 	ack, err := client.JS().Publish(from, marshalListenerEnvelope(t, item))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", from, err)
@@ -59,30 +64,33 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 			return item
 		}
 	}
-	handedOver := func(body func(text string) contracts.Envelope) send {
+	handedOver := func(from string, body func(text string) contracts.Envelope) send {
 		return func(t *testing.T, rig *relayRig, text string) contracts.Envelope {
 			t.Helper()
 			item := body(text)
-			handOverOne(t, rig.harness.config, rig.harness.client, previous, holder, item)
+			handOverOneFrom(t, rig.harness.config, rig.harness.client, from, previous, holder, item)
 			return item
 		}
+	}
+	sessionsMessage := func(text string) contracts.Envelope {
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "scope-frame-"+text[:8])
+		item.Payload = text
+		return item
 	}
 	for _, row := range []struct {
 		name, role, scope string
 		send              send
-		whole             bool
+		whole, forged     bool
 	}{
-		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame", ""), true},
-		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(func(text string) contracts.Envelope {
-			item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "scope-frame-"+text[:8])
-			item.Payload = text
-			return item
-		}), true},
-		{"a role message whose subject alone names the project", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame", ""), false},
-		{"a role message with a role mark whose project no reader finds", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame", "PRIV.scope-frame.x"), false},
-		{"a person's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(func(text string) contracts.Envelope {
+		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame", ""), true, false},
+		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), sessionsMessage), true, false},
+		{"a session's message handed over from its project agent subject, which alone names the project", "", contracts.AgentSubject("PRIV", previous),
+			handedOver(contracts.AgentSubject("PRIV", previous), sessionsMessage), false, false},
+		{"refused: a role message whose subject alone names the project", "scope-frame", "", onLane("PRIV.scope-frame", "scope-frame", ""), false, true},
+		{"refused: a role message with a role mark whose project no reader finds", "scope-frame", "", onLane("PRIV.scope-frame", "scope-frame", "PRIV.scope-frame.x"), false, true},
+		{"a person's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), func(text string) contracts.Envelope {
 			return personsLongMessage(t, previous, text)
-		}), true},
+		}), true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -91,6 +99,18 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 			rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
 			if row.role != "" {
 				rig.post(t, "/v1/roles/set", `{"session_id":"`+holder+`","role":"`+row.role+`"}`)
+			}
+			if row.forged {
+				item := row.send(t, rig, "first---"+strings.Repeat("m", 512))
+				if lines := linesIn(rig.harness.logs.String(), forgedTopicRefusedLine, map[string]any{"event_id": item.EventID, "reason": copyrules.ForgedTopic}); len(lines) != 1 {
+					t.Errorf("the role lane logged %v for the message on PRIV's subject with topic %s, want one refusal", lines, item.Topic)
+				}
+				for _, on := range []string{contracts.LegacyAgentSubject(holder), bus.KeptRoleSubject(row.role)} {
+					if copies := copiesOf(storedEnvelopes(t, rig.harness.client, on), item.EventID); copies != 0 {
+						t.Errorf("%s holds %d copies of the refused message, want none", on, copies)
+					}
+				}
+				return
 			}
 			row.send(t, rig, "first---"+strings.Repeat("m", 512))
 			first := standIn.receive(t, 1)[0]

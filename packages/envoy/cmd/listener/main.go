@@ -54,6 +54,8 @@ type listenerDeps struct {
 	legionAgents                 *legionAgentRegistry
 	handoff                      *legionHandoff
 	keepRoleWithoutSourceSession bool
+	finishedBodyLimit            bool
+	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	roleLane                     *bus.Client
@@ -948,6 +950,8 @@ func main() {
 	}
 	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
 	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
+	finishedBodyLimit := os.Getenv("ENVOY_LISTENER_FINISHED_BODY_LIMIT") == "1"
+	logger.Info("listener size limit", slog.Bool("finished_body_limit", finishedBodyLimit))
 	legionKeys, err := legionKeyPolicyFrom(os.Getenv)
 	if err != nil {
 		log.Fatal(err)
@@ -1073,6 +1077,7 @@ func main() {
 	sendsToUnresponsive := met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 	deliverySeries := newListenerDeliverySeries(met)
 	registrationRefusals := deliverySeries.refusals
+	finishedBodyRefused := newFinishedBodyRefusedCounter(met)
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
@@ -1583,6 +1588,8 @@ func main() {
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
+		finishedBodyLimit:            finishedBodyLimit,
+		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)

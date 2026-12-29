@@ -2535,7 +2535,11 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID stri
 			return verdict, roleFrameResult{}
 		}
 	}
-	if taken := m.takeOverFrame(ctx, sessionID, streamID, msg, reserve); taken.handled {
+	taken := m.takeOverFrame(ctx, sessionID, streamID, msg, reserve)
+	if taken.refusal != "" {
+		return frameDrops(taken.refusal), roleFrameResult{}
+	}
+	if taken.handled {
 		return verdict, taken
 	}
 	if afterTakeover {

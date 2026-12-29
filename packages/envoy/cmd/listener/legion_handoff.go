@@ -35,15 +35,16 @@ func isLegionHandoffSubject(subject string) bool {
 }
 
 type legionHandoffTarget struct {
-	envelope    contracts.Envelope
-	session     string
-	roleToken   string
-	stampSender bool
-	optedOut    bool
-	confirmMiss func() bool
-	read        *legionEntryRead
-	hold        *privateHold
-	unseen      error
+	envelope          contracts.Envelope
+	session           string
+	roleToken         string
+	stampSender       bool
+	checkFinishedBody func(contracts.Envelope) error
+	optedOut          bool
+	confirmMiss       func() bool
+	read              *legionEntryRead
+	hold              *privateHold
+	unseen            error
 }
 
 var errLegionEntryUnread = errors.New("the listener could not read the target's Legion agent registry entry, which says whose agent it is")
@@ -121,6 +122,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	}}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
+		if target.checkFinishedBody != nil {
+			if err := target.checkFinishedBody(handoff.Envelope); err != nil {
+				return nil, err
+			}
+		}
 	}
 	data, err := json.Marshal(handoff.LegionHandoff)
 	if err != nil {

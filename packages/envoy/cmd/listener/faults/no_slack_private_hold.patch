@@ -1,0 +1,7 @@
+--- a/packages/envoy/cmd/listener/private_frames.go
++++ b/packages/envoy/cmd/listener/private_frames.go
+@@ -49,3 +49,3 @@
+ 	if eventline.SubjectFamily(scope.origin) == slackFamily && !present() {
+-		return frameGivesBack()
++		return framePasses()
+ 	}

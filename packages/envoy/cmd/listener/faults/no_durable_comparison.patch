@@ -1,0 +1,7 @@
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -384,3 +384,3 @@
+-		case refusal != "" && role == "":
++		case false && refusal != "" && role == "":
+ 			refuseForgedTopic(cfg, item, message.subject, refusal)
+ 			message.finalize(false)

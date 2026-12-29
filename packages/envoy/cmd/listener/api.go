@@ -516,11 +516,7 @@ const sendSessionReadTimeout = 1 * time.Second
 const senderStampReadTimeout = 1 * time.Second
 
 func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, byKey bool) bool {
-	check := d.client.TooLargeToPublish
-	if byKey {
-		check = d.client.TooLargeToPublishByKey
-	}
-	err := check(item)
+	err := d.tooLargeToPublish(item, byKey)
 	if err == nil {
 		return false
 	}
@@ -528,9 +524,32 @@ func refuseTooLargeToPublish(w http.ResponseWriter, d *listenerDeps, record *req
 	return true
 }
 
+func refuseRoleSendTooLarge(w http.ResponseWriter, d *listenerDeps, record *requestRecord, item contracts.Envelope, connectedOnly, keyed bool) bool {
+	err := d.client.TooLargeToStore(item, roleSendMsgID(item, connectedOnly, keyed))
+	if err == nil {
+		err = d.stampedTooLarge(item)
+	}
+	if err == nil {
+		return false
+	}
+	record.refuseBusUnavailable(w, err)
+	return true
+}
+
+func roleSendMsgID(item contracts.Envelope, connectedOnly, keyed bool) string {
+	switch {
+	case !connectedOnly:
+		return ""
+	case keyed:
+		return bus.KeyedMsgID(item, item.Topic)
+	}
+	return bus.StoredMsgID(item)
+}
+
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -649,18 +668,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			if refuseTooLargeToPublish(w, d, record, item, body.IdempotencyKey != "") {
 				return
 			}
-		} else {
-			msgID := ""
-			if request.ConnectedOnly {
-				msgID = bus.StoredMsgID(item)
-				if body.IdempotencyKey != "" {
-					msgID = bus.KeyedMsgID(item, item.Topic)
-				}
-			}
-			if err := d.client.TooLargeToStore(item, msgID); err != nil {
-				record.refuseBusUnavailable(w, err)
-				return
-			}
+		} else if refuseRoleSendTooLarge(w, d, record, item, request.ConnectedOnly, body.IdempotencyKey != "") {
+			return
 		}
 		chargeItem := item
 		if aliasSource {
@@ -753,7 +762,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if !hasEntry {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
-				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
+				checkFinishedBody: d.stampedTooLarge,
+				optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
 				hold: hold, unseen: sought.unseen,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errLegionEntryUnread) {
@@ -813,6 +823,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			stampSession = senderSession
 		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
+		if err := d.stampedTooLarge(item); err != nil {
+			wake()
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
 			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, sought.known)
@@ -1038,6 +1053,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		arrived := d.clk().Now()
 		record, w := beginMessageRoute(w, r, logger, publishRoute)
+		record.finishedBodyRefused = d.finishedBodyRefused
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1241,6 +1257,10 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
 		}
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+		if err := d.stampedTooLarge(item); err != nil {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
 		if reportsPublishBusCalls() {
 			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
 		}

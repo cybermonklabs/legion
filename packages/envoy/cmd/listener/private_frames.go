@@ -1,27 +1,12 @@
 package main
 
-// private_frames.go is the relay's half of the private rule (private_projects.go) on every
-// listener but an edge one: a frame of a private project reaches a session registered with a broker
-// token only where that token names the project, so a topic the session stored before the project
-// became private, a wildcard such as notifications.dispatch.issue.> among them, and a role it
-// claimed then hand it nothing of the project from that moment, not from its next registration. A
-// session registered with no broker token is a service's and is relayed every frame.
-//
-// The token's projects are read from the session's replicated entry (session.SessionEntry.Projects,
-// BrokerToken and CredentialAt), which every registration and every role claim that lands with a
-// broker token writes, and which a registration refused for a private project's topic over a
-// missing interest row narrows to the projects its token names (dropRefusedStored), never from
-// memory of this replica: one task relays every session consumer of a machine id, and the
-// registration may have reached another replica, or this one before a restart. The replica reads
-// that entry from its session cache, so a credential another replica writes takes effect here once
-// the cache's watcher delivers it.
-
 import (
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -33,9 +18,11 @@ const withheldPrivateProject = "private_project_not_named"
 
 const withheldFrameUnread = "frame_unread"
 
+const slackFamily = "slack"
+
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not")
 }
 
 func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
@@ -46,7 +33,7 @@ func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessag
 	if service {
 		return framePasses()
 	}
-	return privateFrameVerdict(held, m.private.current, messageScope(sessionID, msg))
+	return privateFrameVerdict(held, m.private.current, m.private.present, messageScope(sessionID, msg))
 }
 
 func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, service bool) {
@@ -58,7 +45,10 @@ func (m *sessionRelays) privateScope(sessionID string) (scope sessionScope, serv
 	return scope, scope.known && !entry.BrokerToken && len(entry.Projects) == 0
 }
 
-func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), scope copyScope) frameVerdict {
+func privateFrameVerdict(held sessionScope, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
+	if eventline.SubjectFamily(scope.origin) == slackFamily && !present() {
+		return frameGivesBack()
+	}
 	named, unread := privateFrameProjects(scope)
 	return privateAccessVerdict(held, current, named, unread, func(private []string, readable bool) frameVerdict {
 		if scope.text.Owner == "" {

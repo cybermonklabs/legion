@@ -1,0 +1,6 @@
+--- a/packages/envoy/cmd/listener/delivery.go
++++ b/packages/envoy/cmd/listener/delivery.go
+@@ -520,2 +520,2 @@
+-	case refusal != "":
++	case refusal != "" && false:
+ 		refuseForgedTopic(cfg, item, origin, refusal)

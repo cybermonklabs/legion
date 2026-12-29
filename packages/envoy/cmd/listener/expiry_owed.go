@@ -13,13 +13,14 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (m *sessionRelays) expirySkips(stored bus.StoredMessage, maxAge time.Duration) bool {
-	return bus.LaneMessageRefusal(stored) != "" || m.expiryNeverTold(stored, maxAge)
+	return copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock) != "" || m.expiryNeverTold(stored, maxAge)
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message on the listener's own lane,
