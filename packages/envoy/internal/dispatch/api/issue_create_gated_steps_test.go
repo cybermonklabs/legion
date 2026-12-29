@@ -9,7 +9,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -97,22 +96,10 @@ func TestASessionsIssueCreateBesideTheDaemonsBootPublishOfGatedStepsIsCreated(t 
 			"actor":   sessionActor(),
 		})
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the create to wait on a lock the publish's transaction holds (the sessions waiting on a lock)", func() (int, bool) {
-		waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if waiting > 0 {
-			return waiting, true
-		}
-		select {
-		case response := <-created:
-			t.Fatalf("the create answered while the publish's transaction was held, waiting on nothing: status=%d body=%s",
-				response.Code, response.Body.String())
-		default:
-		}
-		return waiting, false
-	})
+	if response, early := storetest.AwaitWriterInMemory(t, database, "the create", created); early {
+		t.Fatalf("the create answered while the publish's transaction was held, waiting on nothing: status=%d body=%s",
+			response.Code, response.Body.String())
+	}
 	held.let()
 
 	createResponse := awaitAnswer(t, created, "the session's create")
