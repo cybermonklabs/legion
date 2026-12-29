@@ -97,13 +97,18 @@ func requireStoredHeader(t *testing.T, rig *releaseOneRig, what, post string, fr
 
 // requireDirectPostFrame fails t unless frame is a direct post's frame of post to session: its
 // payload holds exactly the keys a direct post's frame holds (directPostPayloadKeys, with
-// thread_root_id where reply is set), names the post and its session, and lists attempts
-// attempts; its delivery line is {attempt, mode, comment_id, target} alone.
+// thread_root_id where reply is set, and without reply_with where attempts is 0, a definition's
+// question, which no stored post holds and the command cannot answer), names the post and its
+// session, and lists attempts attempts; its delivery line is {attempt, mode, comment_id, target}
+// alone.
 func requireDirectPostFrame(t *testing.T, what, post, session string, reply bool, attempts int, frame framedPost) {
 	t.Helper()
 	want := slices.Clone(directPostPayloadKeys)
 	if reply {
 		want = append(want, "thread_root_id")
+	}
+	if attempts == 0 {
+		want = slices.DeleteFunc(want, func(key string) bool { return key == "reply_with" })
 	}
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(frame.Event.Payload)); !slices.Equal(got, want) {
