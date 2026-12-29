@@ -2350,6 +2350,7 @@ filegroup(
 # keep
 _CLUSTER_PARTS_WITH_LOADGEN = [
     "shape-long-prewarm",
+    "shape-long-restarts",
     "shape-long-upkeep",
     "shape-failed-files",
     "shape-failed-handover",

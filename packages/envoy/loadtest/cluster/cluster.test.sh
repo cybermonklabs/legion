@@ -5956,18 +5956,21 @@ end_run_created prepare
 pass "prepare under a name of its own names and selects only what its manifests hold under that name"
 }
 
-part_named_shape() {
-
+named_shape_holds() {
 shape_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-named-shape
 LOADTEST_RUN_NAME=own7 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --neighbour-profile "$nprofile" \
-  --prewarm restart,stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank --prewarm-duration 1m --prewarm-at 30s
+  --prewarm "$1" --prewarm-duration 1m --prewarm-at 30s
 ((RC == 0)) || fail "shape under a name of its own exited $RC: $(cat "$tmp/out")"
 named_calls_hold shape
 end_run_created shape
-pass "shape under a name of its own names and selects only what its manifests hold under that name"
+pass "shape under a name of its own, with the prewarm step $1, names and selects only what its manifests hold under that name"
 }
+
+part_named_shape() { named_shape_holds restart; }
+
+part_named_shape_stop() { named_shape_holds stop:DISPATCH_MEANING_PREWARM_SCOPE=rerank; }
 
 part_named_calibrate() {
 
