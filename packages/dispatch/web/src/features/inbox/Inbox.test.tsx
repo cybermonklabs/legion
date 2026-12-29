@@ -2825,7 +2825,9 @@ test("the assignee control reads people on opening and refreshes on reopening, n
     await act(async () => {
       queryClient.setQueryData(
         ["inbox"],
-        rows.map((row) => (row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row))
+        rows.map((row) =>
+          row.id === "ask-mine" ? { ...row, question: "Which approach now?" } : row
+        )
       );
     });
     await screen.findAllByText("Which approach now?");
