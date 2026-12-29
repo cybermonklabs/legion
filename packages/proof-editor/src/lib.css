@@ -85,37 +85,20 @@
   width: min(420px, calc(100vw - 32px));
   padding: 16px;
   transform: translateX(-50%);
-  border: 1px solid #9ca3af;
+  border: 1px solid var(--color-border);
   border-radius: 8px;
-  background: var(--bg-color, white);
-  color: var(--text-color, #111);
+  background: var(--color-surface);
+  color: var(--color-text);
   box-shadow: 0 8px 32px #0003;
 }
 
-.proof-link-box label {
-  display: flex;
+.proof-link-box > .proof-link-field {
   flex: 1 1 100%;
-  flex-direction: column;
-  gap: 4px;
 }
 
-.proof-link-box input {
-  width: 100%;
-  padding: 8px;
-  border: 1px solid #9ca3af;
-  border-radius: 4px;
-}
-
-.proof-link-box button {
-  min-height: 32px;
-  padding: 4px 12px;
-  border: 1px solid #9ca3af;
-  border-radius: 4px;
-}
-
-@media (any-pointer: coarse) {
-  .proof-link-box button {
-    min-height: 44px;
+@media (any-pointer: coarse) and (min-width: 48rem) {
+  .proof-link-box {
+    row-gap: 16px;
   }
 }
 

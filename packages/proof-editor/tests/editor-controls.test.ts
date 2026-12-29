@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { PICTURE_ACCEPT } from "@legion/contracts/dispatch-text-rules";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { withMarksEditor } from "./marks-editor";
+import { press, withMarksEditor } from "./marks-editor";
 import { control, emptyLine, HOST, items, key, LINE, menu } from "./menu-dom";
 import { placeInCell } from "./table-actions";
 
@@ -13,8 +14,32 @@ function pressKept(target: Element, type: "pointerdown" | "mousedown"): boolean 
   return event.defaultPrevented;
 }
 
+function keyOn(target: Element, key: string, shiftKey = false): boolean {
+  const event = new window.KeyboardEvent("keydown", {
+    key,
+    shiftKey,
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 function highlighted(view: EditorView): string | null | undefined {
   return menu(view)?.querySelector("[data-highlighted]")?.textContent;
+}
+
+function selectText(view: EditorView, text: string): void {
+  let from = -1;
+  view.state.doc.descendants((node, pos) => {
+    const at = node.isText ? (node.text ?? "").indexOf(text) : -1;
+    if (from < 0 && at >= 0) from = pos + at;
+    return from < 0;
+  });
+  if (from < 0) throw new Error(`no text ${text}`);
+  view.dispatch(
+    view.state.tr.setSelection(TextSelection.create(view.state.doc, from, from + text.length))
+  );
 }
 
 test("the Insert button and its menu keep the caret in the text and take the menu's keys", async () => {
@@ -104,6 +129,65 @@ test("the Edit table button and its menu keep the caret in the text and take the
     expect(menu(view) === null).toBe(true);
     expect(key(view, "/", true)).toBe(true);
     expect(menu(view)?.getAttribute("aria-label")).toBe("Edit table");
+  });
+});
+
+test("the link box names its field, applies an address and gives the text back on Cancel or Escape", async () => {
+  await withMarksEditor("Words to link\n", ({ view }) => {
+    selectText(view, "link");
+    view.focus();
+    expect(press(view, "k", { ctrlKey: true })).toBe(true);
+    const form = document.querySelector<HTMLFormElement>(".proof-link-box");
+    const input = form?.querySelector("input");
+    const label = form?.querySelector("label");
+    const [apply, cancel] = Array.from(form?.querySelectorAll("button") ?? []);
+    if (!form || !input || !label || !apply || !cancel) throw new Error("no link address box");
+    expect([form.getAttribute("role"), form.getAttribute("aria-label")]).toEqual([
+      "dialog",
+      "Link address",
+    ]);
+    expect([label.textContent, label.htmlFor]).toEqual(["Address", input.id]);
+    expect(input.id).not.toBe("");
+    expect([input.inputMode, input.getAttribute("autocomplete"), input.required]).toEqual([
+      "url",
+      "url",
+      true,
+    ]);
+    expect([apply.textContent, apply.type, cancel.textContent, cancel.type]).toEqual([
+      "Apply",
+      "submit",
+      "Cancel",
+      "button",
+    ]);
+    expect(document.activeElement === input).toBe(true);
+    expect(keyOn(input, "Tab", true)).toBe(true);
+    expect(document.activeElement === cancel).toBe(true);
+    expect(keyOn(cancel, "Tab")).toBe(true);
+    expect(document.activeElement === input).toBe(true);
+
+    input.value = "https://example.com/linked";
+    apply.click();
+    expect(document.querySelector(".proof-link-box") === null).toBe(true);
+    const linked = view.state.doc.child(0).child(1);
+    expect(linked.text).toBe("link");
+    expect(linked.marks.find((mark) => mark.type.name === "link")?.attrs.href).toBe(
+      "https://example.com/linked"
+    );
+    expect(document.activeElement === view.dom).toBe(true);
+
+    selectText(view, "Words");
+    expect(press(view, "k", { ctrlKey: true })).toBe(true);
+    document.querySelectorAll<HTMLButtonElement>(".proof-link-box button")[1]?.click();
+    expect(document.querySelector(".proof-link-box") === null).toBe(true);
+    expect(document.activeElement === view.dom).toBe(true);
+
+    expect(press(view, "k", { ctrlKey: true })).toBe(true);
+    const again = document.querySelector(".proof-link-box input");
+    if (!again) throw new Error("no link address box the third time");
+    expect(keyOn(again, "Escape")).toBe(true);
+    expect(document.querySelector(".proof-link-box") === null).toBe(true);
+    expect(document.activeElement === view.dom).toBe(true);
+    expect(view.state.doc.child(0).child(0).marks).toHaveLength(0);
   });
 });
 
