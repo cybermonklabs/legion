@@ -45,7 +45,11 @@ claude-envoy is the same design for Claude Code.
   The host's roster or transcript ancestry identifies the owning relay.
   Worker-thread subagents use the main thread's relay through a process-local channel.
   The parent can revive a parked child to deliver a reply.
+  A child attaches before its revival has ended, and a message written by then starts a turn that the revival waits for, after which Oh My Pi closes the child because it no longer runs.
+  So the parent writes a direct message only once the revival has ended.
   A revived child's dedupe starts empty, so the parent's ledger records each direct message a child took: the parent drops a copy it holds before any revive, and a restart does not tell it to the parent.
+  Oh My Pi reports each entry of a burst to the child one after another, so a child can close, or be handed a message again, before it has confirmed what it took.
+  It then looks in its own session: a message its model has answered was taken, and one that stands there unanswered was not, because Oh My Pi also writes the messages a closing session still queues.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume, except private addresses, which are held until their subagent comes back or their waiting mail is told.
 

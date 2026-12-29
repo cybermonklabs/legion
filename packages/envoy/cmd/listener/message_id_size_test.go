@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
@@ -427,6 +428,14 @@ func TestAdmissionMeasuresTheTakeoverCopyThatIsActuallyStored(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					if timed {
+						extra += len("2h59m0s") - len(keep.For.String())
+					} else {
+						extra += len("Envoy-Keep-For: 2h59m0s\r\n")
+						wide.keep.Key = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+					}
+					wide.keep.For = bus.KeptRoleWindowMax - time.Minute
+					wide.subject = bus.KeptRoleForSubject(wide.keep.For, role)
 					actualBytes := len(raw.Data) + bus.MessageBytes(&natsgo.Msg{Header: raw.Header})
 					preflight := setupPublishTestClientOn(t, uri, bus.WithEnvironment(keyedProofEnvironment(t)), bus.WithMaxPayloadCap(int64(actualBytes+extra)))
 					if err := roleCopyAdmissionTooLarge(preflight, role, item, keep); err != nil {
@@ -528,5 +537,81 @@ func TestNoHolderAcceptanceReservesKeyedTakeoverRoom(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAddingAKeepTimeToALongKeyRetryPreservesTheStoredAnswer(t *testing.T) {
+	t.Parallel()
+	for _, keyed := range []bool{false, true} {
+		for _, route := range []string{"publish", "send"} {
+			for _, held := range []bool{false, true} {
+				t.Run(fmt.Sprintf("keyed=%t/%s/held=%t", keyed, route, held), func(t *testing.T) {
+					t.Parallel()
+					client := retainedIdentityClient(t, testnats.URL(t), keyed)
+					harness := newListenerDeliveryHarnessOn(t, client)
+					d := withPublishRoute(t, harness.publishDeps(t))
+					useDispatchPrincipal(d, rigDispatchPrincipal)
+					const role, holder = "long-key-retry", "ses_long_key_retry"
+					if held {
+						claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
+					}
+					body := map[string]any{"source": "dispatch", "message": "repeat the same accepted message"}
+					if route == "publish" || !held {
+						body["keep_for"] = "2h"
+					}
+					key := strings.Repeat("k", 30_000)
+					if route == "send" {
+						body["target_session"], body["role"], body["idempotency_key"] = holder, role, key
+					} else {
+						body["topic"], body["idempotency_key"] = contracts.RoleTopicPrefix+role, key
+					}
+					status := http.StatusAccepted
+					if held {
+						status = http.StatusOK
+					}
+					first := callerKeyAccepted(t, callerKeyPost(t, d, route, body, callerKeyCredential{principal: rigDispatchPrincipal}), status, false)
+					body["keep_for"] = "30m"
+					repeat := callerKeyAccepted(t, callerKeyPost(t, d, route, body, callerKeyCredential{principal: rigDispatchPrincipal}), status, true)
+					if repeat.EventID != first.EventID {
+						t.Fatalf("adding a keep time changed the stored answer: first %+v, repeat %+v", first, repeat)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestATimedKeyedTakeoverPreservesItsOriginalExpiryKey(t *testing.T) {
+	t.Parallel()
+	client := retainedIdentityClient(t, testnats.URL(t), true)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	const role, key = "timed-keyed-copy", "publish.timed-original"
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "timed mail"}, contracts.RoleTopicPrefix+role, key)
+	item = (roleForward{item: item, sessionID: "ses_timed_previous"}).forwarded()
+	keep := bus.ForwardKeep(item.Topic, bus.KeepFor(30*time.Minute, key))
+	ctx := testwait.Context(t)
+	ack, err := keepTakenRoleFrame(ctx, harness.config, originCopyTakeover, role, item, 7, keep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := bus.KeptRoleForSubject(keep.For, role)
+	stored, err := client.NextStoredMessage(ctx, subject, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var copied contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &copied); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := client.JS().GetMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw.Header.Get(bus.KeptKeepKeyHeader) != "" || stored.Keep.Key != key || stored.Keep.For != keep.For {
+		t.Fatalf("timed keyed copy lost its original key or repeated it in the header: %+v", stored.Keep)
+	}
+	notice := keptCopyExpiry(role, stored, copied, time.Now().Add(time.Hour), false)
+	if notice.DedupeKey != key || notice.KeepFor != "30m0s" {
+		t.Fatalf("expiry notice no longer names the original timed keep: %+v", notice)
 	}
 }

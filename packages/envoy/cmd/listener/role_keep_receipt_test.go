@@ -113,7 +113,7 @@ func TestADeadLetterAndAReceiptCarryTheSendersKeyAsAField(t *testing.T) {
 		msgID string
 	}{
 		{"a copy the publish route kept", item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role)},
-		{"a takeover's copy of a frame the publish route forwarded", copied, takenFrameMsgID(item.DedupeKey, role, frameSeq)},
+		{"a takeover's copy of a frame the publish route forwarded", copied, bus.TakenFrameMsgID(item.DedupeKey, role, frameSeq)},
 	} {
 		held := stored
 		held.MsgID = tc.msgID

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -146,6 +147,12 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	if err := <-dispatch.WindowUntil(nil).PublishAsync(queued); err != nil {
 		t.Fatal(err)
 	}
+	setStreamAllowsBatches(t, listener.Conn, true)
+	batched := contracts.AgentSendEnvelope(holder, "batched", contracts.Message{Source: "dispatch", Text: "batched"})
+	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).(BatchSender).PublishBatchAsync(ctx, []contracts.Envelope{queued, batched}).Outcome)
+	if batch.Err != nil || batch.Stored != 2 {
+		t.Fatalf("the fast batch that repeats the queued send = %+v, want both items covered", batch)
+	}
 	dispatch.Close()
 	dispatch, err = Connect(urls, WithEnvironment(lookup))
 	if err != nil {
@@ -161,6 +168,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 		{kept, item, KeptMsgID(item.DedupeKey, role), first.Sequence},
 		{subject, forward, logical, second.Sequence},
 		{queued.Topic, queued, StoredMsgID(queued), third.Sequence},
+		{batched.Topic, batched, StoredMsgID(batched), third.Sequence + 1},
 	} {
 		ack, err := dispatch.PublishStoredAckKeptFor(ctx, row.subject, row.item, row.logical, Keep{WriterCopy: identity})
 		if err != nil || !ack.Duplicate || ack.Sequence != row.seq {
@@ -168,8 +176,21 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 		}
 	}
 	info, err := listener.JS().StreamInfo(Stream, nats.Context(ctx))
-	if err != nil || info.State.Msgs != 3 {
+	if err != nil || info.State.Msgs != 4 {
 		t.Fatalf("matching producers stored more than one copy each: %+v, %v", info, err)
+	}
+}
+
+func TestAKeyedStoredKeepRefusesItsSubjectBeforeItsCoordinates(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "body"}, contracts.RoleTopicPrefix+"subject-first", "dispatch-subject-first")
+	if _, err := client.PublishStoredAck(testwait.Context(t), KeptRoleSubject("two words"), item, "dispatch-subject-first"); !errors.Is(err, ErrInvalidSubject) {
+		t.Fatalf("a keyed keep without coordinates on a subject holding a space = %v, want %v", err, ErrInvalidSubject)
 	}
 }
 

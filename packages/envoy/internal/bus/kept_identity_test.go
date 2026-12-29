@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -597,7 +598,7 @@ func TestMalformedReservedStorageIDsNeverAcquireKeptAuthority(t *testing.T) {
 	const role = "reserved-kept"
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "body"}, contracts.RoleTopicPrefix+role, "key")
 	identity := &KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1, After: 3}
-	for _, msgID := range []string{storageIDPrefix, storageIDPrefix + "short", storageIDPrefix + strings.Repeat("A", 64), KeptMsgID(storageIDPrefix+"legacy-looking", role) + KeptAfterSeparator + "3", TakenFrameMsgID(storageIDPrefix+"legacy-frame", role, 3)} {
+	for _, msgID := range []string{storageIDPrefix, storageIDPrefix + "short", storageIDPrefix + strings.Repeat("A", 64)} {
 		stored := StoredMessage{Subject: KeptRoleSubject(role), Sequence: 9, MsgID: msgID, Keep: Keep{Copy: identity}}
 		if !InvalidKeptIdentity(stored, item, role) || KeptCopyFormer(stored, item, role) {
 			t.Errorf("malformed reserved ID acquired kept authority: %q", msgID)
@@ -607,6 +608,82 @@ func TestMalformedReservedStorageIDsNeverAcquireKeptAuthority(t *testing.T) {
 		}
 		if _, _, valid := ValidatedKeptAttempt(stored, item, role); valid {
 			t.Errorf("malformed reserved ID acquired an attempt: %q", msgID)
+		}
+	}
+}
+
+func TestClearKeptCoordinatesRemainReadableWithReservedCallerPrefixes(t *testing.T) {
+	t.Parallel()
+	const role = "reserved-caller-key"
+	for _, key := range []string{storageIDPrefix + "mine", storageIDPrefix + strings.Repeat("a", 64)} {
+		for _, frame := range []uint64{0, 41} {
+			for _, after := range []uint64{0, 49} {
+				item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "retained mail"}, contracts.RoleTopicPrefix+role, key)
+				identity := KeptCopyIdentity{Key: key, Role: role, Frame: frame, Attempt: 1, After: after}
+				if frame != 0 && after != 0 {
+					continue
+				}
+				if frame != 0 {
+					item.DedupeKey = TakenFrameDedupeKey(key, item.Source, frame)
+				}
+				stored := StoredMessage{Subject: KeptRoleSubject(role), Sequence: 50, MsgID: identity.LogicalID()}
+				if InvalidKeptIdentity(stored, item, role) {
+					t.Fatalf("a clear caller key was treated as a malformed storage id: %q", stored.MsgID)
+				}
+				if attempt, gotAfter, valid := ValidatedKeptAttempt(stored, item, role); !valid || attempt != 1 || gotAfter != after {
+					t.Fatalf("clear coordinates were lost for %q: attempt %d, after %d, valid %t", stored.MsgID, attempt, gotAfter, valid)
+				}
+				if former := KeptCopyFormer(stored, item, role); former != (frame != 0 || after != 0) {
+					t.Fatalf("former-holder uncertainty for %q = %t", stored.MsgID, former)
+				}
+				if frame != 0 {
+					if original, sequence, valid := KeptFrameOriginal(stored, item, role); !valid || original != key || sequence != frame {
+						t.Fatalf("clear original frame was lost: %q, %d, %t", original, sequence, valid)
+					}
+					item.DedupeKey = WithdrawnCopyPrefix + item.DedupeKey
+					if !WithdrawnKeptFrame(stored, item, role) {
+						t.Fatalf("clear withdrawal became mail: %q", stored.MsgID)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestAnOmittedKeepKeyIsReadOnlyFromAValidatedKeyedCopy(t *testing.T) {
+	t.Parallel()
+	const role, key, frame = "omitted-keep-key", "publish.original", uint64(7)
+	subject, keyed := KeptRoleForSubject(time.Hour, role), storageIDPrefix+strings.Repeat("a", 64)
+	copied := contracts.MessageEnvelope(contracts.Message{Source: "agent", Text: "timed mail"}, contracts.RoleTopicPrefix+role, TakenFrameDedupeKey(key, "agent", frame))
+	mark, other := copied, copied
+	mark.DedupeKey, other.DedupeKey = WithdrawnCopyPrefix+copied.DedupeKey, TakenFrameDedupeKey("publish.another", "agent", frame)
+	const metadata = "Envoy-Kept-Copy: 1 1 7 0 cHVibGlzaC5vcmlnaW5hbA\r\n"
+	for _, row := range []struct {
+		name, subject, msgID, headers string
+		sequence                      uint64
+		item                          contracts.Envelope
+		want                          string
+	}{
+		{"a takeover copy", subject, keyed, metadata, 9, copied, key},
+		{"its withdrawal mark", subject, keyed, metadata, 9, mark, key},
+		{"a copy that names a keep key of its own", subject, keyed, metadata + "Envoy-Keep-Key: dispatch-41\r\n", 9, copied, "dispatch-41"},
+		{"a copy that names an empty keep key", subject, keyed, metadata + "Envoy-Keep-Key: \r\n", 9, copied, ""},
+		{"metadata of another message", subject, keyed, metadata, 9, other, ""},
+		{"metadata beside a clear id", subject, TakenFrameMsgID(key, role, frame), metadata, 9, copied, ""},
+		{"no metadata", subject, keyed, "", 9, copied, ""},
+		{"no stored sequence", subject, keyed, metadata, 0, copied, ""},
+		{"lineage after its stored sequence", subject, keyed, strings.Replace(metadata, " 7 0 ", " 7 9 ", 1), 9, copied, ""},
+		{"another role's lane", KeptRoleForSubject(time.Hour, "another-role"), keyed, metadata, 9, copied, ""},
+		{"a listener forward rather than a kept lane", "notifications.agent.ses_omitted_keep_key", keyed, metadata, 9, copied, ""},
+	} {
+		data, err := json.Marshal(row.item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer := &storedAnswer{Subject: row.subject, Sequence: row.sequence, Data: data,
+			Header: []byte("NATS/1.0\r\nNats-Msg-Id: " + row.msgID + "\r\nEnvoy-Keep-For: 1h0m0s\r\n" + row.headers + "\r\n")}
+		if stored := answer.stored(); stored.Keep.For != time.Hour || stored.Keep.Key != row.want {
+			t.Errorf("%s reads a keep of %s under %q, want 1h0m0s under %q", row.name, stored.Keep.For, stored.Keep.Key, row.want)
 		}
 	}
 }

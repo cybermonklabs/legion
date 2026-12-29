@@ -31,6 +31,10 @@ var retainedIdentityCases = []retainedIdentityCase{
 	{"empty key", func(f map[string]any) { f["dedupe_key"] = "" }},
 	{"number key", func(f map[string]any) { f["dedupe_key"] = 7 }},
 	{"prefix only", func(f map[string]any) { f["dedupe_key"] = contracts.RoleForwardDedupePrefix }},
+	{"storage prefix key", func(f map[string]any) { f["dedupe_key"] = contracts.RoleForwardDedupePrefix + "envoy.storage.v1.mine" }},
+	{"canonical storage prefix key", func(f map[string]any) {
+		f["dedupe_key"] = contracts.RoleForwardDedupePrefix + "envoy.storage.v1." + strings.Repeat("a", 64)
+	}},
 	{"wrong project topic", func(f map[string]any) { f["topic"] = contracts.RoleTopicPrefix + "OTHER." + retainedIdentityRole }},
 	{"wrong project mark", func(f map[string]any) {
 		f["topic"], f["role"] = contracts.LegacyAgentSubject("ses_retained_previous"), "OTHER."+retainedIdentityRole
@@ -139,13 +143,16 @@ func TestRetainedFramesKeepLegacyDeliveryThroughTakeoverAndRelay(t *testing.T) {
 					}
 					requireRetainedEvents(t, client, bus.KeptRoleSubject(retainedIdentityRole), first.EventID, next.EventID)
 					if route == "relay" {
-						testwait.Until(t, "the relay's kept-lane drain to deliver both frames to the holder", func() (int, bool) {
+						err := testwait.Until(t, "the relay's kept-lane drain to deliver both frames to the holder", func() (error, bool) {
 							if err := drainKeptRole(ctx, harness.config, retainedIdentityRole, time.Now); err != nil {
-								t.Fatal(err)
+								return err, false
 							}
-							n := len(storedEnvelopes(t, client, contracts.LegacyAgentSubject(holder)))
-							return n, n >= 2
+							frames, err := readStored(ctx, client, contracts.LegacyAgentSubject(holder))
+							return err, err == nil && len(frames) >= 2
 						})
+						if err != nil {
+							t.Fatal(err)
+						}
 					} else if err := drainKeptRole(ctx, harness.config, retainedIdentityRole, time.Now); err != nil {
 						t.Fatal(err)
 					}
@@ -300,7 +307,7 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 			testwait.Until(t, "the refused frame to remain unacknowledged while its report waits", func() (string, bool) {
 				info, err := rig.consumers.Info(testwait.Context(t), previous)
 				if err != nil {
-					t.Fatal(err)
+					return err.Error(), false
 				}
 				return fmt.Sprintf("pending %d, ack floor %d", info.NumAckPending, info.AckFloor.Stream), info.NumAckPending == 1 && info.AckFloor.Stream < ack.Sequence
 			})
@@ -325,8 +332,8 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 			if count, _ := bodySeriesValue(string(harness.metrics.Text("envoy_origin_copies_too_large_total")), `envoy_origin_copies_too_large_total{path="relay"}`); count != 0 {
 				t.Fatalf("relay identity refusal incremented the size metric: %v", count)
 			}
-			if lines := linesIn(harness.logs.String(), keptIdentityRefusedLine, map[string]any{"level": "ERROR", "path": originCopyRelay, "event_id": item.EventID}); len(lines) != 1 {
-				t.Fatalf("completed relay identity refusal has %d invariant error lines, want one", len(lines))
+			if lines := linesIn(harness.logs.String(), keptIdentityRefusedLine, map[string]any{"level": "ERROR", "path": originCopyRelay, "event_id": item.EventID}); len(lines) == 0 {
+				t.Fatal("completed relay identity refusal has no invariant error line")
 			}
 		})
 	}

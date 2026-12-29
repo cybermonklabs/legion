@@ -49,10 +49,28 @@ func TestTheOriginHeaderIsTheForwardersOwnAndTrustedOnlyOnTheListenersSubjects(t
 		}
 	})
 
+	t.Run("Dispatch's form for a session carries a keep and a receipt, and is its own origin", func(t *testing.T) {
+		for _, subject := range []string{
+			"notifications.dispatch.agent.EXAMPLE.ses_origin_holder",
+			"notifications.dispatch.agent._.ses_origin_holder",
+		} {
+			want := keep
+			want.Origin = subject
+			if got := KeepOf(subject, stored(forged)); !reflect.DeepEqual(got, want) {
+				t.Errorf("the keep read back on %s is %+v, want %+v", subject, got, want)
+			}
+		}
+	})
+
 	t.Run("listener headers on any other subject have no authority", func(t *testing.T) {
 		for _, subject := range []string{
 			"notifications.agent.EXAMPLE.ses_origin_holder",
-			"notifications.dispatch.agent.EXAMPLE.ses_origin_holder",
+			"notifications.dispatch.agent.ses_origin_holder",
+			"notifications.dispatch.agent.EXAMPLE.ses_origin_holder.extra",
+			"notifications.dispatch.agent.invalid-project.ses_origin_holder",
+			"notifications.github._._.merge_state.ses_origin_holder.acme.widgets.7",
+			"notifications.envoy.brokerwake.ses_origin_holder",
+			"notifications.envoy.notice.EXAMPLE.ses_origin_holder",
 			"notifications.role.EXAMPLE.architect",
 		} {
 			if got, want := KeepOf(subject, stored(forged)), (Keep{Origin: subject}); !reflect.DeepEqual(got, want) {

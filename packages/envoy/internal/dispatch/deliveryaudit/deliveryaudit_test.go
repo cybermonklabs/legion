@@ -23,7 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -37,10 +37,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestMain(m *testing.M) {
@@ -64,7 +62,7 @@ type recorder struct {
 	topics map[string][]string
 }
 
-func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
+func (r *recorder) WindowUntil(func() time.Time) envoybustest.Sender { return r }
 
 func (r *recorder) Connected() bool { return true }
 
@@ -81,7 +79,7 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 
 // Request takes a role forward to the role's holder, recording the envelope, whose topic is still
 // the role's.
-func (r *recorder) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return r.PublishAsync(item)
 }
 
@@ -103,14 +101,14 @@ func (r *recorder) sent(eventID string) []string {
 // (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
 // session, so a role route is forwarded to it with a Request the recorder takes. It judges that
 // session on the package's own windows, as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roles.Windows }
+type heldRoles struct{ roleresolution.Windows }
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "s-heard"}, nil
+func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: "s-heard"}, nil
 }
 
-func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
 func (heldRoles) LastSeen(string) int64 { return 0 }

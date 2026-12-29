@@ -236,7 +236,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			const seq = uint64(61)
 			frozen := listenerTestEnvelope(contracts.RoleTopicPrefix+role, spelledTakeoverKey(prefix, key, seq))
 			frozen.Source = "dispatch"
-			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, takenFrameMsgID(key, role, seq)); err != nil {
+			if err := rig.harness.client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), frozen, bus.TakenFrameMsgID(key, role, seq)); err != nil {
 				t.Fatalf("store the frozen takeover copy: %v", err)
 			}
 			callerKeyDrain(t, rig.deps, role, holder)
@@ -250,7 +250,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			frozen := item
 			frozen.DedupeKey = spelledTakeoverKey(prefix, item.DedupeKey, seq)
 			stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), Sequence: 9, Time: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), Keep: bus.Keep{Receipts: true},
-				MsgID: takenFrameMsgID(item.DedupeKey, role, seq)}
+				MsgID: bus.TakenFrameMsgID(item.DedupeKey, role, seq)}
 			at := stored.Time.Add(time.Minute)
 			letter, _ := keptRoleDeadLetter(role, stored, frozen, at, rolenotice.Drop{Reason: rolenotice.Expired})
 			if letter.SourceDedupeKey != sendersKey {
@@ -273,7 +273,7 @@ func TestCallerKeyBoundaryAndRetainedRecords(t *testing.T) {
 			forwarded.Source = "dispatch"
 			mark := forwarded
 			mark.DedupeKey, mark.Payload = "withdrawn."+spelledTakeoverKey(prefix, key, seq), ""
-			if err := client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), mark, takenFrameMsgID(key, role, seq)); err != nil {
+			if err := client.PublishStoredAs(testwait.Context(t), bus.KeptRoleSubject(role), mark, bus.TakenFrameMsgID(key, role, seq)); err != nil {
 				t.Fatalf("store the withdrawal mark: %v", err)
 			}
 			callerKeyDrain(t, d, role, holder)

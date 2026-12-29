@@ -616,16 +616,16 @@ An invalid configured file refuses Dispatch startup, `config check`, `migrate` a
 Give migration containers the same configuration and file mount as the server.
 
 Only keyed writes add compatibility metadata on role kept lanes; clear writes retain their existing headers and size boundary.
-Keep and receipt headers are read only on listener-owned lanes and unqualified agent subjects.
-The listener reserves predictable future-copy room only at keyed HTTP admission, while the original sender awaits acceptance, including when no live session holds the role.
+Keep and receipt headers are read only on listener-owned lanes, unqualified agent subjects and Dispatch's own form for a session.
+The listener reserves predictable future-copy room only at keyed listener admission, while the original sender awaits acceptance, including when no live session holds the role.
 Delivery of accepted mail checks the actual copy's complete headers and body against `max_payload`, and its headers against JetStream's 65,535-byte header-block limit.
 Required kept-copy metadata that alone exceeds either bound gets the typed metadata size refusal; a body already too large keeps its ordinary size refusal.
-The existing terminal-report paths retain their sender notices and log-only ends; a failed required report leaves the copy pending for retry.
+Terminal-report paths send a sender notice or finish with a log-only disposition; a failed required report leaves the copy pending for retry.
 
 During mixed modes and for 72 hours afterward, a message can be stored twice.
 A host drops the second copy when both carry the same event id, but an HTTP resend can carry a fresh event id and reach the session twice.
 A clear and keyed role keep can each use one of the three tries, so an unclaimed role message can end after two hours rather than three.
-Dispatch's expiry accounting is unchanged, and it tells the sender when the tries are used up.
+Dispatch tells the sender when the tries are used up.
 A copy with no sender produces no sender notice.
 
 ### Per-message expiry

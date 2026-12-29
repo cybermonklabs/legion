@@ -18,7 +18,7 @@ func TestAnExceptionAboutATakeoverCopyNamesTheMessagesOwnKey(t *testing.T) {
 	const role = "architect"
 	const original = "legion.notice.ISSUE-1.0123456789abcdef"
 	copied := contracts.Envelope{EventID: "evt-notice", Topic: contracts.RoleTopicPrefix + role, DedupeKey: takenFrameDedupeKey(original, "", 41)}
-	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), MsgID: takenFrameMsgID(original, role, 41)}
+	stored := bus.StoredMessage{Subject: bus.KeptRoleSubject(role), MsgID: bus.TakenFrameMsgID(original, role, 41)}
 	if got := takenFrameOriginal(copied, stored, role); got.DedupeKey != original || got.EventID != copied.EventID {
 		t.Fatalf("the exception's envelope for a takeover copy = %+v, want the message's own key %q and the same event", got, original)
 	}

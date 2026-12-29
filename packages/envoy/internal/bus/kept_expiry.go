@@ -66,7 +66,7 @@ func ForwardKeep(origin string, keep Keep) Keep {
 }
 
 func KeepOf(subject string, header nats.Header) Keep {
-	if !listenerHeadersTrusted(subject) {
+	if !keepHeadersTrusted(subject) {
 		return Keep{Origin: subject}
 	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
@@ -80,14 +80,19 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader)); ok {
 		keep.For, keep.Key = keepFor, header.Get(KeptKeepKeyHeader)
 	}
-	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) {
+	if origin := header.Get(native.HeaderOriginSubject); originHeaderTrusted(subject) && ConcreteSubject(origin) {
 		keep.Origin = origin
 	}
 	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
 }
 
-func listenerHeadersTrusted(subject string) bool {
+func keepHeadersTrusted(subject string) bool {
+	form, ok := contracts.PerSessionFormOf(subject)
+	return ok && form.Kind == contracts.PerSessionFormDispatch || originHeaderTrusted(subject)
+}
+
+func originHeaderTrusted(subject string) bool {
 	if session, agent := strings.CutPrefix(subject, contracts.AgentTopicPrefix); agent {
 		return session != "" && !strings.Contains(session, ".")
 	}

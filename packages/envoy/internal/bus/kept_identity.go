@@ -50,8 +50,8 @@ func (identity KeptCopyIdentity) LogicalID() string {
 	return logical
 }
 
-// ErrInvalidKeptIdentity refuses a keyed kept publication without valid writer coordinates.
-var ErrInvalidKeptIdentity error = refusal("a keyed kept copy has missing or invalid identity coordinates")
+// ErrInvalidKeptIdentity refuses missing or inconsistent kept publication coordinates.
+var ErrInvalidKeptIdentity error = refusal("a kept copy has missing or invalid identity coordinates")
 
 // TakenFrameMsgID names the logical publication shared by a copy and its withdrawal.
 func TakenFrameMsgID(key, role string, seq uint64) string {
@@ -198,6 +198,9 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 					key = base64.RawURLEncoding.EncodeToString([]byte(identity.Key))
 				}
 				value += " " + key
+				if header.Get(KeptKeepKeyHeader) == identity.Key {
+					header.Del(KeptKeepKeyHeader)
+				}
 			}
 			header.Set(keptIdentityHeader, value)
 		}
@@ -217,8 +220,12 @@ func validCopyCoordinates(identity KeptCopyIdentity, item contracts.Envelope, ro
 		(identity.Frame == 0 || identity.Attempt == 1) && keptEnvelopeMatches(item, role) && copyKeyMatches(item, identity)
 }
 
+func keyedKeptID(msgID string) bool {
+	return strings.HasPrefix(msgID, storageIDPrefix) && !strings.Contains(msgID, ":")
+}
+
 func validatedKeptIdentity(stored StoredMessage, item contracts.Envelope, role string) (KeptCopyIdentity, bool) {
-	if !strings.HasPrefix(stored.MsgID, storageIDPrefix) {
+	if !keyedKeptID(stored.MsgID) {
 		return logicalKeptIdentity(stored.MsgID, role, item)
 	}
 	if !canonicalStorageID(stored.MsgID) {
@@ -254,7 +261,7 @@ func keptEnvelopeMatches(item contracts.Envelope, role string) bool {
 
 // InvalidKeptIdentity rejects contradictory or missing keyed-copy metadata on role kept lanes.
 func InvalidKeptIdentity(stored StoredMessage, item contracts.Envelope, role string) bool {
-	if !strings.HasPrefix(stored.MsgID, storageIDPrefix) {
+	if !keyedKeptID(stored.MsgID) {
 		return false
 	}
 	_, valid := validatedKeptIdentity(stored, item, role)
@@ -263,7 +270,7 @@ func InvalidKeptIdentity(stored StoredMessage, item contracts.Envelope, role str
 
 // KeptCopyFormer reports whether a former holder may have received this copy.
 func KeptCopyFormer(stored StoredMessage, item contracts.Envelope, role string) bool {
-	if !strings.HasPrefix(stored.MsgID, storageIDPrefix) {
+	if !keyedKeptID(stored.MsgID) {
 		_, _, frame := legacyMarkedKeptID(stored.MsgID, role, keptFrameSeparator)
 		_, _, after := legacyMarkedKeptID(stored.MsgID, role, KeptAfterSeparator)
 		return frame || after

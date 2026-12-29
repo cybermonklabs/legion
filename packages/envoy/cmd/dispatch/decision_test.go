@@ -101,12 +101,16 @@ func decide(t *testing.T, decider *api.Decider) error {
 }
 
 func TestDecisionModelUnsetBootsAndDecidesNothing(t *testing.T) {
+	logged := capturedLog(t)
 	boot := resolveWith(t, nil)
 	if boot.Decision != (decisionConfig{}) {
 		t.Fatalf("no decision settings: Decision = %+v, want none", boot.Decision)
 	}
 	if decider := newDecider(boot.Decision); decider != nil {
 		t.Fatalf("no decision settings: newDecider built %q, want none", decider.Model())
+	}
+	if line := logged.String(); !strings.Contains(line, "level=WARN") || !strings.Contains(line, "setting=DISPATCH_DECISION_MODEL") {
+		t.Errorf("no decision settings: no warning names the missing setting in %q", line)
 	}
 }
 

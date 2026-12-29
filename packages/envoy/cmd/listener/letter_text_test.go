@@ -108,7 +108,7 @@ func TestAKeptMessagesLetterGivesNoOtherSessionsID(t *testing.T) {
 			stored := bus.StoredMessage{Sequence: sequence, Time: time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC), MsgID: bus.KeptMsgID(item.DedupeKey, role),
 				Keep: bus.Keep{Origin: contracts.RoleTopicPrefix + role, For: row.keepFor}}
 			if row.taken {
-				stored.MsgID, stored.Keep.Origin = takenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
+				stored.MsgID, stored.Keep.Origin = bus.TakenFrameMsgID(item.DedupeKey, role, taken), formSubject(t, "PRIV", former)
 				item.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, taken)
 			}
 			if row.again {

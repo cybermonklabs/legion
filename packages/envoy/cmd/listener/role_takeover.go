@@ -109,10 +109,6 @@ func warnTakeoverUnrecorded(logger *logging.Logger, now time.Time, role, claiman
 		slog.String("error", err.Error()))
 }
 
-func takenFrameMsgID(dedupeKey, role string, seq uint64) string {
-	return bus.TakenFrameMsgID(dedupeKey, role, seq)
-}
-
 func takenFrameDedupeKey(dedupeKey, source string, seq uint64) string {
 	return bus.TakenFrameDedupeKey(dedupeKey, source, seq)
 }
@@ -707,12 +703,16 @@ type takenRolePublication struct {
 	keep    bus.Keep
 }
 
+func takenCopyIdentity(role, key string, seq uint64) *bus.KeptCopyIdentity {
+	return &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+}
+
 func buildTakenRoleCopy(role string, item contracts.Envelope, seq uint64, keep bus.Keep) takenRolePublication {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
 	kept.HolderEpoch = nil
-	keep.WriterCopy = &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+	keep.WriterCopy = takenCopyIdentity(role, key, seq)
 	if keep.Since.IsZero() && item.KeptAt != nil {
 		keep.Since = time.UnixMilli(*item.KeptAt)
 	}
@@ -727,6 +727,10 @@ func roleCopyAdmissionTooLarge(client *bus.Client, role string, item contracts.E
 	if keep.Origin == "" {
 		keep.Origin = item.Topic
 	}
+	if keep.For == 0 {
+		keep.Key = strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
+	}
+	keep.For = bus.KeptRoleWindowMax - time.Minute
 	keep = takenFrameKeep(keep, item, time.UnixMilli(math.MaxInt64))
 	copy := buildTakenRoleCopy(role, item, math.MaxUint64, keep)
 	return client.KeyedKeptCopyTooLarge(copy.subject, copy.item, copy.keep.WriterCopy.LogicalID(), copy.keep)
@@ -782,7 +786,7 @@ func withdrawLateForward(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	key := strings.TrimPrefix(forwarded.DedupeKey, contracts.RoleForwardDedupePrefix)
 	mark := withdrawnFrame(forwarded, key, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
-	keep.WriterCopy = &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+	keep.WriterCopy = takenCopyIdentity(role, key, seq)
 	msgID := keep.WriterCopy.LogicalID()
 	keep.Receipt = bus.KeptReceipt{}
 	keep.OriginDropped = originDropReport(cfg, originCopyLate, keep.Origin)
