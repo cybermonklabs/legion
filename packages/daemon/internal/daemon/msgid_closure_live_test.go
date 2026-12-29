@@ -137,7 +137,7 @@ func TestMsgIDClosureControlFirstCallerWins(t *testing.T) {
 		// record of the daemon's publish. The answer itself is the listener's answer about the first
 		// caller's copy.
 		r.answersCopy(t, "the daemon's run", daemon[len(daemon)-1], first, true)
-		if named := fixed.daemonAnswerCopy(t); named != first.eventID {
+		if named := fixed.daemonAnswerCopy(t, 0); named != first.eventID {
 			t.Errorf("the enforcing listener's record of the daemon's publish names the copy %q, want the first caller's copy %s at sequence %d", named, first.eventID, first.seq)
 		}
 		// No second copy under any key: the daemon's run added no frame to the server, and the first
@@ -187,7 +187,7 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 		step := fmt.Sprintf("the daemon's run of its %s row", family)
 		stored := r.forwardOf(t, step, r.added(t, step), daemonRequest)
 		r.answersCopy(t, step, daemon[len(daemon)-1], stored, false)
-		if named := fixed.daemonAnswerCopy(t); named != stored.eventID {
+		if named := fixed.daemonAnswerCopy(t, 0); named != stored.eventID {
 			t.Errorf("the listener's record of the daemon's publish names the copy %q, want the copy it stored, %s at sequence %d", named, stored.eventID, stored.seq)
 		}
 		r.addedNone(t, "the wait for the listener's record of the daemon's publish")
@@ -195,90 +195,53 @@ func TestMsgIDClosureRefusedCallersLeaveNoFrame(t *testing.T) {
 }
 
 // TestMsgIDClosureRestartAcksOriginalSequence: the daemon's outbox runs a row, the listener stores
-// it and answers it with success, and that answer is lost; the outbox restarts from the same
-// PostgreSQL row and its executor runs the row again through a fresh listener process, which no
-// earlier answer of this send reached. The retry sends the first run's bytes, to its target under
-// its key; the answer the daemon gets is a duplicate, and the listener's record of that answer
-// names the original copy, the one it read at JetStream's sequence; and the retry adds no frame to
-// the server, which keeps the original copy at its sequence, unchanged, and no second copy under
-// any key. A caller refused in between with the daemon's exact inputs, not kept and kept, adds no
-// frame, while its publishes under an ordinary key still store.
+// it and answers it with success, and that answer is lost; this happens to two rows, the second to
+// another issue's merger. Each row then runs again: the second through the same listener process,
+// and the first after a restart through a fresh listener process, which no earlier answer of that
+// send reached. Each retry sends its first run's bytes, to its target under its key; the answer the
+// daemon gets is a duplicate, and the listener's record of that answer names the original copy,
+// the one it read at JetStream's sequence; and the retry adds no frame to the server, which keeps
+// the original copy at its sequence, unchanged, and no second copy under any key. A caller refused
+// before the restarted run with the daemon's exact inputs, not kept and kept, adds no frame, while
+// its publishes under an ordinary key still store.
 func TestMsgIDClosureRestartAcksOriginalSequence(t *testing.T) {
 	msgidCases(t, func(t *testing.T, family msgidFamily, caller msgidCaller) {
 		r := newMsgidRig(t)
 		send := r.send(family)
 		daemonOutbox := r.queue(send)
+		// The next row is the daemon's message to the merger of another issue, which the same session
+		// holds: a later role message to the same role of the same issue waits while an earlier one is
+		// still in the outbox (outbox.roleMessage, OlderRoleMessageQueued), as the first row is here.
+		next := r.sendOn(family, ciphertest.ExchangeProject+"-2")
+		nextOutbox := r.queue(next)
 
 		first := r.listener(msgidEnforce, caller)
 		r.holdRole(first, send.role)
+		r.holdAlso(first, next.role)
 		first.front.dropAnswers.Store(true)
-		held := daemonOutbox.claim(time.Now())
+		now := time.Now()
+		held := daemonOutbox.claim(now)
 		send.key = daemonOutbox.key(held, send)
-		if err := daemonOutbox.run(held, first); err == nil {
-			t.Fatalf("the daemon's first run of its %s row succeeded through a front that drops every answer", family)
-		}
-		firstSent := publishes(first.front.exchanges())
-		if len(firstSent) != 1 {
-			t.Fatalf("the first run made %d publishes through its front, want one: %+v", len(firstSent), firstSent)
-		}
-		// The answer the front lost was the listener's success: a DPoP publish answered 200 with a
-		// publish answer, not as a duplicate, about the copy it stored (checked below).
-		if lost := firstSent[0]; lost.credential != "dpop" || !lost.storedAnswer() {
-			t.Fatalf("the listener answered the first run's %s publish %d %s, which the front dropped; want 200 with a publish answer, not as a duplicate", lost.credential, lost.status, lost.body)
-		}
-		sent := firstSent[0].request
-		if got := readPublish(t, sent); got.key != send.key || got.topic != send.topic {
-			t.Fatalf("the first run sent the key %s to %s, want the row's key %s to its role's topic %s", got.key, got.topic, send.key, send.topic)
-		}
-		step := fmt.Sprintf("the daemon's first run of its %s row", family)
-		stored := r.forwardOf(t, step, r.added(t, step), sent)
-		r.answersCopy(t, step+", whose answer the front dropped", firstSent[0], stored, false)
-		if named := first.daemonAnswerCopy(t); named != stored.eventID {
-			t.Errorf("the first listener's record of the daemon's first run names the copy %q, want the copy it stored, %s at sequence %d", named, stored.eventID, stored.seq)
-		}
+		sent, stored := r.lostRun(t, daemonOutbox, held, first, send, fmt.Sprintf("the daemon's first run of its %s row", family))
+		nextHeld := nextOutbox.claim(now)
+		next.key = nextOutbox.key(nextHeld, next)
+		nextSent, nextStored := r.lostRun(t, nextOutbox, nextHeld, first, next, fmt.Sprintf("the daemon's first run of its next %s row", family))
 
+		// After a lost answer, with no restart: the next row runs again through the listener that
+		// stored it, whose answers now reach the daemon.
+		first.front.dropAnswers.Store(false)
+		r.retry(t, nextOutbox, now.Add(2*time.Minute), first, next, nextSent, nextStored,
+			fmt.Sprintf("the run of the next %s row again through the same listener", family))
+
+		// After a restart: the first row runs again through a fresh listener process.
 		fresh := r.listener(msgidEnforce, caller)
 		if between := r.refused(t, fresh, caller, send, "between the runs"); !bytes.Equal(between, sent) {
 			t.Errorf("the %s publish between the runs sent %s and the daemon's first run sent %s: the refusal is shown only for the daemon's exact request", caller, between, sent)
 		}
 		r.ordinary(t, fresh, caller, send.topic, false, "between the runs")
 		r.ordinary(t, fresh, caller, send.topic, true, "between the runs")
-
-		again := daemonOutbox.claim(time.Now().Add(2 * time.Minute))
-		if again.FirstPublish == nil || again.FirstPublish.DedupeKey != send.key {
-			t.Fatalf("the row read again keeps the first publish %+v, want its key %s", again.FirstPublish, send.key)
-		}
-		seen := len(fresh.front.exchanges())
-		retryErr := daemonOutbox.run(again, fresh)
-		retried := publishes(fresh.front.exchanges()[seen:])
-		if len(retried) == 0 {
-			t.Fatalf("the restarted run (%v) made no publish through the fresh listener's front", retryErr)
-		}
-		// Each check below reports on its own, so a fault shows every check it breaks.
-		// What the retry sent: the first run's bytes, to its target under its key.
-		for _, e := range retried {
-			if got := readPublish(t, e.request); got.key != send.key || got.topic != send.topic || !bytes.Equal(e.request, sent) {
-				t.Errorf("the restarted run sent the key %s to %s and the bytes %s; want the first run's key %s, target %s and bytes %s", got.key, got.topic, e.request, send.key, send.topic, sent)
-			}
-		}
-		// What the retry got: the listener's answer, as the front relayed it to the daemon. The answer
-		// carries no stream sequence, so the copy it is about is read from the listener's record of
-		// that request.
-		answer := retried[len(retried)-1]
-		if retryErr != nil || answer.credential != "dpop" || !answer.duplicateAnswer() {
-			t.Errorf("the restarted run returned %v; its %s publish was answered %d %s; want a DPoP publish answered 200 as a duplicate", retryErr, answer.credential, answer.status, answer.body)
-		} else {
-			r.answersCopy(t, "the restarted run", answer, stored, true)
-		}
-		if answered := fresh.daemonAnswerCopy(t); answered != stored.eventID {
-			t.Errorf("the fresh listener's record of the restarted run names the copy %q, want the original copy %s at sequence %d", answered, stored.eventID, stored.seq)
-		}
-		// What the server holds: the retry added no frame, and the original copy is still at its
-		// sequence, unchanged (added checks each frame accounted for).
-		r.addedNone(t, fmt.Sprintf("the daemon's restarted run of its %s row", family))
-		if !t.Failed() {
-			t.Logf("the restarted run sent the first run's bytes to %s under %s, was answered as a duplicate of the copy at sequence %d, and added no frame: the server keeps %v", send.topic, send.key, stored.seq, stored)
-		}
+		r.retry(t, daemonOutbox, now.Add(2*time.Minute), fresh, send, sent, stored,
+			fmt.Sprintf("the restarted run of the %s row through a fresh listener", family))
 	})
 }
 
@@ -435,6 +398,15 @@ func (r *msgidRig) holdRole(through *msgidListener, role string) {
 	r.addedNone(r.t, fmt.Sprintf("the registration of the holder %s and its claim of %s", session, role))
 }
 
+// holdAlso makes the holder that holdRole registered the holder of role as well.
+func (r *msgidRig) holdAlso(through *msgidListener, role string) {
+	r.t.Helper()
+	if status, body := through.call(r.t, "/v1/roles/set", map[string]any{"role": role, "session_id": r.holder}); status != http.StatusOK {
+		r.t.Fatalf("the listener's claim of the role %s by %s answered %d %s, want 200", role, r.holder, status, body)
+	}
+	r.addedNone(r.t, fmt.Sprintf("the claim of %s by the holder %s", role, r.holder))
+}
+
 // call posts body to the listener itself, with its shared bearer when it takes one.
 func (l *msgidListener) call(t *testing.T, path string, body map[string]any) (int, string) {
 	t.Helper()
@@ -490,7 +462,12 @@ var msgidRound = supervise.PodRound("msgid-pod")
 // send is one daemon message of family, to the merger of the rig's issue.
 func (r *msgidRig) send(family msgidFamily) msgidSend {
 	r.t.Helper()
-	issue := ciphertest.ExchangeProject + "-1"
+	return r.sendOn(family, ciphertest.ExchangeProject+"-1")
+}
+
+// sendOn is one daemon message of family, to the merger of issue.
+func (r *msgidRig) sendOn(family msgidFamily, issue string) msgidSend {
+	r.t.Helper()
 	token, err := claim.NewToken(r.project, issue, claim.RoleMerger)
 	if err != nil {
 		r.t.Fatal(err)
@@ -512,9 +489,9 @@ func (r *msgidRig) send(family msgidFamily) msgidSend {
 	return s
 }
 
-// msgidDaemonOutbox is the daemon's outbox on a PostgreSQL database of its own, holding one row, with a
-// claim supervisor that holds the claim of the row's role in the update round, as a running
-// daemon's does.
+// msgidDaemonOutbox is one row of the daemon's outbox, in the test's PostgreSQL database, with a
+// claim supervisor of its own that holds the claim of the row's role in the update round, as a
+// running daemon's does.
 type msgidDaemonOutbox struct {
 	r       *msgidRig
 	pool    *store.Pool
@@ -523,7 +500,8 @@ type msgidDaemonOutbox struct {
 	id      int64
 }
 
-// queue puts send's row in a fresh daemon outbox.
+// queue puts send's row in the test's database, as one more daemon outbox (testDSN gives each test
+// one database, so the outboxes of a test share its tables).
 func (r *msgidRig) queue(send msgidSend) *msgidDaemonOutbox {
 	t := r.t
 	t.Helper()
@@ -589,6 +567,81 @@ func (o *msgidDaemonOutbox) run(row record.OutboxRow, through *msgidListener) er
 	runner := &outbox{pool: o.pool, records: o.records, notices: o.r.daemon(through), supervisor: o.sup, project: o.r.project,
 		log: quietLogger(), now: time.Now, clock: supervise.RealClock{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return runner.execute(o.r.t.Context(), row)
+}
+
+// lostRun runs row through l, whose front loses every answer, and checks what the listener stored
+// and answered: one publish under the row's key to its role's topic, answered 200 with a publish
+// answer that is no duplicate, about the one frame the run added, which the listener's record
+// names. It returns the request the run sent and that frame.
+func (r *msgidRig) lostRun(t *testing.T, o *msgidDaemonOutbox, row record.OutboxRow, l *msgidListener, send msgidSend, step string) ([]byte, msgidCopy) {
+	t.Helper()
+	seen, accepted := len(l.front.exchanges()), len(l.daemonAccepted())
+	if err := o.run(row, l); err == nil {
+		t.Fatalf("%s succeeded through a front that drops every answer", step)
+	}
+	sent := publishes(l.front.exchanges()[seen:])
+	if len(sent) != 1 {
+		t.Fatalf("%s made %d publishes through its front, want one: %+v", step, len(sent), sent)
+	}
+	// The answer the front lost was the listener's success: a DPoP publish answered 200 with a
+	// publish answer, not as a duplicate, about the copy it stored (checked below).
+	if lost := sent[0]; lost.credential != "dpop" || !lost.storedAnswer() {
+		t.Fatalf("the listener answered the %s publish of %s %d %s, which the front dropped; want 200 with a publish answer, not as a duplicate", lost.credential, step, lost.status, lost.body)
+	}
+	request := sent[0].request
+	if got := readPublish(t, request); got.key != send.key || got.topic != send.topic {
+		t.Fatalf("%s sent the key %s to %s, want the row's key %s to its role's topic %s", step, got.key, got.topic, send.key, send.topic)
+	}
+	stored := r.forwardOf(t, step, r.added(t, step), request)
+	r.answersCopy(t, step+", whose answer the front dropped", sent[0], stored, false)
+	if named := l.daemonAnswerCopy(t, accepted); named != stored.eventID {
+		t.Errorf("the listener's record of %s names the copy %q, want the copy it stored, %s at sequence %d", step, named, stored.eventID, stored.seq)
+	}
+	return request, stored
+}
+
+// retry claims o's row at now, once its lease has ended, and runs it again through l. The row read
+// again must keep its first publish's key. The retry must send the first run's bytes, sent, to its
+// target under its key; get, as the front relays it to the daemon, a duplicate answer about the
+// original copy, stored, which the listener's record names; and add no frame to the server, which
+// keeps the original copy at its sequence, unchanged, and no second copy under any key.
+func (r *msgidRig) retry(t *testing.T, o *msgidDaemonOutbox, now time.Time, l *msgidListener, send msgidSend, sent []byte, stored msgidCopy, step string) {
+	t.Helper()
+	again := o.claim(now)
+	if again.FirstPublish == nil || again.FirstPublish.DedupeKey != send.key {
+		t.Fatalf("the row read again for %s keeps the first publish %+v, want its key %s", step, again.FirstPublish, send.key)
+	}
+	seen, accepted := len(l.front.exchanges()), len(l.daemonAccepted())
+	retryErr := o.run(again, l)
+	retried := publishes(l.front.exchanges()[seen:])
+	if len(retried) == 0 {
+		t.Fatalf("%s (%v) made no publish through the listener's front", step, retryErr)
+	}
+	// Each check below reports on its own, so a fault shows every check it breaks.
+	// What the retry sent: the first run's bytes, to its target under its key.
+	for _, e := range retried {
+		if got := readPublish(t, e.request); got.key != send.key || got.topic != send.topic || !bytes.Equal(e.request, sent) {
+			t.Errorf("%s sent the key %s to %s and the bytes %s; want the first run's key %s, target %s and bytes %s", step, got.key, got.topic, e.request, send.key, send.topic, sent)
+		}
+	}
+	// What the retry got: the listener's answer, as the front relayed it to the daemon. The answer
+	// carries no stream sequence, so the copy it is about is read from the listener's record of
+	// that request.
+	answer := retried[len(retried)-1]
+	if retryErr != nil || answer.credential != "dpop" || !answer.duplicateAnswer() {
+		t.Errorf("%s returned %v; its %s publish was answered %d %s; want a DPoP publish answered 200 as a duplicate", step, retryErr, answer.credential, answer.status, answer.body)
+	} else {
+		r.answersCopy(t, step, answer, stored, true)
+	}
+	if answered := l.daemonAnswerCopy(t, accepted); answered != stored.eventID {
+		t.Errorf("the listener's record of %s names the copy %q, want the original copy %s at sequence %d", step, answered, stored.eventID, stored.seq)
+	}
+	// What the server holds: the retry added no frame, and the original copy is still at its
+	// sequence, unchanged (added checks each frame accounted for).
+	r.addedNone(t, step)
+	if !t.Failed() {
+		t.Logf("%s sent the first run's bytes to %s under %s, was answered as a duplicate of the copy at sequence %d, and added no frame: the server keeps %v", step, send.topic, send.key, stored.seq, stored)
+	}
 }
 
 // msgidCopy is one frame of a message stream, as JetStream stores it.
@@ -1137,26 +1190,34 @@ func (c msgidCaller) listenerLabel() string {
 	return "none"
 }
 
+// daemonAccepted returns the event IDs that the listener's record lines of the daemon's accepted
+// publishes name, in order.
+func (l *msgidListener) daemonAccepted() []string {
+	var named []string
+	for _, record := range l.publishRecords() {
+		if record.Credential == "broker" && record.Outcome == "accepted" {
+			named = append(named, record.EventID)
+		}
+	}
+	return named
+}
+
 // daemonAnswerCopy returns the event ID that the listener's record line of the daemon's one
-// accepted publish names. Where JetStream answers that publish as a duplicate, the listener reads
-// the stored copy at the sequence JetStream names and records that copy's event ID
-// (requestRecord.answerStored and requestRecord.write), so the line names the copy the answer is
-// about. The line can reach the output just after the answer, so the read waits for it.
-func (l *msgidListener) daemonAnswerCopy(t *testing.T) string {
+// accepted publish after the first before names. Where JetStream answers that publish as a
+// duplicate, the listener reads the stored copy at the sequence JetStream names and records that
+// copy's event ID (requestRecord.answerStored and requestRecord.write), so the line names the copy
+// the answer is about. The line can reach the output just after the answer, so the read waits for
+// it.
+func (l *msgidListener) daemonAnswerCopy(t *testing.T, before int) string {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		var named []string
-		for _, record := range l.publishRecords() {
-			if record.Credential == "broker" && record.Outcome == "accepted" {
-				named = append(named, record.EventID)
-			}
+		named := l.daemonAccepted()
+		if len(named) == before+1 {
+			return named[before]
 		}
-		if len(named) == 1 {
-			return named[0]
-		}
-		if len(named) > 1 || time.Now().After(deadline) {
-			t.Errorf("the listener recorded %d accepted publishes of the daemon, want one: %q", len(named), named)
+		if len(named) > before+1 || time.Now().After(deadline) {
+			t.Errorf("the listener recorded %d accepted publishes of the daemon after the first %d, want one: %q", len(named)-before, before, named)
 			return ""
 		}
 		time.Sleep(50 * time.Millisecond)
