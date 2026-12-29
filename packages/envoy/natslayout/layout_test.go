@@ -1226,10 +1226,10 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Nil(t, store.JetStream, "CATCHUP_STORE holds JetStream")
 			for _, p := range l.Placements {
 				if p.Account == "CATCHUP_STORE" {
-					require.Equal(t, Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.ServiceUser}, p.Occupant, "CATCHUP_STORE holds another occupant")
+					require.Equal(t, Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}, p.Occupant, "CATCHUP_STORE holds another occupant")
 				}
 			}
-			require.Equal(t, "CATCHUP_STORE", l.Place(Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.ServiceUser}))
+			require.Equal(t, "CATCHUP_STORE", l.Place(Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}))
 
 			want := []ServiceImport{info}
 			for _, c := range in.CatchupStorageCalls {
@@ -1436,6 +1436,25 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
 		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
 	}
+}
+
+func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
+	t.Parallel()
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "PRESENCE", holderOf(contained, "KV_envoy_presence"))
+	crossed := map[string]Response{}
+	for _, e := range mustAccount(t, contained, "PRESENCE").ServiceExports {
+		if slices.Contains(e.To, "CLIENTS") {
+			crossed[e.Subject] = e.Response
+		}
+	}
+	require.Equal(t, map[string]Response{
+		"$JS.FC.KV_envoy_presence.>":               {},
+		"$KV.envoy_presence.>":                     {},
+		"$JS.API.STREAM.INFO.KV_envoy_presence":    {},
+		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},
+		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: topology.ResponseStream},
+	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
 }
 
 func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
