@@ -608,8 +608,10 @@ jobs:
               unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
+              # A test's cpu tag reserves more processors than it uses, so the tests may reserve 1.5 times four.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
                 --test_tag_filters=-manual --test_size_filters=small --test_timeout=60,300,900,4200 \
+                "--local_resources=cpu=HOST_CPUS*1.5" \
                 --build_event_json_file="$BEP_DIR/bep.json" \
                 --execution_log_compact_file="$BEP_DIR/test-exec.binpb.zst" || status=$?
               # Bazel exits 4 if none of the affected targets is an eligible test, which passes only for
