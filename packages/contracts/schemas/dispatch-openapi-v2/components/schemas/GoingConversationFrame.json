@@ -1,0 +1,19 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "data": {},
+    "name": {
+      "type": "string"
+    },
+    "sequence": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "sequence",
+    "name",
+    "data"
+  ],
+  "type": "object"
+}

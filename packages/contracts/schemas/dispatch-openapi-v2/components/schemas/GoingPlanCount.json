@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changes": {
+      "type": "integer"
+    },
+    "plan": {
+      "type": "integer"
+    },
+    "run": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "waiting",
+        "approved",
+        "done",
+        "rejected"
+      ],
+      "type": "string"
+    },
+    "waiting": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "run",
+    "plan",
+    "state",
+    "changes",
+    "waiting"
+  ],
+  "type": "object"
+}
