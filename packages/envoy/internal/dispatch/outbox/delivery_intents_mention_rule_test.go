@@ -163,7 +163,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				return publishedAt(t, rig.database, created) != nil
 			})
 
-			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer")
+			key := model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1)
 			lane := listener.lanes.of(session)
 			subject := contracts.LegacyAgentSubject(session)
 			recorded, _ := publishedDestinations(t, rig.database, created)

@@ -13,6 +13,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+// errIntentLeftToLaterRelease answers a relay whose attempt changed hands after the batch read
+// it (model.IntentOutcome's LeftToLaterRelease). The batch waits as for a mention still being
+// sent (sendState waiting): nothing failed, and the next read decides who sends the attempt.
+var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later release sends this attempt")
+
 func relayIntentDestination(
 	ctx context.Context,
 	deps Deps,
@@ -51,6 +56,10 @@ func relayIntentDestination(
 		}
 		if outcome.Settled {
 			answer <- nil
+			return
+		}
+		if outcome.LeftToLaterRelease {
+			answer <- errIntentLeftToLaterRelease
 			return
 		}
 		if outcome.AwaitsRoleService {

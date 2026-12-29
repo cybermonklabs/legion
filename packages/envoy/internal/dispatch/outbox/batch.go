@@ -26,14 +26,17 @@ import (
 // role's holder (resolveRoleHolders), nil for every other destination, which is published to
 // subject itself.
 type destination struct {
-	subject           string
-	label             string
-	id                string
-	role              string
-	forward           *roleForward
-	envelope          *contracts.Envelope
-	intent            *model.DeliveryIntent
-	intentHolder      string
+	subject  string
+	label    string
+	id       string
+	role     string
+	forward  *roleForward
+	envelope *contracts.Envelope
+	// intent is non-nil for a delivery intent destination of this event (attempt 1, pending, its
+	// place taken by no later attempt). intentHolder is the resolved role holder when the
+	// intent targets a role (resolveRoleHolders), empty otherwise.
+	intent       *model.DeliveryIntent
+	intentHolder string
 	postIntentComment string
 	postIntentTargets []string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
@@ -163,7 +166,9 @@ const (
 	// mention settles (decidePostIntentCopy, errIntentCopyWaits, D4). Nothing was offered to
 	// NATS and nothing failed, so the event settles blocked rather than backed off (settleEvent):
 	// no attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -574,6 +579,10 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
 		switch {
 		case send.state == skipped, send.state == waiting:
+		case errors.Is(err, errIntentLeftToLaterRelease):
+			// The relay sent nothing and nothing failed: the attempt changed hands after the batch
+			// read it. The next read decides who sends the attempt and a copy behind it.
+			send.state = waiting
 		case err == nil:
 			if send.standIn != nil {
 				slog.Warn("dispatch outbox: a stand-in went out with the payload left out",
