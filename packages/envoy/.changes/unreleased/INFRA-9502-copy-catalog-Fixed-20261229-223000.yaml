@@ -1,0 +1,5 @@
+kind: Fixed
+body: Load-test copies classify the live table and column catalog after migrations and before the census or private-text writes, including on resume. Unclassified columns stop the copy with their table and column names.
+time: 2026-12-29T22:30:00Z
+custom:
+  Issue: INFRA-9502
