@@ -358,8 +358,10 @@ func TestEveryReaderAgreesAtAParentPullRequestsHeadInItsOtherShapes(t *testing.T
 		if err != nil {
 			t.Fatalf("the gate's read at the parent's #70: %v", err)
 		}
-		if failing := slices.Contains(gate.Failing, check); failing != (want.state != "yes") {
-			t.Errorf("the gate lists %s failing %v, want %v", check, failing, want.state != "yes")
+		// The gate reads its own pull request's CI record at its commit (gateRow): #70's, the parent's
+		// success, whichever record the route and the settler choose for the issue.
+		if slices.Contains(gate.Failing, check) {
+			t.Errorf("the gate at #70 lists %s failing, want #70's own record's success", check)
 		}
 	}
 	t.Run("two pull requests at one commit, opposite records", func(t *testing.T) {
