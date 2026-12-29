@@ -308,7 +308,8 @@ func Write(ctx context.Context, kv bus.KeyValue, key string, record []byte, view
 	}
 	if err != nil {
 		var refused *nats.APIError
-		if errors.As(err, &refused) || errors.Is(err, bus.ErrRefused) {
+		var notApplied *bus.GuardedWriteNotAppliedError
+		if errors.As(err, &refused) || errors.As(err, &notApplied) || errors.Is(err, bus.ErrRefused) {
 			Delete(ctx, kv, keys, log, what, key, sent)
 		}
 		return Written{}, err
