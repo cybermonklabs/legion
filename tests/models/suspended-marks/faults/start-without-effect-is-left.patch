@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -243,7 +243,7 @@
+   pure def found(x: World, s: str): World = {
+     val r = x.records.get(s)
+     val y = if (r.isOver and not(r.isEnded)) bare(r) else leaves(r)
+-    if (not(x.isBlind) and frozen(x, s) and Set("running", "suspending", "started").contains(r.st))
++    if (not(x.isBlind) and frozen(x, s) and Set("running", "suspending").contains(r.st))
+       setRecord(asksAnew(x, s), s, { ...y, st: "starting", mustReport: false })
+     else x
+   }

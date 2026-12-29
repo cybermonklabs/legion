@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -330,7 +330,7 @@
-         val answers = { ...y.records.get(op.s), word: op.mark.word, isOver: false }
+@@ -356,7 +356,7 @@
+         val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }
          go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
--      else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isEndedBy(r, op.mark)) op.mark.id else endId(r), verdict: "over" })
-+      else if (isOwed(r)) drop(leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s), p)
-       else if (isAtRest(r)) drop(x, p)
+-      else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (op.mark.st == "ended" and names(r, op.mark.id)) op.mark.id else endId(r), verdict: "over" })
++      else if (isOwed(r)) drop(leavesNoStray(setRecord(x, op.s, over(r, endId(r))), op.s), p)
+       else if (r.st == "running" and not(r.drains)) drop(x, p)
        else if (r.st == "running" and left == 0) drop(setRecord(x, op.s, rest(r)), p)
        else if (r.st == "running" and op.mark.st == "ended" and (op.mark.id == left or op.mark.id == x.roles.get(op.s).id)) drop(x, p)

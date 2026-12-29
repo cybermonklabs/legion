@@ -26,6 +26,8 @@ module suspended_marks_acts {
   action claims = do(goSilent(w, "a")).then(whole(claim(w, "a"), "claim"))
   action loses(store: str): bool = do(lose(w, Set(store)))
   action rests = do(restsWell(w))
+  // The agent, which runs, sends the report for which the record waits, and p hears of it.
+  action reportsTo(p: str): bool = do(report(w, "a")).then(do(seeAgent(w, p)))
   // The agent of p has room, starts, signs in and reports back. Then its owner ends the mark.
   action resumes(p: str): bool = do(startAgent(w, p)).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, p))).then(asks(p, "mark"))
   // The owner starts the agent, which sleeps, and then the same.

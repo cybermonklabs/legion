@@ -1,20 +1,20 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -327,7 +327,7 @@
-       else if (r.st == "running" and stands) go(x, p, { ...op, was: endId(r), verdict: "end" })
+@@ -353,7 +353,7 @@
+         drop(if (op.mark.id == r.found) x else setRecord(asksAnew(x, op.s), op.s, adopts(r, op.mark.id)), p)
        else if (r.st == "running" and isUnanswered(r, op.mark)) {
          val y = named(x, op.s, op.mark)
--        val answers = { ...y.records.get(op.s), word: op.mark.word, isOver: false }
-+        val answers = { ...y.records.get(op.s), isOver: false }
+-        val answers = { ...y.records.get(op.s), word: op.mark.word, isEnded: true, isOver: false, drains: true }
++        val answers = { ...y.records.get(op.s), isEnded: true, isOver: false, drains: true }
          go(setRecord(y, op.s, answers), p, { ...op, was: endId(answers), id: endId(answers), verdict: "over" })
        }
-       else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isEndedBy(r, op.mark)) op.mark.id else endId(r), verdict: "over" })
-@@ -364,7 +364,7 @@
+       else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (op.mark.st == "ended" and names(r, op.mark.id)) op.mark.id else endId(r), verdict: "over" })
+@@ -390,7 +390,7 @@
      } else if (op.verdict == "mark")
        drop(if (r.st != "running" and r.open == op.id) setRecord(x, op.s, inForce(r)) else x, p)
      else
--      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true }), op.s) else x, p)
-+      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, { ...r, isOver: true, word: if (op.mark.word > 0) op.mark.word else r.word }), op.s) else x, p)
+-      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, over(r, op.id)), op.s) else x, p)
++      drop(if (isOwed(r) and endId(r) == op.was) leavesNoStray(setRecord(x, op.s, { ...over(r, op.id), word: if (op.mark.word > 0) op.mark.word else r.word }), op.s) else x, p)
    }
-   pure def rest(r: Record): Record =
-     { ...r, id: 0, open: 0, openStore: 0, isEnded: false, isOver: false, unmarked: 0, mail: NO_ANSWER, roles: NO_ANSWER, mustReport: false }
+   // The record of an agent that is away, once the store has refused its mark although its key looks empty.
+   pure def withoutMark(x: World, op: Op, store: int): World = {

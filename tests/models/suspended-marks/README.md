@@ -89,7 +89,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `endNotRefusedForGood` | Once every part runs, no mark stands over an agent that works. |
 | `listStays` | The read service never judges that a list may end while the session's mark stands or is unknown. |
 | `startsAfterLoss` | Once every part runs, each agent that slept through a loss of the marks, the mailbox, the log, the places or its owner's record has been started. |
-| `startsForCause` | No owner writes a mark anew over the one under which its agent sleeps, which would start the agent for nothing. |
+| `startsForCause` | No owner writes a mark anew over the one under which its agent sleeps, which would start the agent for nothing. A mark that came late to another store than the record names counts as lost, and its agent is started as after each loss. |
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 | `answerStays` | No service removes its answer to the mark of a frozen agent, unless somebody had let that suspend go when the service read the mark. |
 | `answersGo` | Once the store of marks answers, the record of each agent that works comes to rest, also beside a reader of the owner that stands still. Once that reader goes on too, no answer of it is left. |
@@ -126,9 +126,10 @@ Three losses can still leave such a mark, since what said that it is over is los
   That holds for the first mark of a suspend and for one that is written again after a loss.
 
 - **The owner's record comes back from before the suspend.**
+  That holds until the next suspend begins, since that one has a whole record.
 
 The owner finds that mark once its reader or an answer to the mark names it.
-It then takes the mark into the record, and ends it after the agent's next report.
+It then notes the mark beside its own in the record, and ends it after the agent's next report.
 While the owner's reader stands still, the mark and the answers to it stay.
 The model does not count that as proved: it names such sessions in `strays`, and demands the end as soon as the reader goes on.
 A mark that stands beside such a record for any other reason breaks the property at once.
@@ -137,13 +138,17 @@ A mark that stands beside such a record for any other reason breaks the property
 
 `sleeping` holds what the runtime shows, whatever the record says.
 A record can come back from before the suspend (`restoreRecord`), and a suspend from before that can take effect after it (`doze`).
-The owner compares the two in each pass, before it writes `complete`, and before it judges a mark by a record that says that the agent runs.
-While the runtime gives no answer (`isBlind`), it writes no `complete` and ends no mark of an agent that runs by its record.
-It starts an agent that sleeps against its record, and no end of its own goes over a mark before that agent has reported back.
+The owner compares the two in each pass, before it writes `complete`, and before it judges anything by a record that says that the agent runs or is suspending.
+While the runtime gives no answer (`isBlind`), it writes no `complete`, and it does nothing by such a record.
+It starts an agent that sleeps against its record, also one that it has started before, and no end of its own goes over a mark before that agent has reported back.
+A report is a step of the agent's own (`report`), and one from before the record asked for it does not count.
+The numbers by which the real record tells them apart are checked over every record in `packages/envoy/marks/walk_test.go`.
 `markedKeepsRole` leaves out one case after a restore: the suspend takes effect after the pass.
 The agent's last heartbeat is less than 300 seconds old then, and the next pass comes within 30.
 A runtime that gives no answer for longer than that is not covered.
-Where the owner has just written its own end of the last suspend and not noted it yet, that agent gets no mark until it runs.
+A delayed suspend that finds the record suspended meanwhile, on the answers that the owner has kept, is explained by that and starts nobody.
+
+The model leaves out what only the owner's program knows, and `packages/envoy/marks/markcheck` tests it on real servers: an agent under maintenance, one that is deleted, one without a row, and a runtime that lists some agents only.
 
 `listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
 

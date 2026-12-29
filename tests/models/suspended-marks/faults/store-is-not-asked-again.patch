@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -346,7 +346,7 @@
+@@ -372,7 +372,7 @@
        else if (isIts and (store == 0 or itsStore == store))
          drop(if (op.mark.id == r.open and store > 0) setRecord(x, op.s, inForce(r)) else x, p)
        else if (r.st == "suspending" and endId(r) > 0) drop(wake(x, op.s), p)
@@ -9,7 +9,7 @@
        else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(setRecord(x, op.s, owes(r, left)), p)
        else if (r.open > 0 and r.openStore == store)
          go(x, p, { ...op, was: r.id, id: r.open, gen: r.gen, verdict: "mark", isTold: x.told.contains(op.s) })
-@@ -354,7 +354,7 @@
+@@ -380,7 +380,7 @@
          { ...op, was: r.id, id: x.nextId + 1, gen: r.gen, verdict: "mark", isTold: x.told.contains(op.s) })
      } else if (op.at == 2) {
        val isLate = op.n != x.ids.get("marks")

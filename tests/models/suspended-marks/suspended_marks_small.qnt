@@ -33,7 +33,7 @@ module suspended_marks_small {
       else { ...op.mark, rev: rev }
     if (op.kind == "idle") op
     else { ...op, mark: mark, complete: { ...op.complete, rev: if (op.complete.rev != x.complete.get("a").rev) OLD else if (op.complete.rev > 0) 1 else 0 },
-      id: if (op.verdict == "end" or (op.verdict == "over" and op.at == 3)) 0 else op.id, gen: 1,
+      gen: 1,
       was: if (op.was == (if (op.verdict == "mark") x.records.get("a").id else S::endId(x.records.get("a")))) op.was else 0 }
   }
   // Answers of one content are told apart by their order alone.
@@ -46,9 +46,9 @@ module suspended_marks_small {
   // An operator's ends are told apart by their time, and each time by its place in their order.
   pure def plainRecord(r: S::Record): S::Record = {
     val isKept = r.st == "suspending" or r.st == "suspended"
-    val isStoreRead = r.st != "running" and not(r.isEnded) and not(r.st == "suspending" and r.id == 0)
+    val isStoreRead = r.st != "running" and not(r.isEnded)
     { ...r, store: if (isStoreRead) r.store else 0, openStore: if (r.st != "running" and r.open > 0) r.openStore else 0,
-      isEnded: r.isEnded and r.st != "running", unmarked: if (Set("suspended", "starting", "started").contains(r.st)) r.unmarked else 0,
+      unmarked: if (Set("suspended", "starting", "started").contains(r.st)) r.unmarked else 0,
       mail: if (isKept) r.mail else S::NO_ANSWER, roles: if (isKept) r.roles else S::NO_ANSWER }
   }
   pure def plain(from: S::World): S::World = {
@@ -63,7 +63,7 @@ module suspended_marks_small {
     val oldRoles = older(r, x.oldRoles.get("a"))
     val mails = oldMail.union(Set(x.mail.get("a"), r.mail))
     val roles = oldRoles.union(Set(x.roles.get("a"), r.roles))
-    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, m.id, b.id)).union(stale.map(l => l.id))
+    val ids = mails.union(roles).map(a => a.id).union(Set(r.id, r.open, r.found, m.id, b.id)).union(stale.map(l => l.id))
       .union(Set("P", "Q").map(t => ops.get(t).id)).union(Set("P", "Q").map(t => ops.get(t).was)).union(Set("P", "Q").map(t => ops.get(t).mark.id))
       .filter(i => i > 0)
     val words = Set(r.word, m.word, b.word).union(stale.map(l => l.word)).union(Set("P", "Q").map(t => ops.get(t).mark.word)).filter(i => i > 0)
@@ -73,7 +73,7 @@ module suspended_marks_small {
       news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
       age: 0, seen: Set(), ended: Set(), owed: x.owed, gap: S::ready.gap, told: if (r.st == "running") Set() else x.told,
       closed: if (r.st == "running") Set() else x.closed,
-      strays: x.strays,
+      strays: x.strays, reported: if (S::awaits(r)) x.reported else Set(),
       lists: S::ready.lists, passed: S::ready.passed, nextSig: S::ready.nextSig, nextId: ids.size(),
       seqs: x.seqs.set("log", S::ready.passed).set("marks", if (m.rev == x.seqs.get("marks")) 2 else 3)
         .set("fanout", mails.size()).set("roles", roles.size()),
@@ -85,7 +85,7 @@ module suspended_marks_small {
       complete: x.complete.setBy("a", c => { ...c, rev: if (c.rev > 0) 1 else 0 }),
       mail: x.mail.setBy("a", a => answer(mails, a)), roles: x.roles.setBy("a", a => answer(roles, a)),
       oldMail: x.oldMail.set("a", oldMail.map(a => answer(mails, a))), oldRoles: x.oldRoles.set("a", oldRoles.map(a => answer(roles, a))),
-      records: x.records.set("a", { ...r, id: place(ids, r.id), open: place(ids, r.open), word: place(words, r.word), mail: answer(mails, r.mail), roles: answer(roles, r.roles) }),
+      records: x.records.set("a", { ...r, id: place(ids, r.id), open: place(ids, r.open), found: place(ids, r.found), word: place(words, r.word), mail: answer(mails, r.mail), roles: answer(roles, r.roles) }),
       ops: x.ops.keys().mapBy(t => if (Set("P", "Q").contains(t)) { val op = ops.get(t)
         { ...op, id: place(ids, op.id), was: place(ids, op.was), mark: { ...op.mark, id: place(ids, op.mark.id), word: word(op.mark) } } } else S::IDLE) }
   }
@@ -140,6 +140,7 @@ module suspended_marks_small {
     becomes(S::through(S::judge(S::lookAt(S::w, "R", Set("a")), "a"), "judge")),
     becomes(S::copy(S::through(S::signIn(S::w, "a"), "sign"), "F")),
     becomes(S::handle(S::w, "a")),
+    becomes(S::report(S::w, "a")),
     all { S::w.sends < 1, becomes(S::copy(S::publish(S::w, "a"), "F")) },
     claims,
     becomes(S::through(S::operatorEnds(S::w, "a"), "O")),
@@ -156,7 +157,7 @@ module suspended_marks_small {
   val holdsAtEachStep = S::w.broken == Set()
   // One process has opened the only mark of a suspend and has not written it yet, and the other one has given that suspend up.
   observation givenUpBeforeItsMark = S::w.records.get("a").st == "running" and
-    Set("P", "Q").exists(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark" and S::w.ops.get(p).id == S::w.records.get("a").open)
+    Set("P", "Q").exists(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark" and S::w.ops.get(p).id == S::w.records.get("a").id)
   // Both are about to write the same mark again after a loss.
   observation bothWriteOneRepair = S::w.records.get("a").open > 0 and Set("suspended", "starting").contains(S::w.records.get("a").st) and
     Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark")

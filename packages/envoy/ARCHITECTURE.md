@@ -670,13 +670,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An owner may read its own keys alone, so it cannot ask a store's leader whether a key is missing.
   It judges each value that it finds by its own durable record of the agent (`marks.Agent`), and no process of an owner relies on a key that it remembers: a reader that two processes share proves nothing by what it does not bring.
   Until its second look, a process remembers that a first one found nothing or an older value, or that the store refused a write, and until its next pass the number of the mark that it wrote last: losing one of them delays an act by a pass and changes none.
-  It cannot find a mark whose session none of its records names, so no process of it may leave one: a record names its mark until the store has taken the owner's own end of it, also where somebody else has ended the mark, and the program keeps the record that long.
+  It cannot find a mark whose session none of its records names, so no process of it may leave one: a record owes the end of its mark until the store has taken the owner's own, also where somebody else has ended the mark, and the program keeps the record that long.
+  A record holds each thing that is owed in a field of its own, and each one goes only by its own proof: the end of its mark, the way to the last answer, the end of a mark that it did not name, and the agent's next report.
+  No start, report, deletion or later mark takes one of them away, and `marks/walk_test.go` goes through every state that a record can reach.
   The connections of an owner never come back once they are closed, and the server closes each within 15 minutes, long before an end goes by its age, so no older write lands after it.
   Each record names the store of marks in which its mark was set, so a record that cannot be read leaves the marks of the owner's other agents right.
-  The record alone does not say whether an agent sleeps, since it can come back from before a suspend.
-  So the program that runs the loop compares it with its runtime, in each pass and before the loop may end a mark, and starts an agent that sleeps against its record (`marks.Agent.FoundSuspended`).
-  After a loss of that store, an owner writes `complete` once each of its records allows it.
-  `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
+
+- An owner's record alone does not say whether an agent sleeps, since it can come back from before a suspend.
+  So the program that runs the loop compares it with its runtime, and the loop itself never calls the runtime or an agent.
+  In each pass the program goes through every agent that its runtime lists, also one without a row, and it compares again before it hands out a record that says that the agent runs or is suspending.
+  It reads the record, then the runtime, and saves on the record that it has read, so a suspend by another process in between stands.
+  An agent that sleeps against its record is started, and once more where a start had no effect (`marks.Agent.FoundSuspended`), but for one that the owner deletes or keeps suspended for maintenance.
+  A runtime that gives no answer, or lists some agents only, proves nothing: the record stays as it is, and the work on the others goes on.
+  After a loss of the store of marks, an owner writes `complete` once each of its records allows it and the runtime has given the state of every agent.
+
+- `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
   The owner writes both.
   Fan-out ends a mark when its session has ended or has moved.
   An operator ends one, or says in `complete` that the owner is gone, for an owner that does not do it itself (`envoy-infra fanout marks`).
@@ -694,7 +702,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
   Each making of it also draws its first number at random (`topology.FirstMarkNumber`), so a write over a value of the store before it, such as the late end of a former agent, fits a key there only by a chance of one in 2^52.
   A write that found its key empty names no number and lands in an empty key, so an owner writes marks only over a connection that never comes back.
-  A mark that none of its records expects starts the agent, which does nothing to one that runs, and ends once the agent has reported back.
+  A mark that the record of its agent does not name ends once that agent has reported back after it was found, and one of an agent that the owner has no more ends at once.
   Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
   A mark that a release cannot decode, or that the server cannot return, is unknown too.
   `ENVOY_MARK_OWNERS` names the owners for which this holds, so the sessions of every other owner wait for nothing.

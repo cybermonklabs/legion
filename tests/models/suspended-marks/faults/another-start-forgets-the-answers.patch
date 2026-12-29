@@ -1,0 +1,20 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -242,7 +242,7 @@
+   // record, and so does each reading of a record that says that the agent runs or is suspending.
+   pure def found(x: World, s: str): World = {
+     val r = x.records.get(s)
+-    val y = if (r.isOver and not(r.isEnded)) bare(r) else leaves(r)
++    val y = if (r.isOver and not(r.isEnded)) rest(r) else leaves(r)
+     if (not(x.isBlind) and frozen(x, s) and Set("running", "suspending", "started").contains(r.st))
+       setRecord(asksAnew(x, s), s, { ...y, st: "starting", mustReport: false })
+     else x
+@@ -442,7 +442,7 @@
+     val s = sessionOf(p)
+     val r = x.records.get(s)
+     if (not(isIdle(x, p)) or not(awaits(r)) or not(x.reported.contains(s)) or x.isBlind or frozen(x, s)) x
+-    else setRecord(asksAnew(x, s), s, { ...r, st: "running", unmarked: 0, mustReport: false, drains: true })
++    else setRecord(asksAnew(x, s), s, { ...r, st: "running", unmarked: 0, mustReport: false })
+   }
+   // The owner ends the old agent's mark before it starts a new agent for the session. A look can miss that
+   // mark, so here the new agent may start under it.

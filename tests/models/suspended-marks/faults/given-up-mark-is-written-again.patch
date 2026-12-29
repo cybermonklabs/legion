@@ -1,0 +1,11 @@
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -231,7 +231,7 @@
+   pure def rest(r: Record): Record = { ...bare(r), drains: false }
+   // Nobody writes the only mark of a suspend again once the record has left that state.
+   pure def leaves(r: Record): Record =
+-    if (r.st == "suspending" and r.open > 0) { ...r, id: r.open, store: 0, open: 0, openStore: 0 } else r
++    r
+   // The record asks for a report. None from before that counts.
+   pure def asksAnew(x: World, s: str): World = { ...x, reported: x.reported.exclude(Set(s)) }
+ 

@@ -2661,6 +2661,48 @@
           "patch": "tests/models/suspended-marks/faults/end-by-somebody-else-goes-by-its-age.patch",
           "violates": "holdsAtEachStep",
           "tests": ["operatorsEndOutlastsTheOwnerTest"]
+        },
+        {
+          "name": "earlier-mark-replaces-the-owed-one",
+          "patch": "tests/models/suspended-marks/faults/earlier-mark-replaces-the-owed-one.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["earlierMarkKeepsTheOwedEndTest"]
+        },
+        {
+          "name": "any-end-counts-as-the-marks-own",
+          "patch": "tests/models/suspended-marks/faults/any-end-counts-as-the-marks-own.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endOfAnotherMarkLeavesTheOwedOneTest"]
+        },
+        {
+          "name": "another-start-forgets-the-answers",
+          "patch": "tests/models/suspended-marks/faults/another-start-forgets-the-answers.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["answerOutlivesAnotherStartTest"]
+        },
+        {
+          "name": "own-end-counts-as-somebody-elses",
+          "patch": "tests/models/suspended-marks/faults/own-end-counts-as-somebody-elses.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["ownEndThatNobodyHasNotedTest"]
+        },
+        {
+          "name": "given-up-mark-is-written-again",
+          "patch": "tests/models/suspended-marks/faults/given-up-mark-is-written-again.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["givenUpMarkIsNotWrittenAgainTest"]
+        },
+        {
+          "name": "start-without-effect-is-left",
+          "patch": "tests/models/suspended-marks/faults/start-without-effect-is-left.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["startWithoutEffectTest"]
+        },
+        {
+          "name": "report-from-before-the-start-counts",
+          "patch": "tests/models/suspended-marks/faults/report-from-before-the-start-counts.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["reportFromBeforeTheStartTest"]
         }
       ],
       "depths": {
@@ -2716,6 +2758,25 @@
                 "sleep-against-the-record-is-left",
                 "complete-before-the-comparison",
                 "end-before-the-comparison"
+              ]
+            },
+            {
+              "name": "duty-faults",
+              "part": "scripted",
+              "members": [
+                "earlier-mark-replaces-the-owed-one",
+                "any-end-counts-as-the-marks-own",
+                "another-start-forgets-the-answers",
+                "own-end-counts-as-somebody-elses"
+              ]
+            },
+            {
+              "name": "restart-faults",
+              "part": "scripted",
+              "members": [
+                "given-up-mark-is-written-again",
+                "start-without-effect-is-left",
+                "report-from-before-the-start-counts"
               ]
             },
             {
@@ -2801,7 +2862,7 @@
             "heap": "4G",
             "timeouts": {
               "hold": "90m",
-              "witness": "10m",
+              "witness": "5m",
               "fault": "10m",
               "transpile": "8m"
             }

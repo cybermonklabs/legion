@@ -233,7 +233,8 @@ module suspended_marks_owner_test {
     .expect(kept(w, "a"))
     .then(asks("P", "mark"))
     .expect(kept(w, "a") and w.records.get("a").mustReport)
-    .then(do(seeAgent(w, "P"))).then(asks("P", "mark"))
+    .then(do(seeAgent(w, "P"))).expect(w.records.get("a").mustReport)
+    .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.broken == Set() and w.marks.get("a").st == "ended" and w.signed.get("a") == 1)
   // A server that is behind shows P a mark that has ended. No mark goes up again.
   run staleLookBringsNoMarkTest = from(asleep).then(resumesFrom("P")).then(clears("P"))
@@ -276,9 +277,63 @@ module suspended_marks_owner_test {
     .expect(markedKeepsRole and isAtRest(w.records.get("a")) and w.complete.get("a").store != w.ids.get("marks"))
     .then(rests).expect(w.broken == Set())
   run suspendFromBeforeTheRestoreTest = from(asleep).then(do(restoreRecord(w, "a", "running", true))).then(asks("P", "mark"))
-    .then(do(seeAgent(w, "P"))).then(asks("P", "mark")).then(clears("P"))
+    .then(reportsTo("P")).then(asks("P", "mark")).then(clears("P"))
     .expect(isAtRest(w.records.get("a")) and not(frozen(w, "a")))
     .then(do(doze(w, "a"))).then(mails).then(rests).expect(w.broken == Set())
+
+  // The owner owes the end of the last mark. A server that is behind shows an earlier one, which the record notes beside it.
+  run earlierMarkKeepsTheOwedEndTest = from(alone).then(do(wake(w, "a"))).then(do(startAgent(w, "P")))
+    .then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, "P")))
+    .then(whole(lookAtMark(w, "P", { ...NO_MARK, st: "stands", id: 1, gen: 1, rev: 1 }), "P"))
+    .expect(w.records.get("a").id == alone.records.get("a").id and w.records.get("a").found == 1 and w.records.get("a").mustReport)
+    .then(asks("P", "mark"))
+    .expect(w.marks.get("a").st == "ended" and w.records.get("a").isOver and w.records.get("a").found == 0)
+    .then(rests).expect(w.broken == Set())
+  // The mark that stands is one of an earlier record. Its end leaves that of the record's own mark owed.
+  run endOfAnotherMarkLeavesTheOwedOneTest = from({ ...asleep, records: asleep.records.setBy("a", r => { ...rest(r), st: "running", id: 9, drains: true }), sleeping: Set("b") })
+    .then(asks("P", "mark")).expect(w.records.get("a").found > 0 and kept(w, "a"))
+    .then(reportsTo("P")).then(asks("P", "mark"))
+    .expect(w.marks.get("a").st == "ended" and w.records.get("a").id == 9 and not(w.records.get("a").isOver) and w.records.get("a").found == 0)
+    .then(rests).expect(w.broken == Set())
+  // A call from before the restore suspends the agent once more. The owner's own end of its last mark is written, and an answer to it is left.
+  action sleepsAgain: bool = do({ ...w, sleeping: w.sleeping.union(Set("a")) })
+  run answerOutlivesAnotherStartTest = from(asleep).then(resumesFrom("P")).then(sleepsAgain).then(do(compareAgent(w, "P")))
+    .expect(w.records.get("a").st == "starting" and w.mail.get("a").st == "none")
+    .then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(do(seeAgent(w, "P")))
+    .expect(w.records.get("a").st == "running" and not(isAtRest(w.records.get("a"))))
+    .then(rests).expect(w.broken == Set() and settle(w).mail.get("a").st == "missing")
+  // The store has taken the owner's own end, and P stops before it notes that. Then the agent sleeps again, and gets a mark.
+  run ownEndThatNobodyHasNotedTest = from(asleep).then(do(wake(w, "a"))).then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign"))
+    .then(do(seeAgent(w, "P"))).then(do(forward(ownerLook(w, "P", "mark"), "P", 2))).then(do(stop(w, "P"))).then(sleepsAgain)
+    .then(do(compareAgent(w, "Q"))).then(asks("Q", "mark"))
+    .expect(kept(w, "a") and w.records.get("a").st == "starting")
+    .then(claims).then(rests).expect(w.broken == Set())
+  // P has named the only mark of a suspend that Q gives up. No process writes that mark once the agent sleeps after all.
+  run givenUpMarkIsNotWrittenAgainTest = from(ready).then(do(suspend(w, "P"))).then(do(forward(lookAtMark(w, "P", NO_MARK), "P", 1)))
+    .then(gives("Q")).then(sleepsAgain).then(do(compareAgent(w, "Q"))).then(asks("Q", "mark"))
+    .expect(kept(w, "a") and w.marks.get("a").id == 2)
+    .then(do(through(w, "P"))).expect(w.marks.get("a").id == 2)
+    .then(rests).expect(w.broken == Set())
+  // A start has had no effect, and mail waits.
+  run startWithoutEffectTest = from(asleep).then(mails).then(answers("F")).then(asks("P", "mail")).then(do(startAgent(w, "P"))).then(sleepsAgain)
+    .expect(w.records.get("a").st == "started" and frozen(w, "a"))
+    .then(rests).expect(w.broken == Set() and not(frozen(settle(w), "a")))
+  // The agent has reported back after a start, and sleeps again before its owner hears of that.
+  run reportFromBeforeTheStartTest = from(asleep).then(asks("P", "mail")).then(do(setRecord(w, "a", { ...w.records.get("a"), st: "starting" })))
+    .then(do(startAgent(w, "P"))).then(whole(signIn(w, "a"), "sign")).then(sleepsAgain).then(do(seeAgent(w, "P")))
+    .then(do(compareAgent(w, "P"))).then(do(startAgent(w, "P"))).then(do(seeAgent(w, "P")))
+    .expect(w.records.get("a").st == "started" and kept(w, "a"))
+    .then(rests).expect(w.broken == Set())
+  // The suspend of a restored record goes on to its end, on the answers to its mark. Then the call from before it takes effect.
+  run delayedSuspendThatTheRecordExplainsTest = from(asleep).then(do(restoreRecord(w, "a", "suspending", true)))
+    .then(asks("P", "mail")).then(asks("P", "roles"))
+    .expect(w.records.get("a").st == "suspended")
+    .then(do(doze(w, "a"))).then(rests)
+    .expect(w.broken == Set() and w.records.get("a").st == "suspended" and frozen(w, "a"))
+  // A suspend that begins with a whole record after a restore has no exception.
+  run suspendAfterARestoreTest = from(asleep).then(comesBack("running")).then(rests).then(do(suspend(settle(w), "P")))
+    .expect(w.records.get("a").st == "suspending" and w.restored == Set())
+    .then(rests).expect(w.broken == Set() and settle(w).records.get("a").st == "suspended")
 
   // After a loss P has written the mark again and not noted it yet, and the operator ends it. Q finds that end beside the
   // record of the mark before.

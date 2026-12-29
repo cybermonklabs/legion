@@ -1,9 +1,9 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -332,7 +332,7 @@
+@@ -358,7 +358,7 @@
        }
-       else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (isEndedBy(r, op.mark)) op.mark.id else endId(r), verdict: "over" })
-       else if (isAtRest(r)) drop(x, p)
+       else if (isOwed(r)) go(x, p, { ...op, was: endId(r), id: if (op.mark.st == "ended" and names(r, op.mark.id)) op.mark.id else endId(r), verdict: "over" })
+       else if (r.st == "running" and not(r.drains)) drop(x, p)
 -      else if (r.st == "running" and left == 0) drop(setRecord(x, op.s, rest(r)), p)
 +      else if (r.st == "running") drop(setRecord(x, op.s, rest(r)), p)
        else if (r.st == "running" and op.mark.st == "ended" and (op.mark.id == left or op.mark.id == x.roles.get(op.s).id)) drop(x, p)

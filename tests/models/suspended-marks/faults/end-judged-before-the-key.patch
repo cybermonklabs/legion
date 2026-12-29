@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -196,7 +196,8 @@
+@@ -199,7 +199,8 @@
    // brings is one of these too, and says nothing about a key that it does not bring. The owner judges each value
    // by its record alone, and holds no key in memory.
    pure def lookAtMark(x: World, p: str, seen: Mark): World =
@@ -10,11 +10,11 @@
    pure def lookAtAnswer(x: World, p: str, key: str, seen: Answer): World =
      begin(x, p, { ...IDLE, kind: key, s: sessionOf(p), answer: seen })
    pure def answerOf(x: World, s: str, key: str): Answer = if (key == "mail") x.mail.get(s) else x.roles.get(s)
-@@ -323,6 +324,7 @@
-     val left = if (x.mail.get(op.s).st != "missing") x.mail.get(op.s).id else x.roles.get(op.s).id
-     if (op.at == 1) {
-       if (r.st == "running" and (x.isBlind or r.mustReport)) drop(x, p)
+@@ -349,6 +350,7 @@
+       if (isUnsure(x, op.s)) drop(x, p)
+       else if (r.st == "running" and stands and (isIts or (op.mark.id == r.found and not(r.mustReport))))
+         go(x, p, { ...op, was: endId(r), id: op.mark.id, verdict: "end" })
 +      else if (op.verdict == "end") go(x, p, { ...op, mark: x.marks.get(op.s) })
-       else if (r.st == "running" and stands and not(isIts)) drop(setRecord(x, op.s, adopts(r, op.mark.id, store)), p)
-       else if (r.st == "running" and stands) go(x, p, { ...op, was: endId(r), verdict: "end" })
+       else if (r.st == "running" and stands)
+         drop(if (op.mark.id == r.found) x else setRecord(asksAnew(x, op.s), op.s, adopts(r, op.mark.id)), p)
        else if (r.st == "running" and isUnanswered(r, op.mark)) {

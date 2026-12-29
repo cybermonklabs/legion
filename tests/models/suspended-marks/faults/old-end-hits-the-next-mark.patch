@@ -1,8 +1,8 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -185,7 +185,7 @@
+@@ -188,7 +188,7 @@
      val hitsAnother = now.st == "stands" and now.rev == mark.rev and now.id != mark.id
-     val closes = r.st != "running" and (reason == "operator" or (reason != "resumed" and names(r, mark.id)))
+     val closes = (r.st != "running" or frozen(x, s)) and (reason == "operator" or (reason != "resumed" and names(r, mark.id)))
      putMark({ ...x, freed: x.freed.set(s, reason != "resumed"), ended: x.ended.union(Set((x.ids.get("marks"), s, mark.id))),
 -      quiet: if (hitsAnother) x.quiet.union(Set(s)) else x.quiet, strays: x.strays.exclude(Set(s)), lostEnds: x.lostEnds.exclude(Set(s)),
 +      quiet: x.quiet, strays: x.strays.exclude(Set(s)), lostEnds: x.lostEnds.exclude(Set(s)),
