@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -662,7 +663,11 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 		for _, confirms := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, for a host that confirms: %t", row.name, confirms), func(t *testing.T) {
 				t.Parallel()
-				rig := newExpiryRig(t)
+				url := testnats.URL(t)
+				reads := testnats.StartProxy(t, url)
+				client := relayRigClient(t, reads.URL(), bus.WithKeepInterval(backgroundReadsHeld))
+				rig := expiryRigOn(t, newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax))
+				rig.join(t, expirySession)
 				if !confirms {
 					rig.requireNoLoss(t, "from the old host, which confirms", expiryReturn{})
 				}
@@ -674,16 +679,39 @@ func TestARelayThatStartsBeforeTheAnswerKnowsItsNewHostsWord(t *testing.T) {
 				lost := rig.store(t, rig.inbox())
 				rig.pass(t, walkedAge)
 				rig.requireOwed(t, "before the loss", lost)
+				var judgement *testnats.Withheld
 				if !row.away {
+					judgement = reads.Withhold(knownRecordReads, `$KV.`+bus.KnownSessionBucket+`.`+rig.sessionID+`"`)
+					t.Cleanup(judgement.Release)
 					standIn = rig.attach(t, silent)
 					standIn.receive(t, 1)
+					testwait.Receive(t, "the first start judgement to reach its record read", judgement.Held())
+					if os.Getenv("EXPIRY_TEST_BARRIER") == "1" {
+						judgement.Release()
+						rig.awaitStartJudged(t)
+					}
 				}
 				rig.ageOut(t, lost)
+				if judgement != nil && os.Getenv("EXPIRY_TEST_BARRIER") != "1" {
+					judgement.Release()
+					rig.awaitStartJudged(t)
+					rig.awaitReport(t)
+				}
 				next := rig.store(t, rig.inbox())
 				if row.away {
 					standIn = rig.attach(t, silent)
 				} else {
-					standIn.receive(t, 1)
+					frame := standIn.receive(t, 1)[0]
+					t.Logf("old host's discarded frame: sequence=%d gap=%q key=%q", frame.seq, frame.msg.Header.Get(bus.RelayHeaderGap), frame.msg.Header.Get(bus.RelayHeaderGapStreamSeq))
+					if os.Getenv("EXPIRY_TEST_BARRIER") != "1" {
+						if frame.msg.Header.Get(bus.RelayHeaderGap) != "true" || frame.msg.Header.Get(bus.RelayHeaderGapStreamSeq) != "" {
+							t.Fatalf("the forced old-host judgement did not put an unkeyed notice on its frame: %v", frame.msg.Header)
+						}
+						testwait.Eventually(t, "the old host's notice to clear the loss", func() bool {
+							record, found := rig.deps.known.Get(rig.sessionID)
+							return found && record.Expiry != nil && len(record.Expiry.Reports)+len(record.Expiry.Lost) == 0
+						})
+					}
 				}
 
 				held, release := make(chan struct{}), make(chan struct{})
