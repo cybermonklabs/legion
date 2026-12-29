@@ -16,3 +16,4 @@
 -Wl,--as-needed
 -Wl,-z,relro
 -Wl,-soname,watch.so
+-Wl,--version-script=watch/versions

@@ -4,21 +4,33 @@
 //   close-all    closes every descriptor, then opens <count> files, and writes <count> into <directory>/close-all.out
 //   errno        prints errno after calls that leave it as it was or set it
 //   signal       opens files while a handler of a signal that comes often opens one too
+//   bad-pointers prints errno after calls with a pointer that can't be read, each of which fails with EFAULT
+//   fifo         starts a named pipe in <directory>, which fails with EACCES
+//   small-stack  starts <directory>/absent with 5000 variables from a thread of 16 KiB of stack
+//   signal-stack opens a file in a handler that runs on a signal stack of 12 KiB and uses 8 KiB of it
+//   preload      sets LD_PRELOAD to <directory>/a.so, then to <directory>/b.so, and has system() print it each time
+//   locks        for <directory>/locked.sh and <directory>/locked-elf: holds a write lock on it, starts it, and prints
+//                whether a child is then refused the lock
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/openat2.h>
 #include <pthread.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+extern char **environ;
 static const char *dir;
 static int count;
 static atomic_int go, stop;
@@ -47,6 +59,27 @@ static void handler(int number) {
     int before = errno;
     open_one("signal", atomic_fetch_add(&signals, 1), 0);
     errno = before;
+}
+
+static char **many_variables;
+static void *start_absent(void *unused) {
+    (void)unused;
+    char path[256], *argv[] = {"absent", NULL};
+    snprintf(path, sizeof path, "%s/absent", dir);
+    execve(path, argv, many_variables);
+    printf("%d\n", errno);
+    return NULL;
+}
+
+static volatile int used = 8192;
+static char deep_path[4096];
+static void deep_handler(int number) {
+    (void)number;
+    volatile char room[8192];
+    for (int i = 0; i < used; i++) room[i] = (char)i;
+    int fd = open(deep_path, O_RDONLY);
+    if (fd >= 0) close(fd);
+    if (room[used - 1] == 1) write(1, "", 0);
 }
 
 int main(int n, char **a) {
@@ -116,6 +149,69 @@ int main(int n, char **a) {
         struct itimerval none = {{0, 0}, {0, 0}};
         setitimer(ITIMER_REAL, &none, NULL);
         printf("%d\n", atomic_load(&signals));
+    } else if (!strcmp(what, "bad-pointers")) {
+        volatile uintptr_t one = 1;
+        char *bad = (char *)one, *argv[] = {"true", NULL}, *bad_string[] = {bad, NULL};
+        pid_t child;
+        errno = 0, open(bad, O_RDONLY), printf("open %d\n", errno);
+        errno = 0, fopen(bad, "r"), printf("fopen %d\n", errno);
+        errno = 0, syscall(SYS_openat2, AT_FDCWD, dir, bad, sizeof(struct open_how)), printf("openat2 %d\n", errno);
+        errno = 0, execve(bad, argv, environ), printf("execve-path %d\n", errno);
+        errno = 0, execveat(AT_FDCWD, bad, argv, environ, 0), printf("execveat-path %d\n", errno);
+        errno = 0, execve("/bin/true", argv, (char **)bad), printf("execve-variables %d\n", errno);
+        errno = 0, execve("/bin/true", argv, bad_string), printf("execve-variable %d\n", errno);
+        printf("posix_spawn-variables %d\n", posix_spawn(&child, "/bin/true", NULL, NULL, argv, (char **)bad));
+    } else if (!strcmp(what, "fifo")) {
+        char path[4096], *argv[] = {"fifo", NULL};
+        snprintf(path, sizeof path, "%s/fifo", dir);
+        if (mkfifo(path, 0755)) return 3;
+        execve(path, argv, environ);
+        printf("%d\n", errno);
+    } else if (!strcmp(what, "small-stack")) {
+        many_variables = calloc(5001, sizeof *many_variables);
+        for (int i = 0; i < 5000; i++) many_variables[i] = "X=x";
+        pthread_attr_t small;
+        pthread_attr_init(&small);
+        pthread_attr_setstacksize(&small, 16384);
+        pthread_t t;
+        if (pthread_create(&t, &small, start_absent, NULL)) return 3;
+        pthread_join(t, NULL);
+    } else if (!strcmp(what, "signal-stack")) {
+        size_t size = 12288;
+        snprintf(deep_path, sizeof deep_path, "%s/on-signal-stack", dir);
+        close(open(deep_path, O_RDONLY));
+        char *at = mmap(NULL, size + 8192, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (at == MAP_FAILED || mprotect(at + 4096, size, PROT_READ | PROT_WRITE)) return 3;
+        stack_t own = {.ss_sp = at + 4096, .ss_size = size};
+        struct sigaction act = {.sa_handler = deep_handler, .sa_flags = SA_ONSTACK};
+        if (sigaltstack(&own, NULL) || sigaction(SIGUSR1, &act, NULL)) return 3;
+        raise(SIGUSR1);
+        puts("handled");
+    } else if (!strcmp(what, "preload")) {
+        char value[4096];
+        for (const char *name = "a"; *name; name = *name == 'a' ? "b" : "") {
+            snprintf(value, sizeof value, "%s/%s.so", dir, name);
+            setenv("LD_PRELOAD", value, 1);
+            fflush(stdout);
+            if (system("printenv LD_PRELOAD")) return 3;
+        }
+    } else if (!strcmp(what, "locks")) {
+        static const char *const names[] = {"locked.sh", "locked-elf"};
+        for (int i = 0; i < 2; i++) {
+            const char *name = names[i];
+            char path[4096], *argv[] = {"locked", NULL};
+            snprintf(path, sizeof path, "%s/%s", dir, name);
+            int fd = open(path, O_RDWR);
+            struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+            if (fd < 0 || fcntl(fd, F_SETLK, &lock)) return 3;
+            pid_t child;
+            int answer = posix_spawn(&child, path, NULL, NULL, argv, environ), status;
+            if (!answer) waitpid(child, &status, 0);
+            if (!(child = fork())) _exit(fcntl(fd, F_SETLK, &lock) == 0);
+            if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return 3;
+            printf("%s %d %s\n", name, answer, WEXITSTATUS(status) ? "got" : "refused");
+            close(fd);
+        }
     } else return 2;
     return 0;
 }

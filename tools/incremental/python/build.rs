@@ -9,6 +9,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(watch_library)");
     println!("cargo::rerun-if-changed=watch/watch.c");
     println!("cargo::rerun-if-changed=watch/cflags");
+    println!("cargo::rerun-if-changed=watch/versions");
     println!("cargo::rerun-if-env-changed=CC");
     let target = |key: &str| env::var(format!("CARGO_CFG_TARGET_{key}")).unwrap_or_default();
     if target("OS") != "linux" || target("ARCH") != "x86_64" || target("ENV") != "gnu" {

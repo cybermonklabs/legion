@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import ctypes
+import enum
 import importlib.util
+import inspect
+import logging
+import marshal
 import os
 import pathlib
 import pickle
@@ -15,13 +20,14 @@ import sys
 import tempfile
 import textwrap
 import time
+import traceback
 import warnings
 from collections.abc import Callable, Iterable, Iterator
 
 import pytest
 
 import incremental_watch as watch
-from incremental_watch import _hooks, _places, _stage
+from incremental_watch import _explain, _hooks, _places, _stage
 
 type Finish = Callable[..., watch.Record]
 OF_EACH = {"earlier", "earlier_variables", "earlier_searched", "began", "as_of", "wrote_in"}
@@ -315,6 +321,7 @@ def test_a_copy_of_all_variables_asks_for_no_one_of_them(
     stage: Finish, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("LEVEL", "1")
+    monkeypatch.setenv("_", "of one letter")
 
     def work() -> None:
         assert {**os.environ}["LEVEL"] == os.environ.copy()["LEVEL"] == "1"
@@ -413,6 +420,58 @@ def replace(path: pathlib.Path, text: str = "x") -> None:
 
 def grow_older(place: pathlib.Path) -> None:
     os.utime(place, ns=(time.time_ns() - 10**9,) * 2)
+
+
+def says_a_line_of_an_error() -> None:
+    try:
+        raise ValueError
+    except ValueError:
+        traceback.format_exc()
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        lambda: sys._getframe().f_lineno,
+        lambda: inspect.currentframe(),
+        lambda: inspect.stack(),
+        lambda: traceback.format_stack(),
+        says_a_line_of_an_error,
+        says_a_line_of_an_error,  # Python has kept the lines of the file by now
+    ],
+)
+def test_a_line_number_that_it_asks_for_is_said(work: Callable[[], object], stage: Finish) -> None:
+    assert stage(work)["missed"] == [_stage._LINE]
+
+
+@pytest.mark.parametrize(
+    "work",
+    [
+        lambda: test_nobody_asked_for_the_line_number_of_a_message.__code__.co_firstlineno,
+        lambda: ValueError().__traceback__.tb_lineno,  # pyright: ignore
+        lambda: list(map("{0.name}:{0.lineno}".format, [])),
+    ],
+)
+def test_code_that_names_the_line_number_is_said(work: Callable[[], object]) -> None:
+    """Python tells nobody of these."""
+    assert watch.missed_in(marshal.dumps(work.__code__)) == [_stage._LINE]
+
+
+def test_other_code_does_not_name_it() -> None:
+    assert watch.missed_in(marshal.dumps((lambda lineno: lineno + 1).__code__)) == []
+
+
+def test_nobody_asked_for_the_line_number_of_a_message(stage: Finish) -> None:
+    def work() -> None:
+        logging.getLogger("of this test").warning("a message with its line")
+        with warnings.catch_warnings(record=True):
+            warnings.warn("this", stacklevel=1)
+        warnings.formatwarning("this", UserWarning, __file__, 1)
+        collections.namedtuple("Pair", "one two")
+        enum.Enum("Kind", "ONE TWO")
+        os.path.exists("words.txt")
+
+    assert stage(work)["missed"] == []
 
 
 def test_a_record_says_when_its_stage_began(stage: Finish) -> None:
@@ -632,9 +691,7 @@ def test_a_variable_with_a_short_name_counts_after_a_copy(
     monkeypatch.setenv("A", "1")
 
     def work() -> None:
-        for name in os.environ:
-            assert name
-        assert os.environ["A"]
+        assert {**os.environ}["A"] == os.environ["A"]
 
     assert "A" in stage(work)["variables"]
 
@@ -741,13 +798,20 @@ def test_the_words_of_a_record() -> None:
         "links": ["maybe.txt"],
         "dirs": ["config"],
         "made_in": {},
-        "variables": ["LEVEL", "MPLBACKEND", "TZ"],
+        "variables": ["LEVEL", "MODE", "MPLBACKEND", "TZ"],
         "left": ["held.txt"],
         "searched": ["git"],
         "programs": ["/usr/bin/git"],
         "missed": ["started docker with image X; nobody watched what the container read"],
         "earlier": ["kept.txt"],
+        "earlier_variables": [],
+        "earlier_searched": [],
+        "earlier_missed": [],
         "of_project": ["LEVEL"],
+        "named": ["LEVEL", "MODE"],
+        "began": 1,
+        "as_of": {},
+        "wrote_in": [],
     }
     assert watch.explain(record) == [
         "words.txt: it read; pipeline.input('words.txt') declares it",
@@ -758,8 +822,9 @@ def test_the_words_of_a_record() -> None:
         "config: it listed; pipeline.input('config') declares it",
         "maybe.txt: it looked whether this is there",
         "the variable LEVEL: it asked for its value; make it a parameter",
+        "the variables MODE: a command or script that ran names them",
         "started docker with image X; nobody watched what the container read",
-        "variables of started programs are not compared",
+        _explain.OF_PROGRAMS.format("git"),
     ]
     assert watch.explain(None) == [
         "this stage was not watched yet: what it uses and does not declare is known after its next run"

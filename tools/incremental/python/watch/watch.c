@@ -8,7 +8,7 @@
 //   offset  0  char   magic[8]      "WATCH\0\0\1", written last
 //           8  uint64 used          the offset of the next free byte
 //          16  uint64 ready         up to here the file has blocks of its own, so that a full disk is no SIGBUS
-//          24  uint64 lost          notes that had no place
+//          24  uint64 lost          notes that were lost: they had no place, or this library could not make them whole
 //          32  uint64 first         the offset of the first record
 //          40  uint64 known[4096]   programs and libraries that were looked at: a hash of the stamp of the file or of its
 //                                   build id, whose lowest 3 bits say what was found (`enum verdict`)
@@ -17,9 +17,9 @@
 // of size is set as the place is taken; when kind and text are there, size is written again without it, with release
 // order. A record whose bit 31 stays set had a writer that was killed: a reader steps over it and counts it as lost.
 //
-//   r w b                  a file opened to read, to write anew, for both, before the call. w is also the new name of a
-//                          rename or a link, after the call, where it worked
-//   d                      a directory listed, before the call
+//   r w b                  a file opened to read, to write anew, for both, after the call; w only where it worked. w is
+//                          also the new name of a rename or a link, after the call, where it worked
+//   d                      a directory listed, after the call
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call
 //   l                      a link or a real path that was read, after the call, where there was an answer
 //   m                      a directory that was made, after the call, where it was
@@ -33,10 +33,24 @@
 //   L <path>               a loaded library whose machine code calls the kernel itself
 //   A <words>              the words of a docker, podman or nerdctl that is started, separated by \x1f
 //
-// A path is whole: one that was relative begins with the directory that it was relative to. In the process that called
-// watch_begin (and its forks), a call from the interpreter itself, the main program or libpython, with no directory
-// descriptor is left out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename or link where
-// Python announced it by an audit event just before, in the same thread (see `left_out`).
+// A path is whole: one that was relative begins with the directory that it was relative to; where that directory has no
+// path (it was removed), the note is lost. A note is written after the call, but X, C and v before it. What the caller
+// gave is read only where the call did not fail with EFAULT, or by a copy that the kernel makes (process_vm_readv), so
+// that a pointer that can't be read fails as it would without this library. In the process that called watch_begin (and
+// its forks), a call from the interpreter itself, the main program or libpython, with no directory descriptor is left
+// out where Python's own hooks hear it: a look always, an open, listing, mkdir, rename or link where Python announced it
+// by an audit event just before, in the same thread (see `left_out`).
+//
+// A program that is started is looked at, by opening its file, unless what was found is kept already. A file that the
+// process has open is not opened: closing any descriptor of a file lets go of the locks (fcntl) that the process holds on
+// it. That program is not looked at; it starts without this library and is named (U).
+//
+// Not heard, or not as it should be:
+// - calls that the C library makes to itself (nss, locale, iconv), and those of a library loaded with RTLD_DEEPBIND;
+// - a process that unmaps the notes, which it did not map, is killed by SIGSEGV at its next call of these functions;
+// - a relative path costs a getcwd(2), which a seccomp filter of the program may forbid;
+// - constructors that run before this library's see INCREMENTAL_WATCH and this library in LD_PRELOAD;
+// - a process that outlives watch_end of its stage writes notes that the reader of the stage may have read already.
 #define _GNU_SOURCE
 #undef _FORTIFY_SOURCE
 #include <dirent.h>
@@ -60,6 +74,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/xattr.h>
 #include <unistd.h>
 
@@ -192,24 +207,86 @@ static size_t decimal(char *into, long value) {
     return out;
 }
 
-// A note of a process and a path: "<process> <path>", with the directory before a relative path.
-static void say(char kind, long process, const char *path) {
-    char number[24], cwd[PATH_MAX];
+static void lose(void) {
+    struct place *p = enter();
+    if (p) atomic_fetch_add(&p->notes->lost, 1), leave();
+}
+
+// Room for the paths of a note, off the stack, which may be small (a thread's, a signal's own). Where none is free, the
+// note is lost.
+#define ROOMS 64
+#define ROOM 16384
+static _Atomic(char *) rooms;
+static _Atomic uint64_t rooms_taken;
+
+static char *take_room(void) {
+    char *all = atomic_load(&rooms);
+    if (!all) {
+        char *made = (char *)K6(SYS_mmap, 0, ROOMS * ROOM, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if ((unsigned long)made > -4096ul) return lose(), NULL;
+        if (atomic_compare_exchange_strong(&rooms, &all, made)) all = made;
+        else K2(SYS_munmap, made, ROOMS * ROOM);
+    }
+    for (uint64_t taken = atomic_load(&rooms_taken); ~taken;) {
+        int one = __builtin_ctzll(~taken);
+        if (atomic_compare_exchange_weak(&rooms_taken, &taken, taken | 1ull << one)) return all + (size_t)one * ROOM;
+    }
+    return lose(), NULL;
+}
+
+static void give_room(char *room) {
+    if (room) atomic_fetch_and(&rooms_taken, ~(1ull << ((size_t)(room - atomic_load(&rooms)) / ROOM)));
+}
+
+static void proc_fd(char *into, int fd) {
+    memcpy(into, "/proc/self/fd/", 14);
+    into[14 + decimal(into + 14, fd)] = 0;
+}
+
+// The path made whole in `room`: its size, or -1 where its directory has no path.
+static long whole_path(int dir, const char *path, char *room) {
+    size_t size = strnlen(path, PATH_MAX), at = 0;
+    if (*path != '/') {
+        long got;
+        if (dir == AT_FDCWD) {
+            got = K2(SYS_getcwd, room, PATH_MAX) - 1;
+        } else {
+            char link[32];
+            proc_fd(link, dir);
+            got = K4(SYS_readlinkat, AT_FDCWD, link, room, PATH_MAX);
+            if (got >= 10 && !memcmp(room + got - 10, " (deleted)", 10)) got = -1;
+        }
+        if (got <= 0 || room[0] != '/') return -1;
+        at = (size_t)got;
+        if (!*path || (path[0] == '.' && !path[1])) return (long)at;
+        if (room[at - 1] != '/') room[at++] = '/';
+    }
+    memcpy(room + at, path, size);
+    return (long)(at + size);
+}
+
+// A note of `first`, then the path made whole, then ": <why>" where there is one.
+static void say_whole(char kind, struct part first, int dir, const char *path, const char *why) {
+    char *room = *path == '/' ? NULL : take_room();
+    long size = *path == '/' ? (long)strnlen(path, PATH_MAX) : room ? whole_path(dir, path, room) : -2;
+    struct part parts[4] = {first, {room ? room : path, (size_t)size}, {": ", why ? 2 : 0}, {why ? why : "", why ? strlen(why) : 0}};
+    if (size >= 0) put(kind, parts, 4);
+    else if (size == -1) lose();
+    give_room(room);
+}
+
+// A note of a process and a path: "<process> <path>".
+static void say(char kind, long process, int dir, const char *path) {
+    char number[24];
     size_t size = decimal(number, process);
     number[size++] = ' ';
-    struct part parts[4] = {{number, size}, {"", 0}, {"", 0}, {path, strlen(path)}};
-    if (*path != '/') {
-        long got = K2(SYS_getcwd, cwd, sizeof cwd);
-        if (got > 1) parts[1] = (struct part){cwd, (size_t)got - 1}, parts[2] = (struct part){"/", 1};
-    }
-    put(kind, parts, 4);
+    say_whole(kind, (struct part){number, size}, dir, path, NULL);
 }
 
 // What each process has noted already, so that a loop notes a path once: a table of hashes, which a hash may push out.
 
 #define NOTED 65536
 static _Atomic(_Atomic uint64_t *) noted;
-static _Atomic unsigned moves;  // of the working directory
 
 static _Atomic uint64_t *noted_table(void) {
     _Atomic uint64_t *table = atomic_load(&noted);
@@ -343,38 +420,18 @@ static int in_scanned(int dir, const char *path, const void *from) {
     return 0;
 }
 
-// A note of a path that was named, with the directory before it where it is relative. `from` is who called, `what` the
-// kind of call for left_out.
+// A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
+// left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
     if (!listening() || !path || !*path || left_out(what, dir, path, from)) return;
     int before = errno;
-    char prefix[PATH_MAX];
-    struct part parts[3] = {{"", 0}, {"", 0}, {path, strnlen(path, PATH_MAX)}};
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
-    if (*path == '/' || kind == 'v' || dir == AT_FDCWD) {
-        if (*path != '/' && kind != 'v') hash ^= (uint64_t)atomic_load(&moves) << 8;
-        if (seen_before(hash_of(hash, path, parts[2].size))) return (void)(errno = before);
-    }
-    if (*path != '/' && kind != 'v') {
-        long got;
-        if (dir == AT_FDCWD) {
-            got = K2(SYS_getcwd, prefix, sizeof prefix);
-            if (got > 0) got--;
-        } else {
-            char link[32] = "/proc/self/fd/";
-            link[14 + decimal(link + 14, dir)] = 0;
-            got = K4(SYS_readlinkat, AT_FDCWD, link, prefix, sizeof prefix);
-        }
-        if (got > 0) parts[0] = (struct part){prefix, (size_t)got};
-        if (path[0] == '.' && !path[1] && got > 0) parts[2].size = 0;
-        else parts[1] = (struct part){"/", 1};
-        if (dir != AT_FDCWD) {
-            uint64_t whole = hash;
-            for (int i = 0; i < 3; i++) whole = hash_of(whole, parts[i].text, parts[i].size);
-            if (seen_before(whole)) return (void)(errno = before);
-        }
-    }
-    put(kind, parts, 3);
+    char *room = *path == '/' || kind == 'v' ? NULL : take_room();
+    long size = !room ? (*path == '/' || kind == 'v' ? (long)strnlen(path, PATH_MAX) : -2) : whole_path(dir, path, room);
+    const char *whole = room ? room : path;
+    if (size >= 0 && !seen_before(hash_of(hash, whole, (size_t)size))) put(kind, &(struct part){whole, (size_t)size}, 1);
+    else if (size == -1) lose();
+    give_room(room);
     errno = before;
 }
 
@@ -406,20 +463,41 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
     return answer;
 }
 
+// After a call that took the path, unless it failed with EFAULT or EBADF: a note of its kind. Else it is only taken off
+// what Python announced.
+static long took(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
+    int error = errno;
+    if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, NULL, from);
+    else note_at(kind, what, dir, path, from);
+    return answer;
+}
+
+#define KIND(flags) (((flags) & O_ACCMODE) == O_RDONLY ? 'r' : ((flags) & (O_TRUNC | O_EXCL)) || ((flags) & O_ACCMODE) == O_WRONLY ? 'w' : 'b')
+
+// After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new.
+static long opened(long answer, int flags, int dir, const char *path, const void *from) {
+    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, NULL, from);
+    else took(answer, KIND(flags), OPENS, dir, path, from);
+    return answer;
+}
+
 // What was found of a program or a library, kept in `known`.
 
-enum verdict { HEARD = 1, NO_LOADER, GO, OWN_CALLS, BITS_32, OTHER_MACHINE, OTHER_LOADER };
+enum verdict { HEARD = 1, NO_LOADER, GO, OWN_CALLS, OTHER_MACHINE, SANITIZER, OTHER_LOADER };
 
 static const char *const WHY[] = {
     [NO_LOADER] = "it does not load the C library",
     [GO] = "it is a program of Go and calls the kernel itself",
     [OWN_CALLS] = "its machine code calls the kernel itself",
-    [BITS_32] = "it is a program of 32 bits",
-    [OTHER_MACHINE] = "it is a program for another machine",
+    [OTHER_MACHINE] = "it is a program of 32 bits or for another machine",
+    [SANITIZER] = "its sanitizer's library has to come before any other",
     [OTHER_LOADER] = "it loads another C library",
 };
 #define RIGHTS 8  // more rights than its user: from the file's mode, so never kept
-static const char MORE_RIGHTS[] = "it has more rights than its user";
+#define UNSEEN 9  // not looked at, so never kept
+static const char MORE_RIGHTS[] = "it has more rights than its user", NOT_SEEN[] = "it was not looked at";
+
+static const char *why_of(int verdict) { return verdict == RIGHTS ? MORE_RIGHTS : verdict == UNSEEN ? NOT_SEEN : WHY[verdict]; }
 
 static int known_verdict(struct place *p, uint64_t key) {
     for (unsigned i = 0; i < 16; i++) {
@@ -472,36 +550,84 @@ static int file_has_mark(int fd, const Elf64_Phdr *h, int count) {
     return 0;
 }
 
-static int verdict_of_elf(int fd, const unsigned char *b, long n) {
-    const Elf64_Ehdr *e = (const void *)b;
-    if (b[EI_CLASS] != ELFCLASS64) return BITS_32;
-    if (e->e_machine != EM_X86_64) return OTHER_MACHINE;
+// Whether the program needs a sanitizer's library (DT_NEEDED), whose runtime does not start where another comes before.
+static int needs_sanitizer(int fd, const Elf64_Phdr *h, int count, unsigned char *room) {
+    const Elf64_Phdr *dynamic = NULL;
+    for (int i = 0; i < count; i++)
+        if (h[i].p_type == PT_DYNAMIC) dynamic = &h[i];
+    if (!dynamic) return 0;
+    long m = K4(SYS_pread64, fd, room, 7168, dynamic->p_offset);
+    if (m > (long)dynamic->p_filesz) m = (long)dynamic->p_filesz;
+    const Elf64_Dyn *d = (const void *)room;
+    long entries = m > 0 ? m / (long)sizeof *d : 0;
+    uint64_t strings = 0;
+    for (long j = 0; j < entries && d[j].d_tag != DT_NULL; j++)
+        if (d[j].d_tag == DT_STRTAB) strings = d[j].d_un.d_ptr;
+    for (int i = 0; i < count; i++) {
+        if (h[i].p_type != PT_LOAD || strings < h[i].p_vaddr || strings >= h[i].p_vaddr + h[i].p_filesz) continue;
+        uint64_t at = strings - h[i].p_vaddr + h[i].p_offset;
+        for (long j = 0; j < entries && d[j].d_tag != DT_NULL; j++) {
+            char name[16];
+            long got = d[j].d_tag == DT_NEEDED ? K4(SYS_pread64, fd, name, sizeof name, at + d[j].d_un.d_val) : 0;
+            if ((got >= 8 && !memcmp(name, "libasan.", 8)) || (got >= 16 && !memcmp(name, "libclang_rt.asan", 16))) return 1;
+        }
+        break;
+    }
+    return 0;
+}
+
+static int verdict_of_elf(int fd, unsigned char *room, long n) {
+    const Elf64_Ehdr *e = (const void *)room;
+    if (room[EI_CLASS] != ELFCLASS64 || e->e_machine != EM_X86_64) return OTHER_MACHINE;
     if (e->e_phoff + (size_t)e->e_phnum * sizeof(Elf64_Phdr) > (size_t)n) return HEARD;
-    const Elf64_Phdr *h = (const void *)(b + e->e_phoff);
+    const Elf64_Phdr *h = (const void *)(room + e->e_phoff);
     int verdict = NO_LOADER;
     for (int i = 0; i < e->e_phnum; i++) {
         if (h[i].p_type == PT_INTERP) {
-            char loader[PATH_MAX] = "";
-            long m = K4(SYS_pread64, fd, loader, sizeof loader - 1, h[i].p_offset);
-            if (m > 0) loader[m] = 0;
+            char *loader = (char *)room + 4096;
+            long m = K4(SYS_pread64, fd, loader, PATH_MAX - 1, h[i].p_offset);
+            loader[m > 0 ? m : 0] = 0;
             const char *name = strrchr(loader, '/');
             verdict = name && !strncmp(name, "/ld-linux-x86-64.so", 19) ? HEARD : OTHER_LOADER;
         } else if (h[i].p_type == PT_NOTE) {
-            unsigned char notes[1024];
-            long m = K4(SYS_pread64, fd, notes, sizeof notes, h[i].p_offset);
+            unsigned char *notes = room + 8192;
+            long m = K4(SYS_pread64, fd, notes, 1024, h[i].p_offset);
             if (m > (long)h[i].p_filesz) m = (long)h[i].p_filesz;
             for (long at = 0; at + 16 <= m; at += 4)
                 if (!memcmp(notes + at, "\4\0\0\0", 4) && !memcmp(notes + at + 8, "\4\0\0\0Go\0\0", 8)) return GO;
         }
     }
+    if (verdict == HEARD && needs_sanitizer(fd, h, e->e_phnum, room + 9216)) verdict = SANITIZER;
     if (verdict == HEARD && file_has_mark(fd, h, e->e_phnum)) verdict = OWN_CALLS;
     return verdict;
 }
 
-// Why this library would not hear that program: a verdict, RIGHTS, or 0 where it hears it.
-static int deaf(const char *path, int depth) {
+// Whether this process has the file open, or that can't be told.
+static int held_here(const struct stat *s, char *room) {
+    int dir = (int)K3(SYS_openat, AT_FDCWD, "/proc/thread-self/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dir < 0) return 1;
+    long n = 0;
+    int held = 0;
+    while (!held && (n = K3(SYS_getdents64, dir, room, ROOM)) > 0)
+        for (long at = 0; at < n && !held; at += ((struct dirent64 *)(room + at))->d_reclen) {
+            const char *name = ((struct dirent64 *)(room + at))->d_name;
+            if (*name < '0' || *name > '9') continue;
+            int fd = 0;
+            while (*name >= '0' && *name <= '9') fd = fd * 10 + *name++ - '0';
+            struct stat t;
+            held = fd != dir && K2(SYS_fstat, fd, &t) == 0 && t.st_dev == s->st_dev && t.st_ino == s->st_ino;
+        }
+    K1(SYS_close, dir);
+    return held || n < 0;
+}
+
+// Why this library would not hear that program: a verdict, RIGHTS, UNSEEN, 0 where it hears it, or -1 where the path
+// can't be read. Where `given` is a descriptor, the program is looked at by it, and `path` names it.
+static int deaf(int given, const char *path, int depth) {
     struct stat s;
-    if (K4(SYS_newfstatat, AT_FDCWD, path, &s, 0) < 0) return 0;
+    long got = given >= 0 ? K2(SYS_fstat, given, &s) : K4(SYS_newfstatat, AT_FDCWD, path, &s, 0);
+    if (got == -EFAULT) return -1;
+    if (got < 0 || !S_ISREG(s.st_mode)) return 0;
     if (((s.st_mode & S_ISUID) && s.st_uid != (uid_t)K0(SYS_geteuid)) || ((s.st_mode & S_ISGID) && s.st_gid != (gid_t)K0(SYS_getegid)))
         return RIGHTS;
     uint64_t key = stamp_key(&s);
@@ -511,25 +637,32 @@ static int deaf(const char *path, int depth) {
         leave();
         return verdict == HEARD ? 0 : verdict;
     }
-    unsigned char b[4096];
-    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
-    long n = fd < 0 ? -1 : K3(SYS_read, fd, b, sizeof b);
-    if (n > 4 && !memcmp(b, ELFMAG, 4)) {
-        verdict = verdict_of_elf(fd, b, n);
-        if (verdict == HEARD && K6(SYS_getxattr, path, "security.capability", 0, 0, 0, 0) >= 0) verdict = RIGHTS;
+    unsigned char *room = (unsigned char *)take_room();
+    int fd = given >= 0 || !room || held_here(&s, (char *)room)
+                 ? given
+                 : (int)K3(SYS_openat, AT_FDCWD, path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
+    long n = room && fd >= 0 ? K4(SYS_pread64, fd, room, 4096, 0) : -1;
+    if (n < 0) {
+        verdict = UNSEEN;
+    } else if (n > 4 && !memcmp(room, ELFMAG, 4)) {
+        verdict = verdict_of_elf(fd, room, n);
+        if (verdict == HEARD && (given >= 0 ? K4(SYS_fgetxattr, fd, "security.capability", 0, 0)
+                                            : K4(SYS_getxattr, path, "security.capability", 0, 0)) >= 0)
+            verdict = RIGHTS;
         if (p && verdict != RIGHTS) keep_verdict(p->notes->known, key, verdict);
-    } else if (n > 2 && b[0] == '#' && b[1] == '!' && depth < 4) {
-        char *at = (char *)b + 2, *end = (char *)b + (n < (long)sizeof b ? n : (long)sizeof b - 1);
-        *end = 0;
+    } else if (n > 2 && room[0] == '#' && room[1] == '!' && depth < 4) {
+        char *at = (char *)room + 2;
+        room[n < 4096 ? n : 4095] = 0;
         at += strspn(at, " \t");
         at[strcspn(at, " \t\r\n")] = 0;
         if (*at) {
             if (p) leave(), p = NULL;
             note_at('r', 0, AT_FDCWD, at, NULL);
-            verdict = deaf(at, depth + 1);
+            verdict = deaf(-1, at, depth + 1);
         }
     }
-    if (fd >= 0) K1(SYS_close, fd);
+    if (fd >= 0 && fd != given) K1(SYS_close, fd);
+    give_room((char *)room);
     if (p) leave();
     return verdict == HEARD ? 0 : verdict;
 }
@@ -632,7 +765,9 @@ static void look_at_libraries(int again) {
     errno = before;
 }
 
-// Programs that are started get this library and the notes, as two variables.
+// Programs that are started get this library and the notes, as two variables. What the caller gave is read by copies
+// that the kernel makes: where it can't be read, it goes to the call as it is, which fails with EFAULT, and the note is
+// lost.
 
 static size_t count_of(char *const *envp) {
     size_t n = 0;
@@ -646,23 +781,89 @@ static const char *value_in(char *const *envp, const char *name, size_t size) {
     return NULL;
 }
 
-// The variables for a program, in `with` (of count_of(envp) + 3) and `preload` (of preload_size(...)).
-static size_t preload_size(char *const *envp) {
-    const char *theirs = value_in(envp, PRELOAD, sizeof PRELOAD - 1);
-    return sizeof PRELOAD + self_size + 1 + (theirs ? strlen(theirs) : 0);
+static long copy_in(long me, void *into, const void *from, size_t size) {
+    struct iovec local = {into, size}, remote = {(void *)from, size};
+    return K6(SYS_process_vm_readv, me, &local, 1, &remote, 1, 0);
 }
 
-static char *const *hand_on(char *const *envp, int verdict, char **with, char *preload) {
-    struct place *p = atomic_load(&here);
-    if (!p || !self_size || verdict == BITS_32 || verdict == OTHER_MACHINE || verdict == OTHER_LOADER) return envp;
+// How many pointers come before the NULL that ends `list`, or -1 where they can't be read.
+static long count_safely(long me, char *const *list, char *room) {
+    if ((uintptr_t)list & 7) return -1;
+    for (size_t n = 0;;) {
+        size_t size = 4096 - ((uintptr_t)(list + n) & 4095);
+        if (copy_in(me, room, list + n, size) != (long)size) return -1;
+        for (size_t i = 0; i < size / sizeof *list; i++)
+            if (!((char **)room)[i]) return (long)(n + i);
+        n += size / sizeof *list;
+    }
+}
+
+// Whether each of `count` strings can be read as far as hand_on compares them.
+static int starts_readable(long me, char *const *list, size_t count, char *room) {
+    enum { BATCH = 256, START = sizeof WATCH - 1 };
+    struct iovec *local = (struct iovec *)room, *remote = local + BATCH;
+    char *copies = (char *)(remote + BATCH);
+    for (size_t first = 0; first < count; first += BATCH) {
+        size_t n = count - first < BATCH ? count - first : BATCH;
+        long total = 0;
+        for (size_t i = 0; i < n; i++) {
+            size_t size = 4096 - ((uintptr_t)list[first + i] & 4095);
+            local[i] = (struct iovec){copies + START * i, size < START ? size : START};
+            remote[i] = (struct iovec){list[first + i], local[i].iov_len};
+            total += (long)local[i].iov_len;
+        }
+        if (K6(SYS_process_vm_readv, me, local, n, remote, n, 0) != total) return 0;
+        for (size_t i = 0; i < n; i++)
+            if (local[i].iov_len < START && !memchr(local[i].iov_base, 0, local[i].iov_len) &&
+                copy_in(me, copies, list[first + i], START) != START)
+                return 0;
+    }
+    return 1;
+}
+
+// The string at `from` copied into `into` of `size` bytes: its length, or -1 where it can't be read or does not fit.
+static long copy_string(long me, char *into, const char *from, size_t size) {
+    for (size_t n = 0; n < size;) {
+        size_t part = 4096 - ((uintptr_t)(from + n) & 4095);
+        if (part > size - n) part = size - n;
+        if (copy_in(me, into + n, from + n, part) != (long)part) return -1;
+        char *end = memchr(into + n, 0, part);
+        if (end) return end - into;
+        n += part;
+    }
+    return -1;
+}
+
+// The variables made for the last start in this thread. A child of vfork leaves them to its parent, which unmaps them at
+// its next start.
+static __thread struct {
+    char *const *at;
+    long process;
+} made_for __attribute__((tls_model("initial-exec")));
+
+static void let_go(char *const *made) {
+    if (made_for.at == made) made_for.at = NULL;
+    size_t *start = (size_t *)made - 1;
+    K2(SYS_munmap, start, *start);
+}
+
+static char *const *made_variables(long me, struct place *p, char *const *envp, char *room) {
+    long count = envp ? count_safely(me, envp, room) : 0;
+    if (count < 0 || !starts_readable(me, envp, (size_t)count, room)) return NULL;
     const char *theirs = value_in(envp, PRELOAD, sizeof PRELOAD - 1);
-    char *at = preload;
+    long size = theirs ? copy_string(me, room, theirs, ROOM) : 0;
+    if (size < 0) return NULL;
+    size_t length = sizeof(size_t) + (size_t)(count + 3) * sizeof(char *) + sizeof PRELOAD + self_size + 1 + (size_t)size;
+    size_t *start = (size_t *)K6(SYS_mmap, 0, length, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if ((unsigned long)start > -4096ul) return NULL;
+    *start = length;
+    char **with = (char **)(start + 1), *preload = (char *)(with + count + 3), *at = preload;
     memcpy(at, PRELOAD, sizeof PRELOAD - 1), at += sizeof PRELOAD - 1;
     memcpy(at, self, self_size), at += self_size;
-    if (theirs) *at++ = ':', memcpy(at, theirs, strlen(theirs)), at += strlen(theirs);
+    if (theirs) *at++ = ':', memcpy(at, room, (size_t)size), at += size;
     *at = 0;
     size_t have = 0;
-    for (size_t i = 0; envp && envp[i]; i++)
+    for (long i = 0; i < count; i++)
         if (strncmp(envp[i], PRELOAD, sizeof PRELOAD - 1) && strncmp(envp[i], WATCH, sizeof WATCH - 1)) with[have++] = envp[i];
     with[have++] = preload;
     with[have++] = p->variable;
@@ -670,58 +871,149 @@ static char *const *hand_on(char *const *envp, int verdict, char **with, char *p
     return with;
 }
 
-#define HAND_ON(envp, verdict, into) \
-    char *with_[count_of(envp) + 3], preload_[preload_size(envp)]; \
-    char *const *into = hand_on(envp, verdict, with_, preload_)
+// The variables for a program that this library hears, or `envp` itself.
+static char *const *hand_on(char *const *envp, int verdict) {
+    struct place *p = atomic_load(&here);
+    if (!p || !self_size || verdict < 0 || verdict == OTHER_MACHINE || verdict == SANITIZER || verdict == OTHER_LOADER || verdict == UNSEEN)
+        return envp;
+    long me = K0(SYS_getpid);
+    if (made_for.at && made_for.process != me) let_go(made_for.at);
+    char *room = take_room();
+    char *const *made = room ? made_variables(me, p, envp, room) : NULL;
+    give_room(room);
+    if (!made) {
+        if (room) lose();
+        return envp;
+    }
+    made_for.at = made, made_for.process = me;
+    return made;
+}
 
 static const char *base_name(const char *path) {
     const char *slash = strrchr(path, '/');
     return slash ? slash + 1 : path;
 }
 
-// Before a program starts: X (where `self_process` > 0), U where it can't be heard, A for a container.
-static int before_start(const char *path, char *const argv[], long self_process) {
+// The words of a program, separated by \x1f.
+static void say_words(char *const argv[]) {
+    char *room = take_room();
+    long me = K0(SYS_getpid), count = room ? count_safely(me, argv, room) : -2, at = 0;
+    for (long i = 0; i < count && at >= 0; i++) {
+        if (i) room[at++] = '\x1f';
+        long size = copy_string(me, room + at, argv[i], ROOM - (size_t)at);
+        at = size < 0 ? -1 : at + size;
+    }
+    if (count >= 0 && at >= 0) put('A', &(struct part){room, (size_t)at}, 1);
+    else if (count != -2) lose();
+    give_room(room);
+}
+
+// Before a program starts: X (where `self_process` > 0), U where it can't be heard, A for a container. The verdict, or -1
+// where the path can't be read.
+static int before_start(int given, const char *path, char *const argv[], long self_process) {
     if (!listening() || !path) return 0;
-    int verdict = deaf(path, 0);
-    if (self_process > 0) say('X', self_process, path);
-    if (verdict) {
-        const char *why = verdict == RIGHTS ? MORE_RIGHTS : WHY[verdict];
-        char cwd[PATH_MAX];
-        struct part parts[5] = {{"", 0}, {"", 0}, {path, strlen(path)}, {": ", 2}, {why, strlen(why)}};
-        long got = *path == '/' ? 0 : K2(SYS_getcwd, cwd, sizeof cwd);
-        if (got > 1) parts[0] = (struct part){cwd, (size_t)got - 1}, parts[1] = (struct part){"/", 1};
-        put('U', parts, 5);
-    }
+    int verdict = deaf(given, path, 0);
+    if (verdict < 0) return verdict;
+    if (self_process > 0) say('X', self_process, AT_FDCWD, path);
+    if (verdict) say_whole('U', (struct part){"", 0}, AT_FDCWD, path, why_of(verdict));
     const char *name = base_name(path);
-    if (argv && (!strcmp(name, "docker") || !strcmp(name, "podman") || !strcmp(name, "nerdctl"))) {
-        size_t n = count_of(argv);
-        struct part parts[2 * n + 1];
-        for (size_t i = 0; i < n; i++) parts[2 * i] = (struct part){"\x1f", i > 0}, parts[2 * i + 1] = (struct part){argv[i], strlen(argv[i])};
-        put('A', parts, (int)(2 * n));
-    }
+    if (argv && (!strcmp(name, "docker") || !strcmp(name, "podman") || !strcmp(name, "nerdctl"))) say_words(argv);
     return verdict;
 }
 
-// The real functions of the C library.
+// The real functions: the next definition after this library, found at the first call. A thread that is finding one, in a
+// dlsym of another library that calls these functions, gets the C library's own, which is not kept.
 
-#define REAL(name, ...) \
-    static __typeof__(&name) real_; \
-    if (!real_) real_ = (__typeof__(&name))dlsym(RTLD_NEXT, #name); \
+static __thread volatile int finding __attribute__((tls_model("initial-exec")));  // dlsym is declared a leaf function
+
+static uintptr_t table_address(const struct dl_phdr_info *info, uintptr_t value) {
+    return value >= info->dlpi_addr ? value : info->dlpi_addr + value;
+}
+
+struct wanted {
+    const char *name, *version;
+    void *found;
+};
+
+static int version_named(const char *strings, const ElfW(Verdef) *d, unsigned index, const char *version) {
+    for (; d; d = d->vd_next ? (const void *)((const char *)d + d->vd_next) : NULL)
+        if (d->vd_ndx == index) return !strcmp(strings + ((const ElfW(Verdaux) *)((const char *)d + d->vd_aux))->vda_name, version);
+    return 0;
+}
+
+// A function of the C library by its table of hashes (DT_GNU_HASH): the default version, or the one named.
+static int find_in_c_library(struct dl_phdr_info *info, size_t size, void *state) {
+    (void)size;
+    struct wanted *w = state;
+    const char *name = strrchr(info->dlpi_name, '/');
+    if (!name || strcmp(name, "/libc.so.6")) return 0;
+    const ElfW(Dyn) *dynamic = NULL;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC) dynamic = (const void *)(info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
+    uintptr_t strings = 0, symbols = 0, hashes = 0, versions = 0, definitions = 0;
+    for (const ElfW(Dyn) *d = dynamic; d && d->d_tag != DT_NULL; d++) switch (d->d_tag) {
+        case DT_STRTAB: strings = table_address(info, d->d_un.d_ptr); break;
+        case DT_SYMTAB: symbols = table_address(info, d->d_un.d_ptr); break;
+        case DT_GNU_HASH: hashes = table_address(info, d->d_un.d_ptr); break;
+        case DT_VERSYM: versions = table_address(info, d->d_un.d_ptr); break;
+        case DT_VERDEF: definitions = table_address(info, d->d_un.d_ptr); break;
+        }
+    if (!strings || !symbols || !hashes) return 1;
+    const uint32_t *h = (const void *)hashes, buckets = h[0], first = h[1], words = h[2], shift = h[3];
+    const uint64_t *bloom = (const void *)(h + 4);
+    const uint32_t *bucket = (const void *)(bloom + words), *chain = bucket + buckets;
+    uint32_t want = 5381;
+    for (const unsigned char *c = (const void *)w->name; *c; c++) want = want * 33 + *c;
+    uint64_t word = bloom[(want / 64) % words];
+    if (!((word >> (want % 64)) & (word >> ((want >> shift) % 64)) & 1)) return 1;
+    for (uint32_t i = bucket[want % buckets]; i && i >= first; i++) {
+        uint32_t link = chain[i - first];
+        const ElfW(Sym) *s = (const ElfW(Sym) *)symbols + i;
+        unsigned version = versions ? ((const uint16_t *)versions)[i] : 1;
+        if ((link | 1) == (want | 1) && ELF64_ST_TYPE(s->st_info) == STT_FUNC && s->st_shndx != SHN_UNDEF &&
+            !strcmp((const char *)strings + s->st_name, w->name) &&
+            (w->version ? version_named((const char *)strings, (const void *)definitions, version & 0x7fff, w->version)
+                        : !(version & 0x8000))) {
+            w->found = (void *)(info->dlpi_addr + s->st_value);
+            break;
+        }
+        if (link & 1) break;
+    }
+    return 1;
+}
+
+static void *next_of(const char *name, const char *version, _Atomic(void *) *slot) {
+    struct wanted w = {name, version, NULL};
+    if (finding) return dl_iterate_phdr(find_in_c_library, &w), w.found;
+    finding = 1;
+    void *found = version ? dlvsym(RTLD_NEXT, name, version) : dlsym(RTLD_NEXT, name);
+    finding = 0;
+    if (found) atomic_store_explicit(slot, found, memory_order_relaxed);
+    return found;
+}
+
+#define REAL_IN(slot, name, version, ...) \
+    __typeof__(&name) real_ = (__typeof__(&name))atomic_load_explicit(&slot, memory_order_relaxed); \
+    if (!real_) real_ = (__typeof__(&name))next_of(#name, version, &slot); \
     if (!real_) return errno = ENOSYS, __VA_ARGS__
+#define REAL_OF(name, version, ...) \
+    static _Atomic(void *) found_; \
+    REAL_IN(found_, name, version, __VA_ARGS__)
+#define REAL(name, ...) REAL_OF(name, NULL, __VA_ARGS__)
 
-static __typeof__(&execve) real_execve;
+static _Atomic(void *) found_execve;
 
 static int run_execve(const char *path, char *const argv[], char *const envp[]) {
-    if (!real_execve) real_execve = (__typeof__(&execve))dlsym(RTLD_NEXT, "execve");
-    if (!real_execve) return errno = ENOSYS, -1;
+    REAL_IN(found_execve, execve, NULL, -1);
     int before = errno;
     long me = listening() ? K0(SYS_getpid) : 0;
-    int verdict = before_start(path, argv, me);
-    HAND_ON(envp, verdict, env);
+    int verdict = before_start(-1, path, argv, me);
+    char *const *env = hand_on(envp, verdict);
     errno = before;
-    real_execve(path, argv, env);
+    real_(path, argv, env);
     before = errno;
-    if (me) say('x', me, path);
+    if (env != envp) let_go(env);
+    if (me && verdict >= 0) say('x', me, AT_FDCWD, path);
     errno = before;
     return -1;
 }
@@ -750,52 +1042,51 @@ static int find(const char *file, char *into) {
     }
 }
 
+// The room of the path is given back before the call: a child of vfork that becomes the program would keep it taken.
 static int run_execvpe(const char *file, char *const argv[], char *const envp[]) {
     REAL(execvpe, -1);
     int before = errno;
-    char path[PATH_MAX];
-    long me = listening() && find(file, path) ? K0(SYS_getpid) : 0;
-    int verdict = me ? before_start(path, argv, me) : 0;
-    HAND_ON(envp, verdict, env);
+    char *path = listening() ? take_room() : NULL;
+    long me = path && find(file, path) ? K0(SYS_getpid) : 0;
+    int verdict = me ? before_start(-1, path, argv, me) : 0;
+    give_room(path);
+    char *const *env = hand_on(envp, verdict);
     errno = before;
     real_(file, argv, env);
     before = errno;
-    if (me) say('x', me, path);
+    if (env != envp) let_go(env);
+    if (me && verdict >= 0 && (path = take_room())) {
+        if (find(file, path)) say('x', me, AT_FDCWD, path);
+        give_room(path);
+    }
     errno = before;
     return -1;
-}
-
-static void proc_fd(char *into, int fd) {
-    memcpy(into, "/proc/self/fd/", 14);
-    into[14 + decimal(into + 14, fd)] = 0;
 }
 
 static int run_execveat(int dir, const char *path, char *const argv[], char *const envp[], int flags) {
     REAL(execveat, -1);
     int before = errno;
-    char whole[PATH_MAX + 40], named[PATH_MAX];
-    const char *said = whole;
-    long me = listening() ? K0(SYS_getpid) : 0;
-    if (*path == '/' || dir == AT_FDCWD) {
-        snprintf(whole, sizeof whole, "%s", path);
-    } else {
-        proc_fd(whole, dir);
-        long n = me ? K4(SYS_readlinkat, AT_FDCWD, whole, named, sizeof named) : -1;
-        size_t more = strlen(path);
-        if (n > 0 && (size_t)n + more + 2 <= sizeof named) {
-            if (more) named[n++] = '/';
-            memcpy(named + n, path, more + 1);
-            said = named;
-        }
-        if (more) snprintf(whole + strlen(whole), sizeof whole - strlen(whole), "/%s", path);
+    struct stat s;
+    char *room = listening() && K6(SYS_newfstatat, dir, path, &s, AT_EMPTY_PATH, 0, 0) != -EFAULT ? take_room() : NULL;
+    long me = room ? K0(SYS_getpid) : 0;
+    const char *examined = path;
+    if (room && *path != '/' && dir != AT_FDCWD) {
+        proc_fd(room, dir);
+        size_t at = strlen(room), more = strnlen(path, PATH_MAX);
+        if (more) room[at++] = '/';
+        memcpy(room + at, path, more), room[at + more] = 0;
+        examined = room;
     }
-    int verdict = before_start(whole, argv, 0);
-    if (me) say('X', me, said);
-    HAND_ON(envp, verdict, env);
+    int given = room && !*path && (flags & AT_EMPTY_PATH) ? dir : -1;
+    int verdict = room ? before_start(given, examined, argv, 0) : 0;
+    if (me && verdict >= 0) say('X', me, dir, path);
+    give_room(room);
+    char *const *env = hand_on(envp, verdict);
     errno = before;
     real_(dir, path, argv, env, flags);
     before = errno;
-    if (me) say('x', me, said);
+    if (env != envp) let_go(env);
+    if (me && verdict >= 0) say('x', me, dir, path);
     errno = before;
     return -1;
 }
@@ -835,39 +1126,51 @@ OUT int execle(const char *path, const char *arg, ...) {
     return run_execve(path, argv, envp);
 }
 
-OUT int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
-                    const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
-    REAL(posix_spawn, ENOSYS);
+// posix_spawn and posix_spawnp (`search`), of either version.
+static int spawn(__typeof__(&posix_spawn) real, int search, pid_t *pid, const char *file, const posix_spawn_file_actions_t *actions,
+                 const posix_spawnattr_t *attr, char *const argv[], char *const envp[]) {
     int before = errno;
     pid_t child = 0;
-    int verdict = before_start(path, argv, 0);
-    HAND_ON(envp, verdict, env);
+    char *room = search && listening() ? take_room() : NULL;
+    const char *path = !search ? file : room && find(file, room) ? room : NULL;
+    int verdict = path ? before_start(-1, path, argv, 0) : 0;
+    char *const *env = hand_on(envp, verdict);
     errno = before;
-    int answer = real_(&child, path, actions, attr, argv, env);
+    int answer = real(&child, file, actions, attr, argv, env);
     before = errno;
-    if (!answer && listening()) say('S', child, path);
+    if (env != envp) let_go(env);
+    if (!answer && path && listening() && verdict >= 0) say('S', child, AT_FDCWD, path);
+    give_room(room);
     if (pid) *pid = child;
     errno = before;
     return answer;
 }
 
+// A program that was built against an older C library asks for its version of some of these: name@GLIBC_2.2.5.
+#define FIRST(name) __asm__(".symver old_" #name ", " #name "@GLIBC_2.2.5, remove")
+
+OUT int posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
+                    const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL(posix_spawn, ENOSYS);
+    return spawn(real_, 0, pid, path, actions, attr, argv, envp);
+}
 OUT int posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions,
                      const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
     REAL(posix_spawnp, ENOSYS);
-    int before = errno;
-    pid_t child = 0;
-    char path[PATH_MAX];
-    int found = listening() && find(file, path);
-    int verdict = found ? before_start(path, argv, 0) : 0;
-    HAND_ON(envp, verdict, env);
-    errno = before;
-    int answer = real_(&child, file, actions, attr, argv, env);
-    before = errno;
-    if (!answer && found) say('S', child, path);
-    if (pid) *pid = child;
-    errno = before;
-    return answer;
+    return spawn(real_, 1, pid, file, actions, attr, argv, envp);
 }
+OUT int old_posix_spawn(pid_t *restrict pid, const char *restrict path, const posix_spawn_file_actions_t *actions,
+                        const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL_OF(posix_spawn, "GLIBC_2.2.5", ENOSYS);
+    return spawn(real_, 0, pid, path, actions, attr, argv, envp);
+}
+OUT int old_posix_spawnp(pid_t *restrict pid, const char *restrict file, const posix_spawn_file_actions_t *actions,
+                         const posix_spawnattr_t *restrict attr, char *const argv[restrict], char *const envp[restrict]) {
+    REAL_OF(posix_spawnp, "GLIBC_2.2.5", ENOSYS);
+    return spawn(real_, 1, pid, file, actions, attr, argv, envp);
+}
+FIRST(posix_spawn);
+FIRST(posix_spawnp);
 
 // system and popen start the shell by the variables of this process, so these have the two while they run. An array that
 // was lent stays, for a thread that reads it then, and serves again while the variables are the same.
@@ -889,17 +1192,10 @@ static char **lend(void) {
     struct place *p = atomic_load(&here);
     if (!p || !self_size || before == lent) return NULL;
     if (!lent || lent_for != p || !same_as_lent(before)) {
-        size_t n = count_of(before);
-        char *with[n + 3], preload[preload_size(before)];
-        char *const *env = hand_on(before, 0, with, preload);
-        size_t count = count_of(env), size = strlen(preload) + 1;
-        char **made = malloc((count + 1) * sizeof *made + size);
-        if (!made) return NULL;
-        memcpy(made, env, (count + 1) * sizeof *made);
-        char *copy = (char *)(made + count + 1);
-        memcpy(copy, preload, size);
-        made[count - 2] = copy;
-        lent = made, lent_count = count, lent_for = p;
+        char *const *made = hand_on(before, 0);
+        if (made == before) return NULL;
+        made_for.at = NULL;
+        lent = (char **)made, lent_count = count_of(made), lent_for = p;
     }
     environ = lent;
     return before;
@@ -911,7 +1207,7 @@ static void give_back(char **before) {
 }
 
 static void say_shell(void) {
-    if (listening()) say('C', K0(SYS_getpid), "/bin/sh");
+    if (listening()) say('C', K0(SYS_getpid), AT_FDCWD, "/bin/sh");
 }
 
 OUT int system(const char *command) {
@@ -938,7 +1234,6 @@ OUT FILE *popen(const char *command, const char *mode) {
 
 // Files, directories, looks, variables.
 
-#define KIND(flags) (((flags) & O_ACCMODE) == O_RDONLY ? 'r' : ((flags) & (O_TRUNC | O_EXCL)) || ((flags) & O_ACCMODE) == O_WRONLY ? 'w' : 'b')
 #define MODE \
     mode_t mode = 0; \
     if ((flags & O_CREAT) || (flags & O_TMPFILE) == O_TMPFILE) { \
@@ -948,113 +1243,103 @@ OUT FILE *popen(const char *command, const char *mode) {
         va_end(a); \
     }
 
-static void opened(int flags, int dir, const char *path, const void *from) {
-    if ((flags & O_TMPFILE) == O_TMPFILE) left_out(OPENS, dir, path, from);
-    else note_at(KIND(flags), OPENS, dir, path, from);
-}
-
 OUT int open(const char *p, int flags, ...) {
     MODE REAL(open, -1);
-    opened(flags, AT_FDCWD, p, FROM);
-    return real_(p, flags, mode);
+    return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
 }
 OUT int open64(const char *p, int flags, ...) {
     MODE REAL(open64, -1);
-    opened(flags, AT_FDCWD, p, FROM);
-    return real_(p, flags, mode);
+    return (int)opened(real_(p, flags, mode), flags, AT_FDCWD, p, FROM);
 }
 OUT int openat(int d, const char *p, int flags, ...) {
     MODE REAL(openat, -1);
-    opened(flags, d, p, FROM);
-    return real_(d, p, flags, mode);
+    return (int)opened(real_(d, p, flags, mode), flags, d, p, FROM);
 }
 OUT int openat64(int d, const char *p, int flags, ...) {
     MODE REAL(openat64, -1);
-    opened(flags, d, p, FROM);
-    return real_(d, p, flags, mode);
+    return (int)opened(real_(d, p, flags, mode), flags, d, p, FROM);
 }
 OUT int creat(const char *p, mode_t m) {
     REAL(creat, -1);
-    note_at('w', OPENS, AT_FDCWD, p, FROM);
-    return real_(p, m);
+    return (int)opened(real_(p, m), O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, p, FROM);
 }
 OUT int creat64(const char *p, mode_t m) {
     REAL(creat64, -1);
-    note_at('w', OPENS, AT_FDCWD, p, FROM);
-    return real_(p, m);
+    return (int)opened(real_(p, m), O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, p, FROM);
 }
 extern int __open_2(const char *, int), __open64_2(const char *, int), __openat_2(int, const char *, int), __openat64_2(int, const char *, int);
 OUT int __open_2(const char *p, int flags) {
     REAL(__open_2, -1);
-    opened(flags, AT_FDCWD, p, FROM);
-    return real_(p, flags);
+    return (int)opened(real_(p, flags), flags, AT_FDCWD, p, FROM);
 }
 OUT int __open64_2(const char *p, int flags) {
     REAL(__open64_2, -1);
-    opened(flags, AT_FDCWD, p, FROM);
-    return real_(p, flags);
+    return (int)opened(real_(p, flags), flags, AT_FDCWD, p, FROM);
 }
 OUT int __openat_2(int d, const char *p, int flags) {
     REAL(__openat_2, -1);
-    opened(flags, d, p, FROM);
-    return real_(d, p, flags);
+    return (int)opened(real_(d, p, flags), flags, d, p, FROM);
 }
 OUT int __openat64_2(int d, const char *p, int flags) {
     REAL(__openat64_2, -1);
-    opened(flags, d, p, FROM);
-    return real_(d, p, flags);
+    return (int)opened(real_(d, p, flags), flags, d, p, FROM);
 }
 
-static char how(const char *mode) { return !mode ? 'r' : mode[0] == 'r' ? (strchr(mode, '+') ? 'b' : 'r') : 'w'; }
+static int flags_of(const char *mode) {
+    int flags = !mode || *mode == 'r' ? O_RDONLY : *mode == 'a' ? O_WRONLY | O_APPEND : O_WRONLY | O_TRUNC;
+    if (mode && strchr(mode, '+')) flags = (flags & ~O_ACCMODE) | O_RDWR;
+    return mode && strchr(mode, 'x') ? flags | O_EXCL : flags;
+}
+static FILE *fopened(FILE *answer, const char *mode, const char *path, const void *from) {
+    opened(answer ? 0 : -1, flags_of(mode), AT_FDCWD, path, from);
+    return answer;
+}
 OUT FILE *fopen(const char *p, const char *m) {
     REAL(fopen, NULL);
-    note_at(how(m), OPENS, AT_FDCWD, p, FROM);
-    return real_(p, m);
+    return fopened(real_(p, m), m, p, FROM);
 }
 OUT FILE *fopen64(const char *p, const char *m) {
     REAL(fopen64, NULL);
-    note_at(how(m), OPENS, AT_FDCWD, p, FROM);
-    return real_(p, m);
+    return fopened(real_(p, m), m, p, FROM);
 }
 OUT FILE *freopen(const char *p, const char *m, FILE *f) {
     REAL(freopen, NULL);
-    note_at(how(m), OPENS, AT_FDCWD, p, FROM);
-    return real_(p, m, f);
+    return fopened(real_(p, m, f), m, p, FROM);
 }
 OUT FILE *freopen64(const char *p, const char *m, FILE *f) {
     REAL(freopen64, NULL);
-    note_at(how(m), OPENS, AT_FDCWD, p, FROM);
-    return real_(p, m, f);
+    return fopened(real_(p, m, f), m, p, FROM);
 }
 
 OUT DIR *opendir(const char *p) {
     REAL(opendir, NULL);
-    remember_scan(p, FROM);
-    note_at('d', LISTS | SCANS, AT_FDCWD, p, FROM);
-    return real_(p);
+    DIR *answer = real_(p);
+    int error = errno;
+    if (answer || error != EFAULT) remember_scan(p, FROM);
+    errno = error;
+    took(answer ? 0 : -1, 'd', LISTS | SCANS, AT_FDCWD, p, FROM);
+    return answer;
 }
 OUT DIR *fdopendir(int d) {
     REAL(fdopendir, NULL);
-    note_at('d', LISTS | SCANS, d, ".", FROM);
-    return real_(d);
+    DIR *answer = real_(d);
+    took(answer ? 0 : -1, 'd', LISTS | SCANS, d, ".", FROM);
+    return answer;
 }
 typedef int (*chooser)(const struct dirent *);
 typedef int (*order)(const struct dirent **, const struct dirent **);
 OUT int scandir(const char *p, struct dirent ***l, chooser f, order c) {
     REAL(scandir, -1);
-    note_at('d', LISTS | SCANS, AT_FDCWD, p, FROM);
-    return real_(p, l, f, c);
+    return (int)took(real_(p, l, f, c), 'd', LISTS | SCANS, AT_FDCWD, p, FROM);
 }
 OUT int scandir64(const char *p, struct dirent64 ***l, int (*f)(const struct dirent64 *),
                   int (*c)(const struct dirent64 **, const struct dirent64 **)) {
     REAL(scandir64, -1);
-    note_at('d', LISTS | SCANS, AT_FDCWD, p, FROM);
-    return real_(p, l, f, c);
+    return (int)took(real_(p, l, f, c), 'd', LISTS | SCANS, AT_FDCWD, p, FROM);
 }
 OUT int scandirat(int d, const char *p, struct dirent ***l, chooser f, order c) {
     REAL(scandirat, -1);
-    note_at('d', LISTS | SCANS, d, p, FROM);
-    return real_(d, p, l, f, c);
+    return (int)took(real_(d, p, l, f, c), 'd', LISTS | SCANS, d, p, FROM);
 }
 
 OUT int stat(const char *p, struct stat *s) {
@@ -1147,6 +1432,13 @@ OUT char *realpath(const char *restrict p, char *restrict b) {
     answered(answer != NULL, AT_FDCWD, p, FROM);
     return answer;
 }
+OUT char *old_realpath(const char *restrict p, char *restrict b) {
+    REAL_OF(realpath, "GLIBC_2.2.5", NULL);
+    char *answer = real_(p, b);
+    answered(answer != NULL, AT_FDCWD, p, FROM);
+    return answer;
+}
+FIRST(realpath);
 OUT char *canonicalize_file_name(const char *p) {
     REAL(canonicalize_file_name, NULL);
     char *answer = real_(p);
@@ -1189,19 +1481,6 @@ OUT int symlink(const char *target, const char *new) {
 OUT int symlinkat(const char *target, int nd, const char *new) {
     REAL(symlinkat, -1);
     return (int)made(real_(target, nd, new), 'w', LINKS, nd, new, FROM);
-}
-
-OUT int chdir(const char *p) {
-    REAL(chdir, -1);
-    int answer = real_(p);
-    atomic_fetch_add(&moves, 1);
-    return answer;
-}
-OUT int fchdir(int d) {
-    REAL(fchdir, -1);
-    int answer = real_(d);
-    atomic_fetch_add(&moves, 1);
-    return answer;
 }
 
 OUT char *getenv(const char *n) {
@@ -1262,15 +1541,20 @@ long watched_syscall(long number, ...) {
     const char *first = (const char *)a[0], *second = (const char *)a[1];
     int dir = (int)a[0];
     switch (number) {
-    case SYS_open: opened((int)a[1], AT_FDCWD, first, from); break;
-    case SYS_creat: note_at('w', OPENS, AT_FDCWD, first, from); break;
-    case SYS_openat: opened((int)a[2], dir, second, from); break;
-    case SYS_openat2: if (a[2]) opened((int)((const struct open_how *)a[2])->flags, dir, second, from); break;
     case SYS_execve: return run_execve(first, (char *const *)a[1], (char *const *)a[2]);
     case SYS_execveat: return run_execveat(dir, second, (char *const *)a[2], (char *const *)a[3], (int)a[4]);
     }
     long answer = kernel_answer(K6(number, a[0], a[1], a[2], a[3], a[4], a[5]));
+    int error = errno;
     switch (number) {
+    case SYS_open: opened(answer, (int)a[1], AT_FDCWD, first, from); break;
+    case SYS_creat: opened(answer, O_WRONLY | O_CREAT | O_TRUNC, AT_FDCWD, first, from); break;
+    case SYS_openat: opened(answer, (int)a[2], dir, second, from); break;
+    case SYS_openat2:
+        if (answer >= 0 || (error != EFAULT && error != EINVAL && error != E2BIG))
+            opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
+        else left_out(OPENS, dir, NULL, from);
+        break;
     case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;
     case SYS_readlink: answered(answer >= 0, AT_FDCWD, first, from); break;
@@ -1282,8 +1566,8 @@ long watched_syscall(long number, ...) {
     case SYS_renameat: case SYS_renameat2: made(answer, 'w', RENAMES, (int)a[2], (const char *)a[3], from); break;
     case SYS_linkat: made(answer, 'w', LINKS, (int)a[2], (const char *)a[3], from); break;
     case SYS_symlinkat: made(answer, 'w', LINKS, (int)a[1], (const char *)a[2], from); break;
-    case SYS_chdir: case SYS_fchdir: atomic_fetch_add(&moves, 1); break;
     }
+    errno = error;
     return answer;
 }
 
@@ -1318,15 +1602,13 @@ __attribute__((constructor)) static void start(void) {
     Dl_info info;
     if (dladdr((void *)start, &info) && info.dli_fname && strlen(info.dli_fname) < sizeof self)
         self_size = strlen(info.dli_fname), memcpy(self, info.dli_fname, self_size + 1);
-    real_execve = (__typeof__(&execve))dlsym(RTLD_NEXT, "execve");
+    next_of("execve", NULL, &found_execve);
     char **env = environ, **watch = NULL, **preload = NULL;
     for (size_t i = 0; env && env[i]; i++)
         if (!strncmp(env[i], WATCH, sizeof WATCH - 1)) watch = &env[i];
         else if (!strncmp(env[i], PRELOAD, sizeof PRELOAD - 1)) preload = &env[i];
     if (!watch) return (void)(errno = before);
-    char notes[PATH_MAX];
-    size_t size = strnlen(*watch + sizeof WATCH - 1, PATH_MAX - 1);
-    memcpy(notes, *watch + sizeof WATCH - 1, size), notes[size] = 0;
+    const char *notes = *watch + sizeof WATCH - 1;
     char *value = preload ? *preload + sizeof PRELOAD - 1 : NULL;
     int ours = value && self_size && !strncmp(value, self, self_size) && (value[self_size] == ':' || !value[self_size]);
     char **gone[2] = {watch, ours && !value[self_size] ? preload : NULL};
@@ -1538,10 +1820,10 @@ __asm__(".text\n"
 static const struct stand_in stand_ins[] = {
     STAND(__fxstatat, 0), STAND(__fxstatat64, 0), STAND(__lxstat, 0), STAND(__lxstat64, 0), STAND(__open64_2, 1),
     STAND(__open_2, 1), STAND(__openat64_2, 1), STAND(__openat_2, 1), STAND(__xstat, 0), STAND(__xstat64, 0),
-    STAND(access, 0), STAND(canonicalize_file_name, 0), STAND(chdir, 1), STAND(creat, 1), STAND(creat64, 1),
+    STAND(access, 0), STAND(canonicalize_file_name, 0), STAND(creat, 1), STAND(creat64, 1),
     {"dlsym", (void *)watch_dlsym, 0}, STAND(eaccess, 0), STAND(euidaccess, 0), STAND(execl, 1), STAND(execle, 1),
     STAND(execlp, 1), STAND(execv, 1), STAND(execve, 1), STAND(execveat, 1), STAND(execvp, 1), STAND(execvpe, 1),
-    STAND(faccessat, 0), STAND(fchdir, 1), STAND(fdopendir, 1), STAND(fexecve, 1), STAND(fopen, 1), STAND(fopen64, 1),
+    STAND(faccessat, 0), STAND(fdopendir, 1), STAND(fexecve, 1), STAND(fopen, 1), STAND(fopen64, 1),
     STAND(freopen, 1), STAND(freopen64, 1), STAND(fstatat, 0), STAND(fstatat64, 0), STAND(getenv, 1), STAND(link, 1),
     STAND(linkat, 1), STAND(lstat, 0), STAND(lstat64, 0), STAND(mkdir, 1), STAND(mkdirat, 1), STAND(open, 1),
     STAND(open64, 1), STAND(openat, 1), STAND(openat64, 1), STAND(opendir, 1), STAND(popen, 1), STAND(posix_spawn, 1),
@@ -1568,6 +1850,28 @@ __attribute__((used)) void *stand_in_for(const char *name) {
     return one && one->ours != (void *)watch_dlsym ? one->ours : NULL;
 }
 
+// Ours of the first version, for a library that asks for name@GLIBC_2.2.5.
+static const struct {
+    const char *name;
+    void *ours;
+} firsts[] = {{"posix_spawn", (void *)old_posix_spawn}, {"posix_spawnp", (void *)old_posix_spawnp}, {"realpath", (void *)old_realpath}};
+
+// The version that a library asks for of its symbol `index` (DT_VERSYM, DT_VERNEED), or NULL.
+static const char *version_needed(uintptr_t strtab, uintptr_t versym, uintptr_t verneed, unsigned index) {
+    unsigned wanted = versym ? ((const uint16_t *)versym)[index] & 0x7fff : 0;
+    for (const ElfW(Verneed) *n = (const void *)verneed; wanted > 1 && n; n = n->vn_next ? (const void *)((const char *)n + n->vn_next) : NULL)
+        for (const ElfW(Vernaux) *a = (const void *)((const char *)n + n->vn_aux); a;
+             a = a->vna_next ? (const void *)((const char *)a + a->vna_next) : NULL)
+            if (a->vna_other == wanted) return (const char *)strtab + a->vna_name;
+    return NULL;
+}
+
+static void *ours_for(const struct stand_in *one, const char *version) {
+    for (size_t i = 0; version && !strcmp(version, "GLIBC_2.2.5") && i < sizeof firsts / sizeof *firsts; i++)
+        if (!strcmp(firsts[i].name, one->name)) return firsts[i].ours;
+    return one->ours;
+}
+
 static struct {
     uintptr_t base;
     const void *headers;
@@ -1579,10 +1883,6 @@ static int tabled_count;
 struct tables {
     int changed, error, first;
 };
-
-static uintptr_t table_address(const struct dl_phdr_info *info, uintptr_t value) {
-    return value >= info->dlpi_addr ? value : info->dlpi_addr + value;
-}
 
 // A slot in a part that the loader made read-only after it filled it, or in one that may be written.
 static int writable(const struct dl_phdr_info *info, uintptr_t offset, uintptr_t relro, uintptr_t relro_end) {
@@ -1617,7 +1917,7 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
         if (h->p_type == PT_GNU_RELRO) relro = info->dlpi_addr + h->p_vaddr, relro_end = relro + h->p_memsz;
     }
     if (!dynamic) return 0;
-    uintptr_t strtab = 0, symtab = 0, jmprel = 0, rela = 0;
+    uintptr_t strtab = 0, symtab = 0, jmprel = 0, rela = 0, versym = 0, verneed = 0;
     size_t pltrelsz = 0, relasz = 0;
     for (const ElfW(Dyn) *d = dynamic; d->d_tag != DT_NULL; d++) switch (d->d_tag) {
         case DT_STRTAB: strtab = table_address(info, d->d_un.d_ptr); break;
@@ -1626,6 +1926,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
         case DT_PLTRELSZ: pltrelsz = d->d_un.d_val; break;
         case DT_RELA: rela = table_address(info, d->d_un.d_ptr); break;
         case DT_RELASZ: relasz = d->d_un.d_val; break;
+        case DT_VERSYM: versym = table_address(info, d->d_un.d_ptr); break;
+        case DT_VERNEED: verneed = table_address(info, d->d_un.d_ptr); break;
         }
     if (!strtab || !symtab) return 0;
     long page = 4096;
@@ -1646,7 +1948,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
             const struct stand_in *one = stand_in_named((const char *)strtab + s->st_name);
             if (!one || (interpreter_only && !one->interpreter)) continue;
             uintptr_t slot = info->dlpi_addr + r->r_offset;
-            if (*(void **)slot == one->ours || !writable(info, r->r_offset, relro, relro_end)) continue;
+            void *ours = ours_for(one, version_needed(strtab, versym, verneed, symbol));
+            if (*(void **)slot == ours || !writable(info, r->r_offset, relro, relro_end)) continue;
             if (slot >= relro && slot < relro_end && (slot & -page) != opened) {
                 if (opened) K3(SYS_mprotect, opened, page, PROT_READ);
                 long got = K3(SYS_mprotect, slot & -page, page, PROT_READ | PROT_WRITE);
@@ -1656,8 +1959,8 @@ static int put_in_tables(struct dl_phdr_info *info, size_t size, void *state) {
                 }
                 opened = slot & -page;
             }
-            *(void **)slot = one->ours;
-            last_slot = slot, last_ours = one->ours;
+            *(void **)slot = ours;
+            last_slot = slot, last_ours = ours;
         }
     }
     if (opened) K3(SYS_mprotect, opened, page, PROT_READ);

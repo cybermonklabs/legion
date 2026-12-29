@@ -13,16 +13,19 @@ import os
 import pathlib
 import posix
 import sys
+import types
 from collections.abc import Callable, Iterator
 from typing import Any, Protocol
 
-from incremental_watch._places import STANDARD_LIBRARY, whole
+import incremental_watch._texts as _texts
+from incremental_watch._places import STANDARD_LIBRARY, normal, whole
 
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
 _IMPORTS = "<frozen importlib"
 _SOURCES = (".py", ".pyc", ".so")
 _MESSAGES = ("/warnings.py", "/traceback.py")
+_OF_LINES = ("/inspect.py", "/traceback.py")
 _OF_PATHS = (os.path.dirname(pathlib.__file__), "<frozen genericpath>", "<frozen posixpath>")
 _OF_VARIABLES = {
     "<frozen os>",
@@ -40,6 +43,10 @@ _STARTS = {
     "os.forkpty",
     "pty.spawn",
 }
+_HEARD = _STARTS | {
+    *("open", "os.listdir", "os.scandir", "os.mkdir", "os.rename", "os.link", "os.symlink"),
+    *("os.remove", "os.rmdir", "import", "ctypes.dlopen", "socket.connect", "sys._getframe"),
+}
 
 
 class Listener(Protocol):
@@ -55,10 +62,13 @@ class Listener(Protocol):
     def make(self, path: str) -> None: ...
     def remove(self, path: str) -> None: ...
     def variable(self, name: str, *, by_project: bool) -> None: ...
+    def named(self, name: str) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
     def start(self, program: str) -> None: ...
     def network(self, address: object) -> None: ...
+    def line_number(self) -> None: ...
+    def unread(self, program: str, why: str) -> None: ...
 
 
 listener: Listener | None = None
@@ -67,6 +77,7 @@ _libraries: tuple[str, ...] = ()
 # The names that `os.environ` gave to somebody who went through all of them.
 _passed: dict[int, str | bytes] = {}
 _is_installed = False
+_asks = False
 _looks: dict[str, Callable[..., Any]] = {}
 _kind_of_environment = type(os.environ)
 
@@ -92,9 +103,18 @@ def forget() -> None:
     _passed.clear()
 
 
+def _frame(depth: int) -> types.FrameType:
+    """Python tells each hook of this call too: it is not the project that asks."""
+    global _asks
+    _asks = True
+    frame = sys._getframe(depth + 1)
+    _asks = False
+    return frame
+
+
 def _asker(depth: int = 2) -> str:
     """The file of the code that asks, without Python's own library."""
-    frame = sys._getframe(depth)
+    frame: types.FrameType | None = _frame(depth)
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
@@ -102,7 +122,7 @@ def _asker(depth: int = 2) -> str:
 
 def _is_asked_by_project() -> bool:
     """Whether the project's own code names the variable, and no library that it calls."""
-    frame = sys._getframe(2)
+    frame: types.FrameType | None = _frame(2)
     while frame is not None and frame.f_code.co_filename in _OF_VARIABLES:
         frame = frame.f_back
     return is_of_project("" if frame is None else frame.f_code.co_filename)
@@ -116,29 +136,40 @@ def is_of_project(file: str) -> bool:
 def _asks_all(look: str) -> bool:
     """Whether a look at a path is for its size or its time too. In the modules for paths it is
     for what is there alone, except where these hand on all of it."""
-    frame = sys._getframe(2)
+    frame: types.FrameType | None = _frame(2)
     while frame is not None and frame.f_code.co_filename.startswith(_OF_PATHS):
         look, frame = frame.f_code.co_name, frame.f_back
     return look in _ASKS_ALL
 
 
-def _is_for_a_message() -> bool:
+def _is_for_a_message(told: Listener) -> bool:
     """Python opens a source file to print a line of it beside a warning or an error."""
-    frame = sys._getframe(2)
-    while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
-        if frame.f_code.co_filename.endswith(_MESSAGES):
-            return True
+    frame: types.FrameType | None = _frame(2)
+    message = name = ""
+    while frame is not None and (name := frame.f_code.co_filename).startswith(STANDARD_LIBRARY):
+        if not message and name.endswith(_MESSAGES):
+            message = name
         frame = frame.f_back
-    return False
+    if message.endswith("/traceback.py") and is_of_project(name):
+        told.line_number()
+    return bool(message)
+
+
+def _is_for_a_line() -> bool:
+    """Whether the project's own code asks where in its source it is."""
+    frame: types.FrameType | None = _frame(2)
+    while frame is not None and frame.f_code.co_filename.endswith(_OF_LINES):
+        frame = frame.f_back
+    return frame is not None and is_of_project(frame.f_code.co_filename)
 
 
 def _is_import(depth: int = 2) -> bool:
-    return sys._getframe(depth).f_code.co_filename.startswith(_IMPORTS)
+    return _frame(depth).f_code.co_filename.startswith(_IMPORTS)
 
 
 def _hear(event: str, given: tuple[Any, ...]) -> None:
     told = listener
-    if told is None:
+    if told is None or event not in _HEARD:
         return
     if event == "open":
         path, _, flags = given
@@ -146,7 +177,7 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             return
         path = whole(path)
         if not told.hears_all:
-            if path.endswith(_SOURCES) and (_is_import() or _is_for_a_message()):
+            if path.endswith(_SOURCES) and (_is_import() or _is_for_a_message(told)):
                 return
             if _asker().startswith(own):
                 return
@@ -181,11 +212,44 @@ def _hear(event: str, given: tuple[Any, ...]) -> None:
             told.read(whole(library))
     elif event == "socket.connect":
         told.network(given[1])
+    elif event == "sys._getframe":
+        if not _asks and _is_for_a_line():
+            told.line_number()
     elif event in _STARTS:
         program = _program(given[0]) if given else "a process that it forked"
         if event == "subprocess.Popen" and "/" not in program:
             told.search(program)
+        if event == "os.system":
+            program = "sh"
+            _hear_text(told, (program, (program, "-c", given[0]), None, None))
+        elif event == "subprocess.Popen":
+            _hear_text(told, given)
+        elif event in {"os.exec", "os.posix_spawn"}:
+            _hear_text(told, (*given[:2], None, given[2]))
         told.start(program)
+
+
+def _hear_text(told: Listener, given: tuple[Any, ...]) -> None:
+    """A started program does not say which variables it takes, but its command or script does."""
+    global listener
+    program, words, folder, variables = given
+    if isinstance(words, str | bytes | os.PathLike):
+        words = [words]
+    listener = None
+    try:
+        text = _texts.look(
+            _program(program), [_program(word) for word in words], whole(folder or "."), variables
+        )
+    except Exception as error:  # what is wrong with the command, Python says itself
+        text = _texts.Text(set(), None, repr(error))
+    finally:
+        listener = told
+    if text.file is not None:
+        told.read(normal(text.file))
+    for name in sorted(text.names):
+        told.named(name)
+    if text.missed is not None:
+        told.unread(_program(program), text.missed)
 
 
 def _program(given: object) -> str:
@@ -195,7 +259,7 @@ def _program(given: object) -> str:
 def _looked_for() -> str | None:
     """The program for which Python goes through `PATH` now, or nothing where it is about to start
     one, which is told then. None where somebody asks for `PATH` itself."""
-    frame = sys._getframe(2)
+    frame: types.FrameType | None = _frame(2)
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         if frame.f_code.co_name == "get_exec_path":
             return ""
@@ -226,7 +290,7 @@ def _put_before(name: str) -> None:
             return real(path, *args, **named)
         if told.hears_all or not _asker().startswith(own):
             place = whole(path)
-            if told.hears_all or not (place.endswith(".py") and _is_for_a_message()):
+            if told.hears_all or not (place.endswith(".py") and _is_for_a_message(told)):
                 (told.read if _asks_all(name) else told.ask)(place)
         return real(path, *args, **named)
 
@@ -240,17 +304,20 @@ def _put_before(name: str) -> None:
         os.supports_effective_ids.add(look)
 
 
+def _is_passed(key: str | bytes) -> bool:
+    """Whether the name is one that `os.environ` gave. Python has each string of one letter once,
+    so with one of these only the next question counts as that of a copy."""
+    address = object.__hash__(key)
+    return address in _passed and (len(key) > 1 or _passed.pop(address, None) is not None)
+
+
 def _put_before_variables() -> None:
     kind: Any = _kind_of_environment
     get, each = kind.__getitem__, kind.__iter__
 
     def __getitem__(self: Any, key: Any) -> Any:
         told = listener
-        if (
-            told is not None
-            and isinstance(key, str | bytes)
-            and object.__hash__(key) not in _passed
-        ):
+        if told is not None and isinstance(key, str | bytes) and not _is_passed(key):
             if key in {"PATH", b"PATH"} and (program := _looked_for()) is not None:
                 if program:
                     told.search(program)
@@ -266,8 +333,7 @@ def _put_before_variables() -> None:
             return
         told.all_variables()
         for key in each(self):
-            if len(key) > 1:  # Python has each string of one letter once
-                _passed[object.__hash__(key)] = key
+            _passed[object.__hash__(key)] = key
             yield key
 
     kind.__getitem__, kind.__iter__ = __getitem__, __iter__

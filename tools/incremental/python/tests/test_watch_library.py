@@ -100,14 +100,27 @@ def programs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, pathlib.Path
     made["own"] = compile_c(at / "own", "-DOWN_CALL", PROGRAMS / "kinds.c")
     made["static"] = compile_c(at / "static", "-static", PROGRAMS / "kinds.c")
     for name, define in (("own", "-DLIBRARY"), ("plain", "-DPLAIN_LIBRARY")):
-        made[f"lib{name}.so"] = compile_c(at / f"lib{name}.so", define, "-shared", "-fPIC", PROGRAMS / "kinds.c")
+        made[f"lib{name}.so"] = compile_c(
+            at / f"lib{name}.so", define, "-shared", "-fPIC", PROGRAMS / "kinds.c"
+        )
     for name, linked in (("uses", "-lown"), ("uses_plain", "-lplain")):
         made[name] = compile_c(
-            at / name, "-DUSES_LIBRARY", PROGRAMS / "kinds.c", "-L", at, linked, "-Wl,-rpath,$ORIGIN"
+            at / name,
+            "-DUSES_LIBRARY",
+            PROGRAMS / "kinds.c",
+            "-L",
+            at,
+            linked,
+            "-Wl,-rpath,$ORIGIN",
         )
     made["musl"] = compile_c(
         at / "musl", PROGRAMS / "calls.c", "-Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1"
     )
+    made["resolver.so"] = compile_c(at / "resolver.so", "-shared", "-fPIC", PROGRAMS / "resolver.c")
+    try:
+        made["asan"] = compile_c(at / "asan", "-fsanitize=address", PROGRAMS / "kinds.c")
+    except subprocess.CalledProcessError:
+        pass
     subprocess.run(["as", "--32", "-o", at / "bits32.o", PROGRAMS / "bits32.s"], check=True)
     subprocess.run(["ld", "-m", "elf_i386", "-o", at / "bits32", at / "bits32.o"], check=True)
     made["bits32"] = at / "bits32"
@@ -236,7 +249,9 @@ def test_watch_library_is_the_compiled_source(library: str, tmp_path: pathlib.Pa
     if os.environ.get("WATCH_LIBRARY"):
         pytest.skip("another build of the library is under test")
     flags = shlex.split((CRATE / "watch/cflags").read_text())
-    subprocess.run(["cc", *flags, "-o", tmp_path / "watch.so", CRATE / "watch/watch.c"], check=True)
+    subprocess.run(
+        ["cc", *flags, "-o", tmp_path / "watch.so", "watch/watch.c"], cwd=CRATE, check=True
+    )
     assert pathlib.Path(library).read_bytes() == (tmp_path / "watch.so").read_bytes()
 
 
@@ -253,6 +268,9 @@ OPENS = {
             "__open64_2",
             "__openat_2",
             "__openat64_2",
+            "__open",
+            "__open64",
+            "posix_spawn_file_actions_addopen",
         ),
         "r",
     ),
@@ -262,26 +280,54 @@ OPENS = {
 
 
 @pytest.mark.parametrize("function", sorted(OPENS))
-def test_an_open_is_noted_before_the_call(
-    function: str, stage: Stage, programs, tmp_path: pathlib.Path
-):
+def test_an_open_is_noted(function: str, stage: Stage, programs, tmp_path: pathlib.Path):
     (tmp_path / "file.txt").write_text("text")
-    stage.run(programs["calls"], function, "file.txt", cwd=tmp_path)
+    assert stage.run(programs["calls"], function, "file.txt", cwd=tmp_path).stdout == "0 0\n"
     assert str(tmp_path / "file.txt") in stage.kinds(OPENS[function])
 
 
-@pytest.mark.parametrize(("how", "kind"), [("open-write", "w"), ("open-both", "b")])
-@uses("open")
+@pytest.mark.parametrize(
+    ("how", "kind"),
+    [("open-write", "w"), ("open-both", "b"), ("open-append", "b"), ("fopen-append", "b")],
+)
+@uses("open", "fopen")
 def test_an_open_says_how(how: str, kind: str, stage: Stage, programs, tmp_path: pathlib.Path):
     stage.run(programs["calls"], how, "file.txt", cwd=tmp_path)
     assert stage.kinds(kind) == [str(tmp_path / "file.txt")]
 
 
-@pytest.mark.parametrize("function", ["opendir", "fdopendir", "scandir", "scandir64", "scandirat"])
+@uses("open")
+def test_an_open_that_failed_to_make_a_file_is_no_write(
+    stage: Stage, programs, tmp_path: pathlib.Path
+):
+    (tmp_path / "file.txt").write_text("there")
+    assert stage.run(programs["calls"], "open-new", "file.txt", cwd=tmp_path).stdout == "-1 17\n"
+    assert stage.kinds("w") == []
+
+
+WALKS = ("ftw", "nftw", "old_nftw", "fts_read")
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        "opendir",
+        "fdopendir",
+        "scandir",
+        "scandir64",
+        "scandirat",
+        "glob",
+        "old_glob",
+        "getdents64",
+        *WALKS,
+    ],
+)
 def test_a_listing_is_noted(function: str, stage: Stage, programs, tmp_path: pathlib.Path):
-    (tmp_path / "folder").mkdir()
-    stage.run(programs["calls"], function, "folder", cwd=tmp_path)
-    assert str(tmp_path / "folder") in stage.kinds("d")
+    (tmp_path / "folder/sub").mkdir(parents=True)
+    assert stage.run(programs["calls"], function, "folder", cwd=tmp_path).stdout == "0 0\n"
+    listed = stage.kinds("d")
+    assert str(tmp_path / "folder") in listed
+    assert (str(tmp_path / "folder/sub") in listed) == (function in WALKS)
 
 
 LOOKS = (
@@ -301,7 +347,7 @@ def test_a_look_that_finds_nothing_is_noted(
 
 
 @pytest.mark.parametrize(
-    "function", ["readlink", "readlinkat", "realpath", "canonicalize_file_name"]
+    "function", ["readlink", "readlinkat", "realpath", "__realpath_chk", "canonicalize_file_name"]
 )
 def test_a_link_that_was_read_is_noted(
     function: str, stage: Stage, programs, tmp_path: pathlib.Path
@@ -360,6 +406,48 @@ def test_a_relative_name_in_another_directory_is_another_file(
     assert str(tmp_path / "in/file.txt") in opened and str(tmp_path / "file.txt") not in opened
 
 
+@uses("open")
+def test_a_relative_name_after_its_directory_was_renamed(stage: Stage, programs, tmp_path):
+    (tmp_path / "before").mkdir()
+    (tmp_path / "before/file.txt").write_text("")
+    found = stage.run(programs["calls"], "cwd-renamed", tmp_path / "before", tmp_path / "after")
+    assert found.stdout == "0 0\n"
+    opened = stage.kinds("r")
+    assert (
+        str(tmp_path / "before/file.txt") in opened and str(tmp_path / "after/file.txt") in opened
+    )
+
+
+@uses("open")
+def test_a_relative_name_in_a_removed_directory_is_lost(stage: Stage, programs, tmp_path):
+    (tmp_path / "gone").mkdir()
+    assert stage.run(programs["calls"], "cwd-removed", tmp_path / "gone").stdout == "-1 2\n"
+    notes, lost = stage.read()
+    assert [note for note in notes if note[1].endswith("file.txt")] == [] and lost == 1
+
+
+@uses("open")
+def test_a_relative_name_in_the_root(stage: Stage, programs, tmp_path):
+    name = f"absent-{tmp_path.name}"
+    stage.run(programs["calls"], "open", name, cwd="/")
+    assert f"/{name}" in stage.kinds("r") and f"//{name}" not in stage.kinds("r")
+
+
+@uses("old_realpath", "old_posix_spawn")
+def test_a_function_of_an_older_version_is_that_version(stage: Stage, programs, tmp_path):
+    (tmp_path / "file.txt").write_text("")
+    (tmp_path / "script").write_text("true\n")
+    (tmp_path / "script").chmod(0o755)
+    assert (
+        stage.run(programs["calls"], "old_realpath", "file.txt", cwd=tmp_path).stdout == "-1 22\n"
+    )
+    assert (
+        stage.run(programs["calls"], "old_posix_spawn", "./script", cwd=tmp_path).stdout == "0 0\n"
+    )
+    assert stage.run(programs["calls"], "posix_spawn", "./script", cwd=tmp_path).stdout == "-1 8\n"
+    assert sum(kind == "S" for kind, _ in stage.read()[0]) == 1
+
+
 SYSCALLS = {
     "syscall-open": ("r", "file.txt", ""),
     "syscall-openat": ("r", "file.txt", ""),
@@ -373,6 +461,7 @@ SYSCALLS = {
     "syscall-renameat2": ("w", "file.txt", "renamed"),
     "syscall-link": ("w", "file.txt", "linked"),
     "syscall-symlinkat": ("w", "file.txt", "linked"),
+    "syscall-getdents64": ("d", "listed", ""),
 }
 
 
@@ -384,6 +473,7 @@ def test_syscall_with_a_number_of_these_calls_is_noted(
     kind, path, second = SYSCALLS[how]
     (tmp_path / "file.txt").write_text("")
     (tmp_path / "link").symlink_to("file.txt")
+    (tmp_path / "listed").mkdir()
     assert (
         stage.run(programs["calls"], how, path, second, cwd=tmp_path).stdout == "0 0\n"
         or kind == "s"
@@ -521,8 +611,9 @@ KINDS = {
     "static": "it does not load the C library",
     "own": "its machine code calls the kernel itself",
     "go_cat": "it is a program of Go and calls the kernel itself",
-    "bits32": "it is a program of 32 bits",
+    "bits32": "it is a program of 32 bits or for another machine",
     "musl": "it loads another C library",
+    "asan": "its sanitizer's library has to come before any other",
 }
 
 
@@ -541,6 +632,7 @@ def test_a_program_that_can_not_be_heard_is_named(
         "cat",
         tmp_path / "file.txt",
         check=kind != "musl",
+        env={"ASAN_OPTIONS": "detect_leaks=0"},
     )
     assert stage.kinds("U") == [f"{programs[kind]}: {KINDS[kind]}"]
 
@@ -597,7 +689,9 @@ def test_a_library_of_a_started_program_with_own_calls_is_named(
     stage: Stage, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "file.txt").write_text("text")
-    found = stage.run(programs["start"], "posix_spawn", programs["uses"], "linked", tmp_path / "file.txt")
+    found = stage.run(
+        programs["start"], "posix_spawn", programs["uses"], "linked", tmp_path / "file.txt"
+    )
     assert found.stdout == "text"
     assert stage.kinds("L") == [str(programs["libown.so"])]
 
@@ -640,7 +734,9 @@ def test_a_library_of_the_project_that_a_started_program_loads_is_read(
     stage: Stage, programs, tmp_path: pathlib.Path
 ):
     (tmp_path / "file.txt").write_text("text")
-    found = stage.run(programs["start"], "posix_spawn", programs["uses_plain"], "linked", tmp_path / "file.txt")
+    found = stage.run(
+        programs["start"], "posix_spawn", programs["uses_plain"], "linked", tmp_path / "file.txt"
+    )
     assert found.stdout == "text"
     libraries = [text for text in stage.kinds("r") if text.endswith(".so") or ".so." in text]
     assert str(programs["libplain.so"]) in libraries
@@ -727,7 +823,10 @@ def test_watch_note_takes_any_kind(library: str, tmp_path: pathlib.Path):
         os.waitpid(child, 0)
         """,
     )
-    assert [note for note in notes if note[0] in "qf"] == [("q", "what the hook of a child heard"), ("f", "/a/path")]
+    assert [note for note in notes if note[0] in "qf"] == [
+        ("q", "what the hook of a child heard"),
+        ("f", "/a/path"),
+    ]
 
 
 @uses("watch_keep", "posix_spawn")
@@ -742,8 +841,12 @@ def test_watch_keep_keeps_the_answers_from_one_run_to_the_next(
         subprocess.run([{str(programs["start"])!r}, "posix_spawn", {str(programs["own"])!r}, "cat", "/dev/null"])
         """
     (notes, _), _ = host(library, tmp_path, stage)
-    assert [text for kind, text in notes if kind == "U"] == [f"{programs['own']}: its machine code calls the kernel itself"]
-    answers = struct.unpack(f"<{(keep / 'known').stat().st_size // 8}Q", (keep / "known").read_bytes())
+    assert [text for kind, text in notes if kind == "U"] == [
+        f"{programs['own']}: its machine code calls the kernel itself"
+    ]
+    answers = struct.unpack(
+        f"<{(keep / 'known').stat().st_size // 8}Q", (keep / "known").read_bytes()
+    )
     assert answers
     (keep / "known").write_bytes(struct.pack(f"<{len(answers)}Q", *(a & ~7 | 1 for a in answers)))
     (notes, _), _ = host(library, tmp_path, stage)
@@ -987,6 +1090,101 @@ def test_a_signal_handler_that_opens_a_file(stage: Stage, programs, tmp_path: pa
     assert signals > 0
     notes = stage.read()[0]
     assert len([1 for _, text in notes if "/signal-" in text]) == signals
+
+
+@uses("open")
+def test_a_handler_on_a_small_signal_stack_that_opens_a_file(stage: Stage, programs, tmp_path):
+    without = subprocess.run(
+        [programs["stress"], "signal-stack", tmp_path], capture_output=True, text=True
+    )
+    assert without.stdout == "handled\n"
+    assert stage.run(programs["stress"], "signal-stack", tmp_path).stdout == "handled\n"
+    assert str(tmp_path / "on-signal-stack") in stage.kinds("r")
+
+
+@uses("open", "fopen", "syscall", "execve", "execveat", "posix_spawn")
+def test_a_pointer_that_can_not_be_read_fails_as_without_the_library(
+    stage: Stage, programs, tmp_path
+):
+    without = subprocess.run(
+        [programs["stress"], "bad-pointers", tmp_path], capture_output=True, text=True, check=True
+    ).stdout
+    assert set(without.split()[1::2]) == {"14"}
+    assert stage.run(programs["stress"], "bad-pointers", tmp_path).stdout == without
+
+
+@uses("execve")
+def test_a_named_pipe_that_is_started_fails_as_without_the_library(
+    stage: Stage, programs, tmp_path
+):
+    assert stage.run(programs["stress"], "fifo", tmp_path, timeout=20).stdout == "13\n"
+    assert stage.kinds("X")[0].endswith(" " + str(tmp_path / "fifo"))
+
+
+@uses("execve")
+def test_many_variables_are_handed_on_from_a_small_stack(stage: Stage, programs, tmp_path):
+    assert stage.run(programs["stress"], "small-stack", tmp_path).stdout == "2\n"
+    assert stage.kinds("x")[0].endswith(" " + str(tmp_path / "absent"))
+
+
+@uses("system")
+def test_system_hands_on_the_preload_of_the_moment(stage: Stage, programs, tmp_path):
+    found = stage.run(programs["stress"], "preload", tmp_path)
+    assert found.stdout.split() == [str(tmp_path / "a.so"), str(tmp_path / "b.so")]
+
+
+@uses("posix_spawn")
+def test_a_program_that_the_stage_has_open_is_not_looked_at(stage: Stage, programs, tmp_path):
+    names = ("locked.sh", "locked-elf")
+    (tmp_path / "locked.sh").write_text("#!/bin/sh\ntrue\n")
+    shutil.copy(programs["calls"], tmp_path / "locked-elf")
+    for name in names:
+        (tmp_path / name).chmod(0o755)
+    expected = [f"{name} 26 refused" for name in names]
+    without = subprocess.run(
+        [programs["stress"], "locks", tmp_path], capture_output=True, text=True
+    )
+    assert without.stdout.splitlines() == expected
+    assert stage.run(programs["stress"], "locks", tmp_path).stdout.splitlines() == expected
+    assert stage.kinds("U") == [f"{tmp_path / name}: it was not looked at" for name in names]
+
+
+@uses("open")
+def test_a_preloaded_library_whose_dlsym_opens_a_file(stage: Stage, programs, tmp_path):
+    (tmp_path / "file.txt").write_text("text")
+    (tmp_path / "resolver-input").write_text("")
+    preload = f"{stage.library}:{programs['resolver.so']}"
+    found = stage.run(
+        programs["calls"], "open", "file.txt", cwd=tmp_path, env={"LD_PRELOAD": preload}
+    )
+    assert found.stdout == "0 0\n"
+    opened = stage.kinds("r")
+    assert str(tmp_path / "file.txt") in opened and str(tmp_path / "resolver-input") in opened
+
+
+@uses()
+def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, programs, tmp_path):
+    runtime = subprocess.run(
+        ["cc", "-print-file-name=libtsan.so"], capture_output=True, text=True
+    ).stdout.strip()
+    if not os.path.isabs(runtime):
+        pytest.skip("no ThreadSanitizer here")
+    flags = shlex.split((CRATE / "watch/cflags").read_text())
+    built = tmp_path / "watch-tsan.so"
+    subprocess.run(
+        ["cc", *flags, "-fsanitize=thread", "-o", built, "watch/watch.c"], cwd=CRATE, check=True
+    )
+    compile_c(tmp_path / "stress", "-fsanitize=thread", "-pthread", PROGRAMS / "stress.c")
+    found = stage.run(
+        tmp_path / "stress",
+        "threads",
+        tmp_path,
+        "20",
+        check=False,
+        env={"LD_PRELOAD": f"{runtime}:{built}"},
+    )
+    assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
+    assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 
 
 @uses("open")
