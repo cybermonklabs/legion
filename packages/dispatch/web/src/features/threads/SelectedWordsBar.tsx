@@ -170,7 +170,8 @@ export function SelectedWordsBar(): ReactNode {
   return createPortal(
     <div
       aria-label="Selected words"
-      className={`fixed z-[190] flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
+      // biome-ignore lint/plugin: the bar's 6 px padding and gap are main's; this change moves its layer alone
+      className={`fixed z-(--layer-popup-in-modal) flex items-center gap-1.5 rounded-full border px-2 py-1.5 text-xs ${selectionBarBg} ${selectionBarShadow} ${selectionBarText} ${
         touch
           ? "bottom-[calc(env(safe-area-inset-bottom,0px)+12px)] left-1/2 max-w-[calc(100vw-24px)] -translate-x-1/2"
           : ""

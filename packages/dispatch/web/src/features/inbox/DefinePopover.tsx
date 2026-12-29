@@ -324,7 +324,8 @@ export function DefinePopover({
   return createPortal(
     <div
       aria-label={`What “${words}” means`}
-      className={`fixed z-50 rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      // biome-ignore lint/plugin: the panel's 12 px corner is main's; this change moves its layer alone
+      className={`fixed z-(--layer-popup-in-modal) rounded-xl border p-3 shadow-lg ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
       data-define-popover=""
       ref={panelRef}
       role="dialog"
