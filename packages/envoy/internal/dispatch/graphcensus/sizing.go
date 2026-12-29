@@ -2,6 +2,7 @@ package graphcensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -75,6 +76,9 @@ type SizingReport struct {
 	Backlog BlockIndexBacklog
 }
 
+var errNoBlockHistory = errors.New("the database holds no view document_block_history, which the growth report reads, so this build has not migrated it: " +
+	"migrate it, or take the report with the release that did")
+
 func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 	report := &SizingReport{}
 	form, err := versions.ReadForm(ctx, tx)
@@ -95,6 +99,13 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		size.Altered = table.altered
 		sizes[table.name] = size
 		report.Tables = append(report.Tables, size)
+	}
+	var history bool
+	if err := tx.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
+		return nil, fmt.Errorf("look up the view document_block_history: %w", err)
+	}
+	if !history {
+		return nil, errNoBlockHistory
 	}
 	kinds, err := readStoreKinds(ctx, tx, form)
 	if err != nil {
