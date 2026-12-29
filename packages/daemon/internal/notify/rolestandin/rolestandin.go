@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
@@ -307,9 +306,9 @@ func (s *Service) takeQuestion(msg *nats.Msg) {
 		s.t.Errorf("the service cannot read a question: %v", err)
 		return
 	}
-	authority, err := native.DecodeRoleRequestAuthority([]byte(msg.Header.Get(rolecaller.AuthorityHeader)))
+	authority, err := native.DecodeRoleRequestAuthority([]byte(msg.Header.Get(native.RoleAuthorityHeader)))
 	if err != nil {
-		s.t.Errorf("a question's %s header cannot be read: %v", rolecaller.AuthorityHeader, err)
+		s.t.Errorf("a question's %s header cannot be read: %v", native.RoleAuthorityHeader, err)
 		return
 	}
 	if !s.answerable(msg) {

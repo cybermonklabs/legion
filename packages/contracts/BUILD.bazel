@@ -17,7 +17,6 @@ _GO_READS = [
     "//packages/envoy/launcherwire:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
     "//packages/envoy/listenerwire/native:reads_contracts",
-    "//packages/envoy/rolecaller:reads_contracts",
 ]
 
 _GENERATED = [

@@ -132,7 +132,7 @@ func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder
 	if err != nil {
 		return Holder{}, failed(err)
 	}
-	answer, err := c.ask(ctx, c.read, nats.Header{rolecaller.AuthorityHeader: {c.stated}}, request)
+	answer, err := c.ask(ctx, c.read, nats.Header{native.RoleAuthorityHeader: {c.stated}}, request)
 	if err != nil {
 		return Holder{}, undecided(AnswerNone, 0, err)
 	}
