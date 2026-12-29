@@ -1,4 +1,5 @@
 import { workTimeClassification } from "../../shared/timeline";
+import { ceilMs, type ExactWindow, floorMs, type Ns, nsOfMs } from "./time-ns";
 import { outsideIntervals } from "./work-sums";
 
 /** R6's groups. They add up to the session's span in the window. */
@@ -44,6 +45,39 @@ export type Span = { from: number; to: number };
 export type Missing = { readonly missing: string };
 export type Read<T> = T | Missing;
 
+export type GapInput =
+  | "span"
+  | "set"
+  | "facts"
+  | "messages"
+  | "edges"
+  | "lastMessage"
+  | "callClasses"
+  | "jobs"
+  | "envoyCalls"
+  | "declaredWaits"
+  | "pullRequests"
+  | "ciRuns"
+  | "legion"
+  | "admission"
+  | "lostIntervals"
+  | "asks"
+  | "toolCalls"
+  | "intervals";
+export type GapDefect = "unread" | "absent" | "corrupt" | "conflict" | "outcome_unknown" | "unrecognized";
+export type Source = { input: GapInput; key: string; defect: GapDefect };
+export type Gap = { sources: readonly Source[]; members: readonly Member[] };
+export type RuleId =
+  | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12" | "13" | "14"
+  | "L1" | "L1-unknown" | "gap" | "fact" | "residual" | "conflict";
+
+export type UnparsedCall = {
+  at: number;
+  callId: string;
+  reason: string;
+  input: "envoyCalls" | "declaredWaits";
+};
+
 export type WaitTarget = { kind: string; target: string; callId: string };
 /** One counted R6 interval with clock `whole`, uncut. */
 export type StateInterval = Span & {
@@ -56,9 +90,11 @@ export type StateInterval = Span & {
  * turn.
  */
 export type SessionMessage = { at: number; role: string; kind: string; text?: string };
-/** A successful `envoy_subscribe` or `envoy_unsubscribe` call; `topics` null removes every topic. */
+/** An Envoy subscription change. `topics` null removes every topic. */
 export type EnvoyCall = {
   at: number;
+  callId: string;
+  outcome: "ok" | "unknown";
   op: "subscribe" | "unsubscribe";
   topics: readonly string[] | null;
 };
@@ -75,15 +111,29 @@ export type EnvoyCall = {
  * the cut call give may include other activities, since the call may have ended them.
  */
 export type CutCall = { at: number; tool: "eval" | "write" };
-/** A `declare_wait` that Legion accepted. */
-export type DeclaredWait = { at: number; wakeAt: number; text: string };
+export type DeclaredWait = {
+  at: number;
+  callId: string;
+  wakeAtNs: Ns;
+  text: string;
+  outcome: "ok" | "unknown";
+};
+export type CiAttempt = Span & { key?: string };
+export const ciRunLimitMs = 35 * 86_400_000;
 export type PullRequestFacts = {
   queue: readonly Span[];
-  ci: readonly Span[];
-  closed: readonly number[];
+  active: readonly Span[];
+  ci: readonly CiAttempt[];
+  mergedAt: number | null;
+  subscriptionCloses: readonly number[];
+  closeReceipts: readonly number[];
+  stateGap: { at: number; source: Source; reason: string } | null;
 };
+export type AskSpan = Span & { askId: string };
+export type AskGap = { askId: string; at: number; defect: "absent" | "conflict" };
 /** A background job and the call that started it. */
 export type BackgroundJob = { job: string; callId: string; at: number };
+export type UndecodableJob = { undecodable: { callId: string; at: number } };
 export type LegionRecords = {
   issue: string;
   role: string;
@@ -91,6 +141,8 @@ export type LegionRecords = {
   claims: readonly { at: number; role: string; claim: string }[];
   phases: readonly { at: number; phase: string }[];
   admissionWaiting: readonly Span[];
+  admissionKnownFrom: number | null;
+  corrupt: readonly { at: number; seq: number }[];
 };
 export type LostInterval = Span & { causes: readonly string[] };
 /**
@@ -102,7 +154,7 @@ export type ToolCall = { callId: string; class: string; from: number; to: number
  * One call class with a call open in the window: `workMs` is its share of R6 `tool_work`, null
  * when that share is unknown. Its open time and starts come from the Experiment page's read.
  */
-export type ToolTime = { class: string; workMs: number | null };
+export type ToolTime = { class: string; workMs: number | null; workNs: Ns | null };
 
 /**
  * R6's classifier before Capture's F2, F4 and F5 change: for its sets the module derives F2 and F4.
@@ -146,23 +198,38 @@ export type SessionInput = {
   span: Read<Span>;
   set: Read<StateSet>;
   messages: Read<readonly SessionMessage[]>;
+  edges: Read<readonly SessionMessage[]>;
   lastMessage: Read<SessionMessage | null>;
   callClasses: Read<ReadonlyMap<string, string>>;
-  jobs: Read<readonly BackgroundJob[]>;
+  jobs: Read<readonly (BackgroundJob | UndecodableJob)[]>;
   envoyCalls: Read<readonly EnvoyCall[]>;
   /** From the read that gives `envoyCalls`; when that read fails, `envoyCalls` is unread. */
   cutCalls: readonly CutCall[];
+  unparsed: readonly UnparsedCall[];
   declaredWaits: Read<readonly DeclaredWait[]>;
   pullRequests: Read<ReadonlyMap<number, PullRequestFacts>>;
   legion: Read<LegionRecords> | null;
   lostIntervals: Read<readonly LostInterval[]>;
   /** The spans in which a Dispatch ask that this session opened was open; an open ask ends at +Infinity. */
-  asks: Read<readonly Span[]>;
+  asks: Read<readonly (AskSpan | AskGap)[]>;
   /** The pipeline's call rows that touch the window, uncut. */
   toolCalls: Read<readonly ToolCall[]>;
+  covered: { jobs: Span; admission: Span };
 };
 
-export type Slice = { member: Member; group: Group; startMs: number; endMs: number; rule: string };
+type LegacySlice = { member: Member; group: Group; startMs: number; endMs: number; rule: string };
+type EvidenceReason = { reason: string; sources: readonly Source[] };
+type InputReason = { reason: string; source: Source };
+export type SliceNote = { text: string; cut: "call" | "subscription" | null };
+export type Slice = LegacySlice & EvidenceReason & {
+  startNs: Ns;
+  endNs: Ns;
+  ruleId: RuleId;
+  unknownMembers: readonly Member[];
+  unknownGroups: readonly Group[];
+  notes: readonly SliceNote[];
+  openClasses: readonly string[];
+};
 
 /**
  * `sums` and `groups` hold the milliseconds laid down per member and per group, so both identities
@@ -170,8 +237,8 @@ export type Slice = { member: Member; group: Group; startMs: number; endMs: numb
  * member in `mayInclude` is known but took seconds that an unread rule would have examined (R8);
  * each member is listed once, and never in both lists.
  */
-export type TimeSplit = {
-  slices: Slice[];
+type LegacyTimeSplit = {
+  slices: LegacySlice[];
   sums: Record<Member, number>;
   values: Record<Member, number | null>;
   groups: Record<Group, number>;
@@ -189,11 +256,27 @@ export type TimeSplit = {
    * subscription that a cut call's note covers. */
   cutSubscriptionWaitMs: number;
   /** Each call class with time in the window, sorted by class. */
-  tools: readonly ToolTime[];
+  tools: readonly Omit<ToolTime, "workNs">[];
   /** Null, or the reason the calls were not read: then `tools` is empty. */
   toolsUnknown: string | null;
   /** Null, or the reason each `workMs` is null. */
   toolsWorkUnknown: string | null;
+};
+
+export type TimeSplit = Omit<LegacyTimeSplit, "slices" | "unknownMembers" | "tools" | "toolsUnknown" | "toolsWorkUnknown"> & {
+  slices: Slice[];
+  sumsNs: Record<Member, Ns>;
+  groupsNs: Record<Group, Ns>;
+  openNs: Ns | null;
+  openUnknown: InputReason | null;
+  unknownMembers: (EvidenceReason & { member: Member })[];
+  unknownGroups: (EvidenceReason & { group: Group })[];
+  unknownTime: (EvidenceReason & { member: Member; group: Group; ns: Ns })[];
+  cutCallNs: Ns;
+  cutSubscriptionWaitNs: Ns;
+  tools: readonly ToolTime[];
+  toolsUnknown: InputReason | null;
+  toolsWorkUnknown: InputReason | null;
 };
 
 type Excepted = "process_exit" | "abort" | "no_stop_reason" | "refusal" | "no_request";
@@ -316,6 +399,7 @@ const precedence: readonly Member[] = [
 ];
 
 type Cause = { member: Member; rule: string };
+export type Verdict = { cause: Cause } | { gap: Gap } | null;
 type Note = { rank: number; text: string; members?: ReadonlySet<Member>; cut?: "call" | "end" };
 const cutMembers: ReadonlySet<Member> = new Set(["idle", "cause_unknown"]);
 const cutNote: Readonly<Record<CutCall["tool"], Note>> = {
@@ -353,7 +437,7 @@ const cutEndNote: Readonly<Record<CutCall["tool"], Note>> = {
 };
 type Named = Cause & { notes: readonly Note[] };
 type Place = { interval: StateInterval } | { afterLast: boolean };
-type Draft = Slice & { notes: readonly Note[] };
+type Draft = LegacySlice & { notes: readonly Note[] };
 type UnreadRule =
   | "lost"
   | "edge"
@@ -504,7 +588,7 @@ class Session {
     const resets = missing(input.envoyCalls)
       ? []
       : input.envoyCalls
-          .filter((c) => c.op === "unsubscribe" && c.topics === null)
+          .filter((c) => c.outcome === "ok" && c.op === "unsubscribe" && c.topics === null)
           .map((c) => c.at);
     this.cutSpans = input.cutCalls.map((c) => ({
       from: c.at,
@@ -530,19 +614,24 @@ class Session {
     const times: number[] = [];
     const { lostIntervals, envoyCalls, declaredWaits, pullRequests, messages, asks } = this.input;
     if (!missing(lostIntervals)) for (const l of lostIntervals) times.push(l.from, l.to);
-    if (!missing(asks)) for (const a of asks) times.push(a.from, a.to);
+    if (!missing(asks)) for (const a of asks) times.push(...("at" in a ? [a.at] : [a.from, a.to]));
     if (!missing(envoyCalls)) for (const c of envoyCalls) times.push(c.at);
     for (const c of this.input.cutCalls) times.push(c.at);
-    if (!missing(declaredWaits)) for (const d of declaredWaits) times.push(d.at, d.wakeAt);
+    if (!missing(declaredWaits))
+      for (const d of declaredWaits) times.push(d.at, ceilMs(d.wakeAtNs));
     if (!missing(pullRequests))
       for (const facts of pullRequests.values()) {
-        for (const s of [...facts.queue, ...facts.ci]) times.push(s.from, s.to);
-        times.push(...facts.closed);
+        for (const s of [...facts.queue, ...facts.active, ...facts.ci]) times.push(s.from, s.to);
+        times.push(...facts.subscriptionCloses, ...facts.closeReceipts);
+        if (facts.mergedAt !== null) times.push(facts.mergedAt);
+        if (facts.stateGap !== null) times.push(facts.stateGap.at);
       }
     if (!missing(messages)) for (const m of messages) if (this.processExit(m)) times.push(m.at);
     const legion = this.legion;
     if (legion !== undefined) {
       for (const e of [...legion.lifecycle, ...legion.claims, ...legion.phases]) times.push(e.at);
+      for (const e of legion.corrupt) times.push(e.at);
+      if (legion.admissionKnownFrom !== null) times.push(legion.admissionKnownFrom);
       for (const s of legion.admissionWaiting) times.push(s.from, s.to);
     }
     return [...new Set(times)].sort((a, b) => a - b);
@@ -623,7 +712,11 @@ class Session {
     if (within(facts.queue, x))
       return { member: "merge_queue_wait", rule: `${rule} pull request in merge queue` };
     if (within(facts.ci, x)) return { member: "ci_wait", rule: `${rule} pull request CI run` };
-    const lastClose = Math.max(Number.NEGATIVE_INFINITY, ...facts.closed.filter((c) => c <= x));
+    const lastClose = Math.max(
+      Number.NEGATIVE_INFINITY,
+      ...[...facts.subscriptionCloses, ...(facts.mergedAt === null ? [] : [facts.mergedAt])]
+        .filter((c) => c <= x)
+    );
     const lastActive = Math.max(
       Number.NEGATIVE_INFINITY,
       ...[...facts.queue, ...facts.ci].map((s) => s.from).filter((t) => t <= x)
@@ -680,7 +773,7 @@ class Session {
       return strongest(
         targets.map((t) => {
           const launch = stateAt(
-            jobs.filter((j) => j.job === t.target),
+            jobs.filter((j): j is BackgroundJob => "job" in j && j.job === t.target),
             interval.from
           );
           const callId = launch?.callId ?? t.callId;
@@ -731,7 +824,7 @@ class Session {
           for (const d of declaredWaits)
             if (d.at <= x && this.namedPullRequests(d.text).has(pr))
               renewed = Math.max(renewed, d.at);
-        const closed = pullRequests.get(pr)?.closed ?? [];
+        const closed = pullRequests.get(pr)?.subscriptionCloses ?? [];
         if (closed.some((c) => c > renewed && c <= x)) continue;
       }
       const cause = this.topic(topic, x, "R5 subscription", notes);
@@ -751,7 +844,7 @@ class Session {
     this.passed("declared", notes);
     if (missing(declaredWaits)) return null;
     const newest = stateAt(declaredWaits, x);
-    if (newest === undefined || newest.wakeAt <= x) return null;
+    if (newest === undefined || ceilMs(newest.wakeAtNs) <= x) return null;
     const named = this.namedPullRequests(newest.text);
     if (named.size === 0) return { member: "agent_wait", rule: "R6 declared wait" };
     return strongest(
@@ -853,7 +946,7 @@ class Session {
   private openAsk(x: number, notes: Note[]): Cause | null {
     const { asks } = this.input;
     this.passed("asks", notes);
-    return !missing(asks) && within(asks, x)
+    return !missing(asks) && within(asks.filter((ask): ask is AskSpan => "from" in ask), x)
       ? { member: "person_wait", rule: "R10a the session's own Dispatch ask is open" }
       : null;
   }
@@ -993,11 +1086,11 @@ function gcd(a: bigint, b: bigint): bigint {
 
 function toolTime(
   calls: Read<readonly ToolCall[]>,
-  slices: readonly Slice[],
+  slices: readonly LegacySlice[],
   window: Span,
   toolWork: number,
   workUnknown: string | null
-): Pick<TimeSplit, "tools" | "toolsUnknown" | "toolsWorkUnknown"> {
+): Pick<LegacyTimeSplit, "tools" | "toolsUnknown" | "toolsWorkUnknown"> {
   if (missing(calls))
     return { tools: [], toolsUnknown: calls.missing, toolsWorkUnknown: calls.missing };
   const present = new Set(
@@ -1092,7 +1185,7 @@ function cutUnmatched(
   return { split: out, taken };
 }
 
-function sumsOf(slices: readonly Slice[]) {
+function sumsOf(slices: readonly LegacySlice[]) {
   const sums = Object.fromEntries(levelTwoMembers.map((m) => [m, 0])) as Record<Member, number>;
   const groups = Object.fromEntries(levelOneGroups.map((g) => [g, 0])) as Record<Group, number>;
   for (const s of slices) {
@@ -1102,8 +1195,8 @@ function sumsOf(slices: readonly Slice[]) {
   return { sums, groups, openMs: slices.reduce((total, s) => total + s.endMs - s.startMs, 0) };
 }
 
-function unreadSplit(input: SessionInput, window: Span, reason: string): TimeSplit {
-  const slices: Slice[] = [];
+function unreadSplit(input: SessionInput, window: Span, reason: string): LegacyTimeSplit {
+  const slices: LegacySlice[] = [];
   const { span } = input;
   if (!missing(span)) {
     const from = Math.max(window.from, span.from);
@@ -1135,7 +1228,7 @@ function unreadSplit(input: SessionInput, window: Span, reason: string): TimeSpl
  * 13 the ask. Idle time that a process exit decides carries no subscription note: the process
  * was down.
  */
-export function splitSession(input: SessionInput, window: Span): TimeSplit {
+function splitMilliseconds(input: SessionInput, window: Span): LegacyTimeSplit {
   const { span, set } = input;
   if (missing(span)) return unreadSplit(input, window, span.missing);
   if (missing(set)) return unreadSplit(input, window, set.missing);
@@ -1236,6 +1329,44 @@ export function splitSession(input: SessionInput, window: Span): TimeSplit {
   };
 }
 
+export function splitSession(input: SessionInput, window: ExactWindow): TimeSplit {
+  const split = splitMilliseconds(input, { from: floorMs(window.fromNs), to: ceilMs(window.toNs) });
+  const toolReason = (reason: string | null): InputReason | null =>
+    reason === null ? null : { reason, source: { input: "toolCalls", key: "read", defect: "unread" } };
+  return {
+    ...split,
+    slices: split.slices.map((slice) => ({
+      ...slice,
+      startNs: nsOfMs(slice.startMs),
+      endNs: nsOfMs(slice.endMs),
+      ruleId: "L1",
+      reason: slice.rule,
+      sources: [],
+      unknownMembers: [],
+      unknownGroups: [],
+      notes: [],
+      openClasses: [],
+    })),
+    sumsNs: Object.fromEntries(levelTwoMembers.map((m) => [m, nsOfMs(split.sums[m])])) as Record<Member, Ns>,
+    groupsNs: Object.fromEntries(levelOneGroups.map((g) => [g, nsOfMs(split.groups[g])])) as Record<Group, Ns>,
+    openNs: split.openMs === null ? null : nsOfMs(split.openMs),
+    openUnknown: missing(input.span)
+      ? { reason: input.span.missing, source: { input: "span", key: "read", defect: "unread" } }
+      : null,
+    unknownMembers: split.unknownMembers.map((entry) => ({ ...entry, sources: [] })),
+    unknownGroups: [],
+    unknownTime: [],
+    cutCallNs: nsOfMs(split.cutCallMs),
+    cutSubscriptionWaitNs: nsOfMs(split.cutSubscriptionWaitMs),
+    tools: split.tools.map((tool) => ({
+      ...tool,
+      workNs: tool.workMs === null ? null : nsOfMs(tool.workMs),
+    })),
+    toolsUnknown: toolReason(split.toolsUnknown),
+    toolsWorkUnknown: toolReason(split.toolsWorkUnknown),
+  };
+}
+
 /** The API design's parts (`total.parts`, `roles[].parts`, `sessions[].parts`). */
 export const apiParts = [
   "work",
@@ -1255,16 +1386,18 @@ function apiAnswer(split: TimeSplit) {
   const failedInModel = split.slices
     .filter((s) => s.group === "work" && s.member === "failed_model_request")
     .reduce((total, s) => total + s.endMs - s.startMs, 0);
-  const reasons = new Map(split.unknownMembers.map((u) => [u.member, u.reason]));
+  const reasons = new Map(split.unknownMembers.map((u) => [u.member, u]));
   const parts = {} as Record<ApiPart, number | null>;
-  const unknown: { part: ApiPart; reason: string }[] = [];
-  const put = (part: ApiPart, value: number, reason: string | null | undefined) => {
-    parts[part] = reason == null ? value : null;
-    if (reason != null) unknown.push({ part, reason });
+  const unknown: (EvidenceReason & { part: ApiPart })[] = [];
+  const put = (part: ApiPart, value: number, evidence: EvidenceReason | undefined) => {
+    parts[part] = evidence === undefined ? value : null;
+    if (evidence !== undefined) unknown.push({ part, reason: evidence.reason, sources: evidence.sources });
   };
   for (const part of apiParts)
     if ((levelOneGroups as readonly string[]).includes(part))
-      put(part, split.groups[part as Group], split.groupsUnknown ?? reasons.get(part as Member));
+      put(part, split.groups[part as Group], split.groupsUnknown === null
+        ? reasons.get(part as Member)
+        : { reason: split.groupsUnknown, sources: [] });
     else if (part === "failed_request_in_model")
       put(part, failedInModel, reasons.get("failed_model_request"));
     else put(part, split.sums[part as Member], reasons.get(part as Member));
@@ -1281,7 +1414,7 @@ export function partsOf(split: TimeSplit): Record<ApiPart, number | null> {
 }
 
 /** The API's `parts_unknown`: each null part of `partsOf` with its reason, in the parts' order. */
-export function partsUnknownOf(split: TimeSplit): { part: ApiPart; reason: string }[] {
+export function partsUnknownOf(split: TimeSplit): (EvidenceReason & { part: ApiPart })[] {
   return apiAnswer(split).unknown;
 }
 
