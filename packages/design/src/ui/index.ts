@@ -84,6 +84,7 @@ export {
   ListboxSearch,
   type ListboxSearchProps,
 } from "./Listbox";
+export { usePopupLayer } from "./layers";
 export {
   Menu,
   MenuCheckboxItem,
@@ -122,6 +123,14 @@ export {
   PopoverTrigger,
   type PopoverTriggerProps,
 } from "./Popover";
+export {
+  scrollPanelToShow,
+  scrollToShow,
+  shownSpan,
+  stuckSide,
+  uncoveredSpan,
+} from "./panel-scroll";
+export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
 export {
   Select,

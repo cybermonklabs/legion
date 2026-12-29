@@ -1,19 +1,18 @@
-import { ToolbarButton } from "@legion/design/ui";
+import { PaletteScope, ToolbarButton } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useRef } from "react";
 
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { borderDefault, card, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
+import { borderDefault, surfaceMutedBg, textSecondaryOnCanvas } from "../theme/shell-classes";
 import type { BarLook } from "./bar-look";
 import { CONTROL, type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ARM_ON_PRESS, armHeldControl, useFocusPlace } from "./focus-place";
 import { heldPress } from "./held-press";
+import { PanelPopover } from "./PanelPopover";
+import { useTooltips } from "./tooltips";
 
-export const PANEL_FRAME =
-  "flex max-h-[min(20rem,calc(100dvh-16px))] w-64 max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border shadow-lg";
+export const PANEL_FRAME = "flex max-h-[min(20rem,var(--available-height))] w-64 flex-col";
 
-export const FIELDS_FRAME =
-  "flex max-h-[calc(100dvh-16px)] w-[294px] max-w-[calc(100vw-16px)] flex-col overflow-y-auto rounded-lg border p-1 shadow-lg";
+const FIELDS_FRAME = "flex w-[294px] flex-col";
 
 export interface BarAppearance {
   readonly kind: "bar";
@@ -48,7 +47,6 @@ export interface PanelTriggerOptions {
   readonly openOnArrow?: boolean;
   readonly panelClassName?: string;
   readonly panelLabel?: string;
-  readonly pressClosesToTrigger?: boolean;
   readonly role?: "menuitem";
   readonly size?: ControlSize;
   readonly stacked?: boolean;
@@ -76,13 +74,13 @@ export function PanelTrigger({
   openOnArrow = false,
   panelClassName,
   panelLabel,
-  pressClosesToTrigger = false,
   role,
   size = "comfortable",
   stacked = false,
   title,
   tooltip,
 }: PanelTriggerProps): ReactNode {
+  const tooltips = useTooltips();
   const trigger = useRef<HTMLButtonElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const noteFocus = useFocusPlace(
@@ -97,7 +95,10 @@ export function PanelTrigger({
     trigger.current?.focus();
   };
   const press = heldPress(ariaDisabled, () => onOpenChange(true));
-  const pressWhileOpen = pressClosesToTrigger ? close : () => onOpenChange(false);
+  const pressWhileOpen = () => {
+    onOpenChange(false);
+    trigger.current?.focus();
+  };
   const ownTrigger = `rounded-lg border text-sm font-semibold whitespace-nowrap refused:opacity-40 ${controlPadding[size]} ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnCanvas}`;
   const bar =
     appearance?.kind === "bar" && typeof label === "string"
@@ -153,32 +154,30 @@ export function PanelTrigger({
           tone={bar.filled ? "filled" : counted ? "tint" : fields && open ? "pressed" : "quiet"}
         />
       )}
-      {open ? (
-        <AnchoredPanel
+      <PaletteScope name={panelClassName === undefined || tooltips ? null : "page"}>
+        <PanelPopover
           align={align}
           anchorRef={trigger}
           className={
             panelClassName ??
-            (fields
-              ? `${FIELDS_FRAME} text-sm font-normal ${card}`
-              : `${PANEL_FRAME} text-sm font-normal ${stacked ? "items-start gap-2 p-2" : "p-1"} ${card}`)
+            (fields ? FIELDS_FRAME : `${PANEL_FRAME} ${stacked ? "items-start gap-2 p-2" : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
-          onDismiss={() => onOpenChange(false)}
-          role="dialog"
+          onOpenChange={onOpenChange}
+          open={open}
         >
           {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - where a press can remove a control while the panel stays open, the focus handler records its place and the capture handlers arm its hand-off (`useFocusPlace`, `armOnPress`). A menu whose choice closes it returns focus through close instead. */}
           <div
-            className="contents"
+            className={panelClassName === undefined ? "contents" : "contents text-base"}
             {...(handOffOnPress ? ARM_ON_PRESS : undefined)}
             onFocus={handOffOnPress ? noteFocus : undefined}
             ref={content}
           >
-            {children(close)}
+            {open ? children(close) : null}
           </div>
-        </AnchoredPanel>
-      ) : null}
+        </PanelPopover>
+      </PaletteScope>
     </>
   );
 }

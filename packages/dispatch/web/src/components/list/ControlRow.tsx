@@ -15,8 +15,7 @@ import {
 import { focusOnDocument } from "../../features/shell/roving";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { borderDefault, borderTransparent, card } from "../../theme/shell-classes";
-import { AnchoredPanel } from "../AnchoredPanel";
+import { borderDefault, borderTransparent } from "../../theme/shell-classes";
 import { BarAction, type BarActionProps } from "../BarAction";
 import { Chip } from "../Chip";
 import type { ColumnsMenu, ColumnsMenuProps } from "../ColumnsMenu";
@@ -26,18 +25,19 @@ import { type FilterChip, filterChips } from "../filter-chips";
 import { ARM_ON_PRESS, landWhole, useFocusPlace } from "../focus-place";
 import { MoreMenu } from "../MoreMenu";
 import { useNarrowBar } from "../narrow-bar";
+import { PanelPopover } from "../PanelPopover";
 import { PANEL_FRAME, PanelTrigger } from "../PanelTrigger";
 import { SEARCH_HINT_ROOM, SearchBox, type SearchBoxProps } from "../SearchBox";
 import { SegmentedControl, type SegmentedControlProps } from "../SegmentedControl";
 import { ViewPanel, type ViewPanelOptions } from "../ViewPanel";
 
-const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2 ${card}`;
+const MORE_PANEL_CLASS = `${PANEL_FRAME} items-start gap-2 p-2`;
 
 export type FilterTriggerProps = Omit<ViewPanelOptions, "label">;
 
 const FILTER_WORD = "Filter";
 
-const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3 text-sm ${card}`;
+const OPTIONS_PANEL_CLASS = `${PANEL_FRAME} items-start gap-3 p-3`;
 
 const SLACK_PX = 0.5;
 
@@ -491,33 +491,31 @@ export function ControlRow<TData = unknown>({
           {searchGivesWay ? `+${inPanel.length}` : `+${inPanel.length} more`}
         </Chip>
       )}
-      {open ? (
-        <AnchoredPanel
-          anchorRef={moreRef}
-          className={MORE_PANEL_CLASS}
-          label={moreName}
-          onDismiss={() => setOpen(false)}
-          role="dialog"
+      <PanelPopover
+        anchorRef={moreRef}
+        className={MORE_PANEL_CLASS}
+        label={moreName}
+        onOpenChange={setOpen}
+        open={open}
+      >
+        {}
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
+        <div
+          className="contents"
+          onClickCapture={(event) => {
+            const held = chipHolding(event.currentTarget, event.target);
+            if (held === null) return;
+            handOff.start(
+              { from: held.from, index: shown + held.index, panelPlace: held.index },
+              (into) => held.from.contains(into)
+            );
+          }}
+          onKeyDown={deleteChip}
+          ref={panelRef}
         >
-          {}
-          {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only act on a chip of the panel, which is a button or a link of its own: they note which chip a click takes off, and press the focused chip on Delete, so the list needs no role of its own. */}
-          <div
-            className="contents"
-            onClickCapture={(event) => {
-              const held = chipHolding(event.currentTarget, event.target);
-              if (held === null) return;
-              handOff.start(
-                { from: held.from, index: shown + held.index, panelPlace: held.index },
-                (into) => held.from.contains(into)
-              );
-            }}
-            onKeyDown={deleteChip}
-            ref={panelRef}
-          >
-            {inPanel}
-          </div>
-        </AnchoredPanel>
-      ) : null}
+          {inPanel}
+        </div>
+      </PanelPopover>
     </div>
   );
 
@@ -713,15 +711,15 @@ export function ControlRow<TData = unknown>({
       ) : (
         phoneBar
       )}
-      {phone !== undefined && optionsOpen ? (
-        <AnchoredPanel
+      {phone === undefined ? null : (
+        <PanelPopover
           align="right"
           anchorRef={optionsRef}
           className={OPTIONS_PANEL_CLASS}
           id={optionsId}
           label={phone.label}
-          onDismiss={() => setOptionsOpen(false)}
-          role="dialog"
+          onOpenChange={setOptionsOpen}
+          open={optionsOpen}
         >
           {children?.("lead")}
           {}
@@ -730,8 +728,8 @@ export function ControlRow<TData = unknown>({
             {triggerSlot}
             <Slot stacked>{endControls}</Slot>
           </div>
-        </AnchoredPanel>
-      ) : null}
+        </PanelPopover>
+      )}
     </div>
   );
 }
