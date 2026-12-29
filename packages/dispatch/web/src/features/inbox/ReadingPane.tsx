@@ -248,7 +248,6 @@ function MarkingLine({
               : `${counted}, which ${agentText.label(approved.by)} approved`
           }`}
       {onNextChange === undefined ? null : (
-        // biome-ignore lint/plugin/native-control: Next change in the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch); the design Button draws a 12 px inset and a border and takes no className, so it cannot draw it unchanged
         <button className={dsGhostControl} onClick={onNextChange} type="button">
           Next change
         </button>
