@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,53 +22,63 @@ const originTipsToken = "ghs_origin_tips"
 
 func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 	t.Parallel()
-	repo := ghrepo.MustParse("acme/widgets")
-	root := t.TempDir()
-	bare := filepath.Join(root, "remote.git")
-	runSetup(t, root, fixturegit.InitBare(bare, "main")...)
-	git := func(argv ...string) string {
-		t.Helper()
-		return strings.TrimSpace(runSetup(t, bare, append([]string{"git", "--git-dir=" + bare}, argv...)...))
-	}
-	const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-	main := git("commit-tree", emptyTree, "-m", "main")
-	git("update-ref", "refs/heads/main", main)
-	commit := func(message string) string {
-		t.Helper()
-		return git("commit-tree", emptyTree, "-p", main, "-m", message)
-	}
-	branch, preserved, released, pulled := commit("a branch"), commit("preserved"), commit("released"), commit("a pull request")
-	git("update-ref", "refs/heads/feature", branch)
-	git("update-ref", "refs/tags/preserve/ACME-1/keep", preserved)
-	git("tag", "-a", "-m", "a release", "v1", released)
-	git("update-ref", "refs/pull/1/head", pulled)
-	annotated := git("rev-parse", "refs/tags/v1")
-	origin := fixturegit.NewHTTPOrigin(t, bare, repo.String(), originTipsToken)
+	for _, tc := range []struct {
+		format, emptyTree string
+		requests          int
+	}{
+		{format: "sha1", emptyTree: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", requests: 1},
+		{format: "sha256", emptyTree: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321", requests: 2},
+	} {
+		t.Run(tc.format, func(t *testing.T) {
+			t.Parallel()
+			repo := ghrepo.MustParse("acme/widgets")
+			root := t.TempDir()
+			bare := filepath.Join(root, "remote.git")
+			runSetup(t, root, append(fixturegit.InitBare(bare, "main"), "--object-format="+tc.format)...)
+			git := func(argv ...string) string {
+				t.Helper()
+				return strings.TrimSpace(runSetup(t, bare, append([]string{"git", "--git-dir=" + bare}, argv...)...))
+			}
+			main := git("commit-tree", tc.emptyTree, "-m", "main")
+			git("update-ref", "refs/heads/main", main)
+			commit := func(message string) string {
+				t.Helper()
+				return git("commit-tree", tc.emptyTree, "-p", main, "-m", message)
+			}
+			branch, preserved, released, pulled := commit("a branch"), commit("preserved"), commit("released"), commit("a pull request")
+			git("update-ref", "refs/heads/feature", branch)
+			git("update-ref", "refs/tags/preserve/ACME-1/keep", preserved)
+			git("tag", "-a", "-m", "a release", "v1", released)
+			git("update-ref", "refs/pull/1/head", pulled)
+			annotated := git("rev-parse", "refs/tags/v1")
+			origin := fixturegit.NewHTTPOrigin(t, bare, repo.String(), originTipsToken)
 
-	read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: origin.Base}, origin.CA, func(_ context.Context, asked ghrepo.Repository) (string, error) {
-		if asked != repo {
-			t.Errorf("the token was asked for %s, want %s", asked, repo)
-		}
-		return originTipsToken, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tips, err := read(context.Background(), repo)
-	if err != nil {
-		t.Fatalf("read origin's tips: %v", err)
-	}
-	for name, id := range map[string]string{"main": main, "the branch": branch, "the lightweight tag's commit": preserved,
-		"the annotated tag's commit": released, "the annotated tag": annotated} {
-		if !tips[id] {
-			t.Errorf("origin's tips %v lack %s, %s", tips, name, id)
-		}
-	}
-	if tips[pulled] {
-		t.Errorf("origin's tips name %s, which only refs/pull/1/head holds", pulled)
-	}
-	if presented := origin.Presented(); len(presented) != 1 || presented[0] != originTipsToken {
-		t.Errorf("the read presented %q, want one request with the repository's token", presented)
+			read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: origin.Base}, origin.CA, func(_ context.Context, asked ghrepo.Repository) (string, error) {
+				if asked != repo {
+					t.Errorf("the token was asked for %s, want %s", asked, repo)
+				}
+				return originTipsToken, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tips, err := read(context.Background(), repo)
+			if err != nil {
+				t.Fatalf("read origin's tips: %v", err)
+			}
+			for name, id := range map[string]string{"main": main, "the branch": branch, "the lightweight tag's commit": preserved,
+				"the annotated tag's commit": released, "the annotated tag": annotated} {
+				if !tips[id] {
+					t.Errorf("origin's tips %v lack %s, %s", tips, name, id)
+				}
+			}
+			if tips[pulled] {
+				t.Errorf("origin's tips name %s, which only refs/pull/1/head holds", pulled)
+			}
+			if presented := origin.Presented(); !slices.Equal(presented, slices.Repeat([]string{originTipsToken}, tc.requests)) {
+				t.Errorf("the read presented %q, want the repository's token on each of its %d requests", presented, tc.requests)
+			}
+		})
 	}
 }
 
@@ -77,13 +89,16 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	token := func(value string) func(context.Context, ghrepo.Repository) (string, error) {
 		return func(context.Context, ghrepo.Repository) (string, error) { return value, nil }
 	}
-	answered := func(status int, body string) (GitOrigin, []byte) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(body))
-		}))
+	serving := func(answer http.HandlerFunc) (GitOrigin, []byte) {
+		server := httptest.NewTLSServer(answer)
 		t.Cleanup(server.Close)
 		return GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	}
+	answered := func(status int, body string) (GitOrigin, []byte) {
+		return serving(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		})
 	}
 	for _, tc := range []struct {
 		name   string
@@ -101,6 +116,13 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 		{name: "an answer cut before its flush", origin: func() (GitOrigin, []byte) {
 			return answered(http.StatusOK, pktLine(strings.Repeat("a", 40)+" refs/heads/main\n"))
 		}, says: "flush"},
+		{name: "a SHA-256 origin that fails once asked in its format", origin: func() (GitOrigin, []byte) {
+			return serving(func(w http.ResponseWriter, r *http.Request) {
+				if asked, _ := io.ReadAll(r.Body); strings.Contains(string(asked), "object-format=sha256") {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			})
+		}, says: "503"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -165,6 +187,37 @@ func TestOriginTipsKeepVerifiedTipsWhenNotesFetchFails(t *testing.T) {
 	}
 	if want := map[string]bool{branch: true, tag: true, note: true}; !maps.Equal(tips, want) {
 		t.Fatalf("origin's tips = %v, want its verified refs %v despite the refused fetch", tips, want)
+	}
+}
+
+func TestOriginTipsHoldTheCommitsOfOriginsNotesInEitherFormat(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			git := func(argv ...string) string {
+				t.Helper()
+				return strings.TrimSpace(runSetup(t, origin.remote, append([]string{"git", "--git-dir=" + origin.remote}, argv...)...))
+			}
+			noted := git("commit-tree", "main^{tree}", "-m", "work a note keeps")
+			notes := git("commit-tree", "main^{tree}", "-p", noted, "-m", "the notes")
+			git("update-ref", "refs/notes/progress", notes)
+			repo := ghrepo.MustParse("acme/widgets")
+			served := fixturegit.NewHTTPOrigin(t, origin.remote, repo.String(), originTipsToken)
+			read, err := NewOriginTips(procgroup.NoReaper, GitOrigin{Base: served.Base}, served.CA,
+				func(context.Context, ghrepo.Repository) (string, error) { return originTipsToken, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			tips, err := read(context.Background(), repo)
+			if err != nil {
+				t.Fatalf("read a %s origin that holds notes: %v", format, err)
+			}
+			if want := map[string]bool{origin.head: true, notes: true, noted: true}; !maps.Equal(tips, want) {
+				t.Errorf("origin's tips = %v, want main, the notes ref and the commit only the notes reach %v", tips, want)
+			}
+		})
 	}
 }
 
