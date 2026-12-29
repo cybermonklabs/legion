@@ -119,6 +119,7 @@ type SessionConsumers struct {
 	pendingMu                  sync.Mutex
 	pending                    map[string]uint64
 	restartRecords             map[string]restartRecord
+	pendingPastEnd             map[string]bool
 	createFault                func(consumer string) error
 	updateFault                func(consumer string) error
 	deleteAnswerFault          func(consumer string) error
@@ -341,7 +342,7 @@ func (s *SessionConsumers) startFor(name string, startSeq, kept uint64, wasStopp
 		start.seq, start.caller = kept, false
 	}
 	if pending, ok := s.pendingStart(name); ok {
-		start.seq, start.caller = pending, false
+		start.seq, start.caller, start.pastEnd = pending, false, s.isPendingPastEnd(name)
 	}
 	return start
 }
@@ -499,6 +500,15 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	if s.fresh != nil {
 		return s.freshRestartAtFloor(ctx, sessionID, subjects, drops)
 	}
+	start, err := s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	if errors.Is(err, errResumeRecordMoved) {
+		// Another writer's record landed under the restart's read: read the consumer and the record again.
+		return s.restartFixedAtFloor(ctx, sessionID, subjects, drops)
+	}
+	return start, err
+}
+
+func (s *SessionConsumers) restartFixedAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -506,8 +516,13 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	stream := s.joinStreamRead()
 	info, err := s.info(ctx, name)
 	var judged *judgedEnd
+	// An earlier attempt's judgement stands: the record it wrote moved the stream's end.
+	pastEnd := s.isPendingPastEnd(name)
 	if err == nil {
 		cause := s.recreateBeforeKeep(info, filters, drops)
+		if cause == "" && pastEnd {
+			cause = recreatePastStreamEnd
+		}
 		if cause == "" {
 			var start SessionConsumerStart
 			if start, cause, judged, err = s.keepAtFloor(ctx, sessionID, name, info, filters, stream); err != nil || cause == "" {
@@ -531,10 +546,13 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 		}
 		// Recorded before the delete: a process that stops or dies between the delete and the create
 		// takes the pending start with it, and the next create reads this record instead.
-		if err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged); err != nil {
+		if pastEnd, err = s.recordRestartFloor(ctx, sessionID, name, startSeq-1, judged, pastEnd); err != nil {
 			return SessionConsumerStart{}, err
 		}
 		s.setPendingStart(name, startSeq)
+		if pastEnd {
+			s.setPendingPastEnd(name)
+		}
 		if _, err := s.delete(ctx, name); err != nil {
 			if errors.Is(err, errDeleteUnanswered) {
 				s.reportUnansweredDelete(ctx, sessionID, name, passedOver)
@@ -551,7 +569,7 @@ func (s *SessionConsumers) restartAtFloor(ctx context.Context, sessionID string,
 	default:
 		return SessionConsumerStart{}, err
 	}
-	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged})
+	start, err := s.create(ctx, sessionID, name, filters, consumerStart{seq: startSeq, judged: judged, pastEnd: pastEnd})
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
@@ -750,11 +768,12 @@ func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, 
 		}
 		info = read
 	}
-	floor, err := s.recordResumeFloorAt(ctx, sessionID, ackFloor(info))
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, ackFloor(info), s.isPendingPastEnd(name))
 	if err != nil {
 		return SessionConsumerDelete{}, err
 	}
 	s.setPendingStart(name, 0)
+	s.forgetRestartRecord(name)
 	deleted, err := s.delete(ctx, name)
 	answer := SessionConsumerDelete{Floor: floor, Deleted: deleted}
 	if deleted {
@@ -768,11 +787,12 @@ func (s *SessionConsumers) recordDroppedStart(ctx context.Context, sessionID, na
 	if !ok {
 		return 0, nil
 	}
-	floor, err := s.recordResumeFloorAt(ctx, sessionID, pending-1)
+	floor, err := s.recordDeregisteredFloor(ctx, sessionID, pending-1, s.isPendingPastEnd(name))
 	if err != nil {
 		return 0, err
 	}
 	s.setPendingStart(name, 0)
+	s.forgetRestartRecord(name)
 	return floor, nil
 }
 
@@ -786,6 +806,7 @@ func (s *SessionConsumers) pendingStart(name string) (uint64, bool) {
 func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
+	delete(s.pendingPastEnd, name)
 	if start == 0 {
 		delete(s.pending, name)
 		return
@@ -794,6 +815,22 @@ func (s *SessionConsumers) setPendingStart(name string, start uint64) {
 		s.pending = map[string]uint64{}
 	}
 	s.pending[name] = start
+}
+
+// setPendingPastEnd marks name's pending start as one found past the stream's end.
+func (s *SessionConsumers) setPendingPastEnd(name string) {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	if s.pendingPastEnd == nil {
+		s.pendingPastEnd = map[string]bool{}
+	}
+	s.pendingPastEnd[name] = true
+}
+
+func (s *SessionConsumers) isPendingPastEnd(name string) bool {
+	s.pendingMu.Lock()
+	defer s.pendingMu.Unlock()
+	return s.pendingPastEnd[name]
 }
 
 type ConsumerPosition struct {
@@ -1305,6 +1342,8 @@ type consumerStart struct {
 	caller    bool
 	afterStop bool
 	judged    *judgedEnd
+	// pastEnd says a restart found seq past the stream's end before writing its own record.
+	pastEnd bool
 }
 
 // create creates consumer name, of session sessionID, filtering on filters and starting at stream
@@ -1436,7 +1475,7 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	}
 	unclamped := startSeq
 	bound, clamped := state, true
-	if start.judged == nil || start.judged.seq != startSeq {
+	if !start.pastEnd && (start.judged == nil || start.judged.seq != startSeq) {
 		if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
 			return nil, err
 		}

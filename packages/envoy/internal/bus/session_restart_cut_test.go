@@ -2,8 +2,10 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -260,6 +262,233 @@ func TestARestartLeavesAnotherWritersResumeRecord(t *testing.T) {
 			if floor, ok, err := consumers.resumeFloor(ctx, session, state.id); err != nil || !ok || floor != 0 {
 				t.Fatalf("the resume record after the restart = floor %d, held %t, %v; want the other writer's floor 0", floor, ok, err)
 			}
+		})
+	}
+}
+
+func anotherListener(t *testing.T) *SessionConsumers {
+	t.Helper()
+	consumers, err := ConnectSessionConsumers([]string{testnats.URL(t)}, 0, nil, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect another listener: %v", err)
+	}
+	t.Cleanup(consumers.Close)
+	return consumers
+}
+
+// restartWhoseCreateFails leaves the session with no consumer, a pending start and the restart's record.
+func restartWhoseCreateFails(t *testing.T, consumers *SessionConsumers, session string, filters []string) {
+	t.Helper()
+	consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
+	defer consumers.SetCreateFault(nil)
+	if start, err := consumers.RestartAtFloor(testwait.Context(t), session, append(filters, "notifications.github.o.r.push")); err == nil {
+		t.Fatalf("control: RestartAtFloor whose create faulted = %+v, want an error", start)
+	}
+}
+
+// heldSession is a session whose consumer has one message awaiting an ack, at a sequence above 1.
+func heldSession(t *testing.T, session string) (*Client, *SessionConsumers, []string, uint64) {
+	t.Helper()
+	owner, consumers := sessionConsumersOnStream(t)
+	filters := []string{contracts.LegacyAgentSubject(session)}
+	if _, err := consumers.Ensure(testwait.Context(t), session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	publishStored(t, owner, contracts.LegacyAgentSubject(session+"_bystander"), "so that the floor is above 0")
+	return owner, consumers, filters, holdOneUnderAWaitingPull(t, owner, consumers, session, filters[0])
+}
+
+func requireResumeFloor(t *testing.T, consumers *SessionConsumers, session string, want uint64, held bool) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	state, err := consumers.streamState(ctx)
+	if err != nil {
+		t.Fatalf("stream state: %v", err)
+	}
+	if floor, ok, err := consumers.resumeFloor(ctx, session, state.id); err != nil || ok != held || floor != want {
+		t.Fatalf("the session's resume record = floor %d, held %t, %v; want floor %d, held %t", floor, ok, err, want, held)
+	}
+}
+
+func TestARestartKeepsADeregistrationRecordedUnderItsRead(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_beside_a_deregistration"
+	owner, consumers, filters, held := heldSession(t, session)
+	ctx := testwait.Context(t)
+	other := anotherListener(t)
+	var once sync.Once
+	var written error
+	// The other listener's deregistration records its floor after the restart read the record, and
+	// its delete arrives once the restart is done.
+	consumers.recordFault = func(string) error {
+		once.Do(func() { _, written = other.recordResumeFloorAt(ctx, session, held-1) })
+		return nil
+	}
+	requireMadeAgain(t, consumers, session, filters)
+	if written != nil {
+		t.Fatalf("write the deregistration's record: %v", written)
+	}
+	if _, err := other.delete(ctx, fixedName(t, session)); err != nil {
+		t.Fatalf("the deregistration's delete: %v", err)
+	}
+	later := publishStored(t, owner, filters[0], "later")
+	if _, err := other.Ensure(ctx, session, filters, later); err != nil {
+		t.Fatalf("the session's next registration: %v", err)
+	}
+	requireConsumerStart(t, other, session, held, "the first message the deregistration left the session")
+}
+
+func TestARestartPutsARecordBackWithoutLengtheningItsLife(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_over_an_older_record"
+	owner, consumers, filters, _ := heldSession(t, session)
+	ctx := testwait.Context(t)
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+		t.Fatalf("record the older floor: %v", err)
+	}
+	subject := SessionResumeSubject(session)
+	first, err := owner.LastStoredMessage(ctx, subject)
+	if err != nil {
+		t.Fatalf("read the older record: %v", err)
+	}
+	requireMadeAgain(t, consumers, session, filters)
+	back, err := owner.LastStoredMessage(ctx, subject)
+	if err != nil {
+		t.Fatalf("read the record put back: %v", err)
+	}
+	var record struct {
+		Since time.Time `json:"since"`
+	}
+	if err := json.Unmarshal(back.Data, &record); err != nil {
+		t.Fatalf("decode the record put back: %v", err)
+	}
+	if back.Sequence == first.Sequence || !record.Since.Equal(first.Time) {
+		t.Fatalf("the record put back, stored at %d over the one at %d, counts its life from %s; want %s, when the older one was written", back.Sequence, first.Sequence, record.Since, first.Time)
+	}
+
+	state, err := consumers.streamState(ctx)
+	if err != nil {
+		t.Fatalf("stream state: %v", err)
+	}
+	expired, err := json.Marshal(map[string]any{"floor": 0, "stream_id": state.id, "since": time.Now().Add(-streamDuplicateWindow - time.Minute)})
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if _, err := owner.publishStoredRaw(ctx, subject, expired, nil); err != nil {
+		t.Fatalf("store a record past its life: %v", err)
+	}
+	requireResumeFloor(t, consumers, session, 0, false)
+}
+
+func TestARestartDoesNotPutBackARecordAnEarlierRestartLeft(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_after_one_left_behind"
+	_, consumers, filters, held := heldSession(t, session)
+	ctx := testwait.Context(t)
+	restartWhoseCreateFails(t, consumers, session, filters)
+	// A listener that did not write that record creates the consumer, and later makes it again.
+	next := anotherListener(t)
+	if _, err := next.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("the registration at the next listener: %v", err)
+	}
+	pull := pullSession(t, next, session)
+	requireNext(t, pull, held, "the message held before the failed restart")
+	pull.Stop()
+	waitForAckPending(t, next, session, 1)
+	requireMadeAgain(t, next, session, filters)
+	requireResumeFloor(t, next, session, 0, false)
+}
+
+func TestARestartTakesBackOnlyItsOwnRecordAtASequenceTakenAgain(t *testing.T) {
+	t.Parallel()
+	const session = "ses_restart_record_sequence_taken_again"
+	owner, consumers, filters, _ := heldSession(t, session)
+	ctx := testwait.Context(t)
+	restartWhoseCreateFails(t, consumers, session, filters)
+	if _, err := consumers.recordResumeFloorAt(ctx, session, 0); err != nil {
+		t.Fatalf("record another listener's deregistration: %v", err)
+	}
+	stored, err := owner.LastStoredMessage(ctx, SessionResumeSubject(session))
+	if err != nil {
+		t.Fatalf("read the deregistration's record: %v", err)
+	}
+	// After a loss of the stream sequences are taken again, so another's record can sit at the one the
+	// restart's record took.
+	name := fixedName(t, session)
+	consumers.pendingMu.Lock()
+	record, ok := consumers.restartRecords[name]
+	record.at = stored.Sequence
+	consumers.restartRecords[name] = record
+	consumers.pendingMu.Unlock()
+	if !ok {
+		t.Fatal("control: the failed restart kept nothing of its record")
+	}
+	if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+	requireResumeFloor(t, consumers, session, 0, true)
+}
+
+func TestADeregistrationAfterAFailedRestartForgetsTheRestartsRecord(t *testing.T) {
+	t.Parallel()
+	const session = "ses_deregistered_after_a_failed_restart"
+	_, consumers, filters, _ := heldSession(t, session)
+	restartWhoseCreateFails(t, consumers, session, filters)
+	if _, err := consumers.Delete(testwait.Context(t), session, nil); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	consumers.pendingMu.Lock()
+	defer consumers.pendingMu.Unlock()
+	if len(consumers.restartRecords) != 0 {
+		t.Fatalf("the listener still holds %v of the deregistered session's restart", consumers.restartRecords)
+	}
+}
+
+func TestAStartOnePastTheStreamsEndStaysPastItAfterTheRestartsOwnRecord(t *testing.T) {
+	t.Parallel()
+	for i, row := range []struct {
+		name                      string
+		createFails, deregistered bool
+	}{
+		{name: "made again for a waiting request"},
+		{name: "the create fails, then the session registers", createFails: true},
+		{name: "the create fails, a deregistration comes, then the session registers", createFails: true, deregistered: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			ctx := testwait.Context(t)
+			session := fmt.Sprintf("ses_one_past_the_end_%d", i)
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			held := publishStored(t, owner, filters[0], "held")
+			// two past the stream's last sequence is one past the highest start a consumer of it can have
+			createAsAnEarlierBuild(t, consumers, session, filters, 2)
+			restart := consumers.RestartAtFloor
+			if row.createFails {
+				consumers.SetCreateFault(func(string) error { return errors.New("the create faulted") })
+			} else {
+				pullSession(t, consumers, session)
+				waitUntil(t, "a pull request to wait", func() (bool, string) {
+					waiting := consumerInfo(t, consumers, session).NumWaiting
+					return waiting > 0, fmt.Sprintf("NumWaiting %d", waiting)
+				})
+				restart = consumers.RestartAtFloorDroppingRequests
+			}
+			if _, err := restart(ctx, session, filters); (err != nil) != row.createFails {
+				t.Fatalf("restart: %v", err)
+			}
+			consumers.SetCreateFault(nil)
+			if row.deregistered {
+				if _, err := consumers.Delete(ctx, session, nil); err != nil {
+					t.Fatalf("delete: %v", err)
+				}
+			}
+			if row.createFails {
+				if _, err := consumers.Ensure(ctx, session, filters, 0); err != nil {
+					t.Fatalf("the next registration: %v", err)
+				}
+			}
+			requireConsumerStart(t, consumers, session, held, "the stream's first message, which a start past the end must not skip")
 		})
 	}
 }
