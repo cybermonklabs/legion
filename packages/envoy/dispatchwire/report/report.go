@@ -142,7 +142,8 @@ func (c ReviewComparison) Matches(p Placement, base string) bool {
 // ProvesFull reports whether the record proves one exact comparison from a unique merge base.
 func (c ReviewComparison) ProvesFull() bool {
 	return c.State == ReviewComparisonProved && c.RepositoryID > 0 &&
-		contracts.ValidCommitID(c.Base) && !contracts.ZeroCommitID(c.Base) && contracts.ValidCommitID(c.Head) && !contracts.ZeroCommitID(c.Head) &&
+		contracts.ValidCommitID(c.Base) && !contracts.ZeroCommitID(c.Base) &&
+		contracts.ValidCommitID(c.Head) && !contracts.ZeroCommitID(c.Head) &&
 		contracts.ValidCommitID(c.MergeBase) && !contracts.ZeroCommitID(c.MergeBase) &&
 		len(c.Base) == len(c.Head) && len(c.MergeBase) == len(c.Head)
 }

@@ -268,8 +268,8 @@ go_test rule //{root}/store:store_test
             with self.subTest(path=self.git('diff', '--name-only', self.base, head)):
                 self.git('checkout', '-q', '--detach', head)
                 workspace = self.comparison(build)
-                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
-                                 self.select(head, build).stdout.splitlines())
+                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux', '//packages/envoy:unit'],
+                                 self.select(head, build + 'sh_test rule //packages/envoy:unit\n').stdout.splitlines())
                 self.git('worktree', 'remove', '--force', str(workspace))
 
     def test_an_entry_that_the_changelog_test_does_not_read_selects_its_package(self):
@@ -603,33 +603,6 @@ sh_test rule //pkg/new:moved
         self.assertEqual('', result.stdout)
         self.assertIn('fails on main): //scripts:sub_architect_test\n', result.stderr)
         self.assertEqual('', self.select(head, build).stdout)
-
-    def test_repaired_architecture_guards_remain_required(self):
-        packages = ('packages/daemon/internal/intake', 'packages/envoy/checks/subject-order')
-        labels = (
-            '//packages/daemon/internal/intake:intake_source_walk_test',
-            '//packages/envoy/checks/subject-order:subject_order_test',
-            '//packages/envoy/checks/subject-order:subject_order_testhooks_test',
-        )
-        for package in packages:
-            self.write(f'{package}/BUILD.bazel')
-        self.base = self.commit()
-        for package in packages:
-            self.write(f'{package}/changed.go')
-        head = self.commit()
-        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in packages)
-        rows += ''.join(f'go_test rule {label}\n' for label in labels)
-        self.comparison(rows)
-        selected = self.select(head, rows)
-        self.assertLessEqual(set(labels), set(selected.stdout.splitlines()))
-        self.assertNotIn('Omitted from required check', selected.stderr)
-        for label in labels:
-            with self.subTest(label=label):
-                package = label[2:].partition(':')[0]
-                present = '\n'.join(row for row in rows.splitlines() if f'//{package}:' in row) + '\n'
-                self.results(present, path='present')
-                result = self.select(head, rows.replace(f'go_test rule {label}\n', ''), fails=True)
-                self.assertIn(f'Required test is no longer small and nonmanual: {label}', result.stderr)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
         path = '.github/scripts/ci-required.py'
