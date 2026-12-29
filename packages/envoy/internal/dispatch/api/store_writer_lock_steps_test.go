@@ -370,7 +370,7 @@ func (r *storeWriterRig) goingRecord() storeWriter {
 			},
 			{
 				name: "the run's interaction node", order: nodeStep,
-				hold: holdTableWrites(r, "graph_nodes"), at: nodeWriteStatement,
+				hold: holdTableWrites(r, "graph_nodes"), at: goingRequestInsertStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
 			{
