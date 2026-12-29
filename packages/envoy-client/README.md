@@ -227,6 +227,8 @@ frame stored past the end arrives and every owed frame settles (`endedFollowsDra
 `setFollowed` neither cancels an end nor drops an undrained topic. The `persist` option receives
 changed snapshots and a notification after a durable gap confirmation becomes ready, even if that
 snapshot is unchanged.
+A frame that tells the session of a gap or a replaced stream offers the snapshot at once, so a
+restart resumes on the new stream and does not tell of it again.
 A session with no resume point of its own has its first consumer created at the first message
 the stream holds on its own agent subject, and at the stream's end only when it holds none, so
 a message stored for it before it registered reaches it.

@@ -342,11 +342,12 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     troubled.clear();
   };
 
-  const tellReplacedResume = (id: string) => {
+  const tellReplacedResume = (id: string): boolean => {
     const asked = resumePoint() ?? registeredResume;
-    if (asked === undefined || asked.stream_id === id) return;
+    if (asked === undefined || asked.stream_id === id) return false;
     registeredResume = undefined;
     tellGap("stream_recreated");
+    return true;
   };
 
   function* spansOf(topics: Iterable<string>): Iterable<Follow> {
@@ -576,16 +577,22 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       matchingFirstHandlingReply(frame.reply, frame.firstHandlingReply, options.sessionID);
     if (!firstHandling) send(frame.reply, "received");
 
+    // Saved with this frame's place: from the old one, a restart tells the same loss again.
+    let told = false;
     if (frame.gap) {
       if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
-      else if (!gapTold) tellGap("retention_gap");
+      else if (!gapTold) {
+        tellGap("retention_gap");
+        told = true;
+      }
     }
     gapTold = false;
     if (frame.streamID !== streamID) {
       if (streamID !== undefined && (written !== undefined || held.size > 0)) {
         tellGap("stream_recreated");
-      } else if (streamID === undefined) {
-        tellReplacedResume(frame.streamID);
+        told = true;
+      } else if (streamID === undefined && tellReplacedResume(frame.streamID)) {
+        told = true;
       }
       switchStream(frame.streamID);
     }
@@ -635,7 +642,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       send(frame.reply, "done");
       held.delete(frame.streamSeq);
       written = Math.max(written ?? 0, frame.streamSeq);
-      if (ended.size > 0) safely("follow drain save", () => persist());
+      if (told || ended.size > 0) safely("written frame save", () => persist());
       return;
     }
 
@@ -648,7 +655,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       storedAt: frame.storedAt,
       storedAtMs: frame.storedAtMs,
     });
-    if (reachedThrough(ended.keys(), frame)) safely("owed frame save", () => persist());
+    if (told || reachedThrough(ended.keys(), frame)) {
+      safely("held frame save", () => persist());
+    }
     const entry: Entry = {
       frame,
       receivedAtMonotonicMs,
