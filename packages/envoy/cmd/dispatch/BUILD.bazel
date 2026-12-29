@@ -258,6 +258,22 @@ go_binary(
 )
 
 # keep
+go_binary(
+    name = "dispatch_audited",
+    embed = [":dispatch_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
+alias(
+    name = "dispatch_audited_testhooks",
+    actual = ":dispatch_test_plain",
+    visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
+)
+
+# keep
 dispatch_test_servers()
 
 # keep
@@ -1133,11 +1149,6 @@ _MEMORY_COLD_EDIT_PARTS = {
 
 # keep
 _MEMORY_PART_CPUS = {
-    "dispatch_full_margin_memory_other_test": 4,
-    "dispatch_full_margin_memory_other_test_shard_2": 4,
-    "dispatch_full_margin_memory_delimiters_test": 4,
-    "dispatch_full_margin_memory_tables_links_test": 4,
-    "dispatch_full_margin_memory_breaks_footnotes_test": 4,
     "dispatch_full_margin_memory_test": 4,
     "dispatch_full_margin_memory_empty_footnotes_test": 4,
     "dispatch_full_margin_memory_empty_list_items_test": 4,
@@ -1229,10 +1240,10 @@ go_test_part(
     deadline = 60,
     services = ["postgres_large"],
     shared = True,
-    tags = memory_part_tags(
-        "dispatch_memory_test",
-        _MEMORY_PART_CPUS["dispatch_full_margin_memory_other_test"],
-    ),
+    tags = [
+        "cpu:4",
+        "resources:memory:4000",
+    ],
 )
 
 # keep
@@ -1249,10 +1260,10 @@ go_test_part(
         deadline = 60,
         services = ["postgres_large" if name == "dispatch_full_margin_memory_other_test_shard_2" else "postgres_dispatch"],
         shared = True,
-        tags = memory_part_tags(
-            "dispatch_memory_test",
-            _MEMORY_PART_CPUS[name],
-        ),
+        tags = [
+            "cpu:4",
+            "resources:memory:4000",
+        ],
     )
     for name, case in _FULL_MARGIN_MEMORY_SMALL.items()
     if name != "dispatch_full_margin_memory_other_test"

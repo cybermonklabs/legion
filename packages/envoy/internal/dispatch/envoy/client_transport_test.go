@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 )
 
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
@@ -88,6 +89,16 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 	if second := round("second"); second != 0 {
 		t.Fatalf("the second round opened %d new connections, want none: the first round's %d, idle again, carry it", second, atOnce)
 	}
+}
+
+func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
+	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
+		client := New(baseURL)
+		return client.httpClient, func(ctx context.Context) error {
+			_, err := client.Sessions(ctx)
+			return err
+		}
+	})
 }
 
 func TestAReadTheTransportEndsAtItsWindowNamesTheWindow(t *testing.T) {
