@@ -94,7 +94,7 @@ Review both implementations at the joined head.
 	}
 
 	approveTypedPlan(r)
-	take := func(id, agent string) (*stepClaimant, reportTaskIdentity) {
+	take := func(id, role, typ, agent string, inputHeads ...string) (*stepClaimant, reportTaskIdentity) {
 		t.Helper()
 		token, err := claim.AgentToken(r.project, r.key, claim.Agent(agent))
 		if err != nil {
@@ -102,26 +102,45 @@ Review both implementations at the joined head.
 		}
 		worker := r.launched(token, r.key, claim.RoleImplementer, false)
 		prompt := worker.receive()
-		opening, identity, found := strings.Cut(prompt.Message, "\n\nTask report identity: ")
+		brief, identity, found := strings.Cut(prompt.Message, "\n\nTask report identity: ")
 		key := doc.RefKey + "#" + id + "@1"
 		var start reportTaskIdentity
 		if err := json.Unmarshal([]byte(identity), &start); err != nil || !found ||
-			!strings.HasPrefix(opening, "Work on task "+key+" of "+r.key+" as implementer.") ||
 			start.Run == "" || start.Launch == 0 || start.BindingID == "" || start.BindingID != prompt.DeliveryID ||
 			start.ReportWriteRoute != report.DurableWriteRoute {
 			t.Fatalf("authored task %s received a different launch: %+v (%v)", id, prompt, err)
 		}
+		for _, head := range inputHeads {
+			if !strings.Contains(brief, head) {
+				t.Fatalf("authored task %s received no input revision %s in its brief: %q", id, head, brief)
+			}
+		}
 		worker.startTurn(prompt)
 		running := readTypedPlan(t, client, r.key)
 		attempt := attestationAttempt(t, running, start.Run)
-		if slot := typedPlanSlot(t, running, id); slot.Attempt != start.Run || !attempt.Current ||
-			attempt.TaskKey != key || attempt.PlanID != view.Plan.ID || attempt.PlanVersion != 1 || attempt.Definition.Agent != agent {
+		slot := typedPlanSlot(t, running, id)
+		if slot.Key != key || slot.Attempt != start.Run || !attempt.Current ||
+			attempt.TaskKey != key || attempt.PlanID != view.Plan.ID || attempt.PlanVersion != 1 ||
+			attempt.Definition.ID != id || attempt.Definition.Role != role || attempt.Definition.Type != typ || attempt.Definition.Agent != agent {
 			t.Fatalf("%s did not start its selected authored task: slot %+v, attempt %+v", agent, slot, attempt)
+		}
+		if !slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
+			return launch.Number == start.Launch && !launch.Retired && launch.Agent == agent &&
+				launch.Session == worker.session && launch.ReportWriteRoute == start.ReportWriteRoute && launch.Placement != nil
+		}) {
+			t.Fatalf("authored task %s has no confirmed launch %d for session %s: %+v", id, start.Launch, worker.session, attempt.Launches)
+		}
+		process := lastLaunch(t, r.rt, token)
+		saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, key, start.Run)
+		if err != nil || !found || saved.Launch != start.Launch || saved.BindingID != start.BindingID ||
+			saved.Claim != token || saved.Session != worker.session || saved.ProcessLocator == nil ||
+			saved.ProcessGeneration == 0 || saved.ProcessGeneration != process.Generation || process.BootToken != worker.bootToken {
+			t.Fatalf("authored task %s brief does not match its saved launch for %s: %+v (%v)", id, token, saved, err)
 		}
 		return worker, start
 	}
-	a, startA := take("a", "inventory-json")
-	b, startB := take("b", "inventory-cli")
+	a, startA := take("a", "implementer", "implementation", "inventory-json")
+	b, startB := take("b", "implementer", "implementation", "inventory-cli")
 	branch := claim.IssueBranch(r.key)
 	headA := r.repo.Commit(t, branch+".a", map[string]string{"a.txt": "JSON serialization\n"}, "implement A")
 	headB := r.repo.Commit(t, branch+".b", map[string]string{"b.txt": "format flag\n"}, "implement B")
@@ -145,6 +164,13 @@ Review both implementations at the joined head.
 		t.Fatalf("the named successor did not take the selected authored join: %+v", join)
 	}
 	requireAttestationInputs(t, joined, joinAttempt, []dispatch.WorkflowInput{{Attempt: startA.Run}, {Attempt: startB.Run}})
+	t.Logf("the selected join attempt %s took both original implementation attempts", joinAttempt)
+	_, startJ := take("j", "joiner", "joining", "inventory-join", headA, headB)
+	if startJ.Run != joinAttempt {
+		t.Fatalf("inventory-join received a brief for %s, want the current joined attempt %s", startJ.Run, joinAttempt)
+	}
+	t.Logf("inventory-join received both input revisions on attempt %s launch %d", startJ.Run, startJ.Launch)
+	joined = readTypedPlan(t, client, r.key)
 	for _, id := range []string{"t", "r"} {
 		if checker := typedPlanSlot(t, joined, id); checker.Ready || checker.LaunchReady || checker.Attempt != "" {
 			t.Fatalf("checker %s took work before J reported: %+v", id, checker)
