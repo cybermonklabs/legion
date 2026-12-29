@@ -12,5 +12,5 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["src", "hooks", "bin"]
+  "include": ["src", "hooks", "bin", "../pi-shared/src/omp-host.d.ts"]
 }
