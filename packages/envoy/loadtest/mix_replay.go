@@ -59,6 +59,8 @@ type mixReplayOptions struct {
 	topUpPath              string
 	topUp                  *mixTopUpInput
 	loadSeconds            float64
+	searchProfilePath      string
+	searchProfile          *searchProfileInput
 }
 
 type mixFlags struct {
@@ -75,6 +77,7 @@ type mixFlags struct {
 	fs                     *flag.FlagSet
 	scheduleStart          *int
 	topUp                  *string
+	searchProfile          *string
 }
 
 func registerMixFlags(fs *flag.FlagSet) *mixFlags {
@@ -94,6 +97,7 @@ func registerMixFlags(fs *flag.FlagSet) *mixFlags {
 			"copy k to replica k of its item with a marker of its own (1 writes to replica 0 alone); 0, the default, replays a window"),
 		credentialFiles: map[string]*string{},
 		topUp:           fs.String("mix-top-up", "", "file of route rates already at ten times. Each read or write keeps the higher of its mix rate and this rate"),
+		searchProfile:   fs.String("search-profile", "", "aggregate production search-text profile JSON; recorded by SHA-256, version, observation interval, population and exclusions"),
 	}
 	fs.Var(f.changes, "mix-change", "a change of the mix, repeatable: 'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>' or 'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]'")
 	for _, c := range mixCredentialFiles {
@@ -112,6 +116,7 @@ func (f *mixFlags) options(rngSeed uint64) (mixReplayOptions, error) {
 		changes: slices.Clone(*f.changes), only: *f.only, createProject: *f.createProject, rngSeed: rngSeed, phaseCopies: *f.phaseCopies,
 		credentialFiles: map[string]string{}, brokerKeyFile: *f.brokerKeyFile, daemonBrokerTokensFile: *f.daemonBrokerTokensFile}
 	o.topUpPath = *f.topUp
+	o.searchProfilePath = *f.searchProfile
 	o.rosterSessionsPath = *f.rosterSessionsPath
 	for kind, path := range f.credentialFiles {
 		o.credentialFiles[kind] = *path
@@ -142,6 +147,7 @@ func mixFlagNames() []string {
 	names := []string{"mix", "copy", "mix-hour", "mix-only", "mix-create-project", "rate-multiple", "session-multiple", "registered-session-multiple", "mix-change", "phase-copies", mixBrokerKeyFlag, mixDaemonTokensFlag}
 	names = append(names, "roster-sessions")
 	names = append(names, "mix-top-up")
+	names = append(names, "search-profile")
 	for _, c := range mixCredentialFiles {
 		names = append(names, c.flag)
 	}
@@ -335,6 +341,11 @@ func newMixSetup(o mixReplayOptions, pools mixPools) (*mixSetup, error) {
 	rec, copySHA, err := readCopyRecordPath(o.copyPath)
 	if err != nil {
 		return nil, err
+	}
+	if o.searchProfilePath != "" && o.searchProfile == nil {
+		if o.searchProfile, err = readSearchProfile(o.searchProfilePath); err != nil {
+			return nil, err
+		}
 	}
 	if o.topUpPath != "" && o.topUp == nil {
 		if o.topUp, err = readMixTopUp(o.topUpPath); err != nil {
