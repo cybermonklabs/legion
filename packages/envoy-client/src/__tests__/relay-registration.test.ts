@@ -223,6 +223,7 @@ describe("one registration", () => {
             title: "",
             driving: false,
             plugin: { name: "test", version: "0.0.0" },
+            transcriptSources: { kind: "none" },
           }),
         answered: () => answers.push("registered"),
         ...quiet,

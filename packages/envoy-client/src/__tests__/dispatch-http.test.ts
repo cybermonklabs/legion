@@ -4154,7 +4154,7 @@ describe("a read that gets no answer is asked once more", () => {
         scheme: "Bearer",
         headers: () => ({ Authorization: `Bearer ${tokens[made++]}` }),
         secret: () => "secret",
-        stale: () => {},
+        stale: () => false,
       },
     });
     const read = (
