@@ -659,6 +659,8 @@ func (in *JudgeInput) consumersMadeAgain(ctx context.Context) []DriveLogLine {
 	return made
 }
 
+const resumesElsewhere = "registrations that resume elsewhere than after the last message that their client answered"
+
 func (in *JudgeInput) newReadPositions(ctx context.Context, v *judgeView) *readPositions {
 	var issues issueList
 	again := map[int]int{}
@@ -697,31 +699,36 @@ func (in *JudgeInput) newReadPositions(ctx context.Context, v *judgeView) *readP
 	wrong, clients, starts := sessionFaults{}, map[sessionClient]*clientStart{}, map[string]uint64{}
 	v.noteListeners(registrations, frames, wrong)
 	for _, r := range registrations {
-		if r.Status != http.StatusOK {
-			continue
-		}
 		key := sessionClient{r.SessionID, r.ClientInstanceID}
 		client, known := clients[key]
+		if r.Status != http.StatusOK {
+			wrong.note(!cmp.Or(client, &clientStart{first: r.SentAt}).resumes(r, received[r.SessionID]), resumesElsewhere, r.SessionID, r.SentAt)
+			wrong.note(r.ConsumerStart != 0, "refused registrations that start a consumer", r.SessionID, r.SentAt)
+			continue
+		}
+		before, after := order.around(r.SentAt, r.At)
 		if !known {
 			client = &clientStart{start: r.ConsumerStart, read: r.ResumeSeq, first: r.SentAt}
 			clients[key] = client
-			before, after := order.around(r.SentAt, r.At)
 			// The listener starts a session that comes back after a stop where its own record of the session's reads ends.
 			if start, back := starts[r.SessionID]; back {
 				before = min(before, start-1)
 			}
 			starts[r.SessionID] = r.ConsumerStart
-			wrong.note(quiet && (r.ConsumerStart <= before || r.ConsumerStart > after), "consumers that start elsewhere than at their client's first registration", r.SessionID, r.SentAt)
+			wrong.note(r.ConsumerStart <= before || r.ConsumerStart > after, "consumers that start elsewhere than at their client's first registration", r.SessionID, r.SentAt)
 		}
 		all := received[r.SessionID]
-		wrong.note(!client.resumes(r, all), "registrations that resume elsewhere than after the last message that their client answered", r.SessionID, r.SentAt)
+		wrong.note(!client.resumes(r, all), resumesElsewhere, r.SessionID, r.SentAt)
 		read := client.read
 		for _, f := range all[:sort.Search(len(all), func(i int) bool { return all[i].ReceivedAt.After(r.SentAt) })] {
 			read = max(read, f.StreamSeq)
 		}
 		if known {
 			read = max(read, client.start-1)
-			if quiet && r.ConsumerStart != client.start {
+			if !quiet {
+				wrong.note(r.ConsumerStart < client.start || r.ConsumerStart > after, "registrations that start their client's consumer before its last start, or past the end of the stream", r.SessionID, r.SentAt)
+				client.start, starts[r.SessionID] = r.ConsumerStart, r.ConsumerStart
+			} else if r.ConsumerStart != client.start {
 				var madeAt time.Time
 				moved := slices.ContainsFunc(made(), func(line DriveLogLine) bool {
 					at, err := line.at()

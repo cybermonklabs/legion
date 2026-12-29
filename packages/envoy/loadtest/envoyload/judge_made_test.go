@@ -1065,6 +1065,13 @@ func reloadCutOff(m jobj, after time.Duration, n int) {
 	i := slices.IndexFunc(registrations, func(r any) bool { return r.(jobj)["SessionID"] == madeSession(0) })
 	refused := maps.Clone(registrations[i].(jobj))
 	refused["SentAt"], refused["At"], refused["Status"], refused["Err"], refused["ConsumerStart"] = at, at, http.StatusServiceUnavailable, "no responders", 0
+	answered := uint64(0)
+	for _, f := range madeJSON[[]FrameTranscript](p["recipient_transcripts"]) {
+		if f.SessionID == madeSession(0) && !f.AnsweredAt.After(at) {
+			answered = max(answered, f.StreamSeq)
+		}
+	}
+	refused["ResumePresent"], refused["ResumeSeq"], refused["ResumeStreamID"] = true, answered, madeStreamID
 	p["registration_transcripts"] = append(slices.Clone(registrations), refused)
 	if n > 0 {
 		record["load_errors"] = map[string]map[string]int{actionRegistration: {"503": n}}

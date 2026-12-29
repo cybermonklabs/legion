@@ -70,7 +70,8 @@ func madeDrivesFrom(c *madeCase, build madeBuild) *madeCase {
 		f, received := &p.Frames[i], stored.Add(time.Millisecond)
 		f.StoredAt, f.ReceivedAt, f.AnsweredAt, f.ReceiptAt = stored, received, received, &received
 	}
-	seq, messages, unfollowed, said := p.StoredMessages[len(p.StoredMessages)-1].StreamSeq, []StoredMessage{}, []string{}, map[string]*bytes.Buffer{}
+	// The stream has the load's own publish before anything that a drive stores.
+	seq, messages, unfollowed, said := max(p.StoredMessages[len(p.StoredMessages)-1].StreamSeq, madeUnfollowedSeq), []StoredMessage{}, []string{}, map[string]*bytes.Buffer{}
 	steps := map[string]func(d *madeDrive){
 		"interest_registration":      (*madeDrive).registers,
 		mentionDrive:                 func(d *madeDrive) { d.holdsMention(build.mentionFirst) },
@@ -223,10 +224,10 @@ func (d *madeDrive) receives(m StoredMessage, session, listener string, ms int) 
 
 func (d *madeDrive) claims(session, listener string, ms int, role string) {
 	r := d.registration(session, listener, d.at(ms), d.at(ms))
-	r.Topics = []string{}
+	r.Topics, r.ConsumerStart = []string{}, *d.seq+1
 	for _, held := range d.p.Registrations {
 		if held.SessionID == session {
-			r.Topics = held.Topics
+			r.Topics, r.ConsumerStart = held.Topics, held.ConsumerStart
 		}
 	}
 	r.Topics = append(slices.Clone(r.Topics), contracts.RoleTopicPrefix+role)

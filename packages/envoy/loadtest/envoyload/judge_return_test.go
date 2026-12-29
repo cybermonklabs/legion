@@ -1139,13 +1139,18 @@ func TestAConsumerMadeAgainMovesTheStartOfItsSession(t *testing.T) {
 func TestAClientResumesWhereItWasBesideAnEvent(t *testing.T) {
 	t.Parallel()
 	const session, client, next = "load-session-00000001", "first", "next"
-	const resumes = "registrations that resume elsewhere"
+	const resumes, begins, starts = "registrations that resume elsewhere", "consumers that start elsewhere", "before its last start, or past the end of the stream"
 	at := func(ms int) time.Time { return judgeT0.Add(time.Duration(ms) * time.Millisecond) }
 	registration := func(client string, ms int, resume, start uint64) RegistrationTranscript {
 		return RegistrationTranscript{SessionID: session, ClientInstanceID: client, ListenerInstance: "a", SentAt: at(ms), At: at(ms + 1), Status: http.StatusOK, ResumeSeq: resume, ResumePresent: resume > 0, ConsumerStart: start}
 	}
 	frame := func(seq uint64, received, answered int) FrameTranscript {
 		return FrameTranscript{SessionID: session, ListenerInstance: "a", StreamSeq: seq, ReceivedAt: at(received), AnswerWord: bus.RelayReplyDone, AnsweredAt: at(answered)}
+	}
+	refused := func(client string, ms int, resume, start uint64) RegistrationTranscript {
+		r := registration(client, ms, resume, start)
+		r.Status = http.StatusServiceUnavailable
+		return r
 	}
 	first := registration(client, 1000, 0, 100)
 	for name, row := range map[string]struct {
@@ -1161,11 +1166,22 @@ func TestAClientResumesWhereItWasBesideAnEvent(t *testing.T) {
 		"after a message that it had not answered yet":  {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4000, 9000)}, []RegistrationTranscript{first, registration(client, 5000, 160, 100)}, resumes},
 		"before a message that it answered at that moment": {[]FrameTranscript{frame(150, 2000, 2001), frame(160, 4999, 5000)}, []RegistrationTranscript{first, registration(client, 5000, 150, 100),
 			registration(client, 7000, 160, 100)}, ""},
-		"before a message that it had answered":      {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 149, 100)}, resumes},
-		"after a message that it never had":          {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 170, 100)}, resumes},
-		"nowhere, though it had answered a message":  {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 0, 100)}, resumes},
-		"nowhere, as the next client of its session": {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(next, 5000, 0, 100)}, ""},
-		"as the next client, where the last one was": {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(next, 5000, 150, 100)}, resumes},
+		"before a message that it had answered":              {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 149, 100)}, resumes},
+		"after a message that it never had":                  {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 170, 100)}, resumes},
+		"nowhere, though it had answered a message":          {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(client, 5000, 0, 100)}, resumes},
+		"nowhere, as the next client of its session":         {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(next, 5000, 0, 100)}, ""},
+		"as the next client, where the last one was":         {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, registration(next, 5000, 150, 100)}, resumes},
+		"refused, after the last message that it answered":   {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, refused(client, 5000, 150, 0)}, ""},
+		"refused, before a message that it had answered":     {[]FrameTranscript{frame(150, 2000, 2001)}, []RegistrationTranscript{first, refused(client, 5000, 149, 0)}, resumes},
+		"refused at its first start":                         {nil, []RegistrationTranscript{refused(client, 1000, 0, 0), registration(client, 1200, 0, 100)}, ""},
+		"refused at its first start, after a message":        {nil, []RegistrationTranscript{refused(client, 1000, 99, 0)}, resumes},
+		"refused, with a consumer":                           {nil, []RegistrationTranscript{first, refused(client, 5000, 99, 100)}, "refused registrations that start a consumer"},
+		"with a consumer that starts before its last one":    {nil, []RegistrationTranscript{first, registration(client, 5000, 99, 90)}, starts},
+		"with a consumer past the end of the stream":         {nil, []RegistrationTranscript{first, registration(client, 5000, 99, 700)}, starts},
+		"with a first consumer before the stream's end":      {nil, []RegistrationTranscript{registration(client, 1000, 0, 90)}, begins},
+		"with a first consumer past the stream's end":        {nil, []RegistrationTranscript{registration(client, 1000, 0, 700)}, begins},
+		"as the next client, with an earlier consumer":       {nil, []RegistrationTranscript{first, registration(next, 5000, 0, 90)}, begins},
+		"as the next client, with one past the stream's end": {nil, []RegistrationTranscript{first, registration(next, 5000, 0, 700)}, begins},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

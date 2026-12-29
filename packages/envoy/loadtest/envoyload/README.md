@@ -1214,7 +1214,6 @@ For each check, `TestEachValueOf…Counts` first judges the unchanged record aga
 It then changes one value at a time in the record, in the Job's record, in the run file together with `run.effective`, and in each stored part, and the judge must fail each time.
 It removes, empties and changes each field once, fills each empty list, and drops, repeats and changes one row of each list; a value that stands in several places is also changed in all of them together.
 `testdata/short/may-change.json` names each change that may pass, one a line: the check or the run file, the field, the kind of change and the reason.
-A reason with the words "No second source is compared yet" names a gap of the judge: the value can be wrong unseen, and the reason says what would show it.
 A line excuses no other kind of change of its field and no other check, and a line that no record needs fails the test.
 A change that makes no JSON fails the test too, because the judge never saw it.
 `TestAShortRunFailsTheCommittedRunFile` judges the same record against the committed run file, where it must fail.
@@ -1753,6 +1752,7 @@ A drive is held to what the run stored of the same moments (`judge_drives.go`): 
 The audit is held to itself and to the run file (`judge_audit.go`): each step's ratio and verdicts to its two totals, `by_program`, `observers` and `unknown_clients` to `by_client`, the whole run to `audit-subjects.json`, the pending limits to the run file's, and `nojs_requests` to its schedule, its share and its advisories.
 Each registration's `ConsumerStart` and `ResumeSeq` must follow from its client's first registration and from what its session received, and its topics from `recipient_changes`.
 `ResumeSeq` is the last message that the client had answered with `done`, or the one before its consumer's start where that is later. This holds beside an event too: an event moves a consumer, and never a client.
+A session's first consumer starts at the end of the stream, and no later one starts before the last or past the stream's end. A refused registration starts none.
 A listener that deleted the consumer of a session which had just come back makes it again, so the session is told another `ConsumerStart`.
 In a run without events the judge takes such a move only where a listener's own output says so, in a line for that session and that start from between its two registrations, and where no stored message of the session lies between its old position and the new start.
 A phase lists only the messages of its measured window, so for the rest of the run the `request_answer` lines show this: a send that the session may have been owed in between, and that no receipt shows, fails the run.
