@@ -102,6 +102,11 @@ The first lock skips a table on which the runner's login holds none of `UPDATE`,
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 Read its header first, since a down file can delete data for good, and run it only once no process serves a build that uses what it removes.
 
+**A SQL function runs wherever a trigger calls it, not only for the table in its name.**
+Before you say what a migration that replaces a function costs, search the migrations for the function's callers, up to the triggers and their tables.
+Then count its calls with `set track_functions = 'pl'`, as `internal/dispatch/api/issue_components_test.go` does.
+`comment_list_mark_scope`, for one, runs for the writes of asks, messages and documents and for some writes of graph nodes (`graph_nodes_scope_marks_*`) too, and twice for each document inserted (the trigger `artifacts_scope_marks`).
+
 **A rollback run by hand is one transaction.**
 Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, also where its header names another command, but for the `text_trees` recovery below, and again where it ends on the lock timeout.
 For each `psql` command of this page, give the database in libpq's variables (`PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`, `PGSSLMODE`), not as `DATABASE_URL`: every process of the host can read the password in a program's arguments, and `psql` refuses the parameter `search_path` and lets an `options` parameter replace `PGOPTIONS` without an error.
@@ -109,7 +114,8 @@ Where the URL sets the search path, add `-c search_path=public` to `PGOPTIONS`.
 The server's role ends a statement at `RoleStatementTimeout`, and a drop that waits for its lock without a bound holds back every later read and write of the table.
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 For a rollback file of several commands with no `BEGIN` and `COMMIT` of its own, omitting `--single-transaction` lets `psql` commit each command on its own, so a command that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
-With `--single-transaction`, a failure rolls the whole file back; after a success that deletes no `schema_migrations` row, the next upgrade skips the migration: to put it back, run its `.up.sql` by hand the same way.
+With `--single-transaction`, a failure rolls the whole file back; after a success that deletes no `schema_migrations` row, the next upgrade skips the migration.
+Running its `.up.sql` by hand is no general way back: for some files it undoes a later migration's change.
 A single `DO` block without transaction-control statements is atomic with or without `--single-transaction`.
 One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
 Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
@@ -118,21 +124,48 @@ Drop an INVALID index of that name `concurrently` first, because `IF NOT EXISTS`
 For a file that contains its own `BEGIN` and `COMMIT`, which `grep -lix 'begin;' internal/dispatch/store/migrations/*.down.sql` finds, omit `--single-transaction`: psql's documentation says that the option does not have the desired effect on such a file.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 
+**A cold migration of the whole set stays under 20 s.**
+`//packages/envoy/internal/dispatch/store/cmd/coldmigration:coldmigration_test` counts the shared-buffer blocks that the migration of an empty database hits or reads, and fails above `coldMigrationBound`; it times nothing, and its result is cached on its inputs.
+The bound is the 20 s figure of a calibration, rounded down to a thousand.
+A calibration is `coldmigration --calibrate`, race-built and run against Bazel's PostgreSQL 18 in three CI jobs, each on an `ubuntu-24.04-arm` runner of its own, by pushing a branch whose name ends in `-cold-migration-calibration` and whose one extra commit copies `cmd/coldmigration/calibration.workflow.yaml` into `.github/workflows/`; the job with the lowest 20 s figure sets the figures.
+The bound stands on the calibration of `42638c27` ([run 52123040831](https://github.com/cybermonklabs/legion/actions/runs/52123040831), job 161172135763): T 5.758143099 s and B 506,396 blocks for the 124 migrations of the set as built, T_r 13.406912364 s and B_r 744,304 blocks for the whole set's 845 files without its baselines, T_t 5.738568395 s and B_t 285,296 blocks for their newest 300 files, and c 2.011443692 × 10⁻⁵ s a block, the dearer of T_r / B_r and T_t / B_t.
+The n s figure is the lower of B × n / T and B + (n − T) / c: 816,713 blocks for 12 s and 1,214,437 for 20 s, so the bound is 1,214,000.
+The calibration of `77796506` ([run 52350308786](https://github.com/cybermonklabs/legion/actions/runs/52350308786)) gave higher figures, at the lowest (job 161915984832) 1,107,978 blocks for 12 s and 1,627,119 for 20 s; the earlier ones stay, since they are the stricter ones and runners of this class differ by about 30 %.
+A new baseline needs a new calibration, and so do changes of the runner or of the tests' PostgreSQL since the last calibration that together make the target `coldmigration_test` run more than a quarter longer for the same migrations on the same machine; up to there the bound still stands for at most 20 s, by the calibration of `77796506`.
+A change that only adds migrations needs none.
+The next cut (`baseline cut`, below) is due by 2027-01-10, the day the count reaches the 12 s figure: at `b2f840f1`, on 2026-12-28, it was 568,398 blocks for 132 migrations, and the set adds about 18,340 blocks a day.
+That rate is 19.29 files a day, from 560 ordinary files on `main` at `2a5eadb3` on 2026-12-12 and 830 at `5e9d58cd` on 2026-12-26, times 950.99 blocks a file, B_t / 300.
+
+**An empty database starts from the newest baseline.**
+A baseline is one schema file in place of the older files that it names: `20261223055711_baseline.up.sql` for 722 files through `20261222051742`; the older `20261222175100_baseline.up.sql` names 467 of them.
+A database whose `schema_migrations` records no version runs the newest baseline's statements in one transaction, and then applies, in version order, each file that the baseline does not name, also one merged later with a lower version.
+Every other database never runs the baseline's statements: it applies each file it lacks, and records the baseline once it records every file the baseline names.
+
 Before cutting a baseline, run `baseline inventory` (`cmd/baseline`) on each deployed database's `schema_migrations`, and cut no higher than the highest cut eligible on all of them.
-Cut the next baseline before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
+Cut the next baseline by the due date above, well before a cold migration of the whole set passes `coldMigrationBound` (`cmd/coldmigration/cold_migration_time_test.go`), because each cold start of the store's tests pays for that work.
+The next cut ends no later than `20261224025203_issues_claimed`, until `cmd/baseline` carries what its dump leaves out.
+`20261224031500_role_statement_timeout` gives the server's role a `statement_timeout` in its database, which the dump does not hold, and neither the cut nor its proof reports the loss.
+`20261224052013_dispatch_reader_columns` grants columns to the role `dispatch_reader`, and the cut refuses each prefix that holds it.
+The runner grants that role columns of `schema_migrations` after each run, and the cut refuses those grants too, so it needs a server that has no role `dispatch_reader`.
+A cut replays on copies of `template0`, and a shipped cut's exact bytes come back only on a server whose `template0` has the encoding `UTF8` and the libc collation `en_US.utf8`.
 Preserve the replayed files' index-build order because PostgreSQL breaks equal-cost plan ties in index OID order.
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
 If a run commits its baseline but fails or stops before finishing the subsequent vacuums, rerunning migration does not repeat them because the versions are already recorded.
-With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
+With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes` and `graph_tuples`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
+The newest baseline, `20261223055711`, rewrites `meaning_vectors_fill` too.
 
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
 `cmd/baseline` makes each cut and proves it: `baseline inventory` judges a deployed database's `schema_migrations` against the set and names the highest eligible cut, `baseline cut` builds a baseline from a replay of a commit's files through the cut, and `baseline prove` compares a database built from each baseline with one its source commit's whole set built.
 `baseline_prove_test` runs in the full suite.
-For the Bazel proof, repository loading fetches the pinned history and verifies both archives and their Go dependencies.
+For the Bazel proof, repository loading fetches the pinned history and verifies each pinned commit's archive and Go dependencies.
 An offline build action compiles the historical drivers.
 The test runs these binaries against its own PostgreSQL server.
+The pins are in `cmd/baseline/history_pins.json`: `sources` holds the source commit of each baseline and `release` the release of the newest one, each with the SHA-256 that `git -c tar.umask=0002 archive --format=tar <commit> -- packages/envoy | sha256sum` prints.
+The file's `main` is a commit of `main` whose history holds every pin, and its `depth` is one more than `git rev-list --count <oldest pin>..<main>`.
+Each driver states its commit, and the test refuses a missing driver and one of another commit.
+The upgrade proof first migrates database C with the newest baseline's pinned pre-baseline release, then moves C forward with this build and compares it with a fresh database of this build.
 The cut builds each table's indexes in the order the files built them, since the planner reads them in that order and keeps the first of two plans of equal cost, and the history proof compares that order too.
 
 Repeat an idempotent data repair after boot on an appropriate write or background path because an older build serving during a roll can undo a boot-time repair.
@@ -220,7 +253,15 @@ Neither test uses every table and column, so a pass does not prove that no use i
 
 Before the merge, search the migrations that open pull requests add, drafts included, for the name of the removed object.
 The runner also applies a file that merges later with a lower version than the removal.
-On an empty database that file runs before the removal and passes, but in production it runs after the removal and fails.
+On an empty database that file runs before the removal and passes, except where the newest baseline covers the removal, but in production it runs after the removal and fails.
+
+Sort the edits of a removal by when each line is true.
+An edit that is true on `main` already goes first, in a small pull request of its own, because `main` can overtake a large one before its tests end.
+An edit that only the removal makes true stays with the removal, and so does each line of `main` that the removal makes false.
+
+Look for the readers that no check above sees.
+A job outside this repository, such as an export of the database, can name the object in a list: change that job before the merge.
+A function of the database can name the object in its body, and a drop does not fail on that: search `pg_proc.prosrc` of a migrated database for the name.
 
 The lint and the runner's bounds do not check whether the previous build's queries still answer against the new schema, so the author must; the `twobuild` tests in `cmd/dispatch` boot and exercise the previous release on the migrated schema where `DISPATCH_PREVIOUS_BUILD` is set, and skip without it.
 During a roll the old build's connections may still hold locks that the new build needs, so `pgmigrate.LockTimeout` can fail a step-off boot that would succeed against an idle database after `Recreate` stopped the old pods; a migrate run meets those locks under either strategy, since its Job runs before the Deployment changes.
@@ -243,9 +284,9 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, and no grants Job runs after them.
-A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
+A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there unless it grants them itself where the role exists, as `20261223090100_event_recipients` does, or a later migration grants them.
+A deployed database also keeps a column that only an earlier text of an edited migration made, and a fresh database never shows it: grant it where it stands, and test the grant on a database that holds the column.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it.
-A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` must also delete the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
 
 Use a UTF8 database whose `lower()` and `upper()` fold ASCII letters as collation `"C"` does, so pull-request attribution agrees across its comparisons.
 
@@ -473,6 +514,7 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
+The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor, which is not supported.
 
 ## Repacking search_items after a bm25 index build
 
