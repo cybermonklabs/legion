@@ -25,3 +25,5 @@ func githubAccountTourSteps() []tourStep {
 		},
 	}}
 }
+
+func tourVerifiedPerson() tourCaller { return tourPerson(tourPrincipalLogin) }

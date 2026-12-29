@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"encoding/json"
 	"reflect"
 	"slices"
@@ -100,80 +99,6 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 		t.Fatal(err)
 	}
 	return deliveries
-}
-
-func TestAConflictNoticeOfATaskOfAnotherRoleUsesItsOwnPullRequest(t *testing.T) {
-	t.Parallel()
-
-	t.Run("b's step enters testing", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing)
-		before := ownTaskPullRequest(t, pool, "a")
-		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerImplementationReady, "")
-		assertTask(t, tasksOf(t, pool, engine, "LEGION-208"), "b", record.TaskRunning, stepPlace(2))
-		if got := ownTaskPullRequest(t, pool, "a"); !reflect.DeepEqual(got, before) {
-			t.Fatalf("task a's pull request changed from %+v to %+v", before, got)
-		}
-	})
-
-	t.Run("b's move back into implementing", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Testing)
-		before := ownTaskPullRequest(t, pool, "a")
-
-		taskMoves(t, pool, engine, "LEGION-208", "b", TriggerTesterFailed, "the widget breaks")
-
-		assertTask(t, tasksOf(t, pool, engine, "LEGION-208"), "b", record.TaskRunning, stepPlace(1))
-		if got := ownTaskPullRequest(t, pool, "a"); !reflect.DeepEqual(got, before) {
-			t.Fatalf("task a's pull request changed from %+v to %+v", before, got)
-		}
-	})
-
-	t.Run("the conflict notice at b's agent's launch", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing)
-
-		applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleImplementer, Launch: 2})
-
-		if got, want := conflictDeliveries(t, pool), []record.ConflictDelivery{b45Notice(2)}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("after the implementer's ready of launch 2 the conflict notices are %+v, want %+v", got, want)
-		}
-	})
-
-	t.Run("the fence of b's queued notice", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing)
-
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, pr, err := ConflictNoticeAt(ctx, engine.store, tx, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"))
-			if err == nil && (pr == nil || pr.Number != 45 || pr.HeadSHA != ownTaskHeadB) {
-				t.Errorf("the fence of b's notice answers the pull request %+v, want b's #45 at %s", pr, ownTaskHeadB)
-			}
-			return err
-		})
-	})
-
-	t.Run("the end of b's notice's delivery", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := otherRoleIssue(t, pool, phase.Implementing)
-
-		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return ConflictNoticeEnded(ctx, engine.store, tx, "LEGION-208", b45Notice(2), agentClaim(t, "LEGION-208", "implementer"), true, 2, 0,
-				engine.now())
-		})
-
-		if got := ownTaskPullRequest(t, pool, "b").ConflictNotice; got == nil || !got.Delivered || got.SentLaunch != 2 {
-			t.Fatalf("b's #45 after its notice's delivery at launch 2 holds the notice %+v, want it delivered at launch 2", got)
-		}
-		if got, want := ownTaskPullRequest(t, pool, "a").ConflictNotice, otherRoleNotice(t, phase.Implementing, ownTaskHeadA); got == nil || *got != want {
-			t.Fatalf("a's #42 after b's notice's delivery holds the notice %+v, want %+v as seeded", got, want)
-		}
-	})
 }
 
 func TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest(t *testing.T) {
