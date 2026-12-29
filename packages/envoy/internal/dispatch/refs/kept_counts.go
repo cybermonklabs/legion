@@ -164,7 +164,7 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 		from backlink_counts c
 		where ` + strings.Join(checks, "\n\t\t\tand ") + `
 	)` + missing + `
-	select s.id, s.count::int from stored s where s.count <> 0
+	select s.id, s.count::int + 1 from stored s where s.count <> 0
 	union all
 	select live.to_id, live.count from (` + live + `) live (to_id, count)
 	where ` + gate, args, nil
