@@ -383,7 +383,6 @@ func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 		invocation.verdict = input.Verdict
 	}
 	lens := newLens(id, kind.ID, onEnd, invocation.visibility, invocation.verdict)
-	// The trigger, which the write reads again under the issue's owner lock (refuseGoneFarEnds).
 	if input.TriggeredBy != nil {
 		trigger, triggerEnd, err := findEndUnderIssue(ctx, q, reader, key, *input.TriggeredBy)
 		if err != nil {
@@ -395,6 +394,7 @@ func readLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor
 		})
 		invocation.triggeredBy = &trigger.Ref
 		invocation.triggerNamed = namedEnd{storedEnd: triggerEnd, address: trigger.Ref}
+		// The write reads the trigger again under the issue's owner lock (refuseGoneFarEnds).
 		invocation.farEnds = []namedEnd{{storedEnd: triggerEnd, address: *input.TriggeredBy}}
 	}
 	invocation.nodes = []reasoningNode{lens}

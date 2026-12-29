@@ -361,7 +361,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		synced, err := s.deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
-			writeSourceNotFound(w, r, key, source.Repo)
+			s.writeHandlerError(w, r, sourceNotFoundError(key, source.Repo))
 			return
 		case err != nil && synced.Project == "":
 			s.writeHandlerError(w, r, err)

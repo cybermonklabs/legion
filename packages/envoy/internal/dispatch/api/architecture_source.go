@@ -220,7 +220,7 @@ func (s *server) deleteArchitectureSourceAs(w http.ResponseWriter, r *http.Reque
 		key, repo))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			writeSourceNotFound(w, r, key, repo)
+			s.writeHandlerError(w, r, sourceNotFoundError(key, repo))
 			return
 		}
 		s.writeHandlerError(w, r, err)
@@ -258,7 +258,7 @@ func (s *server) syncArchitectureSource(w http.ResponseWriter, r *http.Request) 
 	case err == nil:
 		WriteJSON(w, http.StatusOK, source)
 	case errors.Is(err, architecture.ErrNoSource):
-		writeSourceNotFound(w, r, key, repo)
+		s.writeHandlerError(w, r, sourceNotFoundError(key, repo))
 	case source.Project == "":
 		s.writeHandlerError(w, r, err)
 	case architecture.IsAccessFailure(err):
@@ -312,11 +312,6 @@ func (s *server) syncProjectSources(w http.ResponseWriter, r *http.Request) ([]m
 		sources = append(sources, result.Source)
 	}
 	return sources, true
-}
-
-func writeSourceNotFound(w http.ResponseWriter, r *http.Request, key, repo string) {
-	err := sourceNotFoundError(key, repo)
-	writeError(w, r, err.code, err.message)
 }
 
 func projectSourceMissingError(key string) *apiError {
