@@ -65,10 +65,8 @@ func TestANativeSessionReachesItsOwnSubjectsAloneOnAServer(t *testing.T) {
 		"_INBOX_envoy" + own + ".catchup.x", "_INBOX_envoy" + own + ".roles.x", "_INBOX.x", "_INBOX.x.ses_b.x",
 		"envoy.live" + own, "agentstream.ses_a.control", "agentstream.ses_b.frames", "notifications.envoy.deliver.ses_a", "$JS.API.x",
 	}
-	for _, patterns := range storedSubjects(t) {
-		for _, pattern := range patterns {
-			foreignPublishes = append(foreignPublishes, literal(pattern))
-		}
+	for _, pattern := range storedSubjects() {
+		foreignPublishes = append(foreignPublishes, literal(pattern))
 	}
 	slices.Sort(foreignPublishes)
 	foreignPublishes = slices.Compact(foreignPublishes)
