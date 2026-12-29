@@ -11,6 +11,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+type askedBeforeLockKey struct{}
+
+func (s *Service) askBeforeLock(ctx context.Context, artifactID string) (context.Context, error) {
+	rooms, err := s.store.Pool.Rooms()
+	if err != nil {
+		return ctx, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+	}
+	if _, _, err := s.roomQueries.ask(ctx, rooms, artifactID, roomQueryFlush); err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, askedBeforeLockKey{}, artifactID), nil
+}
+
 func (s *Service) flushOtherRooms(ctx context.Context, ledger *Ledger, artifactID string) error {
 	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
