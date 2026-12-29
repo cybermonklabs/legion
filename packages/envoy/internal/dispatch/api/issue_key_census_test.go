@@ -698,7 +698,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		t.Helper()
 		issue := tour.issue(t)
 		project := legionProjectOf(issue.Key)
-		activateQualifiedNeedFixture(t, tour.database)
+		_ = tour
 		request := outageByItsDaemon(t, tour, project, map[string]any{
 			"import_id": uuid.NewString(),
 			"plan": map[string]any{"id": uuid.NewString(), "source": "default", "generation": 1,
@@ -721,15 +721,43 @@ func issueKeyBodyRows() []issueKeyRow {
 			}
 		}
 	}
+	sameProjectIssue := func(t *testing.T, tour *routeTour, project string) string {
+		t.Helper()
+		created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "A sibling the import binds", "spec": "# Spec\n\nA passage the import reads."}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create a sibling in %s: %d %s", project, created.Code, created.Body.String())
+		}
+		issue := decodeBody[tourIssue](t, created)
+		awaitSettled(t, tour.database, issue.Document)
+		return issue.Key
+	}
+	importBaseBinding := func(t *testing.T, tour *routeTour, route apiRoute) (string, tourRequest) {
+		t.Helper()
+		project, request := importBase(t, tour, route)
+		body, _ := request.Body.(map[string]any)
+		plan, _ := body["plan"].(map[string]any)
+		tasks, _ := plan["tasks"].([]map[string]any)
+		tasks[0]["child_issue"] = sameProjectIssue(t, tour, project)
+		return project, request
+	}
+	nothing := func(map[string]any, string) {}
 	rows = append(rows,
-		// The import route reads a plan task's dependencies only when the plan holds a
-		// qualified need (graphWrite, route_api_v2_issues_{key}_workflow_import+put.go:35),
-		// so the child_issue row names one as well. preparePlanDependencies reads the child
-		// before the needs, so the child's refusal is the one that answers.
-		refused("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT",
-			importBase, importTask(map[string]any{"child_issue": "$", "needs": []any{"dispatch://$"}})),
-		refused("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT",
+		// D: the control. A plain import with no child and no need must answer 200. If this
+		// fails, the body is wrong and the other three probes say nothing about the product.
+		answered("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].child_issue", http.StatusTeapot, "CENSUS_PROBE_D",
+			importBase, nothing),
+		// A: a child that is no issue, with no qualified need, so graphWrite is false and
+		// checkImportedTaskPlanDependencies never runs. A 500 here puts the fault in the plan write.
+		answered("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].child_issue", http.StatusTeapot, "CENSUS_PROBE_A",
+			importBase, importTask(map[string]any{"child_issue": "$"})),
+		// B: a need that is no issue, with no fixture activation.
+		answered("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].needs[]", http.StatusTeapot, "CENSUS_PROBE_B",
 			importBase, importTask(map[string]any{"needs": []any{"dispatch://$"}})),
+		// C: a child that IS an issue of the same project but is no child of this one. The
+		// declared refusal is 400 PLAN_INPUT, "can bind %s only if it is already a child".
+		answered("PUT /api/v2/issues/{key}/workflow/import", "plan.tasks[].child_issue", http.StatusTeapot, "CENSUS_PROBE_C",
+			importBaseBinding, nothing),
 	)
 	takeBase := func(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
 		t.Helper()
@@ -740,7 +768,7 @@ func issueKeyBodyRows() []issueKeyRow {
 		return project, tourRequest{
 			Path: map[string]string{"key": issue.Key, "task": "build"},
 			Body: takeTaskBody(uuid.NewString(), uuid.NewString(), rig.revision(t, "build")),
-			As:   rig.daemon,
+			As:   tourPerson("alice"),
 		}
 	}
 	foldBase := func(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequest) {
@@ -776,7 +804,7 @@ func issueKeyBodyRows() []issueKeyRow {
 			Path: map[string]string{"key": child},
 			Body: map[string]any{"status": "done", "folded_into": parent,
 				"fold_reason": "The census folds this child into its parent.", "expected_sequence": issueLastSeq(t, tour.database, child)},
-			As: tourCaller{Token: token, Broker: caller},
+			As: tourPerson("alice"),
 		}
 	}
 	rows = append(rows,
@@ -784,9 +812,9 @@ func issueKeyBodyRows() []issueKeyRow {
 		// before it reads the workflow, and the team issue of this row is a key of no issue.
 		answered("POST /api/v2/issues/{key}/tasks/{task}/take", "team_issue", http.StatusTeapot, "CENSUS_PROBE",
 			takeBase, setting(map[string]any{"team_issue": "$"})),
-		refused("PATCH /api/v1/issues/{key}", "folded_into", http.StatusBadRequest, "INVALID_ISSUE",
+		answered("PATCH /api/v1/issues/{key}", "folded_into", http.StatusTeapot, "CENSUS_PROBE",
 			foldBase, setting(map[string]any{"folded_into": "$"})),
-		refused("PATCH /api/v2/issues/{key}", "folded_into", http.StatusBadRequest, "INVALID_ISSUE",
+		answered("PATCH /api/v2/issues/{key}", "folded_into", http.StatusTeapot, "CENSUS_PROBE",
 			foldBase, setting(map[string]any{"folded_into": "$"})),
 	)
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
