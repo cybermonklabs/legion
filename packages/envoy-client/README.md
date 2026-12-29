@@ -449,7 +449,8 @@ is back admitted with it, so a caller subscribes the new session's subjects afte
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
 closes that subscription). It takes at most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:
 the trade all of it but the connection's share, 8 s or half the bound. A reconnect that waits for
-its flush when the bound ends still goes, unless the connection has closed or no longer needs it.
+its flush when the bound ends still goes, unless the connection has closed, no longer needs it, or
+a later token has replaced its own.
 The module imports nats.js's types alone, since every bundle that reads `envoySettings` imports it.
 
 The plugins run nats.js 3 (`@nats-io/transport-node` and `@nats-io/nats-core`). The tests and the

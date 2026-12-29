@@ -640,8 +640,10 @@ export async function followNatsCredential(
   const left = bound - (performance.now() - started);
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
-  const isOwed = owedReconnect(credential);
-  const reconnect = () => reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
+  const reconnect = () => {
+    const isOwed = owedReconnect(credential);
+    return reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
+  };
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {

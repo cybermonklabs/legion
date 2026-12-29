@@ -531,6 +531,35 @@ describe("followNatsCredential", () => {
     });
   }
 
+  test("a redial that ends with the old token is followed by a reconnect, also where a newer token than the switch landed is in hand by then", async () => {
+    const broker = stubBroker(600);
+    let session = "ses_from";
+    const credential = brokerNatsCredential(podEnvironment(broker.url), () => session);
+    await credential.ready();
+    credential.authenticator("nonce-1");
+    session = "ses_to";
+    const rig = controlledConnection(credential);
+    let asked = 0;
+    Object.assign(rig.connection, {
+      reconnect: async () => {
+        asked += 1;
+        if (asked === 1) return;
+        credential.authenticator("nonce-again");
+        rig.push("reconnect");
+      },
+    });
+    const following = followNatsCredential(rig.connection, credential);
+    await until("the switch's reconnect, met by a redial in flight", () => asked === 1);
+    const landed = credential.tokenGeneration();
+    session = "ses_third";
+    await credential.renew(AbortSignal.timeout(1_000), true);
+    expect(credential.tokenGeneration()).toBeGreaterThan(landed);
+    rig.push("reconnect");
+    await following;
+    expect(asked).toBe(2);
+    expect(credential.needsReconnect()).toBe(false);
+  });
+
   test("a reconnect waits 5 s for a path that answers nothing, and a later switch starts them again", async () => {
     const broker = stubBroker(600);
     let session = "ses_from";
