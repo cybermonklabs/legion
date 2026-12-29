@@ -85,6 +85,8 @@ func TestAQueuedPullRequestIsDecidedByTheRule(t *testing.T) {
 	const number = 951
 	rig.link(t, hiddenIssue, firstSourceURL(number))
 	rig.settle(t)
+	// The release before made no item of a link.
+	claimMarkExec(t, rig.pool, `delete from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number)
 	if err := QueueObservedPullRequest(rig.ctx, rig.pool, gadgetsRepo, number); err != nil {
 		t.Fatal(err)
 	}

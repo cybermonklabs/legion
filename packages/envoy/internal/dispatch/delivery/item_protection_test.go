@@ -156,7 +156,7 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
-				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 			},
@@ -170,7 +170,7 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{store.EveryProjectTarget, "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{"PUB"}},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "HIDE", "PUB"}},
 				{},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 			},
@@ -907,7 +907,8 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 			('HIDE-1', 'https://github.com/acme/is/pull/7', 'url'),
 			('HIDE-1', 'https://github.com/acme/closed/pull/12', 'url'),
 			('PUB-1', 'https://github.com/acme/closed/pull/13', 'url'),
-			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url')`,
+			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url'),
+			('PUB-1', 'https://github.com/acme/closed/pull/15', 'url')`,
 		`insert into github_repository_observations
 			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
 			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),
@@ -937,6 +938,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/opened", 9, "", false},
 		{"acme/opened", 12, "PUB-1", true},
 		{"acme/opened", 14, "", false},
+		{"acme/opened", 15, "PUB-1", true},
 	} {
 		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
 		exec(fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
@@ -953,11 +955,12 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatalf("settle the claims of the fixture: %v", err)
 	}
-	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12}} {
+	for repo, numbers := range map[string][]int{"acme/old": {7, 8}, "acme/new": {11}, "acme/reused": {7}, "acme/was": {7}, "acme/opened": {7, 12, 15}} {
 		storetest.StoreWholeRead(t, database.Pool, repo, numbers...)
 	}
 	hidden := GitHubItemUse{Hidden: true}
 	const linked, unlinked = true, false
+	const notStored = "not stored and linked under the old name"
 	itemProvesRead := map[string]bool{
 		"linked by a hidden issue under the new name":                                        linked,
 		"of an issue the outsider sees":                                                      unlinked,
@@ -965,6 +968,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		"of a repository that GitHub answered for under both names":                          linked,
 		"linked by a hidden issue under the old name":                                        linked,
 		"a branch of an issue the outsider sees, by the new name":                            unlinked,
+		"of an issue the outsider sees, which links it under the old name":                   linked,
 	}
 	items := []struct {
 		name     string
@@ -984,7 +988,8 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"whose words nobody read, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 9}, GitHubItemUse{}, nil},
 		{"not stored, where a hidden project uses the old name", PullRequestKey{Repo: "acme/opened", Number: 10}, GitHubItemUse{}, nil},
 		{"linked by a hidden issue under the old name", PullRequestKey{Repo: "acme/opened", Number: 12}, hidden, []string{"HIDE", "PUB"}},
-		{"not stored and linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 13}, GitHubItemUse{UnobservedKind: true}, []string{"PUB"}},
+		{"of an issue the outsider sees, which links it under the old name", PullRequestKey{Repo: "acme/opened", Number: 15}, GitHubItemUse{}, []string{"PUB"}},
+		{notStored, PullRequestKey{Repo: "acme/opened", Number: 13}, hidden, []string{store.EveryProjectTarget, "PUB"}},
 		{"whose words nobody read, linked under the old name", PullRequestKey{Repo: "acme/opened", Number: 14}, hidden, []string{store.EveryProjectTarget, "PUB"}},
 	}
 	pulls := make([]PullRequestKey, len(items))
@@ -1019,6 +1024,9 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 				if link {
 					targets = slices.Concat([]string{store.EveryProjectTarget}, targets)
 				}
+			}
+			if reader.unfilled && item.name == notStored {
+				want, targets = GitHubItemUse{UnobservedKind: true}, []string{"PUB"}
 			}
 			if everyProject {
 				want = GitHubItemUse{}

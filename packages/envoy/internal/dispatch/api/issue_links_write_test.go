@@ -154,8 +154,8 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 			var claims []string
 			var unread bool
 			if err := database.Pool.QueryRow(ctx, `select item_claim_issue_keys, item_words_unread from pull_request_items where repo = $1 and number = 7`,
-				repo).Scan(&claims, &unread); err != nil || !slices.Equal(claims, []string{key}) || unread {
-				t.Errorf("the pull request is claimed by %v, its words unread %t, %v; want %s, which links what it cites", claims, unread, err, key)
+				repo).Scan(&claims, &unread); err != nil || !slices.Equal(claims, []string{key}) || !unread {
+				t.Errorf("the pull request is claimed by %v, its words unread %t, %v; want %s, which links what it cites, and true for a pull request that has only a delivery row", claims, unread, err, key)
 			}
 		})
 	}

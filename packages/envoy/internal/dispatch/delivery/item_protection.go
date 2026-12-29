@@ -199,6 +199,7 @@ func readItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullR
 		repositories[index], numbers[index] = refs.RepoKey(pull.Repo), pull.Number
 	}
 	relations, claimQuery, observed := "", "public.pull_request_item_current_claims(p.repo, p.number)", "c.observed"
+	heads, deliveries := "public.pull_request_heads", "public.delivery_pull_requests"
 	args := []any{repositories, numbers}
 	if !answers.empty() {
 		encoded, err := answers.itemArgs(ctx, q, pulls)
@@ -208,13 +209,14 @@ func readItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullR
 		args = append(args, encoded)
 		relations = itemAnswerReadRelations + ", "
 		claimQuery = itemAnswerClaimQuery
-		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
+		heads, deliveries = "item_effective_heads", "item_effective_deliveries"
+		observed = pullRequestItemObserved("p.repo", "p.number", heads, deliveries)
 	}
 	projectParam := fmt.Sprintf("$%d::text[]", len(args)+1)
 	everyParam := fmt.Sprintf("$%d::boolean", len(args)+2)
 	openParam := fmt.Sprintf("$%d::boolean", len(args)+3)
 	args = append(args, projects, everyProject, open)
-	decision := pullRequestItemDecisionQuery(observed, projectParam, everyParam, openParam, "true")
+	decision := pullRequestItemDecisionQuery("c.observed", projectParam, everyParam, openParam, "true")
 	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+store.RepositoryIdentitiesSQL+`
 		), repository_names as materialized (
 			select asked.name as asked, other.name,
@@ -222,20 +224,29 @@ func readItemUsesWithAnswers(ctx context.Context, q store.Queryer, pulls []PullR
 			from repository_identities asked
 			join repository_identities other on other.repository_id = asked.repository_id and other.name <> asked.name
 		), item_listed as materialized (
-			select p.repo, p.number, p.place, true as present
+			select p.repo, p.number, p.place, true as asked, true as present
 			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
 			union all
-			select other.name, p.number, p.place, other.present
+			select other.name, p.number, p.place, false, other.present
 			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
 			join repository_names other on other.asked = p.repo
-		), `+relations+`claims as materialized (
-			select p.repo, p.number, p.place, p.present, c.*
+		), `+relations+`held as materialized (
+			select p.repo, p.number, p.place, p.asked, p.present, c.issue_keys, c.unread, c.own_claimed, c.words_unread, `+observed+` as observed,
+				exists (select from `+heads+` h where lower(h.repo) = p.repo and h.number = p.number)
+					or exists (select from `+deliveries+` d where lower(d.repo) = p.repo and d.number = p.number) as stored
 			from item_listed p
 			cross join lateral `+claimQuery+` c
-		), `+pullRequestItemNamedSQL(observed, projectParam)+`
+		), claims as materialized (
+			-- A link by another name of the repository makes an unread item of that name. It says who claims the pull request,
+			-- and nothing of its words where they are read under the name asked for. That name can be another repository's by
+			-- now, so what is read under another name does not count for it.
+			select h.repo, h.number, h.place, h.present, h.issue_keys, h.own_claimed,
+				h.unread and not h.linked_alone as unread, h.words_unread and not h.linked_alone as words_unread, h.observed and not h.linked_alone as observed
+			from (select held.*, not asked and not stored and bool_or(asked and stored and not words_unread) over (partition by place) as linked_alone from held) h
+		), `+pullRequestItemNamedSQL("c.observed", projectParam)+`
 		select c.place, c.words_unread, d.hidden,
 			case when d.unobserved_kind and not c.present then exists (`+refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number")+`) else d.unobserved_kind end,
-			d.target_project_keys, `+observed+`
+			d.target_project_keys, c.observed
 		from claims c cross join lateral (`+decision+`) d`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %d pull requests: %w", len(pulls), err)

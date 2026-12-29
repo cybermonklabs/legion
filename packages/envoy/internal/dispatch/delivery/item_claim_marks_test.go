@@ -269,6 +269,8 @@ func TestItemClaimMarksKeepTheEarliestOpenTransactionStart(t *testing.T) {
 		return created
 	}
 
+	// A link to a pull request without an item leaves a second mark, which makes the item.
+	claimMarkExec(t, database.Pool, `insert into pull_request_items (repo, number) values ('acme/marks', 5)`)
 	first, started := begin()
 	claimMarkExec(t, first, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/marks/pull/5', 'url')`, issue)
 	var pastStart bool
