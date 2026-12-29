@@ -224,6 +224,9 @@ While the session store does not answer, the frame stays pending with `progress`
 or given up; on a confirming host, Oh My Pi holds model requests that would act on an unconfirmed
 message, tells the person which store does not answer, keeps their prompt to send once the store
 answers, and lets an abort end the turn.
+An outage that begins while a message waits for Dispatch, for its accept, its whole text or a
+picture, holds that message too: until the store answers, Oh My Pi shows no message and starts no
+command or side question.
 Once a message has waited more than a minute for the records without such a card, or a start has
 failed to open them for that long, the agent gets one notice, `Envoy inbound unavailable`, with the
 reason, and one more when the records answer again. Neither starts a turn, and an agent at work gets

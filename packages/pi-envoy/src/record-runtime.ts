@@ -94,6 +94,8 @@ export interface RecordRuntime {
   save<Kind extends HostRecordKind>(kind: Kind, payload: HostRecordPayloads[Kind]): Promise<void>;
   saveEntry(customType: string, data: object): Promise<void>;
   complete(identity: HandledIdentity, outcome: HandledOutcome): Promise<void>;
+  answering(): boolean;
+  untilAnswering(): Promise<void>;
   deliver(request: RuntimeDelivery): DeliveryWork<HandledOutcome | ImportedOutcome>;
   showCard(
     identity: HandledIdentity,
@@ -180,6 +182,9 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     const read = await settled(() => store.read(binding));
     if (read.kind !== "found") throw new Error("the journal lists no entries");
     return read.value;
+  };
+  const untilAnswering = async (): Promise<void> => {
+    while (hold.waiting()) await settled(() => store.read(binding));
   };
   const save: RecordRuntime["save"] = async (kind, payload) => {
     const record = hostRecord<HostRecordKind>(binding, kind, payload, Date.now());
@@ -276,6 +281,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       throw new Error("this host confirms no message");
     }
     await begin();
+    await untilAnswering();
     cardsOut.add(identity);
     try {
       return await cardOutcome(identity, send(message, { ...sendOptions, binding: journal }));
@@ -326,6 +332,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     view,
     save,
     complete,
+    answering: () => !hold.waiting(),
+    untilAnswering,
     deliver(request) {
       const closing =
         request.signal === undefined ? signal : AbortSignal.any([signal, request.signal]);

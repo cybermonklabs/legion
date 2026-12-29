@@ -59,6 +59,7 @@ export interface UnwrittenFramesHost {
   sessionID(): string;
   hostIsOn(id: string): boolean;
   settled(): boolean;
+  recordsAnswer(): boolean;
   handCard(
     content: string | readonly ContentBlock[],
     deliverAs: CardDelivery,
@@ -275,7 +276,8 @@ export class UnwrittenFrames {
     if (!this.#host.settled()) return;
     this.handNotices();
     const sessionID = this.#host.sessionID();
-    for (const card of [...this.#cards]) {
+    const cards = this.#host.recordsAnswer() ? [...this.#cards] : [];
+    for (const card of cards) {
       if (card.sessionID !== sessionID || card.taken) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
       try {

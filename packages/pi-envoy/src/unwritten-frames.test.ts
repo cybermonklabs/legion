@@ -104,6 +104,7 @@ function harness() {
     session: "s1",
     hostSession: undefined as string | undefined,
     settled: true,
+    answers: true,
     confirms: false,
     refuseHand: false,
     refuseRecord: false,
@@ -126,6 +127,7 @@ function harness() {
     sessionID: () => state.session,
     hostIsOn: (id) => id === (state.hostSession ?? state.session),
     settled: () => state.settled,
+    recordsAnswer: () => state.answers,
     handCard: (content, deliverAs, identity, dispatchMessageId) => {
       if (state.refuseHand) throw new Error("the host refused the card");
       handed.push({
@@ -399,6 +401,25 @@ describe("an inert card", () => {
 
     frames.handBackWithdrawn();
     expect(handed).toHaveLength(1);
+  });
+
+  test("held is not handed while the session's records do not answer, and a held notice is", () => {
+    const { frames, state, handed, notices } = harness();
+    const frame = frameOf(1);
+    state.settled = false;
+    frames.sendCard("s1", "card", "inert", frame, notingClaim().claim);
+    frames.sendNotice("notice");
+
+    state.settled = true;
+    state.answers = false;
+    frames.handBackWithdrawn();
+    expect(notices).toEqual(["notice"]);
+    expect(handed).toEqual([]);
+    expect(frames.waitsOnCard(frame)).toBe(true);
+
+    state.answers = true;
+    frames.handBackWithdrawn();
+    expect(handed).toEqual([{ content: "card", deliverAs: "inert", identity: frame }]);
   });
 
   test("sent while the host is settled is handed at once", () => {

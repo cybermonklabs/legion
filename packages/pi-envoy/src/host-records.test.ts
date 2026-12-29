@@ -115,17 +115,62 @@ function dispatchReaching(step: "accept" | "reply", reached: Reached) {
   return { dispatch, asked: asked.promise };
 }
 
-function holdPicture(dispatch: RecordedDispatch) {
+interface HeldMail {
+  readonly raw: () => string;
+  readonly words: string | undefined;
+  readonly part: string;
+  readonly delivered?: number;
+}
+
+function holdRequest(dispatch: RecordedDispatch, part: string) {
   const answer = dispatch.answer.bind(dispatch);
   const held = Promise.withResolvers<void>();
   let isAsked = false;
   dispatch.answer = (url, init) => {
-    if (!url.pathname.includes("/artifacts/")) return answer(url, init);
+    if (!url.pathname.includes(part)) return answer(url, init);
     isAsked = true;
     const missing = { code: "NOT_FOUND", error: "no artifact" };
-    return held.promise.then(() => Response.json(missing, { status: 404 }));
+    return held.promise.then(() => answer(url, init) ?? Response.json(missing, { status: 404 }));
   };
   return { isAsked: () => isAsked, letGo: () => held.resolve() };
+}
+
+function issueComment(id: string, body?: string): string {
+  const direct = JSON.parse(
+    personMail({ event: `comment-${id}`, message: id, ...(body !== undefined && { body }) })
+  );
+  const { event, delivery } = JSON.parse(direct.payload);
+  const { in_reply_to: _, target, ...post } = event.payload;
+  const payload = {
+    event: {
+      ...event,
+      issue_key: "CORE-1",
+      type: "comment.created",
+      payload: {
+        ...post,
+        artifact_id: null,
+        artifact_name: "spec.md",
+        artifact_slug: "spec",
+        ask_id: null,
+        issue_key: "CORE-1",
+        mentions: [],
+        project_key: "CORE",
+        reply_to: null,
+      },
+    },
+    delivery: { ...delivery, comment_id: id, target },
+  };
+  return JSON.stringify({ ...direct, payload: JSON.stringify(payload) });
+}
+
+function cutShort(raw: string): string {
+  const mail = JSON.parse(raw);
+  const { event, delivery } = JSON.parse(mail.payload);
+  const payload = { ...event.payload, body_truncated: true };
+  return JSON.stringify({
+    ...mail,
+    payload: JSON.stringify({ event: { ...event, payload }, delivery }),
+  });
 }
 
 const isCommandReceipt = ({ customType }: { readonly customType?: unknown }): boolean =>
@@ -294,6 +339,144 @@ describe("a delivery is answered after what it did is saved", () => {
         ).toEqual(["words outage-1", "words outage-2", "words outage-3"]);
       });
     })
+  );
+
+  const MAIL = {
+    "a session's mail": { raw: () => sessionMail("second"), words: "words second" },
+    "a person's message": { raw: () => personMail(), words: WORDS },
+    "a person's command": {
+      raw: () => personMail({ body: "!echo run >> runs" }),
+      words: undefined,
+    },
+  };
+  const AT_DISPATCH: Readonly<Record<string, HeldMail>> = {
+    "a person's message": { ...MAIL["a person's message"], part: "/accept" },
+    "a person's command": { ...MAIL["a person's command"], part: "/accept" },
+    "a person's comment with a picture": {
+      raw: () => issueComment(RECORDED_MESSAGE, PICTURED),
+      words: WORDS,
+      part: "/artifacts/",
+    },
+    "a side question whose text came cut short": {
+      raw: () => cutShort(personMail({ mode: "btw" })),
+      words: WORDS,
+      part: `/messages/${RECORDED_MESSAGE}`,
+    },
+    "a side question that came late": {
+      raw: () => personMail({ mode: "btw" }),
+      words: WORDS,
+      part: `/messages/${RECORDED_MESSAGE}`,
+      delivered: 2,
+    },
+  };
+  const onEachHost = <Mail>(mails: Readonly<Record<string, Mail>>) =>
+    Object.entries(mails).flatMap(([kind, mail]) =>
+      (["confirms", "confirms nothing"] as const).map((saves) => [kind, saves, mail] as const)
+    );
+  const bootCounted = async (label: string, saves: "confirms" | "confirms nothing") => {
+    const cwd = workDirectory();
+    const runs = join(cwd, "runs");
+    const journal = new ConfirmedJournal();
+    let asked = 0;
+    const host = await bootRecordedHost(label, journal, {
+      confirms: saves === "confirms",
+      cwd,
+      runEphemeralTurn: async () => {
+        asked += 1;
+        return { replyText: "main" };
+      },
+    });
+    const reached = (words: string | undefined): number => {
+      if (words !== undefined) {
+        const typed = host.typed.filter(({ text }) => text.includes(words));
+        return asked + host.shown(words).length + typed.length;
+      }
+      return existsSync(runs) ? readFileSync(runs, "utf8").split("run\n").length - 1 : 0;
+    };
+    return { host, journal, reached };
+  };
+
+  test.each(onEachHost(MAIL))(
+    "%s that arrives while the message before it waits for its record, on a host that %s, comes once, after the store answers",
+    async (kind, saves, { raw, words }) =>
+      await inRow(async () => {
+        const label = `behind-${kind.length}-${saves.length}`;
+        const { host, journal, reached } = await bootCounted(label, saves);
+
+        await onPassClock(async (clock) => {
+          journal.fail(
+            new Error("the journal's store did not answer"),
+            () => host.shown("words first").length > 0
+          );
+          const first = host.relay(1, sessionMail("first"));
+          await clock.steppingUntil(
+            "the first message's record to be refused",
+            () => journal.refusals() > 1,
+            MINUTE,
+            100
+          );
+          const second = host.relay(2, raw());
+          await clock.steps(MINUTE, 1_000);
+          expect(reached(words)).toBe(0);
+          expect(host.dispatch.accepts).toEqual([]);
+          expect([first, second].map(host.settled)).toEqual([[], []]);
+
+          journal.fail(undefined);
+          await clock.steppingUntil(
+            "both messages to settle",
+            () => [first, second].every((inbox) => host.settled(inbox).length > 0),
+            2 * MINUTE,
+            1_000
+          );
+          expect([first, second].map(host.settled)).toEqual([["done"], ["done"]]);
+          expect(host.shown("words first")).toHaveLength(1);
+          expect(reached(words)).toBe(1);
+        });
+      })()
+  );
+
+  test.each(onEachHost(AT_DISPATCH))(
+    "%s that waits for Dispatch when an outage begins, on a host that %s, comes once, after the store answers",
+    async (kind, saves, { raw, words, part, delivered }) =>
+      await inRow(async () => {
+        const label = `outage-${kind.length}-${saves.length}`;
+        const { host, journal, reached } = await bootCounted(label, saves);
+        const held = holdRequest(host.dispatch, part);
+
+        await onPassClock(async (clock) => {
+          const first = host.relay(1, raw(), { delivered: delivered ?? 1 });
+          await clock.wait("the message to wait for Dispatch", held.isAsked);
+          journal.fail(new Error("the journal's store did not answer"));
+          const next = host.relay(
+            2,
+            personMail({
+              message: "55555555-5555-4555-8555-555555555555",
+              event: "dispatch-next",
+              body: "Is the build green?",
+            })
+          );
+          await clock.steppingUntil(
+            "the next message's save to be refused",
+            () => journal.refusals() > 1,
+            MINUTE,
+            100
+          );
+          held.letGo();
+          await clock.steps(MINUTE, 1_000);
+          expect(reached(words)).toBe(0);
+          expect([first, next].map(host.settled)).toEqual([[], []]);
+
+          journal.fail(undefined);
+          await clock.steppingUntil(
+            "both messages to settle",
+            () => [first, next].every((inbox) => host.settled(inbox).length > 0),
+            2 * MINUTE,
+            1_000
+          );
+          expect([first, next].map(host.settled)).toEqual([["done"], ["done"]]);
+          expect(reached(words)).toBe(1);
+        });
+      })()
   );
 
   test(
@@ -595,38 +778,13 @@ describe("a handled message stays handled while its conversation lasts", () => {
           shownAt
         ),
       ];
-      const comment = (id: string): string => {
-        const direct = JSON.parse(personMail({ event: `comment-${id}`, message: id }));
-        const { event, delivery } = JSON.parse(direct.payload);
-        const { in_reply_to: _, target, ...post } = event.payload;
-        const payload = {
-          event: {
-            ...event,
-            issue_key: "CORE-1",
-            type: "comment.created",
-            payload: {
-              ...post,
-              artifact_id: null,
-              artifact_name: "spec.md",
-              artifact_slug: "spec",
-              ask_id: null,
-              issue_key: "CORE-1",
-              mentions: [],
-              project_key: "CORE",
-              reply_to: null,
-            },
-          },
-          delivery: { ...delivery, comment_id: id, target },
-        };
-        return JSON.stringify({ ...direct, payload: JSON.stringify(payload) });
-      };
       const host = await bootRecordedHost("older-id-as-comment", new ConfirmedJournal(older));
-      const repeated = host.relay(1, comment(RECORDED_MESSAGE));
+      const repeated = host.relay(1, issueComment(RECORDED_MESSAGE));
       await settlement(host, repeated);
       expect(host.settled(repeated)).toEqual(["done"]);
       expect(host.shown("Where is the dashboard?")).toEqual([]);
 
-      const other = host.relay(2, comment("55555555-5555-4555-8555-555555555555"));
+      const other = host.relay(2, issueComment("55555555-5555-4555-8555-555555555555"));
       await settlement(host, other);
       expect(host.shown("Where is the dashboard?")).toHaveLength(1);
     })
@@ -1445,7 +1603,8 @@ function recorded(journal: ConfirmedJournal, attempt = 1, id = RECORDED_MESSAGE)
 type Place = "queued by Oh My Pi" | "not yet handed to Oh My Pi";
 
 async function bringTo(place: Place, host: StoppedHost, sequence: number, raw: string, id: string) {
-  const picture = place === "queued by Oh My Pi" ? undefined : holdPicture(host.dispatch);
+  const picture =
+    place === "queued by Oh My Pi" ? undefined : holdRequest(host.dispatch, "/artifacts/");
   const inbox = host.relay(sequence, raw);
   await until(
     `the message to be ${place}`,
@@ -2610,7 +2769,7 @@ describe("a relay that closes while Oh My Pi still holds a card", () => {
     "answers for the card only once its receipt says that it is stored, and for each other frame at once",
     inRow(async () => {
       const { host, inbox, journal, raw, receipt } = await heldCard("card-switch-stored");
-      const picture = holdPicture(host.dispatch);
+      const picture = holdRequest(host.dispatch, "/artifacts/");
       const other = host.relay(2, personMail({ body: PICTURED }));
       await until("the other message to wait", rowProbe(picture.isAsked));
       await receipt.record();

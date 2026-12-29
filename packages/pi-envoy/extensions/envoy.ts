@@ -2270,6 +2270,7 @@ function installUnwrittenFrames(
     sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
     settled: hostSettled,
+    recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
     handCard,
     cardNotShown,
     handNotice: (id, content) => {
@@ -4503,6 +4504,10 @@ function installDelivery(
       }
       return unwritten.sendCard(session, content, deliverAs, identity, claim, rendered.delivery);
     };
+    const untilAnswering = (): Promise<void> =>
+      owner.records.untilAnswering().catch((error: unknown) => {
+        if (relayOpen(owner)) throw error;
+      });
     const refuse = dispatchRefusalFor({ answerOnce, sendAnswer, claim, session });
     const offWorker = (work: () => Promise<void>): void => {
       void underWay(session, work).catch((error: unknown) => {
@@ -4540,6 +4545,7 @@ function installDelivery(
           (ms) => timedDispatchClient(ms, () => session),
           (whole) => renderFrame(relayed.data, session, relayed.subject, whole)
         );
+        await untilAnswering();
       }
       if (returnBtw?.() === true) return;
       if (envelope !== undefined && accepted === undefined) {
@@ -4567,6 +4573,7 @@ function installDelivery(
           });
           return;
         }
+        await untilAnswering();
         showLateBtw({ noteBtw, vars, relayed, rendered, envelope, showCard });
       } else if (rendered.delivery?.mode === "btw") {
         noteBtw(envelope?.event_id);
@@ -4606,6 +4613,7 @@ function installDelivery(
             armAskAwarenessForPersonInput,
           }))
             await arming;
+          await untilAnswering();
           if (vars.shuttingDown) {
             relayed.nak("shutdown");
             return;
@@ -4620,6 +4628,7 @@ function installDelivery(
           if (inputWithdrawn({ input })) return;
           const pictures = personTurnPictures({ relayOpen, owner, turn, session, input });
           const delivery = pictures === undefined ? undefined : await pictures;
+          await untilAnswering();
           if (inputWithdrawn({ input })) return;
           const returnSend = owner.waitingHandoffs.get(claim);
           owner.waitingHandoffs.delete(claim);
