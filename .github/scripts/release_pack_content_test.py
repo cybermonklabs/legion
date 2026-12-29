@@ -90,11 +90,22 @@ _ROOT_ALLOW = frozenset({"package.json", "bun.lock", ".bun-version"})
 # ---- Module-level target-private staging ----
 # Built once per module load, reused by every test class in the same process.
 # Each Bazel test target is a separate Python process and builds its own
-# staging inside TEST_TMPDIR.  Targets that only need a subset of families
-# for baselines pass a family-name set to _ensure_stage() to skip the
-# expensive pack step for irrelevant families.
+# staging inside TEST_TMPDIR.  When multiple test classes run in one process
+# (e.g. via ``python3 -m unittest``), _ensure_stage builds additional
+# baselines incrementally without rebuilding the working copy.
 
-_stage = {"tmpdir": None, "work": None, "baselines": None}
+_stage = {"tmpdir": None, "work": None, "baselines": {}}
+
+# Two disjoint groups whose union is every family.  Each mutation and
+# identity test is split into an A and B target so that every family is
+# checked for every mutation while each target packs at most four families.
+_ALL_FAMILY_NAMES = frozenset(f[0] for f in FAMILIES)
+_GROUP_A = frozenset({"pi_envoy", "pi_dispatch", "claude_envoy", "pi_cipher"})
+_GROUP_B = frozenset({"pi_legion", "codex_envoy", "claude_code_cipher", "codex_cipher"})
+assert _GROUP_A | _GROUP_B == _ALL_FAMILY_NAMES, (
+    f"groups do not cover all families: missing {_ALL_FAMILY_NAMES - (_GROUP_A | _GROUP_B)}")
+assert _GROUP_A & _GROUP_B == set(), (
+    f"groups overlap: {_GROUP_A & _GROUP_B}")
 
 
 def _stage_node_modules(source_nm, dest_nm, bun_cache=None):
@@ -203,35 +214,41 @@ def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
 def _ensure_stage(stage_families=None):
     """Build target-private staging inside TEST_TMPDIR.
 
+    On the first call, creates the working copy and builds baselines for
+    the requested families.  On subsequent calls (when multiple test
+    classes share one Python process), builds any additional families
+    that were not yet staged.
+
     Args:
         stage_families: set of family names to build baselines for.
             None means all families.  An empty set builds the working
             copy only (no baselines).
     """
-    if _stage["tmpdir"] is not None:
-        return
-    _stage["tmpdir"] = tempfile.TemporaryDirectory()
-    atexit.register(_stage["tmpdir"].cleanup)
-    tmpdir_path = _stage["tmpdir"].name
-    work = _stage_working_copy(tmpdir_path)
-    _stage["work"] = work
-    baselines = {}
+    if _stage["tmpdir"] is None:
+        _stage["tmpdir"] = tempfile.TemporaryDirectory()
+        atexit.register(_stage["tmpdir"].cleanup)
+        tmpdir_path = _stage["tmpdir"].name
+        work = _stage_working_copy(tmpdir_path)
+        _stage["work"] = work
+        (Path(tmpdir_path) / "baselines").mkdir()
+    work = _stage["work"]
+    tmpdir_path = str(Path(work).parent)
     if stage_families is None:
         needed = FAMILIES
     else:
         needed = [f for f in FAMILIES if f[0] in stage_families]
+    baselines = _stage["baselines"]
     base = Path(tmpdir_path) / "baselines"
-    base.mkdir()
     for family, pkg_dir, npm_name, pre_build in needed:
+        if family in baselines:
+            continue
         dest = base / family
-        dest.mkdir()
+        dest.mkdir(exist_ok=True)
         full_pkg = work / pkg_dir
         _pack_family(work, tmpdir_path, full_pkg, pre_build, dest)
         tarballs = list(dest.glob("*.tgz"))
         assert tarballs, f"no tarball for {family}"
         baselines[family] = tarballs[0]
-    _stage["baselines"] = baselines
-
 
 
 def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
@@ -247,21 +264,28 @@ def _run_decision(test_case, work, baseline_tgz, pkg_dir, npm_name, pre_build):
     return result.stdout.strip().split("\n")[-1]
 
 
-# ---- Test classes, one per Bazel target, each under 60 s ----
+# ---- Test classes ----
+# Each Bazel target runs one class in its own process.  Mutation and
+# identity tests are split into an A half (_GROUP_A families) and a B
+# half (_GROUP_B families) so that every family is checked for every
+# mutation while each target stays well under 60 s.
 
 
-class PackContentIdentityTest(unittest.TestCase):
-    """Packing the same content twice gives 'unchanged' for every family."""
+class _IdentityTestBase:
+    """Base for identity tests.  Subclass sets STAGE_FAMILIES."""
+    STAGE_FAMILIES = None
 
     @classmethod
     def setUpClass(cls):
-        _ensure_stage()
+        _ensure_stage(stage_families=cls.STAGE_FAMILIES)
 
     def test_identity_unchanged(self):
-        """Packing the same content twice gives 'unchanged' for every family."""
+        """Packing the same content twice gives 'unchanged' for staged families."""
         work = _stage["work"]
         baselines = _stage["baselines"]
         for family, pkg_dir, npm_name, pre_build in FAMILIES:
+            if family not in baselines:
+                continue
             with self.subTest(family=family):
                 decision = _run_decision(
                     self, work, baselines[family],
@@ -270,18 +294,27 @@ class PackContentIdentityTest(unittest.TestCase):
                                  f"{family} should be unchanged when content is identical")
 
 
-class _MutationTestBase:
-    """Base class for mutation tests.  Each subclass sets MUTATION_INDEX.
+class PackContentIdentityTestA(_IdentityTestBase, unittest.TestCase):
+    """Identity check for group A families."""
+    STAGE_FAMILIES = _GROUP_A
 
-    Subclasses may set STAGE_FAMILIES to a set of family names.  When
-    given, only those families are packed into baselines; unmentioned
-    families are skipped in the decision loop.  The identity test already
-    covers the full "unchanged" sweep, so mutation targets only need the
-    expected-changed families plus a control sample of unchanged ones.
+
+class PackContentIdentityTestB(_IdentityTestBase, unittest.TestCase):
+    """Identity check for group B families."""
+    STAGE_FAMILIES = _GROUP_B
+
+
+class _MutationTestBase:
+    """Base class for mutation tests.
+
+    Each subclass sets MUTATION_INDEX and STAGE_FAMILIES.  Every
+    mutation is split into two Bazel targets whose STAGE_FAMILIES are
+    _GROUP_A and _GROUP_B, ensuring every family is checked while each
+    target packs at most four baselines.
     """
 
-    MUTATION_INDEX = None  # Set by each subclass.
-    STAGE_FAMILIES = None  # None means all families.
+    MUTATION_INDEX = None
+    STAGE_FAMILIES = None
 
     @classmethod
     def setUpClass(cls):
@@ -334,45 +367,60 @@ class _MutationTestBase:
             f"(sha256 {checkout_hash[:16]}.. -> {after_hash[:16]}..)")
 
 
-class PackContentMutationDispatchTest(_MutationTestBase, unittest.TestCase):
-    """dispatch-http.ts: changes all npm-shipped families that import envoy-client."""
+class PackContentMutationDispatchTestA(_MutationTestBase, unittest.TestCase):
+    """dispatch-http.ts group A."""
     MUTATION_INDEX = 0
-    # pi_dispatch is unique to this mutation; pi_envoy is a second expected
-    # family; pi_cipher is an unchanged control.  Remaining expected families
-    # (pi_legion, claude_envoy, codex_envoy) are verified by phase and card.
-    STAGE_FAMILIES = {"pi_dispatch", "pi_envoy", "pi_cipher"}
+    STAGE_FAMILIES = _GROUP_A
+
+class PackContentMutationDispatchTestB(_MutationTestBase, unittest.TestCase):
+    """dispatch-http.ts group B."""
+    MUTATION_INDEX = 0
+    STAGE_FAMILIES = _GROUP_B
 
 
-class PackContentMutationCardTest(_MutationTestBase, unittest.TestCase):
-    """card-age.ts: changes only pi-envoy."""
+class PackContentMutationCardTestA(_MutationTestBase, unittest.TestCase):
+    """card-age.ts group A."""
     MUTATION_INDEX = 1
-    # 1 expected + 2 unchanged controls
-    STAGE_FAMILIES = {"pi_envoy", "pi_cipher", "pi_legion"}
+    STAGE_FAMILIES = _GROUP_A
+
+class PackContentMutationCardTestB(_MutationTestBase, unittest.TestCase):
+    """card-age.ts group B."""
+    MUTATION_INDEX = 1
+    STAGE_FAMILIES = _GROUP_B
 
 
-class PackContentMutationPhaseTest(_MutationTestBase, unittest.TestCase):
-    """legion-phase-ops.ts: changes pi-legion, claude-envoy and codex-envoy."""
+class PackContentMutationPhaseTestA(_MutationTestBase, unittest.TestCase):
+    """legion-phase-ops.ts group A."""
     MUTATION_INDEX = 2
-    # 3 expected + 2 unchanged controls
-    STAGE_FAMILIES = {"pi_legion", "claude_envoy", "codex_envoy",
-                      "pi_cipher", "pi_dispatch"}
+    STAGE_FAMILIES = _GROUP_A
+
+class PackContentMutationPhaseTestB(_MutationTestBase, unittest.TestCase):
+    """legion-phase-ops.ts group B."""
+    MUTATION_INDEX = 2
+    STAGE_FAMILIES = _GROUP_B
 
 
-class PackContentMutationTestFileTest(_MutationTestBase, unittest.TestCase):
-    """Test file beside module: changes no packed output (negative control)."""
+class PackContentMutationTestFileTestA(_MutationTestBase, unittest.TestCase):
+    """Test file beside module group A (negative control)."""
     MUTATION_INDEX = 3
-    # 0 expected + 4 controls spanning every dependency neighbourhood
-    STAGE_FAMILIES = {"pi_envoy", "pi_legion", "claude_envoy", "pi_cipher"}
+    STAGE_FAMILIES = _GROUP_A
+
+class PackContentMutationTestFileTestB(_MutationTestBase, unittest.TestCase):
+    """Test file beside module group B (negative control)."""
+    MUTATION_INDEX = 3
+    STAGE_FAMILIES = _GROUP_B
 
 
-class PackContentMutationSkillTest(_MutationTestBase, unittest.TestCase):
-    """agent-secrets SKILL.md: changes all cipher and envoy families."""
+class PackContentMutationSkillTestA(_MutationTestBase, unittest.TestCase):
+    """agent-secrets SKILL.md group A."""
     MUTATION_INDEX = 4
-    # pi_cipher, claude_code_cipher, codex_cipher are unique to this mutation;
-    # pi_envoy is a fourth expected family; pi_dispatch is unchanged control.
-    # Remaining expected (claude_envoy, codex_envoy) are verified by phase.
-    STAGE_FAMILIES = {"pi_cipher", "claude_code_cipher", "codex_cipher",
-                      "pi_envoy", "pi_dispatch"}
+    STAGE_FAMILIES = _GROUP_A
+
+class PackContentMutationSkillTestB(_MutationTestBase, unittest.TestCase):
+    """agent-secrets SKILL.md group B."""
+    MUTATION_INDEX = 4
+    STAGE_FAMILIES = _GROUP_B
+
 
 
 class PackContentControlTest(unittest.TestCase):

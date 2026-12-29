@@ -753,12 +753,18 @@ _PACK_CONTENT_TOOLS = [
         tools = _PACK_CONTENT_TOOLS,
     )
     for name, case in [
-        ("release_pack_content_identity_test", "PackContentIdentityTest"),
-        ("release_pack_content_mutation_dispatch_test", "PackContentMutationDispatchTest"),
-        ("release_pack_content_mutation_card_test", "PackContentMutationCardTest"),
-        ("release_pack_content_mutation_phase_test", "PackContentMutationPhaseTest"),
-        ("release_pack_content_mutation_testfile_test", "PackContentMutationTestFileTest"),
-        ("release_pack_content_mutation_skill_test", "PackContentMutationSkillTest"),
+        ("release_pack_content_identity_a_test", "PackContentIdentityTestA"),
+        ("release_pack_content_identity_b_test", "PackContentIdentityTestB"),
+        ("release_pack_content_mutation_dispatch_a_test", "PackContentMutationDispatchTestA"),
+        ("release_pack_content_mutation_dispatch_b_test", "PackContentMutationDispatchTestB"),
+        ("release_pack_content_mutation_card_a_test", "PackContentMutationCardTestA"),
+        ("release_pack_content_mutation_card_b_test", "PackContentMutationCardTestB"),
+        ("release_pack_content_mutation_phase_a_test", "PackContentMutationPhaseTestA"),
+        ("release_pack_content_mutation_phase_b_test", "PackContentMutationPhaseTestB"),
+        ("release_pack_content_mutation_testfile_a_test", "PackContentMutationTestFileTestA"),
+        ("release_pack_content_mutation_testfile_b_test", "PackContentMutationTestFileTestB"),
+        ("release_pack_content_mutation_skill_a_test", "PackContentMutationSkillTestA"),
+        ("release_pack_content_mutation_skill_b_test", "PackContentMutationSkillTestB"),
         ("release_pack_content_control_test", "PackContentControlTest"),
     ]
 ]
