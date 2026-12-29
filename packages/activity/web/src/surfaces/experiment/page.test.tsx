@@ -2006,6 +2006,21 @@ test("an unknown record that names its run shows its reason and the run, and no 
   expect(text.replaceAll(recordRunId, "")).not.toMatch(/\d/);
 });
 
+test("a run that names no run, such as one not read yet, shows only its experiment and its reason", () => {
+  const reason = "the fixture's record is not read yet";
+  const experiment = fixture({ recordUnknown: true });
+  const [run] = experiment.record.runs;
+  if (!run) throw new Error("The fixture has no record run.");
+  Object.assign(run, { runId: null, runName: null, repository: null, reason });
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const section = view.container.querySelector(`section[aria-label='Record of ${run.experiment}']`);
+  const lines = [...(section?.querySelectorAll("p") ?? [])].map((p) => p.textContent ?? "");
+  const heading = section?.querySelector("h4")?.textContent;
+  view.unmount();
+  expect(heading).toBe(run.experiment);
+  expect(lines).toEqual([expect.stringContaining(reason)]);
+});
+
 test("the record's reason shows beside the record only, with the time of the kept read, also while that read is recent", () => {
   const reason = "the fixture's MLflow read was refused";
   const readAt = new Date(Date.now() - 3 * 60_000);

@@ -40,9 +40,10 @@ function MetricName({ name }: { name: string }) {
 }
 
 /**
- * One run of the experiment's own record: the run it names, its repository for audit, and each
- * reading in the window. Values and steps are printed as recorded, so no rounding or grouping
- * changes them, and a value the record does not hold stays absent.
+ * One run of the experiment's own record: the run it names, if any, its repository for audit,
+ * and each reading in the window. A record that names no run says why in its reason. Values and
+ * steps are printed as recorded, so no rounding or grouping changes them, and a value the record
+ * does not hold stays absent.
  */
 function RecordRun({
   run,
@@ -56,11 +57,11 @@ function RecordRun({
   return (
     <section className="mt-3 min-w-0 overflow-x-auto" aria-label={`Record of ${run.experiment}`}>
       <h4 className="text-sm font-medium">{run.experiment}</h4>
-      <p className={`text-xs ${textMutedOnSurface}`}>
-        {run.runName === null && run.runId === null
-          ? "The record names no single run."
-          : `Run ${run.runName ?? "without a name"} ${run.runId ?? ""}`.trim()}
-      </p>
+      {(run.runName !== null || run.runId !== null) && (
+        <p className={`text-xs ${textMutedOnSurface}`}>
+          {`Run ${run.runName ?? "without a name"} ${run.runId ?? ""}`.trim()}
+        </p>
+      )}
       {run.repository !== null && (
         <p className={`mb-2 text-xs ${textMutedOnSurface}`}>
           Repository {run.repository}, shown for audit: it selects nothing on this page.
