@@ -646,10 +646,27 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
-	_, release := r.foreignHolder(t)
+	pid, release := r.foreignHolder(t)
 	defer release()
+	own, ownErr := os.Readlink("/proc/self/ns/mnt")
+	proc := fmt.Sprintf("/proc/%d", pid)
+	mnt, mntErr := os.Readlink(proc + "/ns/mnt")
+	cwd, cwdErr := os.Readlink(proc + "/cwd")
 	r.check(pgDiskUnder)
 	if log := r.log.String(); strings.Contains(log, "still runs in") {
+		afterMnt, afterMntErr := os.Readlink(proc + "/ns/mnt")
+		afterCwd, afterCwdErr := os.Readlink(proc + "/cwd")
+		exact := false
+		for _, line := range strings.Split(log, "\n") {
+			exact = exact || (strings.Contains(line, fmt.Sprintf("reset: process %d (", pid)) && strings.Contains(line, "still runs in "))
+		}
+		if exact && ownErr == nil && mntErr == nil && cwdErr == nil && afterMntErr == nil && afterCwdErr == nil &&
+			mnt != own && mnt == afterMnt && cwd == afterCwd {
+			t.Logf("LC4 PLANT holders-anyns COUNTED pid=%d cwd=%q test_mnt=%q holder_mnt=%q", pid, cwd, own, mnt)
+		} else {
+			t.Logf("LC4 PLANT holders-anyns UNKNOWN: exact_pid=%t pid=%d test_mnt=%q (%v) holder_mnt=%q (%v, %v) cwd=%q (%v, %v)",
+				exact, pid, own, ownErr, mnt, mntErr, afterMntErr, cwd, cwdErr, afterCwdErr)
+		}
 		t.Errorf("the reset waited for a process of another mount namespace:\n%s", log)
 	}
 	r.assertReset(t)
