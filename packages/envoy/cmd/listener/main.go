@@ -575,34 +575,47 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 }
 
 var (
-	promptReconnectBuild       string
+	publishBusCallLinesBuild   string
 	silentCutPingIntervalBuild string
 )
 
-func listenerBuildDialOptions() []bus.DialOption {
-	var options []bus.DialOption
-	switch promptReconnectBuild {
-	case "":
-	case "1":
-		options = append(options, bus.WithPromptReconnect())
-	default:
-		panic("main.promptReconnectBuild is " + strconv.Quote(promptReconnectBuild) + ", want 1")
-	}
-	if listenerSilentCutPingInterval > 0 {
-		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
+func listenerDialOptions() []bus.ConnectOption {
+	options := listenerBuildDialOptions()
+	for _, option := range listenerRedialOptions() {
+		options = append(options, option)
 	}
 	return options
 }
 
-func listenerDialOptions() []bus.ConnectOption {
+// listenerRedialMax bounds the first listenerShortRedials waits between two redials of a listener's
+// connection, which would otherwise grow to 2 s (natsconn.PromptRedialWait). A link that is back
+// 2 s after its loss is then in use again before the delivery lease's validity and leaseReceiveLost
+// end. These waits last longer than the lease can be kept, and later ones save it no more.
+const (
+	listenerRedialMax    = 500 * time.Millisecond
+	listenerShortRedials = 12
+)
+
+func listenerRedialOptions() []bus.DialOption {
+	return []bus.DialOption{bus.WithPromptReconnect(), bus.WithRedialWait(listenerRedialWait)}
+}
+
+func listenerRedialWait(pass int, wait time.Duration) time.Duration {
+	if pass > listenerShortRedials {
+		return wait
+	}
+	return min(wait, listenerRedialMax)
+}
+
+func listenerBuildDialOptions() []bus.ConnectOption {
 	var options []bus.ConnectOption
-	for _, option := range listenerBuildDialOptions() {
-		options = append(options, option)
+	if listenerSilentCutPingInterval > 0 {
+		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
 	return append(options, listenerRequestWaitOptions()...)
 }
 
-func reportsPublishBusCalls() bool { return promptReconnectBuild == "1" }
+func reportsPublishBusCalls() bool { return publishBusCallLinesBuild == "1" }
 
 var listenerSilentCutPingInterval = listenerBuildDuration("silentCutPingIntervalBuild", silentCutPingIntervalBuild, 0)
 
@@ -866,7 +879,7 @@ func main() {
 	roleKeptExpired := met.NewCounter("envoy_role_kept_expired_total", "Kept role copies a walk dropped at the end of their keep window, whether or not a session held the role, by who kept them (kept_by: listener, Dispatch's delivery of a post through the publish route and a Legion daemon's copy kept for its keep time among them, dispatch_outbox, or dispatch_keep_for for a copy Dispatch asked a keep time for) and whether the keep window had ended more than an hour before the drop with no walk's claim on the copy (stale)")
 	roleKeptExpiredUnaccounted := met.NewCounter("envoy_role_kept_expired_unaccounted_total", "Kept role copies with no sender session and no notice to Dispatch, each logged at ERROR when the walk drops it at the end of its hour, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit with the Envoy-Origin-Subject header it may not lose")
 	roleDeadLetters := met.NewCounter("envoy_role_dead_letters_total", "Dead letters sent to the sender session of a kept role copy a walk dropped, by result: stored, or refused for good and not sent again")
-	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Terminal outcomes of receipts to a role message's sender session, a Legion daemon's under its own session: stored after the stream acknowledges the publish, refused for good, or not_stored when storage is unconfirmed and the relay gives up: at the frame's twentieth delivery, for a claim with no frame, or for a message that is acknowledged, or that an ack floor or the stream's removal passed, at the result; retryable failures count nothing")
+	roleReceipts := met.NewCounter("envoy_role_receipts_total", "Terminal outcomes of a Legion project's take receipts, for the forwards of a role message sent under the proved daemon's own session and for the first live forward of its kept anonymous role message with a reserved outbox key: stored after the stream acknowledges the publish, refused for good, or not_stored when storage is unconfirmed and the relay gives up: at the frame's twentieth delivery, for a claim with no frame, or for a message that is acknowledged, or that an ack floor or the stream's removal passed, at the result; retryable failures count nothing")
 	roleKeptExpiryNotices := met.NewCounter("envoy_role_kept_expiry_notices_total", "Expiry notices sent to Dispatch for a kept role copy Dispatch answers for (an outbox copy, a copy of its delivery of a post, or a copy kept for a time Dispatch asked; never a Legion daemon's copy) that a walk dropped at the end of its keep window, for a refused delivery mode, at a terminal key conflict, or because its forward does not fit with the Envoy-Origin-Subject header it may not lose; by result: stored, or refused for good and not sent again")
 	roleKeptUndecodable := met.NewCounter("envoy_role_kept_undecodable_total", "Kept role copies a walk ended because no read can decode them")
 	handoversPending := newHandoversPending(met)
@@ -1293,7 +1306,7 @@ func main() {
 	var sockets *relaySockets
 	if edge != nil {
 		socketsClient := openStartConnection(logger, start, "relay socket connection failed; retrying", "relay socket connection failed", relaySocketsRefusedLine, func() (*bus.Client, error) {
-			return bus.Connect(cfg.NATSURLs, append(append(edge.connectOptions(), bus.WithName("envoy-relay-sockets"), bus.WithSilentCutDetection()), start.options()...)...)
+			return connectRelaySockets(cfg, edge, start.options())
 		})
 		sockets = newRelaySockets(socketsClient, brokerTokenAuth, logger)
 	}

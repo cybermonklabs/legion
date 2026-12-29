@@ -98,7 +98,7 @@ func (kv faultyLeaseKV) Update(key string, value []byte, last uint64) (uint64, e
 	return kv.KeyValue.Update(key, value, last)
 }
 
-// A failed renewal is retried every renewEvery, sooner when the validity ends first; the holder
+// A failed renewal is retried every leaseRetryEvery, sooner when the validity ends first; the holder
 // keeps the lease through an outage shorter than its validity, loses it (signalled) at the
 // validity's end in a longer one, and resumes as a new term taken over an expired record when a
 // renewal after the outage finds its own revision still current.
@@ -113,8 +113,8 @@ func TestLeaseRenewalAfterAnOutageResumes(t *testing.T) {
 
 	fail.Store(true)
 	clock.advance(leaseRenewEvery)
-	if wait := a.step(); wait != leaseRenewEvery || !a.Holding() {
-		t.Fatalf("a failed renewal inside the validity waits %s holding %v, want a retry after %s and the hold kept", wait, a.Holding(), leaseRenewEvery)
+	if wait := a.step(); wait != leaseRetryEvery || !a.Holding() {
+		t.Fatalf("a failed renewal inside the validity waits %s holding %v, want a retry after %s and the hold kept", wait, a.Holding(), leaseRetryEvery)
 	}
 	fail.Store(false)
 	clock.advance(leaseRenewEvery)
@@ -129,14 +129,14 @@ func TestLeaseRenewalAfterAnOutageResumes(t *testing.T) {
 	a.step()
 	clock.advance(leaseRenewEvery)
 	a.step()
-	clock.advance(leaseRenewEvery + 700*time.Millisecond)
-	if wait := a.step(); wait != 300*time.Millisecond {
-		t.Fatalf("a failed renewal 300ms before the validity ends waits %s, want 300ms", wait)
+	clock.advance(leaseRenewEvery + 950*time.Millisecond)
+	if wait := a.step(); wait != 50*time.Millisecond {
+		t.Fatalf("a failed renewal 50ms before the validity ends waits %s, want 50ms", wait)
 	}
 	if !a.Holding() {
 		t.Fatal("holder lost the lease inside its validity")
 	}
-	clock.advance(300 * time.Millisecond)
+	clock.advance(50 * time.Millisecond)
 	if a.Holding() {
 		t.Fatalf("holder still holds at +%s after its last renewal, past ttl - margin", clock.now().Sub(renewed))
 	}
