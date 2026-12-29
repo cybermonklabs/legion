@@ -502,6 +502,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE": "100000",
 		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS":             "claude-fixture=1000000",
 		"DISPATCH_TEST_MODEL_URL":                      "http://127.0.0.1:9",
+		"DISPATCH_TEST_HOOKS":                          "1",
 		"DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE":       "/run/keys/rewrite",
 		"DISPATCH_AZURE_FEDERATED_TOKEN_FILE":          "/run/keys/azure",
 	}))
@@ -524,6 +525,7 @@ func TestTheAgentGetsOnlyItsModelSettings(t *testing.T) {
 		"DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic",
 		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=100000",
 		"DISPATCH_MODEL_DEPLOYMENT_QUOTAS=claude-fixture=1000000",
+		"DISPATCH_TEST_HOOKS=1",
 		"DISPATCH_TEST_MODEL_URL=http://127.0.0.1:9",
 		"GOMAXPROCS=4",
 		"GOMEMLIMIT=3221225472",
