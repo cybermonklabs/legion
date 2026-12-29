@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A message that a session had answered is no longer sent to it again where the session registers anew
+  while the listener still writes that answer into the session's known-session record. The listener
+  acknowledges the message once that write has ended.
+time: 2026-12-29T23:00:00Z
+custom:
+    Issue: INFRA-8612

@@ -385,6 +385,47 @@ func (p *SessionPull) requeuedLocked(through uint64) (requeued []sequencedMsg, r
 	return requeued, rest, newer
 }
 
+// HoldsHandedOut reports whether the pull holds its next message already, and that one can have been handed out before.
+func (p *SessionPull) HoldsHandedOut(start SessionConsumerStart) bool {
+	_, handedOut := p.nextHandedOut(start)
+	return handedOut
+}
+
+// AwaitHandedOut is HoldsHandedOut for a pull that holds no message: it waits a tenth of a second for the next one.
+func (p *SessionPull) AwaitHandedOut(ctx context.Context, start SessionConsumerStart) bool {
+	timer := clock.Real().NewTimer(requeuedNextWait)
+	defer timer.Stop()
+	for {
+		if held, handedOut := p.nextHandedOut(start); held {
+			return handedOut
+		}
+		select {
+		case <-p.wake:
+		case <-timer.C():
+			return false
+		case <-p.watch.life:
+			return false
+		case <-p.watch.changed:
+			return false
+		case <-ctx.Done():
+			return false
+		}
+	}
+}
+
+func (p *SessionPull) nextHandedOut(start SessionConsumerStart) (held, handedOut bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.queue) == 0 {
+		return false, false
+	}
+	if status, _ := pullStatus(p.queue[0]); status != "" {
+		return true, false
+	}
+	msg, err := sessionMessageOf(p.queue[0])
+	return true, err == nil && start.HandedOutBefore(msg)
+}
+
 func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 	for {
 		p.mu.Lock()

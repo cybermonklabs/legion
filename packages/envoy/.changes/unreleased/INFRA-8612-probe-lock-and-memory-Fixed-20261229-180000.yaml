@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session's registration no longer waits for a slow write of the session's known-session record
+  while the listener settles the answer to a role message that it sent again after a pause. Where the
+  session's relay ends during such a write, the listener acknowledges the answered message itself and
+  does not send it again. The listener also no longer keeps one number for each message that a session
+  answers after a delivery that never came: it keeps ranges, at most 1,024 for each session.
+time: 2026-12-29T18:00:00Z
+custom:
+    Issue: INFRA-8612

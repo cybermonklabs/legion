@@ -194,6 +194,135 @@ func TestAnAnswerSettlesOnlyItsOwnMessage(t *testing.T) {
 	}
 }
 
+func TestWhatTakesAMessageThatWasShownAgainOffTheRecord(t *testing.T) {
+	t.Parallel()
+	made := positionNow.Add(-time.Hour)
+	shown := ExpiryDelivery{Created: made, Number: 5}
+	withhold := func(delivery ExpiryDelivery) func(e *KnownExpiry) {
+		return func(e *KnownExpiry) { e.Withhold(ExpiryKey{StreamID: positionStream, Sequence: 3}, delivery) }
+	}
+	settled := ExpirySettled{StreamID: positionStream, FirstSequence: 1, Sequence: 9}
+	for _, row := range []struct {
+		name   string
+		change func(e *KnownExpiry)
+		marked bool
+		owed   bool
+	}{
+		{"withheld at an earlier delivery", withhold(ExpiryDelivery{Created: made, Number: 4}), true, true},
+		{"withheld at that delivery", withhold(shown), true, false},
+		{"withheld at a later delivery", withhold(ExpiryDelivery{Created: made, Number: 6}), true, false},
+		{"withheld at a delivery of the consumer before", withhold(ExpiryDelivery{Created: made.Add(-time.Minute), Number: 9}), true, true},
+		{"withheld at a delivery of a later consumer", withhold(ExpiryDelivery{Created: made.Add(time.Minute), Number: 1}), true, false},
+		{"withheld at no known delivery", withhold(ExpiryDelivery{}), true, true},
+		{"withheld at no known delivery, not shown again", withhold(ExpiryDelivery{}), false, false},
+		{"answered", func(e *KnownExpiry) { e.Answer(ExpiryKey{StreamID: positionStream, Sequence: 3}) }, true, false},
+		{"passed by the consumer", func(e *KnownExpiry) { e.Reconcile(positionRead(2, ExpiryProof{From: 1, Through: 9})) }, true, true},
+		{"passed by the consumer, not shown again", func(e *KnownExpiry) { e.Reconcile(positionRead(2, ExpiryProof{From: 1, Through: 9})) }, false, false},
+		{"behind a saved position", func(e *KnownExpiry) { e.KeepSettled(settled); e.Reconcile(positionRead(2, ExpiryProof{})) }, true, true},
+		{"behind a saved position, not shown again", func(e *KnownExpiry) { e.KeepSettled(settled); e.Reconcile(positionRead(2, ExpiryProof{})) }, false, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owed := positionMail(3, 60*time.Hour)
+			e := KnownExpiry{Owed: []ExpiryCandidate{owed}}
+			if row.marked {
+				owed.Shown = &shown
+				e.Show(owed)
+			}
+			row.change(&e)
+			if e.Owes(owed.Key()) != row.owed {
+				t.Fatalf("the record owes %+v, want message 3 owed %t", e.Owed, row.owed)
+			}
+			e.Reconcile(positionRead(5, ExpiryProof{}))
+			if lost := slices.Contains(lossesOf(&e), 3); lost != row.owed {
+				t.Fatalf("message 3 left the stream, and the record holds the losses %+v, want message 3 among them %t", e.Lost, row.owed)
+			}
+		})
+	}
+}
+
+func TestAMessageThatWasShownAgainKeepsItsLastDelivery(t *testing.T) {
+	t.Parallel()
+	made := positionNow.Add(-time.Hour)
+	last := ExpiryDelivery{Created: made, Number: 5}
+	e := KnownExpiry{Owed: []ExpiryCandidate{positionMail(3, 60*time.Hour)}}
+	for _, delivery := range []*ExpiryDelivery{{Created: made, Number: 4}, &last, {Created: made, Number: 2}, {Created: made.Add(-time.Minute), Number: 7}, nil} {
+		shown := positionMail(3, 60*time.Hour)
+		shown.Shown = delivery
+		if delivery == nil {
+			e.Pass(shown)
+		} else {
+			e.Show(shown)
+		}
+	}
+	if len(e.Owed) != 1 || e.Owed[0].Shown == nil || *e.Owed[0].Shown != last {
+		t.Fatalf("the record owes %+v, want message 3 once, shown last at %+v", e.Owed, last)
+	}
+}
+
+func TestAMarkedMessageStandsBesideAnOlderOwedMessage(t *testing.T) {
+	t.Parallel()
+	e := KnownExpiry{}
+	older, shown, later := positionMail(1, 60*time.Hour), positionMail(3, time.Hour), positionMail(5, time.Hour)
+	delivery := ExpiryDelivery{Created: positionNow.Add(-2 * time.Hour), Number: 7}
+	shown.Shown = &delivery
+	e.Pass(older)
+	e.Show(shown)
+	e.Pass(later)
+	if len(e.Owed) != 2 || !e.ShownAgain(shown.Key()) || !e.Owes(older.Key()) {
+		t.Fatalf("the marked message must stand beside the older owed one: %+v", e.Owed)
+	}
+	e.Withhold(shown.Key(), ExpiryDelivery{Created: delivery.Created, Number: 6})
+	e.Answer(older.Key())
+	if !e.Owes(shown.Key()) {
+		t.Fatalf("an earlier withholding and the older message's answer removed the marked message: %+v", e)
+	}
+	e.Reconcile(positionRead(4, ExpiryProof{From: 1, Through: 9, CaughtUp: true}))
+	if !slices.Contains(lossesOf(&e), shown.Sequence) {
+		t.Fatalf("the marked message expired behind a floor advanced by an earlier acknowledgement, without a loss: %+v", e)
+	}
+}
+
+func TestAMarkedMessageNeitherCoversNorReplacesItsSet(t *testing.T) {
+	t.Parallel()
+	var e KnownExpiry
+	shown := positionMail(3, time.Hour)
+	delivery := ExpiryDelivery{Created: positionNow.Add(-2 * time.Hour), Number: 7}
+	shown.Shown = &delivery
+	e.Show(shown)
+	later, earlier := positionMail(5, time.Hour), positionMail(1, 60*time.Hour)
+	if !e.Covers(shown) || e.Covers(later) || e.Covers(earlier) {
+		t.Fatalf("a mark must cover its own message alone: %+v", e)
+	}
+	e.Pass(later)
+	e.Pass(earlier)
+	if len(e.Owed) != 2 || !e.Owes(earlier.Key()) || !e.ShownAgain(shown.Key()) {
+		t.Fatalf("the earlier walked message replaced a mark or was covered by it: %+v", e.Owed)
+	}
+}
+
+func TestAMarkedMessageOpensNoSetByItself(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []bool{false, true} {
+		t.Run(fmt.Sprintf("answered=%t", answer), func(t *testing.T) {
+			t.Parallel()
+			var e KnownExpiry
+			shown := positionMail(3, time.Hour)
+			delivery := ExpiryDelivery{Created: positionNow.Add(-2 * time.Hour), Number: 7}
+			shown.Shown = &delivery
+			e.Show(shown)
+			if answer {
+				e.Answer(shown.Key())
+			} else {
+				e.Withhold(shown.Key(), delivery)
+			}
+			if len(e.Owed)+len(e.Open) != 0 {
+				t.Fatalf("settling a stand-alone mark opened its set: %+v", e)
+			}
+		})
+	}
+}
+
 func TestAnOwedMessageBeforeTheFrontIsLostWhateverTheFloor(t *testing.T) {
 	t.Parallel()
 	e := KnownExpiry{Owed: []ExpiryCandidate{positionMail(3, 71*time.Hour)}}

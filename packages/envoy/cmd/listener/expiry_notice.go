@@ -99,7 +99,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 	}
 	var notice *expiryNotice
 	var told *session.ExpiryReport
-	var read *session.ExpiryRead
+	var read *relayRead
 	framed, answered := ask.gone != nil && ask.start != nil, false
 	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, revision uint64) error {
 		notice, told = nil, nil
@@ -160,7 +160,7 @@ func (m *sessionRelays) judgeExpiryNotice(ctx context.Context, sessionID, stream
 	return notice, nil
 }
 
-func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID string, start *session.ExpiryAnswer) (session.ExpiryRead, error) {
+func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID string, start *session.ExpiryAnswer) (relayRead, error) {
 	if start == nil {
 		if relay := m.expiryRelay(sessionID, streamID); relay != nil {
 			start = relay.Looked(m.expiryLook(sessionID, streamID))
@@ -168,7 +168,7 @@ func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID s
 	}
 	stream, err := m.cfg.client.ExpiryStream(ctx)
 	if err != nil {
-		return session.ExpiryRead{}, err
+		return relayRead{}, err
 	}
 	if stream.StreamID != streamID {
 		start = nil

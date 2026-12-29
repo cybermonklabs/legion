@@ -320,8 +320,8 @@ func (c *Client) sessionReadFloor(ctx context.Context, sessionID string, last la
 	if err != nil {
 		return SessionFloor{}, err
 	}
-	floor, known, err := consumers.resumeFloorBy(ctx, sessionID, state.id, last)
-	return SessionFloor{Floor: floor, Known: known}, err
+	record, known, err := consumers.resumeRecordBy(ctx, sessionID, state.id, last)
+	return SessionFloor{Floor: record.Floor, Known: known}, err
 }
 
 func (c *Client) sessionReader() *SessionConsumers {

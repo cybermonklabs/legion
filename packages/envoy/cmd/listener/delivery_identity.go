@@ -51,6 +51,7 @@ type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
+	delivery  session.ExpiryDelivery
 	notice    bool
 }
 
@@ -199,7 +200,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		}
 		done.dropThrough(start.AckFloor)
 	}
-	m.dropSettledLocked(record.sessionID, start.AckFloor)
+	m.dropPassedLocked(record, start.AckFloor)
 	captured := relayStartRecord{sessionID: record.sessionID, relayID: record.id, runID: run.id, cause: record.cause, lastSeq: start.LastSeq, move: record.move}
 	boundary := position.boundary
 	m.framesMu.Unlock()
@@ -249,7 +250,7 @@ func (m *sessionRelays) floorPassedLocked(record *relayRecord, key relayIdentity
 	if done := record.done[key.streamID]; done != nil {
 		done.dropThrough(floor.ackFloor)
 	}
-	m.dropSettledLocked(record.sessionID, floor.ackFloor)
+	m.dropPassedLocked(record, floor.ackFloor)
 	record.pending = relayConsumerFloor{}
 }
 
@@ -488,10 +489,12 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity}
+	receipt := relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivery: frame.delivery}
+	m.forgotten[token] = receipt
 	identity.forgotten = append(identity.forgotten, token)
 	if notice := frame.noticeToken(); notice != "" {
-		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, notice: true}
+		receipt.notice = true
+		m.forgotten[notice] = receipt
 		identity.forgotten = append(identity.forgotten, notice)
 	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {
@@ -556,12 +559,6 @@ func (m *sessionRelays) finishLocked(record *relayRecord) int {
 	}
 	delete(m.records, record)
 	record.identities, record.done, record.open, record.awaiting = nil, nil, 0, 0
-	for other := range m.records {
-		if other.sessionID == record.sessionID {
-			return open
-		}
-	}
-	m.forgetUnshownLocked(record.sessionID)
 	m.dropSettledLocked(record.sessionID, math.MaxUint64)
 	return open
 }

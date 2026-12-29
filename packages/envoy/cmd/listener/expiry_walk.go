@@ -42,20 +42,6 @@ const (
 // are answered it holds four of a server's five workers at most. Reads by number of registrations can come on top.
 const expiryPositionReadsAtOnce = 4
 
-func (m *sessionRelays) answeredExpiry(sessionID, streamID string) func(sequence uint64) bool {
-	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
-	held := m.settledMail[sessionID]
-	if held == nil || held.streamID != streamID {
-		return func(uint64) bool { return false }
-	}
-	answered, unshown := slices.Clone(held.answered), maps.Clone(held.unshown)
-	return func(sequence uint64) bool {
-		_, withheld := unshown[sequence]
-		return withheld || answered.contains(sequence)
-	}
-}
-
 func sideBySide(count int, work func(i int)) {
 	for first := 0; first < count; first += expiryPositionReadsAtOnce {
 		var wg sync.WaitGroup
@@ -206,6 +192,7 @@ func (m *sessionRelays) walkExpiry(ctx context.Context, now time.Time) error {
 	if known == nil {
 		return nil
 	}
+	m.pruneSettled()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, expiryWalkBudget)
 	defer cancel()
 	place, walkErr := m.moveExpiryPlace(ctx, now)

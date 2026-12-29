@@ -759,6 +759,7 @@ go_test(
         "expiry_random_test.go",
         "expiry_read_ahead_test.go",
         "expiry_runs_test.go",
+        "expiry_settled_test.go",
         "expiry_skip_test.go",
         "expiry_start_test.go",
         "expiry_times_test.go",

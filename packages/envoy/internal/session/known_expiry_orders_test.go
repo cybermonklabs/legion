@@ -266,18 +266,18 @@ func (w orderWalk) floorOf(s orderState) orderPosition {
 }
 
 func (w orderWalk) progress(s orderState) *ExpiryProgress {
-	p := &ExpiryProgress{streamID: ordersStream, created: ordersNow, from: uint64(s.from), through: uint64(s.through), last: uint64(s.last), ahead: map[uint64]struct{}{}, unanswered: map[uint64]ExpiryCandidate{}}
+	p := &ExpiryProgress{streamID: ordersStream, created: ordersNow, from: uint64(s.from), through: uint64(s.through), last: uint64(s.last), unanswered: map[uint64]waitingMessage{}}
 	if s.last > 0 {
 		p.lastAt = w.storedAt(s.last).UnixMilli()
 	}
 	for number := range uint64(16) {
 		if s.ahead&(1<<number) != 0 {
-			p.ahead[number] = struct{}{}
+			p.ahead = append(p.ahead, deliveryRun{first: number, last: number})
 		}
 	}
 	for message := uint8(1); message <= w.count(); message++ {
 		if s.waits&orderBit(message) != 0 {
-			p.unanswered[uint64(message)] = w.message(message)
+			p.unanswered[uint64(message)] = waitingMessage{ExpiryCandidate: w.message(message)}
 		}
 	}
 	return p
@@ -285,8 +285,10 @@ func (w orderWalk) progress(s orderState) *ExpiryProgress {
 
 func (s *orderState) keep(p *ExpiryProgress) {
 	s.from, s.through, s.last, s.ahead, s.waits = uint8(p.from), uint8(p.through), uint8(p.last), 0, 0
-	for number := range p.ahead {
-		s.ahead |= 1 << number
+	for _, run := range p.ahead {
+		for number := run.first; number <= run.last; number++ {
+			s.ahead |= 1 << number
+		}
 	}
 	for sequence := range p.unanswered {
 		s.waits |= orderBit(uint8(sequence))
@@ -399,7 +401,7 @@ func (w orderWalk) takeBack(s *orderState, note orderNote) {
 	w.write(s, func(e *KnownExpiry) {
 		for message := uint8(1); message <= w.count(); message++ {
 			if since&orderBit(message) != 0 {
-				e.Withhold(w.message(message).Key())
+				e.Withhold(w.message(message).Key(), ExpiryDelivery{})
 			}
 		}
 	})
