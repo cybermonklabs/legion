@@ -317,10 +317,10 @@ static int seen_before(uint64_t hash) {
 // The interpreter's own calls. In the process that called watch_begin, Python's hooks hear a call that Python announces by
 // an audit event: the event marks the thread, and the next call of its kind from the interpreter there is left out. A look
 // from the interpreter is left out always. Where Python has no audit hooks, so is each call from it. In a started Python,
-// a listing that its import makes is left out: one of a whole path that os.listdir announces while the event import is
-// the last one. So is a listing of a whole path by os.listdir at once after an import that failed: no event comes between.
+// a listing by the import system is left out: one that os.listdir announces from code whose file begins with
+// "<frozen importlib". Where a function of Python that tells it is missing, the listing is noted.
 
-enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64, IMPORTS = 128 };
+enum announced { OPENS = 1, LISTS = 2, MAKES = 4, RENAMES = 8, LINKS = 16, LOOKS = 32, SCANS = 64 };
 static __thread unsigned announced __attribute__((tls_model("initial-exec")));
 static int hooked = -1;
 static int in_stage;
@@ -328,6 +328,31 @@ static struct {
     uintptr_t from, to;
 } interpreter[8];
 static int interpreters = -1;
+
+// Functions of Python's stable ABI, found by hook_python.
+static struct {
+    void *(*frame)(void);
+    void *(*code_of)(void *);
+    void *(*attribute)(void *, const char *);
+    const char *(*text)(void *, ssize_t *);
+    void (*drop)(void *);
+    void *(*failed)(void);
+    void (*clear)(void);
+} python;
+
+// Whether the Python code that runs now is the import system's. Not where an error was pending before.
+static int asked_by_import(void) {
+    if (!python.clear || python.failed()) return 0;
+    void *frame = python.frame(), *code = frame ? python.code_of(frame) : NULL;
+    void *file = code ? python.attribute(code, "co_filename") : NULL;
+    ssize_t size = 0;
+    const char *text = file ? python.text(file, &size) : NULL;
+    int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);
+    if (file) python.drop(file);
+    if (code) python.drop(code);
+    if (python.failed()) python.clear();
+    return found;
+}
 
 // Python's own hooks ask who called (sys._getframe, frame.f_code); those events do nothing else, so they keep the mark.
 static int hear_python(const char *event, void *args, void *data) {
@@ -337,7 +362,7 @@ static int hear_python(const char *event, void *args, void *data) {
         if (!strcmp(event, "open")) now = OPENS;
         else if (event[1] == 's' && event[2] == '.') {
             const char *rest = event + 3;
-            if (!strcmp(rest, "listdir")) now = LISTS | (announced & IMPORTS);
+            if (!strcmp(rest, "listdir")) now = in_stage || asked_by_import() ? LISTS : 0;
             else if (!strcmp(rest, "scandir")) now = SCANS;
             else if (!strcmp(rest, "mkdir")) now = MAKES;
             else if (!strcmp(rest, "rename")) now = RENAMES;
@@ -345,8 +370,6 @@ static int hear_python(const char *event, void *args, void *data) {
         } else if (!strcmp(event, "object.__getattr__")) return 0;
     } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
         return 0;
-    } else if (event[0] == 'i' && !strcmp(event, "import")) {
-        now = IMPORTS;
     }
     if (announced != now) announced = now;
     return 0;
@@ -370,6 +393,12 @@ static int find_interpreter(struct dl_phdr_info *info, size_t size, void *first)
 static void hook_python(int always) {
     if (hooked < 0) {
         int (*add)(int (*)(const char *, void *, void *), void *) = (__typeof__(add))dlsym(RTLD_DEFAULT, "PySys_AddAuditHook");
+        __typeof__(python) found = {dlsym(RTLD_DEFAULT, "PyEval_GetFrame"), dlsym(RTLD_DEFAULT, "PyFrame_GetCode"),
+                                    dlsym(RTLD_DEFAULT, "PyObject_GetAttrString"), dlsym(RTLD_DEFAULT, "PyUnicode_AsUTF8AndSize"),
+                                    dlsym(RTLD_DEFAULT, "Py_DecRef"), dlsym(RTLD_DEFAULT, "PyErr_Occurred"),
+                                    dlsym(RTLD_DEFAULT, "PyErr_Clear")};
+        if (found.frame && found.code_of && found.attribute && found.text && found.drop && found.failed && found.clear)
+            python = found;
         hooked = add && add(hear_python, NULL) == 0;
     }
     if (interpreters < 0 && (always || hooked == 1)) {
@@ -385,13 +414,13 @@ static int from_interpreter(const void *from) {
     return 0;
 }
 
-static int left_out(unsigned what, int dir, const char *path, const void *from) {
+static int left_out(unsigned what, int dir, const void *from) {
     if (!what || interpreters <= 0 || !from_interpreter(from)) return 0;
     unsigned had = announced;
     if (!in_stage) {
-        if (!(what & LISTS) || (had & (IMPORTS | LISTS)) != (IMPORTS | LISTS)) return 0;
+        if (!(what & LISTS) || !(had & LISTS)) return 0;
         announced = had & ~LISTS;
-        return dir == AT_FDCWD && path && *path == '/';
+        return dir == AT_FDCWD;
     }
     if (what == LOOKS || hooked != 1) return dir == AT_FDCWD;
     if (had & what) announced = had & ~what;
@@ -427,7 +456,7 @@ static int in_scanned(int dir, const char *path, const void *from) {
 // A note of a path that was named, made whole, once in a process. `from` is who called, `what` the kind of call for
 // left_out.
 static void note_at(char kind, unsigned what, int dir, const char *path, const void *from) {
-    if (!listening() || !path || !*path || left_out(what, dir, path, from)) return;
+    if (!listening() || !path || !*path || left_out(what, dir, from)) return;
     int before = errno;
     uint64_t hash = 1469598103934665603u ^ (unsigned char)kind;
     char *room = *path == '/' || kind == 'v' ? NULL : take_room();
@@ -463,7 +492,7 @@ static long answered(int worked, int dir, const char *path, const void *from) {
 
 static long made(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     if (answer == 0) note_at(kind, what, dir, path, from);
-    else left_out(what, dir, path, from);
+    else left_out(what, dir, from);
     return answer;
 }
 
@@ -471,7 +500,7 @@ static long made(long answer, char kind, unsigned what, int dir, const char *pat
 // what Python announced.
 static long took(long answer, char kind, unsigned what, int dir, const char *path, const void *from) {
     int error = errno;
-    if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, NULL, from);
+    if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, from);
     else note_at(kind, what, dir, path, from);
     return answer;
 }
@@ -483,7 +512,7 @@ static long took(long answer, char kind, unsigned what, int dir, const char *pat
 
 // After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new.
 static long opened(long answer, int flags, int dir, const char *path, const void *from) {
-    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, NULL, from);
+    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, from);
     else took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
 }
@@ -1687,7 +1716,7 @@ long watched_syscall(long number, ...) {
     case SYS_openat2:
         if (answer >= 0 || (error != EFAULT && error != EINVAL && error != E2BIG))
             opened(answer, (int)((const struct open_how *)a[2])->flags, dir, second, from);
-        else left_out(OPENS, dir, NULL, from);
+        else left_out(OPENS, dir, from);
         break;
     case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;

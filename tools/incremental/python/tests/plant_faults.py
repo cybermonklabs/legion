@@ -21,10 +21,14 @@ LOCK = """static void put(char kind, const struct part *parts, int count) {
 
 # name: (what the source says, what the fault makes of it, the tests that are to see it)
 FAULTS = {
-    "the hook leaves no mark of an import": ("        now = IMPORTS;\n", "        now = 0;\n", "started_python"),
-    "a relative listing after an import is left out": (
-        "return dir == AT_FDCWD && path && *path == '/';",
-        "return dir == AT_FDCWD;",
+    "no listing is the import system's": (
+        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
+        "int found = 0;",
+        "started_python",
+    ),
+    "every listing is the import system's": (
+        'int found = text && size >= 17 && !memcmp(text, "<frozen importlib", 17);',
+        "int found = 1;",
         "started_python",
     ),
     "no library is of the project": ("int project = !installed(info->dlpi_name);", "int project = 0;", "of_the_project"),
@@ -49,13 +53,17 @@ FAULTS = {
         "hooked = 0;",
         "built_into_the_interpreter",
     ),
-    "execveat names /proc/self/fd": ("            said = named;\n", "", "a_started_program_has_the_library"),
+    "execveat names /proc/self/fd": (
+        "if (me && verdict >= 0) say('X', me, dir, path);",
+        "if (me && verdict >= 0) say('X', me, AT_FDCWD, examined);",
+        "a_started_program_has_the_library",
+    ),
     "notes grow past RLIMIT_FSIZE": (
         "return K4(SYS_prlimit64, 0, RLIMIT_FSIZE, 0, &limit) || limit.rlim_cur == RLIM_INFINITY || size <= limit.rlim_cur;",
         "return &limit != NULL;",
         "may_not_grow",
     ),
-    "a note changes errno": ("    put(kind, parts, 3);\n    errno = before;\n}", "    put(kind, parts, 3);\n    errno = 99;\n}", "errno"),
+    "a note changes errno": ("    give_room(room);\n    errno = before;\n}", "    give_room(room);\n    errno = 99;\n}", "errno"),
     "no library has the mark": ("verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;", "verdict = HEARD;", "own_calls or loaded_later"),
     "a started program sees the variables": (
         "char **gone[2] = {watch, ours && !value[self_size] ? preload : NULL};",
@@ -63,11 +71,11 @@ FAULTS = {
         "does_not_see_the_library",
     ),
     "the library hears every program": (
-        "static int deaf(const char *path, int depth) {\n",
-        "static int deaf(const char *path, int depth) {\n    if (path) return 0;\n",
+        "static int deaf(int given, const char *path, int depth) {\n",
+        "static int deaf(int given, const char *path, int depth) {\n    if (path) return 0;\n",
         "can_not_be_heard or more_rights or script",
     ),
-    "a #! line is not followed": ("b[1] == '!' && depth < 4", "b[1] == '!' && depth < 0", "script"),
+    "a #! line is not followed": ("room[1] == '!' && depth < 4", "room[1] == '!' && depth < 0", "script"),
     "a killed writer is not stepped over": (
         "uint64_t past = at + ((4 + (theirs & ~TAKEN) + 7) & ~7ull);",
         "uint64_t past = at;",
@@ -99,8 +107,8 @@ FAULTS = {
         "can_not_be_opened",
     ),
     "started programs get no library": (
-        "if (!p || !self_size || verdict == BITS_32",
-        "if (1 || !p || !self_size || verdict == BITS_32",
+        "if (!p || !self_size || verdict < 0 || verdict == OTHER_MACHINE",
+        "if (1 || !p || !self_size || verdict < 0 || verdict == OTHER_MACHINE",
         "a_started_program_has_the_library",
     ),
     "a name that PATH gives nowhere is not noted": (
@@ -113,6 +121,61 @@ FAULTS = {
         "    atomic_store(&here, p);\n    look_at_libraries(1);",
         "    atomic_store(&here, p);\n    look_at_libraries(0);",
         "in_each_stage",
+    ),
+    "a program that the process has open is opened": (
+        "int fd = given >= 0 || !room || held_here(&s, (char *)room)",
+        "int fd = given >= 0 || !room",
+        "not_looked_at",
+    ),
+    "a path that was refused with EFAULT is read": (
+        "if (answer < 0 && (error == EFAULT || error == EBADF)) left_out(what, dir, from);",
+        "if (0) left_out(what, dir, from);",
+        "can_not_be_read",
+    ),
+    "a named pipe is opened": (
+        "if (got < 0 || !S_ISREG(s.st_mode)) return 0;",
+        "if (got < 0) return 0;",
+        "named_pipe",
+    ),
+    "the variables are read without a copy": (
+        "if (count < 0 || !starts_readable(me, envp, (size_t)count, room)) return NULL;",
+        "if (count < 0) return NULL;",
+        "can_not_be_read",
+    ),
+    "a relative path is kept by its name": (
+        "!seen_before(hash_of(hash, whole, (size_t)size))",
+        "!seen_before(hash_of(hash, path, strlen(path)))",
+        "relative_name_in_another_directory",
+    ),
+    "a program that needs the sanitizer's library gets this one": (
+        "if (verdict == HEARD && needs_sanitizer(fd, h, e->e_phnum, room + 9216)) verdict = SANITIZER;",
+        "",
+        "can_not_be_heard",
+    ),
+    "a function is found again by dlsym while it is being found": (
+        "if (finding) return dl_iterate_phdr(find_in_c_library, &w), w.found;",
+        "",
+        "dlsym_opens",
+    ),
+    "system hands on the preload that it lent first": (
+        "return theirs ? *tail == ':' && !strcmp(tail + 1, theirs) : !*tail;",
+        "return 1;",
+        "preload_of_the_moment",
+    ),
+    "an append is a write anew": (
+        "(((flags) & O_ACCMODE) == O_WRONLY && !((flags) & O_APPEND))",
+        "((flags) & O_ACCMODE) == O_WRONLY",
+        "says_how",
+    ),
+    "an open that failed to make a file is a write": (
+        "(answer < 0 && KIND(flags) == 'w')) left_out",
+        "0) left_out",
+        "failed_to_make",
+    ),
+    "a walk with FTW_CHDIR names its whole path from the directory of the moment": (
+        "f && (walking.flags & FTW_CHDIR) ? path + f->base : path",
+        "path",
+        "listing_is_noted",
     ),
 }
 
