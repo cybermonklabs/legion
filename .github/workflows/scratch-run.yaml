@@ -1,0 +1,73 @@
+name: Scratch run
+run-name: 'INFRA-8612 #14615 · last-join-7-random · ec83322f77dc'
+
+on:
+  push:
+    branches:
+      - 'scratch/INFRA-8612-gh-last-join-7-random'
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 130
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 'ec83322f77dc2b6d9c65a028bc62e36843045237'
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Run the commands
+        run: |
+          set +eo pipefail
+          cd "$(git rev-parse --show-toplevel)/packages/envoy" || exit 2
+          export GOWORK=off CGO_ENABLED=1; s=0; W=$(mktemp -d); STAMP=-ldflags=-X=github.com/nats-io/nats-server/v2/server.gitCommit=e2e7cb1
+          git log -1 --format='HEAD %H'; echo "RESULT on $(nproc) CPUs"
+          T='^TestARandomScheduleTellsEachLossOnceAndNothingElse$' F=cmd/listener/expiry_random_test.go K=internal/kvwatch/stream.go
+          swap() { python3 - "$@" <<'P'
+          import sys
+          p,a,b=sys.argv[1:]; t=open(p).read(); assert t.count(a)==1,(p,a,t.count(a)); open(p,'w').write(t.replace(a,b))
+          P
+          }
+          build() { go test $2 $STAMP -tags testhooks -c -o $W/$1.test ./cmd/listener 2>$W/err || { s=1; echo "RESULT $1 does not build"; head -n 5 $W/err; }; }
+          back() { git checkout -q -- $F $K internal/session cmd/listener; }
+          rounds() { # rounds <name> <count> <wanted: green|red>
+            local red=0 races=0 other=0 r
+            for n in $(seq $2); do
+              (cd cmd/listener && $W/$1.test -test.v -test.parallel 6 -test.timeout 10m -test.run "$T") >$W/$1.log 2>&1 || red=$((red + 1))
+              r=$(grep -c '^WARNING: DATA RACE' $W/$1.log); races=$((races + r))
+              other=$((other + $(grep -E 'expiry_random_test\.go:[0-9]+: ' $W/$1.log | grep -cE 'lost the message|heard|want|gave up')))
+              [ $r = 0 ] || grep -oE '\(\*bucketWriteProbe\)\.[A-Za-z]+|\(\*randomListener\)\.open' $W/$1.log >>$W/$1.places
+            done
+            echo "RESULT $1: $red of $2 rounds red, $races races, $other lines of a failed schedule; wanted $3; in the traces: $(sort $W/$1.places 2>/dev/null | uniq -c | tr -s ' ' | paste -sd,)"
+            case $3 in green) [ $red = 0 ] ;; red) [ $red = $2 ] && [ $other = 0 ] ;; seen) true ;; esac || s=1
+          }
+          OLD='	l.probe = &bucketWriteProbe{}
+          ' ONE='	if l.probe == nil {
+          		l.probe = &bucketWriteProbe{}
+          	}
+          '
+          build repaired -race; rounds repaired 10 green
+          swap $K 'const streamProbeInterval = 2 * time.Second' 'const streamProbeInterval = 20 * time.Millisecond'
+          build repaired-fast-timer -race; rounds repaired-fast-timer 10 green
+          swap $F "$OLD" "$ONE"; build one-probe-fast-timer -race; rounds one-probe-fast-timer 5 red
+          back; swap $F "$OLD" "$ONE"; build one-probe -race; rounds one-probe 10 seen
+          back; export CGO_ENABLED=0
+          seeds() { (cd cmd/listener && ENVOY_EXPIRY_RANDOM_SEEDS=94 $W/$1.test -test.v -test.parallel 16 -test.timeout 30m -test.run "$T") >$W/$1.log 2>&1
+            echo "RESULT $1: $(grep -cE '^ +--- PASS: .*seed=' $W/$1.log) seeds green, $(grep -cE '^ +--- FAIL: .*seed=' $W/$1.log) red; wanted $2"; grep -E 'expiry_random_test\.go:[0-9]+: ' $W/$1.log | grep -oE 'lost the message at|and never heard of it' | sort | uniq -c | sed 's/^/RESULT    /'; }
+          build plain-100; seeds plain-100 'all green'; grep -qE '^ +--- FAIL: .*seed=' $W/plain-100.log && s=1
+          swap cmd/listener/expiry_memory.go 'if mark.streamID == streamID && mark.at.After(old) {' 'if mark.streamID == streamID {'
+          build planted-100; seeds planted-100 'some red'; grep -qE 'lost the message at.*never heard of it' $W/planted-100.log || s=1
+          echo "END $s $(date -u +%T)"; exit $s
