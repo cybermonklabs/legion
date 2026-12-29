@@ -245,6 +245,7 @@ type routeRow struct {
 	DeploysScope        bool
 	TargetsPathIssue    bool
 	SendsOnLaterPost    bool
+	OutsideTeam         OutsideTeam
 
 	CLI        []cliBinding
 	NoCommand  string
