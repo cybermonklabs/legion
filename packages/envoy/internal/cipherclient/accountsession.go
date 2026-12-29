@@ -134,22 +134,6 @@ func TrustedBrokerURL(raw string) bool {
 	return false
 }
 
-// ProxiedLocalhost reports whether raw is plain http to a spelling of localhost that net/http sends to
-// HTTP_PROXY, such as LOCALHOST or "localhost.". A client that takes http to a broker on the network
-// refuses such an address, whose credential was meant for this machine.
-func ProxiedLocalhost(raw string) bool {
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" {
-		return false
-	}
-	host := u.Hostname()
-	return host != "localhost" && strings.EqualFold(strings.TrimSuffix(host, "."), "localhost")
-}
-
-// ErrProxiedLocalhost says why an address that ProxiedLocalhost names is refused, for a caller that
-// names its setting.
-var ErrProxiedLocalhost = errors.New("is plain http to a spelling of localhost that Go sends to HTTP_PROXY, and this client's credential with it: write localhost, in lower case and with no dot at its end")
-
 func (s *AccountSession) AirlockGrant(ctx context.Context, name string) (AirlockRelease, error) {
 	if err := s.mu.LockContext(ctx); err != nil {
 		return AirlockRelease{}, fmt.Errorf("wait for the session, which another call holds: %w", err)

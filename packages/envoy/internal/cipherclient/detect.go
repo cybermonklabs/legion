@@ -27,6 +27,7 @@ import (
 	"cloud.google.com/go/auth/credentials"
 	"github.com/googleapis/enterprise-certificate-proxy/client/util"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
@@ -91,8 +92,8 @@ func externalAccountFor(audience string) (Source, string, error) {
 	} else if repeated {
 		return nil, "", errCredentialRepeatsKey
 	}
-	if field := proxiedLocalhostField(data); field != "" {
-		return nil, "", fmt.Errorf("the credentials file %s names: its %s %w", credentialsFileVar, field, ErrProxiedLocalhost)
+	if err := proxiedLocalhostField(data); err != nil {
+		return nil, "", fmt.Errorf("the credentials file %s names: %w", credentialsFileVar, err)
 	}
 	account := impersonatedAccount(head.Impersonation)
 	if account == "" {
@@ -338,8 +339,8 @@ func CredentialsFileFailure(credential []byte) string {
 	if !json.Valid(credential) {
 		return ""
 	}
-	if field := proxiedLocalhostField(credential); field != "" {
-		return "its " + field + " " + ErrProxiedLocalhost.Error()
+	if err := proxiedLocalhostField(credential); err != nil {
+		return err.Error()
 	}
 	var kind struct {
 		Type string `json:"type"`
@@ -362,40 +363,40 @@ func CredentialsFileFailure(credential []byte) string {
 	return certificateFailure(*fields.certificate())
 }
 
-func proxiedLocalhostField(credential []byte) string {
+func proxiedLocalhostField(credential []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(credential))
 	dec.UseNumber()
-	field, _ := proxiedLocalhostIn(dec, "")
-	return redact.OneLine(field)
+	refusal, _ := proxiedLocalhostIn(dec, "")
+	return refusal
 }
 
-func proxiedLocalhostIn(dec *json.Decoder, field string) (string, error) {
+func proxiedLocalhostIn(dec *json.Decoder, field string) (refusal, unread error) {
 	token, err := dec.Token()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	if text, ok := token.(string); ok && ProxiedLocalhost(text) {
-		return field, nil
+	if text, ok := token.(string); ok {
+		return cipheraddr.New(text).RefuseProxiedLocalhost("its " + redact.OneLine(field)), nil
 	}
 	delim, ok := token.(json.Delim)
 	if !ok {
-		return "", nil
+		return nil, nil
 	}
 	for dec.More() {
 		in := field
 		if delim == '{' {
 			key, err := dec.Token()
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			in = strings.TrimPrefix(fmt.Sprintf("%s.%s", field, key), ".")
 		}
-		if found, err := proxiedLocalhostIn(dec, in); found != "" || err != nil {
-			return found, err
+		if refusal, err := proxiedLocalhostIn(dec, in); refusal != nil || err != nil {
+			return refusal, err
 		}
 	}
 	_, err = dec.Token()
-	return "", err
+	return nil, err
 }
 
 func certificateFailure(source certificateSource) string {

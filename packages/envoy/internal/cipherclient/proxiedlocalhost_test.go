@@ -52,7 +52,7 @@ func TestACredentialsFileHoldsNoAddressAtASpellingOfLocalhostThatGoSendsToAProxy
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			refusal := func(text string) bool {
-				return strings.Contains(text, "its "+row.field+" "+ErrProxiedLocalhost.Error()) && !strings.ContainsAny(text, "\n") && !strings.Contains(text, "canary")
+				return strings.Contains(text, "its "+row.field+" "+cipheraddr.ErrProxiedLocalhost.Error()) && !strings.ContainsAny(text, "\n") && !strings.Contains(text, "canary")
 			}
 			data := `{"type":"` + row.kind + `",` + row.fields + `}`
 			if reason := CredentialsFileFailure([]byte(data)); (reason != "" || row.field != "") && !refusal(reason) {
@@ -73,7 +73,7 @@ func TestACredentialsFileHoldsNoAddressAtASpellingOfLocalhostThatGoSendsToAProxy
 				if source == nil || err != nil {
 					t.Errorf("externalAccountFor refused the file: %v", err)
 				}
-			case !errors.Is(err, ErrProxiedLocalhost) || !strings.Contains(err.Error(), credentialsFileVar) || !refusal(err.Error()):
+			case !errors.Is(err, cipheraddr.ErrProxiedLocalhost) || !strings.Contains(err.Error(), credentialsFileVar) || !refusal(err.Error()):
 				t.Errorf("externalAccountFor = %v, want a refusal that names %s and %q alone", err, credentialsFileVar, row.field)
 			}
 		})
