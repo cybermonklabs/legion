@@ -2963,31 +2963,7 @@ test("a hit's second line shows only when its words add to the title above it", 
   }
 });
 
-test("on a phone an issue shows its first hit alone, so its title and at most one second line", async () => {
-  const user = userOnFakeClock();
-  const owner = {
-    key: "LEGION-4",
-    kind: "issue" as const,
-    status: "todo",
-    title: "Instrument history",
-  };
-  const first: SearchResult = {
-    href: "/issues/LEGION-4",
-    id: "LEGION-4",
-    kind: "issue",
-    owner,
-    rank: 1,
-    snippet: "The <mark>instrument</mark> maker's log from the first voyage",
-  };
-  const second: SearchResult = {
-    href: "/issues/LEGION-4#comment-1",
-    id: "comment-1",
-    kind: "comment",
-    owner,
-    rank: 2,
-    snippet: "A second <mark>instrument</mark> was lost at sea",
-  };
-  const search = spyOn(api, "search").mockResolvedValue(searchAnswer([first, second]));
+function onAPhone(): () => void {
   const matchMedia = window.matchMedia;
   window.matchMedia = ((query: string) =>
     ({
@@ -2996,6 +2972,53 @@ test("on a phone an issue shows its first hit alone, so its title and at most on
       media: query,
       removeEventListener: () => undefined,
     }) as unknown as MediaQueryList) as typeof window.matchMedia;
+  return () => {
+    window.matchMedia = matchMedia;
+  };
+}
+
+const instrumentOwner = {
+  key: "LEGION-4",
+  kind: "issue" as const,
+  status: "todo",
+  title: "Instrument history",
+};
+
+const instrumentLog: SearchResult = {
+  href: "/issues/LEGION-4",
+  id: "LEGION-4",
+  kind: "issue",
+  owner: instrumentOwner,
+  rank: 1,
+  snippet: "The <mark>instrument</mark> maker's log from the first voyage",
+};
+
+const instrumentLost: SearchResult = {
+  href: "/issues/LEGION-4#comment-1",
+  id: "comment-1",
+  kind: "comment",
+  owner: instrumentOwner,
+  rank: 2,
+  snippet: "A second <mark>instrument</mark> was lost at sea",
+};
+
+const instrumentCase: SearchResult = {
+  href: "/issues/LEGION-5",
+  id: "LEGION-5",
+  kind: "issue",
+  owner: { key: "LEGION-5", kind: "issue", status: "todo", title: "Instrument case" },
+  rank: 3,
+  snippet: "Instrument case",
+};
+
+const ALL_HITS_ROW = "search-option-all-hits";
+
+test("on a phone an issue shows its first hit alone, so its title and at most one second line", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentLost])
+  );
+  const desktop = onAPhone();
   const view = renderPalette();
 
   try {
@@ -3003,7 +3026,7 @@ test("on a phone an issue shows its first hit alone, so its title and at most on
     expect(screen.getByRole("option", { name: /maker's log/ })).toBeTruthy();
     expect(screen.queryByRole("option", { name: /lost at sea/ })).toBeNull();
   } finally {
-    window.matchMedia = matchMedia;
+    desktop();
     search.mockRestore();
     view.unmount();
     view.queryClient.clear();
@@ -3021,5 +3044,84 @@ test("issues selected on a list are not named as what the bar acts on, since a r
     setSelectedIssues([]);
     view.unmount();
     view.queryClient.clear();
+  }
+});
+
+test("on a phone a last row shows every hit with the first hidden one chosen, by arrow keys and Enter or by a tap, until new words", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentLost, instrumentCase])
+  );
+  const desktop = onAPhone();
+  const view = renderPalette();
+
+  try {
+    const input = await searchFor(user, "instrument");
+    expect(optionIds()).toEqual([optionId(instrumentLog), optionId(instrumentCase), ALL_HITS_ROW]);
+    expect(screen.getByRole("option", { name: "Show all 3 hits" }).id).toBe(ALL_HITS_ROW);
+
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute("aria-activedescendant", ALL_HITS_ROW);
+    await user.keyboard("{Enter}");
+    expect(optionIds()).toEqual([
+      optionId(instrumentLog),
+      optionId(instrumentLost),
+      optionId(instrumentCase),
+    ]);
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(instrumentLost));
+
+    await user.type(input, "s");
+    await tick(150);
+    await waitFor(() =>
+      expect(optionIds()).toEqual([optionId(instrumentLog), optionId(instrumentCase), ALL_HITS_ROW])
+    );
+    await user.click(screen.getByRole("option", { name: "Show all 3 hits" }));
+    expect(optionIds()).toEqual([
+      optionId(instrumentLog),
+      optionId(instrumentLost),
+      optionId(instrumentCase),
+    ]);
+    expect(input).toHaveAttribute("aria-activedescendant", optionId(instrumentLost));
+  } finally {
+    desktop();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("on a phone with no hidden hit, and on a desktop, the list has no row to show all hits", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentCase])
+  );
+  const desktop = onAPhone();
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "instrument");
+    expect(optionIds()).toEqual([optionId(instrumentLog), optionId(instrumentCase)]);
+  } finally {
+    desktop();
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+
+  const wide = spyOn(api, "search").mockResolvedValue(
+    searchAnswer([instrumentLog, instrumentLost, instrumentCase])
+  );
+  const wideView = renderPalette();
+  try {
+    await searchFor(user, "instrument");
+    expect(optionIds()).toEqual([
+      optionId(instrumentLog),
+      optionId(instrumentLost),
+      optionId(instrumentCase),
+    ]);
+  } finally {
+    wide.mockRestore();
+    wideView.unmount();
+    wideView.queryClient.clear();
   }
 });
