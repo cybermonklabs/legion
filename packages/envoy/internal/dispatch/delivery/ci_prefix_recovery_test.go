@@ -122,10 +122,18 @@ func (r *stepFRig) waitExpired() {
 	}
 }
 
+// answeredDebt is true of a receipt row d that a stored repair answer covers.
+const answeredDebt = `exists (select from ci_receipt_proofs p
+			where (p.raw_stream, p.stream_epoch, p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt) =
+				(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
+			and p.covered_through >= d.raw_seq
+			and (d.status_created_at is null or (d.status_created_at, coalesce(d.status_id, 0)) <= (p.covered_status_at, p.covered_status_id)))`
+
+// debts counts the head's receipt rows, and those a repair answer covers.
 func (r *stepFRig) debts() (held, answered int) {
 	r.t.Helper()
-	if err := r.pool.QueryRow(r.t.Context(), `select count(*), count(*) filter (where answered_through >= raw_seq)
-		from ci_receipt_debts where repo = $1 and head_sha = $2`, repairRepo, r.sha).Scan(&held, &answered); err != nil {
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*), count(*) filter (where `+answeredDebt+`)
+		from ci_receipt_debts d where repo = $1 and head_sha = $2`, repairRepo, r.sha).Scan(&held, &answered); err != nil {
 		r.t.Fatal(err)
 	}
 	return held, answered
@@ -287,8 +295,8 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	}
 	awaitFloor(testnatsstream.NotificationsStream, cievidence.NotificationsDurable, answer.Sequence)
 	var answered int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where raw_stream=$1
-		and stream_epoch=$2 and head_sha=$3 and answered_through >= raw_seq`, cievidence.CopiesStream, epoch, sha).Scan(&answered); err != nil || answered != 2 {
+	if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts d where raw_stream=$1
+		and stream_epoch=$2 and head_sha=$3 and `+answeredDebt, cievidence.CopiesStream, epoch, sha).Scan(&answered); err != nil || answered != 2 {
 		t.Fatalf("the notification repair should settle both receipts: %d, %v", answered, err)
 	}
 	for range 3 {
@@ -359,8 +367,8 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 		var trace string
 		if err := r.pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(jsonb_build_object(
 			'delivery',delivery_guid,'kind',kind,'object',object_id,'attempt',attempt,'context',context,
-			'raw_seq',raw_seq,'claimed_through',claimed_through,'answered_through',answered_through)
-			order by raw_seq),'[]'::jsonb)::text from ci_receipt_debts where repo=$1 and head_sha=$2`,
+			'raw_seq',raw_seq,'covered_seq',covered_seq,'answered',`+answeredDebt+`)
+			order by raw_seq),'[]'::jsonb)::text from ci_receipt_debts d where repo=$1 and head_sha=$2`,
 			repairRepo, r.sha).Scan(&trace); err != nil {
 			trace = err.Error()
 		}

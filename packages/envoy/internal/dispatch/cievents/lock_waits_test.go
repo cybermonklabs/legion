@@ -31,7 +31,9 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 	statusRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockStatusRows(ctx, tx, []string{run.repo}, []string{run.sha}, []string{"ci/wait"})
 	}
-	receiptObject := func(ctx context.Context, tx pgx.Tx) error { return lockReceiptObject(ctx, tx, "ci-loss:1:wait") }
+	repairRow := func(ctx context.Context, tx pgx.Tx) error {
+		return lockRepairKeys(ctx, tx, []repairKey{{stream: "ENVOY_CI_COPIES", epoch: 1, repo: run.repo, kind: "check_run", id: run.id}})
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a batch's check runs (lockCheckRunRows)", Hold: rows, Wait: rows},
 		{Name: "a batch's workflow jobs (lockWorkflowJobRows)", Hold: jobRows, Wait: jobRows},
@@ -39,6 +41,6 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "a batch's workflow-run attempts (lockWorkflowRunRows)", Hold: attemptRows, Wait: attemptRows},
 		{Name: "a batch's status contexts (lockStatusRows)", Hold: statusRows, Wait: statusRows},
 		{Name: "the lane's controls (lockLaneControls)", Hold: lockLaneControls, Wait: lockLaneControls},
-		{Name: "a receipt object's claim (lockReceiptObject)", Hold: receiptObject, Wait: receiptObject},
+		{Name: "a receipt object's repair row (lockRepairKeys)", Hold: repairRow, Wait: repairRow},
 	})
 }

@@ -74,7 +74,7 @@ func TestAReadTakesFactsAndReceiptDebtsFromOneSnapshot(t *testing.T) {
 	}
 	probe := &snapshotProbe{Pool: pool, between: func() {
 		applyEach(t, pool, newer.delivery(t, seq.take()))
-		if _, err := pool.Exec(ctx, `update ci_receipt_debts set answered_through = raw_seq where delivery_guid = 'newer-status'`); err != nil {
+		if _, err := pool.Exec(ctx, `update ci_receipt_debts set covered_seq = raw_seq where delivery_guid = 'newer-status'`); err != nil {
 			t.Fatal(err)
 		}
 	}}
@@ -1135,12 +1135,12 @@ func TestALearnedStatusVersionReopensADebtAnEarlierAnswerCovered(t *testing.T) {
 	if gap, ok := readHead(t, pool, testRepo, sha).Touched("ci/x"); !ok || gap.Reason != GapCICopyNotApplied {
 		t.Errorf("once the row names the lost status, ci/x reads %+v (touched %t), want %s", gap, ok, GapCICopyNotApplied)
 	}
-	var answered int64
-	if err := pool.QueryRow(ctx, `select answered_through from ci_receipt_debts where delivery_guid = 'answered-first'`).Scan(&answered); err != nil {
+	var marked int64
+	if err := pool.QueryRow(ctx, `select covered_seq from ci_receipt_debts where delivery_guid = 'answered-first'`).Scan(&marked); err != nil {
 		t.Fatal(err)
 	}
-	if answered != 0 {
-		t.Errorf("the row keeps answered_through %d from the answer that proved no version, want 0", answered)
+	if marked != 0 {
+		t.Errorf("the row keeps the mark %d from the answer that proved no version, want 0", marked)
 	}
 }
 

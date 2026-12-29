@@ -266,14 +266,14 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 		{"live-applied-answer", 2 * time.Hour, true},
 		{"live-matched-raw", 2 * time.Hour, false},
 	} {
-		var answered int64
+		var marked int64
 		if row.covered {
-			answered = 1
+			marked = 1
 		}
 		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
-			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, answered_through)
+			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, covered_seq)
 			values ($1, 1, $2, 'check_run', 91, '', 0, $3, 1, 1, $4, $5)`,
-			repairRepo, sha, row.id, now.Add(-row.age), answered); err != nil {
+			repairRepo, sha, row.id, now.Add(-row.age), marked); err != nil {
 			t.Fatal(err)
 		}
 	}

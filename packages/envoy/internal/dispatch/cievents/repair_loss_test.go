@@ -240,14 +240,18 @@ func TestDedicatedLossUsesReceiptCoverageAndCopyEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			return finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+			_, err := finishReceipt(ctx, tx, decoded, []Applied{{Repo: "octo-org/octo-repo", SHA: readerSHA}})
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var answered int
-	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where answered_through >= raw_seq`).Scan(&answered); err != nil || answered != 3 {
-		t.Fatalf("settled %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts d where exists (select from ci_receipt_proofs p
+		where (p.raw_stream, p.stream_epoch, p.repo, p.head_sha, p.kind, p.object_id) =
+			(d.raw_stream, d.stream_epoch, d.repo, d.head_sha, d.kind, d.object_id) and p.covered_through >= d.raw_seq)`).
+		Scan(&answered); err != nil || answered != 3 {
+		t.Fatalf("answers cover %d receipt debts (err=%v), want both lost copies of check run 91 and the one of 94", answered, err)
 	}
 }
 
@@ -594,15 +598,16 @@ func TestDedicatedLossRejectsAReplacementReceiptStream(t *testing.T) {
 // for the attempt that stores the copy and for every earlier one, and past the copy for an attempt
 // that finds it stored already. Dispatch keeps one debt for the delivery and the lowest copy sequence
 // any of its receipts names, with that receipt's sequence, so the loss scan holds a lower bound of
-// the copy whatever order the receipts arrive in. The lowest bound is kept also while the repair
-// has claimed the debt's read or answered it, so a claim given back without a read leaves the debt
-// at the lowest copy any receipt named; a lower bound cannot open an answered debt again, and a
-// receipt of an answered delivery into a replaced copy stream adds no debt.
+// the copy whatever order the receipts arrive in. The lowest bound is kept also while the release
+// before's claim or this release's mark is on the row, so a claim given back without a read leaves
+// the debt at the lowest copy any receipt named; a lower bound cannot open a covered debt again; and
+// a receipt of the delivery into a replaced copy stream is a debt of its own, which no mark of the
+// earlier stream's row covers.
 // Mutants: a lower receipt dropped on conflict (the debt keeps copy 8; fails); a higher receipt
 // taken (copy 9 replaces 5; fails); a lower bound refused while the read is claimed (the debt keeps
-// copy 7 after the claim is given back; fails); a lower bound refused once answered (the debt keeps
-// copy 5; fails); an answered delivery given a debt in a replaced copy stream (fails); the move
-// applied to a notification stream copy (fails).
+// copy 7 after the claim is given back; fails); a lower bound refused once covered (the debt keeps
+// copy 5; fails); the replaced copy stream's receipt dropped on the earlier row's mark (fails); the
+// move applied to a notification stream copy (fails).
 func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
@@ -633,7 +638,7 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 	if raw, receipt := debt("bounded"); raw != 5 || receipt != 2 {
 		t.Fatalf("a receipt naming the same copy 5 moved the debt to copy %d from receipt %d, want copy 5 from receipt 2", raw, receipt)
 	}
-	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set answered_through = 5 where delivery_guid = 'bounded'`); err != nil {
+	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set covered_seq = 5 where delivery_guid = 'bounded'`); err != nil {
 		t.Fatal(err)
 	}
 	apply(splitReceipt(t, 91, "bounded", 700, 3, 4, 901))
@@ -642,18 +647,19 @@ func TestADeliverysLowestReceiptBoundsItsCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	if raw, receipt := debt("bounded"); raw != 3 || receipt != 4 || uncovered {
-		t.Fatalf("a receipt naming copy 3 after the repair answered copy 5 left the debt at copy %d from receipt %d, uncovered %t; want copy 3 from receipt 4, answered", raw, receipt, uncovered)
+		t.Fatalf("a receipt naming copy 3 after the scan marked copy 5 covered left the debt at copy %d from receipt %d, uncovered %t; want copy 3 from receipt 4, covered", raw, receipt, uncovered)
 	}
 	apply(splitReceipt(t, 91, "bounded", 702, 3, 5, 901))
 	var debts int
 	if err := pool.QueryRow(t.Context(), `select count(*) from ci_receipt_debts where delivery_guid = 'bounded'`).Scan(&debts); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded')`).Scan(&uncovered); err != nil {
+	if err := pool.QueryRow(t.Context(), `select exists (select 1 from ci_receipt_uncovered where delivery_guid = 'bounded' and stream_epoch = 702)`).
+		Scan(&uncovered); err != nil {
 		t.Fatal(err)
 	}
-	if debts != 1 || uncovered {
-		t.Fatalf("a receipt into a replaced copy stream after the repair answered the delivery left %d debts, uncovered %t; want the one answered debt", debts, uncovered)
+	if debts != 2 || !uncovered {
+		t.Fatalf("a receipt into a replaced copy stream after the scan marked the delivery's earlier row left %d debts, the new one uncovered %t; want two debts, the new one uncovered", debts, uncovered)
 	}
 	apply(splitReceipt(t, 96, "claimed", 700, 7, 6, 901))
 	if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set claimed_through = 7 where delivery_guid = 'claimed'`); err != nil {
