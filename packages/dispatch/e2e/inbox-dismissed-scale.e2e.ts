@@ -31,7 +31,6 @@ async function expectEmptyInbox(login: string): Promise<void> {
 test("the Dismissed view draws a window of its rows over thousands dismissed", async ({
   browser,
 }) => {
-  test.setTimeout(300_000);
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
