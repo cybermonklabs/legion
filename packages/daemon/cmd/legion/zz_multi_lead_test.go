@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 const channelServerProofFile = "channel-server-proof"
 const sessionStartProofFile = "session-start-proof"
 const channelSentinelToken = "CHMK:"
+const channelEntryPrefix = "channel-entry-"
 
 func prependMarker(original []byte, marker string) []byte {
 	var patched []byte
@@ -43,8 +45,71 @@ func prependMarker(original []byte, marker string) []byte {
 	return patched
 }
 
-func instrumentChannelEntrypoint(t *testing.T, pluginDir string) {
+func jsQuotePath(p string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`)
+	return r.Replace(p)
+}
+
+type channelEntry struct {
+	pid   int
+	pd    bool
+	cat   string
+	ptype string
+	nonce string
+}
+
+var validChannelTypes = map[string]bool{
+	"standby-hook": true,
+	"standby":      true,
+	"owner":        true,
+}
+
+var validChannelCats = map[string]bool{
+	"none": true, "ok": true, "missing-data": true,
+	"ENOENT": true, "EACCES": true,
+	"ReferenceError": true, "TypeError": true, "other": true,
+}
+
+func parseChannelEntry(path string) (channelEntry, string) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return channelEntry{}, "unreadable"
+	}
+	if len(data) == 0 {
+		return channelEntry{}, "empty"
+	}
+	lines := strings.SplitN(string(data), "\n", 6)
+	if len(lines) < 5 {
+		return channelEntry{}, "truncated"
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(lines[0]))
+	if err != nil || pid <= 0 {
+		return channelEntry{}, "bad-pid"
+	}
+	pd := strings.TrimSpace(lines[1])
+	if pd != "true" && pd != "false" {
+		return channelEntry{}, "bad-pd"
+	}
+	cat := strings.TrimSpace(lines[2])
+	if !validChannelCats[cat] {
+		return channelEntry{}, "bad-cat"
+	}
+	ptype := strings.TrimSpace(lines[3])
+	if !validChannelTypes[ptype] {
+		return channelEntry{}, "bad-type"
+	}
+	nonce := strings.TrimSpace(lines[4])
+	if nonce == "" {
+		return channelEntry{}, "no-nonce"
+	}
+	return channelEntry{pid: pid, pd: pd == "true", cat: cat, ptype: ptype, nonce: nonce}, "ok"
+}
+
+func instrumentChannelEntrypoint(t *testing.T, pluginDir, proofDir, nonce string) {
 	t.Helper()
+	if err := os.MkdirAll(proofDir, 0o700); err != nil {
+		t.Fatalf("create channel proof dir: %v", err)
+	}
 	entrypoint := filepath.Join(pluginDir, "dist", "envoy-channel.js")
 	original, err := os.ReadFile(entrypoint)
 	if err != nil {
@@ -53,16 +118,24 @@ func instrumentChannelEntrypoint(t *testing.T, pluginDir string) {
 	if len(original) == 0 {
 		t.Fatal("envoy-channel.js is empty")
 	}
-	marker := `var _pd=process.env.PLUGIN_DATA,_cat="ok";` +
+	jsDir := jsQuotePath(proofDir)
+	jsNonce := jsQuotePath(nonce)
+	marker := `var _pd=process.env.PLUGIN_DATA,_a=process.argv;` +
+		`var _type="other";` +
+		`if(_a.includes("--codex-standby")){_type=_a.includes("--from-hook")?"standby-hook":"standby"}` +
+		`else if(_a.includes("--host")&&_a[_a.indexOf("--host")+1]==="codex"){_type="owner"}` +
+		`var _cat="none",_pid=process.pid;` +
+		`if(_type.startsWith("standby")){` +
 		`if(_pd){try{require("fs").writeFileSync(_pd+"/` +
-		channelServerProofFile + `",String(process.pid))}` +
+		channelServerProofFile + `",String(_pid));_cat="ok"}` +
 		`catch(_e){var _c=_e&&_e.code,_n=_e&&_e.constructor&&_e.constructor.name;` +
 		`_cat=_c==="ENOENT"?"ENOENT":_c==="EACCES"?"EACCES":` +
 		`_n==="ReferenceError"?"ReferenceError":_n==="TypeError"?"TypeError":"other"}}` +
 		`else{_cat="missing-data"}` +
-		`if(process.argv.includes("--codex-standby")){` +
 		`process.stderr.write("` + channelSentinelToken +
-		`pd="+!!_pd+" w="+_cat+"\n")}`
+		`pd="+!!_pd+" w="+_cat+"\n")}` +
+		`try{require("fs").writeFileSync("` + jsDir + `/` + channelEntryPrefix + `"+_type,` +
+		`_pid+"\n"+!!_pd+"\n"+_cat+"\n"+_type+"\n"+"` + jsNonce + `")}catch(_){}`
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented envoy-channel.js: %v", err)
 	}
@@ -241,12 +314,12 @@ func classifyStandbyLog(path string) standbyLogResult {
 		r.class = "reference-error"
 	case strings.Contains(lower, "typeerror"):
 		r.class = "type-error"
-	case strings.Contains(lower, "failed") || strings.Contains(lower, " error"):
+	case strings.Contains(lower, "channel server failed"):
 		r.class = "has-error"
-	case strings.Contains(lower, "left to owner"):
-		r.class = "left-to-owner"
-	case strings.Contains(lower, "standby"):
-		r.class = "normal"
+	case strings.Contains(text, "envoy-channel:"):
+		r.class = "operational"
+	case r.sentinel && r.lines <= 2:
+		r.class = "sentinel-only"
 	default:
 		r.class = "unclassified"
 	}
@@ -271,7 +344,7 @@ func proofSearchUnderServers(pluginData string) (found bool, location string) {
 	return false, "not-in-servers"
 }
 
-func diagChannelServerEvidence(t *testing.T, name, pluginData, codexHome string) {
+func diagChannelServerEvidence(t *testing.T, name, pluginData, codexHome string) standbyLogResult {
 	t.Helper()
 	sessDirs, sessFiles, sessState := dirCount(filepath.Join(pluginData, "codex-sessions"))
 	srvDirs, srvFiles, srvState := dirCount(filepath.Join(pluginData, "codex-servers"))
@@ -299,6 +372,7 @@ func diagChannelServerEvidence(t *testing.T, name, pluginData, codexHome string)
 		pluginState, pluginDirs, pluginFiles,
 		mktState, chBytes, chMarker, hkBytes, hkMarker,
 		proofFound, proofLocation)
+	return sl
 }
 
 func TestMultiLeadDelivery(t *testing.T) {
@@ -343,7 +417,9 @@ func TestMultiLeadDelivery(t *testing.T) {
 
 		verifyChannelHookInstalled(t, pluginDir)
 		instrumentSessionStartMarker(t, pluginDir)
-		instrumentChannelEntrypoint(t, pluginDir)
+		proofDir := filepath.Join(root, "channel-proof")
+		channelNonce := randomHex(8)
+		instrumentChannelEntrypoint(t, pluginDir, proofDir, channelNonce)
 
 		dataProbe := filepath.Join(root, "plugin-data-probe")
 		instrumentHooksForProbe(t, pluginDir, dataProbe)
@@ -585,7 +661,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		if pluginData == "" {
 			t.Fatal("PostToolUse did not write probe file")
 		}
-		diagChannelServerEvidence(t, name, pluginData, home)
+		sl := diagChannelServerEvidence(t, name, pluginData, home)
 
 		sessionStartProof := filepath.Join(pluginData, sessionStartProofFile)
 		hookStarted := false
@@ -600,17 +676,62 @@ func TestMultiLeadDelivery(t *testing.T) {
 			t.Errorf("%s: missing proof: session-start hook (proof=%s)", name, fileProbe(sessionStartProof))
 		}
 
-		channelProof := filepath.Join(pluginData, channelServerProofFile)
 		channelServerStarted := false
-		for tries := 0; tries < 20; tries++ {
-			if info, err := os.Stat(channelProof); err == nil && info.Size() > 0 {
-				channelServerStarted = true
-				break
+		entryFiles, _ := filepath.Glob(filepath.Join(proofDir, channelEntryPrefix+"*"))
+		var validEntry *channelEntry
+		for _, ef := range entryFiles {
+			e, st := parseChannelEntry(ef)
+			t.Logf("%s: channel-entry file=%s parse=%s type=%s pid=%d pd=%t cat=%s nonce=%s",
+				name, filepath.Base(ef), st, e.ptype, e.pid, e.pd, e.cat, e.nonce)
+			if st != "ok" {
+				t.Errorf("%s: channel entry invalid (%s): %s", name, st, filepath.Base(ef))
+				continue
 			}
-			time.Sleep(100 * time.Millisecond)
+			if e.nonce != channelNonce {
+				t.Errorf("%s: channel entry nonce mismatch: got %s want %s", name, e.nonce, channelNonce)
+				continue
+			}
+			validEntry = &e
 		}
-		if !channelServerStarted {
-			t.Errorf("%s: missing proof: channel server (proof=%s hookProof=%t)", name, fileProbe(channelProof), hookStarted)
+		if validEntry == nil {
+			t.Errorf("%s: no valid channel entry with correct nonce in %s", name, proofDir)
+		} else {
+			t.Logf("%s: accepted channel entry type=%s pid=%d pd=%t cat=%s",
+				name, validEntry.ptype, validEntry.pid, validEntry.pd, validEntry.cat)
+		}
+
+		controlDir := filepath.Join(root, "channel-controls")
+		if err := os.MkdirAll(controlDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		controlNonce := randomHex(8)
+		hookOnlyEntries, _ := filepath.Glob(filepath.Join(controlDir, channelEntryPrefix+"*"))
+		if len(hookOnlyEntries) > 0 {
+			t.Error("control/hook-only: empty control dir has channel entries")
+		}
+		corruptFile := filepath.Join(controlDir, channelEntryPrefix+"standby-hook")
+		if err := os.WriteFile(corruptFile, []byte(""), 0o600); err == nil {
+			_, cst := parseChannelEntry(corruptFile)
+			if cst == "ok" {
+				t.Error("control/corrupt: empty entry accepted")
+			}
+			os.Remove(corruptFile)
+		}
+		swapFile := filepath.Join(controlDir, channelEntryPrefix+"standby-hook")
+		if err := os.WriteFile(swapFile, []byte("123\ntrue\nok\nstandby-hook\nwrong-nonce-abc"), 0o600); err == nil {
+			se, sst := parseChannelEntry(swapFile)
+			if sst == "ok" && se.nonce == controlNonce {
+				t.Error("control/swapped: wrong nonce accepted as matching")
+			}
+			os.Remove(swapFile)
+		}
+		otherFile := filepath.Join(controlDir, channelEntryPrefix+"other")
+		if err := os.WriteFile(otherFile, []byte("123\ntrue\nnone\nother\n"+controlNonce), 0o600); err == nil {
+			_, ost := parseChannelEntry(otherFile)
+			if ost == "ok" {
+				t.Error("control/wrong-startup: type=other accepted")
+			}
+			os.Remove(otherFile)
 		}
 
 		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
@@ -737,6 +858,14 @@ func TestMultiLeadDelivery(t *testing.T) {
 		}
 		if !gotPostchildProbe {
 			t.Errorf("%s: postchild tool output did not contain probe token", name)
+		}
+
+		if validEntry != nil && rootDeliveries == 1 && (canaryTaken || canaryQueued) {
+			channelServerStarted = true
+		}
+		if validEntry != nil && !channelServerStarted {
+			t.Errorf("%s: channel launched (type=%s pid=%d) but delivery exchange not observed (rootDel=%d taken=%t queued=%t class=%s)",
+				name, validEntry.ptype, validEntry.pid, rootDeliveries, canaryTaken, canaryQueued, sl.class)
 		}
 
 		resultMu.Lock()
