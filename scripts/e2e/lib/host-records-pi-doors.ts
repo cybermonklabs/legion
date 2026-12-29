@@ -2,19 +2,13 @@ import { randomUUID } from "node:crypto";
 import type { Model } from "./host-records-model";
 import { type Json, record, text } from "./host-records-runtime";
 
-const words = /HOST-RECORDS-(?:[A-Za-z0-9]+-)+?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
-
 export class PiModelDoor {
   readonly url: string;
-  readonly unsaved: Json[] = [];
-  private readonly saved = new Set<string>();
   constructor(
     readonly model: Model,
     readonly evidence: string,
     hostname: string,
-    advertise: string,
-    readonly isSaved: (marker: string) => Promise<boolean>,
-    readonly savesFirst: () => boolean
+    advertise: string
   ) {
     const server = Bun.serve({
       hostname,
@@ -42,25 +36,6 @@ export class PiModelDoor {
     const body = await request.text();
     if (pathname.endsWith("/messages")) {
       const input = JSON.parse(body) as Json;
-      const sent = new Set(
-        JSON.stringify(input.messages)
-          .replace(/<btw>.*?<\/btw>/gs, "")
-          .match(words) ?? []
-      );
-      await Promise.all(
-        [...sent]
-          .filter((marker) => !this.saved.has(marker))
-          .map(async (marker) => {
-            const at = Date.now();
-            if (await this.isSaved(marker)) {
-              this.saved.add(marker);
-              return;
-            }
-            const promised = this.savesFirst();
-            if (promised) this.unsaved.push({ at, marker });
-            record(this.evidence, { kind: "sent-before-saved", at, marker, promised });
-          })
-      );
       const called = await this.toolCall(input);
       if (called) return called;
     }

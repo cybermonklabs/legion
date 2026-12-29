@@ -10,5 +10,4 @@ The storage-to-receipt p99 must be at most 2,000 ms.
 Replay messages carry no marker for the model door, because the door would read the whole journal for each one and load the store that the run measures.
 
 `reconnectLosses` requires the tested listener's keyed-gap wire, cuts only the host's NATS connection, expires real mail twice, and requires one journal card for each saved gap.
-It needs a release with the confirmed calls; another one runs the [loss notices](host-records-pi-losses.md) instead.
 The expired messages themselves must not show, and ordinary restarts must not duplicate either loss notice.
