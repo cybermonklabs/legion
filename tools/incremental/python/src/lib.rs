@@ -20,6 +20,7 @@ use incremental::{Error, Result};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -611,6 +612,18 @@ fn because(why: &Why) -> String {
     }
 }
 
+/// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
+/// stage starts are not watched.
+#[pyfunction]
+fn watch_library(py: Python) -> Option<Bound<PyBytes>> {
+    WATCH_LIBRARY.map(|library| PyBytes::new(py, library))
+}
+
+#[cfg(watch_library)]
+const WATCH_LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/watch.so")));
+#[cfg(not(watch_library))]
+const WATCH_LIBRARY: Option<&[u8]> = None;
+
 /// The module.
 #[pymodule]
 fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
@@ -619,5 +632,6 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
+    module.add_function(wrap_pyfunction!(watch_library, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }
