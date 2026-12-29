@@ -642,6 +642,8 @@ const (
 	stepModelsEndedByStop  = "TaskStopped"
 )
 
+const stepModelsStoppedResult = "-"
+
 const stepModelsTask = "a"
 
 const stepModelsCheckTask = "t"
@@ -651,8 +653,6 @@ const stepModelsChainBound = 75 * time.Second
 const stepModelsStall = 30 * time.Second
 
 const stepModelsWait = 30 * time.Second
-
-const stepModelsRetireWait = 70 * time.Second
 
 var stepModelsTitles = map[string]string{
 	"A": "Alpha widget counts its clicks",
@@ -1377,7 +1377,7 @@ func (r *stepModelsLive) driveChain() {
 		r.openGate(issue)
 	}
 	r.driveTurns()
-	r.awaitRetired()
+	r.awaitStopEnded()
 	for _, issue := range r.issues {
 		r.readSteps(issue)
 	}
@@ -1506,6 +1506,7 @@ type stepModelsObservation struct {
 	Launch     uint64    `json:"launch,omitempty"`
 	Attempt    string    `json:"attempt,omitempty"`
 	Ordinal    int       `json:"ordinal,omitempty"`
+	Ended      bool      `json:"ended,omitempty"`
 	Retired    bool      `json:"retired,omitempty"`
 	AskedAt    time.Time `json:"askedAt"`
 	AnsweredAt time.Time `json:"answeredAt"`
@@ -1573,9 +1574,10 @@ func (r *stepModelsLive) observationOf(issue *stepModelsIssue, token claim.Token
 				Role string `json:"role"`
 			} `json:"definition"`
 			Launches []struct {
-				Number  uint64 `json:"number"`
-				Session string `json:"session"`
-				Retired bool   `json:"retired"`
+				Number  uint64     `json:"number"`
+				Session string     `json:"session"`
+				EndedAt *time.Time `json:"ended_at"`
+				Retired bool       `json:"retired"`
 			} `json:"launches"`
 		} `json:"attempts"`
 	}
@@ -1593,10 +1595,14 @@ func (r *stepModelsLive) observationOf(issue *stepModelsIssue, token claim.Token
 			continue
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
-		seen.Attempt, seen.Ordinal, seen.Launch, seen.Session, seen.Retired = attempt.ID, ordinal, launch.Number, launch.Session, launch.Retired
+		seen.Attempt, seen.Ordinal, seen.Launch, seen.Session = attempt.ID, ordinal, launch.Number, launch.Session
+		seen.Ended, seen.Retired = launch.EndedAt != nil, launch.Retired
 		state = "live"
-		if launch.Retired {
+		switch {
+		case launch.Retired:
 			state = "retired"
+		case launch.EndedAt != nil:
+			state = "ended"
 		}
 	}
 	seen.Why = why + ": " + state
@@ -1667,36 +1673,37 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	}
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
 		event.token, event.step+1, issue.key, task)
-	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: stopping})
+	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: stopping, asked: asked})
 }
 
 type stepModelsStop struct {
 	issue         *stepModelsIssue
 	token         claim.Token
 	task, attempt string
-	retired       bool
+	asked         time.Time
+	ended         bool
 }
 
-func (r *stepModelsLive) awaitRetired() {
+func (r *stepModelsLive) awaitStopEnded() {
 	r.t.Helper()
 	began := time.Now()
 	left := map[string]string{}
-	all := testwait.Holds(stepModelsRetireWait, 500*time.Millisecond, func() bool {
+	all := testwait.Holds(stepModelsWait, 200*time.Millisecond, func() bool {
 		for i := range r.stops {
 			stop := &r.stops[i]
-			if stop.retired {
+			if stop.ended {
 				continue
 			}
 			seen, state := r.observationOf(stop.issue, stop.token, "after the stop", stop.attempt)
 			left[stop.issue.name] = state
-			if state != "retired" {
+			if state != "ended" && state != "retired" {
 				continue
 			}
-			stop.retired = true
+			stop.ended = true
 			r.observations = append(r.observations, seen)
-			r.note("Dispatch retired the stopped launch of %s's task %s %s after the stop", stop.issue.key, stop.task, time.Since(began).Round(time.Second))
+			r.note("the launch of %s's stopped task %s stands %s %s after the stop", stop.issue.key, stop.task, state, time.Since(began).Round(time.Second))
 		}
-		return !slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return !stop.retired })
+		return !slices.ContainsFunc(r.stops, func(stop stepModelsStop) bool { return !stop.ended })
 	})
 	if !all {
 		for _, stop := range r.stops {
@@ -1704,9 +1711,18 @@ func (r *stepModelsLive) awaitRetired() {
 			r.workflowOf(stop.issue, &snapshot)
 			r.writeEvidence("workflow-after-stop-"+stop.issue.name+".json", snapshot)
 		}
-		r.fails("the stopped launch's retirement", "within %s of the stops, the launches of the stopped attempts stand %v, want retired; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
-			stepModelsRetireWait, left)
+		r.fails("the stopped launch's end", "within %s of the stops, the launches of the stopped attempts stand %v, want each ended; the workflows are in workflow-after-stop-A.json and workflow-after-stop-B.json",
+			stepModelsWait, left)
 	}
+}
+
+func (r *stepModelsLive) stopOf(issue *stepModelsIssue, token claim.Token) (stepModelsStop, bool) {
+	for _, stop := range r.stops {
+		if stop.issue == issue && stop.token == token {
+			return stop, true
+		}
+	}
+	return stepModelsStop{}, false
 }
 
 func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
@@ -1873,6 +1889,17 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 		r.fails("the record's result", "the record of %s's %s attempt %d ends %s with the result %q, want %q",
 			issue.key, role, attempt, line.ended, line.result, wantResult)
 	}
+	if endedBy == stepModelsEndedByStop {
+		stop, found := r.stopOf(issue, token)
+		if !found {
+			r.fails("the stop of the record", "the chain stopped no task of %s's %s, so its record of attempt %d proves no stop", issue.key, role, attempt)
+		}
+		ended, err := time.Parse(time.RFC3339Nano, line.ended)
+		if err != nil || ended.Before(stop.asked) {
+			r.fails("the stopped record's end", "the record of %s's %s attempt %d ends at %q (%v), want an end at or after the stop asked at %s",
+				issue.key, role, attempt, line.ended, err, stop.asked.Format(time.RFC3339Nano))
+		}
+	}
 	served := r.servedInRecord(pane, line)
 	if len(served) < 3 {
 		r.fails("the served count", "%s's stand-in served %d responses of its own conversation while its %s attempt %d ran, want at least 3",
@@ -1901,7 +1928,7 @@ func (r *stepModelsLive) recordHolds(issueName string, role claim.Role, attempt 
 func stepModelsResultOf(endedBy string, role claim.Role) string {
 	switch {
 	case endedBy == stepModelsEndedByStop:
-		return "stopped"
+		return stepModelsStoppedResult
 	case role == claim.RoleTester:
 		return "failed"
 	}

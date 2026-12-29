@@ -332,6 +332,7 @@ interface Observation {
   launch: number;
   attempt: string;
   ordinal: number;
+  ended: boolean;
   retired: boolean;
   asked: bigint;
   at: bigint;
@@ -409,6 +410,7 @@ function observationsOf(path: string): Observation[] {
       launch: typeof held.launch === "number" ? held.launch : 0,
       attempt: typeof held.attempt === "string" ? held.attempt : "",
       ordinal: typeof held.ordinal === "number" ? held.ordinal : 0,
+      ended: held.ended === true,
       retired: held.retired === true,
       asked,
       at,
@@ -901,6 +903,18 @@ function judgeNative(
   return [`PASS: ${head}: ${countsText(counted)}`];
 }
 
+function stopOf(step: StepLine, observations: Observation[], after?: bigint): Observation | undefined {
+  return observations.find(
+    (seen) =>
+      seen.kind === "stop" &&
+      seen.claim === step.agent &&
+      seen.issue === step.issue &&
+      seen.task === step.task &&
+      seen.status === 200 &&
+      (after === undefined || seen.asked > after)
+  );
+}
+
 function judgeNativeStop(
   taken: Native,
   receipts: Receipt[],
@@ -915,7 +929,9 @@ function judgeNativeStop(
     seen.issue === step.issue &&
     seen.task === step.task &&
     String(seen.ordinal) === step.attempt;
-  const live = observations.filter((seen) => ofLaunch(seen) && !seen.retired && seen.session !== "");
+  const live = observations.filter(
+    (seen) => ofLaunch(seen) && !seen.ended && !seen.retired && seen.session !== ""
+  );
   if (live.length < 2) {
     return [
       `live-at-both-reads: UNKNOWN: ${stepName(step)} holds ${live.length} live observations of its launch, want two`,
@@ -966,29 +982,24 @@ function judgeNativeStop(
       `its set model is ${step.setModel ?? "-"}, and the settings give its role ${agent.setModel}`
     );
   }
-  const stop = observations.find(
-    (seen) =>
-      seen.kind === "stop" &&
-      seen.claim === step.agent &&
-      seen.issue === step.issue &&
-      seen.task === step.task &&
-      seen.asked > last.at &&
-      seen.status === 200
-  );
+  const stop = stopOf(step, observations, last.at);
   if (stop === undefined) {
     faults.push("no stop of its task was answered after its second live observation");
   } else {
-    const retired = observations.find(
-      (seen) => ofLaunch(seen) && seen.retired && seen.launch === last.launch && seen.at > stop.at
+    const ended = observations.find(
+      (seen) => ofLaunch(seen) && seen.ended && seen.launch === last.launch && seen.at > stop.at
     );
-    if (retired === undefined) faults.push("its launch was not observed retired after the stop");
+    if (ended === undefined) faults.push("its launch was not observed ended after the stop");
+    if (step.result !== "-") {
+      faults.push(`its record reads the result ${step.result}, and an architect's stop records none`);
+    }
     if (step.endedAt === null || step.endedAt < stop.asked) {
       faults.push(`its record ends at ${step.endedAt ?? "-"}, before the stop was asked`);
     }
   }
   if (faults.length > 0) return faults.map((fault) => `FAIL: ${head}: ${fault}`);
   return [
-    `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${first.session}, then the stop and the stopped record`,
+    `PASS: ${head}: ${countsText(counted)} between its two live observations of session ${first.session}, then the stop, the ended launch and the record it holds`,
   ];
 }
 
@@ -1085,7 +1096,10 @@ function nativeCheck(
       real.push(...judged);
     }
     const stopped = taken.filter(
-      (entry) => entry.agent.harness === harness && entry.step.result === "stopped"
+      (entry) =>
+        entry.agent.harness === harness &&
+        entry.step.result === "-" &&
+        stopOf(entry.step, observations) !== undefined
     );
     if (stopped.length === 0) {
       live.push(`live-at-both-reads: UNKNOWN: took no stopped task record of harness ${harness}`);

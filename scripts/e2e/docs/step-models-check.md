@@ -41,7 +41,7 @@ Each item below names an input, then what it means.
   Where the files are given and a record carries counts, the verdict is `UNKNOWN`: a positional run is judged with the read lines, not with them.
 
 - `--observations` names a JSON array of the observations the run took while it ran.
-  An observation of the kind `launch` names the issue, the task, the claim, the attempt and its ordinal, the launch's number and session, whether Dispatch holds it retired, and the times the reader asked and was answered.
+  An observation of the kind `launch` names the issue, the task, the claim, the attempt and its ordinal, the launch's number and session, whether Dispatch holds it ended and whether it holds it retired, and the times the reader asked and was answered.
   An observation of the kind `stop` names the issue, the task, the claim, the HTTP status of the architect's `stop_task`, and those two times.
   Each is taken from Dispatch while the run ran, so each is evidence of what stood at its own time, not of what stands at the end.
 
@@ -127,11 +127,12 @@ Each item below names a comparison of a run of the task engine, then what it tak
   No record may name a set, answering or last model that its agent's transcripts do not hold.
   A harness with no such record prints `c-real: UNKNOWN: took no task record of harness <harness> that its agent ended`.
 
-- `live-at-both-reads` takes each task record whose result is `stopped`, which an architect's `stop_task` ended.
-  It needs two live observations of one launch of that attempt, both naming one session and one launch number.
+- `live-at-both-reads` takes each task record that carries no result (`-`) and whose task the architect's `stop_task` stopped with a 200.
+  An architect's `stop_task` closes the task's slot and the daemon ends its launch, but nothing opens the slot again, so Dispatch never retires that launch and records no `stopped` result for it.
+  It needs two live observations of one launch of that attempt, neither of them ended or retired, both naming one session and one launch number.
   Between them the transcript must hold a counted response and the receipts an answer of their own.
-  After the second, the architect's `stop_task` must have been answered 200, and a later observation must hold the launch retired.
-  The record must end at or after the stop was asked, and its set model must be the agent's `setModel`.
+  After the second, the architect's `stop_task` must have been answered 200, and a later observation must hold the launch ended.
+  The record must carry no result, must end at or after the stop was asked, and its set model must be the agent's `setModel`.
   A response before a stop alone establishes nothing: the two observations of one session, with a counted response between them, are what show the launch was live at both.
 
 - `--lower-one` lowers one of several receipts of one model, on the receipts side alone, for each taken record of either comparison.
