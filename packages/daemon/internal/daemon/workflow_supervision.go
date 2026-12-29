@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const readyReleaseTimeout = 30 * time.Second
@@ -251,5 +253,54 @@ func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			w.log.Error("release the notices waiting for ready architects", "architects", architects, "error", err)
 		}
+		for _, architect := range architects {
+			if err := w.sendReadiedEntry(ctx, architect); err != nil && ctx.Err() == nil {
+				w.log.Error("queue the start of the entry a ready architect is owed", "architect", architect, "error", err)
+			}
+		}
 	}
+}
+
+const readiedEntryLine = "workflow: a ready architect is sent the work of the entry it is owed"
+
+func (w *workflowRuntime) sendReadiedEntry(ctx context.Context, architect claim.Token) error {
+	issue, ok := architect.IssueKey()
+	if !ok {
+		return nil
+	}
+	sending, cancel := context.WithTimeout(ctx, readyReleaseTimeout)
+	defer cancel()
+	sends, err := store.ReadOnly(sending, w.pool, "read whether a ready architect is sent its owed entry",
+		func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return w.readiedEntrySends(ctx, tx, issue, architect)
+		})
+	if err != nil || !sends {
+		return err
+	}
+	var sent bool
+	err = store.TransactScoped(sending, w.pool, "queue the start of a ready architect's owed entry", treelock.Exclusive(),
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			sent, err = w.engine.ArchitectOwedEntry(ctx, tx, issue, architect)
+			return err
+		})
+	if err == nil && sent {
+		w.log.Info(readiedEntryLine, "architect", architect, "issue", issue)
+	}
+	return err
+}
+
+func (w *workflowRuntime) readiedEntrySends(ctx context.Context, tx pgx.Tx, key string, architect claim.Token) (bool, error) {
+	root, err := w.records.Issue(ctx, tx, key)
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+		return false, err
+	}
+	if held, err := taskClaimHeldTx(ctx, tx, architect); err != nil || held {
+		return false, err
+	}
+	run, standing, err := workflow.StandingWait(ctx, w.records, tx, *root, architect)
+	if err != nil || standing && w.clockNow().Before(run.Wait.WakeAt) {
+		return false, err
+	}
+	return true, nil
 }
