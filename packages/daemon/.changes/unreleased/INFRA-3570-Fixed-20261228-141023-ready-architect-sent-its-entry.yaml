@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A root architect that became ready while the work of its entry was still unsent got that work
+  only when its plugin next asked for its task. An admission pass starts only a missing agent, so no
+  pass sent it. An architect's ready now queues the start of the entry it is owed at once, except
+  when its task request would also get no entry: the task path holds the claim, or the claim waits
+  on a declared wait that is not yet due.
+time: 2026-12-28T14:10:23Z
+custom:
+  Issue: INFRA-3570
