@@ -128,6 +128,11 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		)
 		insert into comments (id, artifact_id, author, body) select $1, id, '{"kind":"user","id":"alice"}', 'A comment on a document.' from document
 	`, onDocument, brokerTestProject)
+	otherMessageRoute := func(route apiRoute) bool {
+		return route.IDs != nil && route.IDs.Kind == "message" && !slices.ContainsFunc(writes, func(w write) bool {
+			return w.method == route.Method && w.pattern == route.Pattern
+		})
+	}
 	walk := func(phase string, private bool) {
 		for _, w := range writes {
 			version := strings.Split(w.pattern, "/")[2]
@@ -152,10 +157,9 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			}
 		}
 		walked := 0
-		for _, route := range rig.served.routes() {
-			if route.IDs == nil || route.IDs.Kind != "message" || slices.ContainsFunc(writes, func(w write) bool {
-				return w.method == route.Method && w.pattern == route.Pattern
-			}) {
+		visits := visitsOf(t, rig.served.deps.TestHooksEnabled, otherMessageRoute)
+		for _, route := range composedOf(rig.served) {
+			if !otherMessageRoute(route) {
 				continue
 			}
 			walked++
@@ -167,6 +171,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 				requireSame(phase+": "+who.name+", "+route.Method+" "+route.Pattern, send(who, route.Method, route.Pattern, post, body, ""),
 					send(who, route.Method, route.Pattern, absent, body, ""), post, absent)
 			}
+			visits.add(route)
 		}
 		if walked == 0 {
 			t.Errorf("%s: no other message route was walked", phase)

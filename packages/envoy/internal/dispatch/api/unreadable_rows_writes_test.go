@@ -440,7 +440,8 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 
 	chains := http.NewServeMux()
 	unsent := map[string]bool{}
-	for _, route := range rig.served.routes() {
+	visits := visitsOf(t, rig.served.deps.TestHooksEnabled, func(route apiRoute) bool { return route.HidesRow != nil })
+	for _, route := range composedOf(rig.served) {
 		if route.HidesRow == nil {
 			continue
 		}
@@ -464,6 +465,7 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 			for _, caller := range []unreadableRowCaller{by.browser, by.personalToken} {
 				sender.pair(t, caller, write, "a request that no gate before the handler holds", write.body, rows[index])
 			}
+			visits.addNamed(write.method + " " + write.path)
 		})
 	}
 	if len(unsent) != 0 {
@@ -484,9 +486,11 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	}
 	owner := unreadableRowCaller{name: "the owner at a browser", request: unreadableStateAtABrowser(brokerTestPerson)}
 	sender := &unreadableRowSender{rig: rig}
+	keyedAndHidesRows := func(route apiRoute) bool { return route.HidesRow != nil && keyedMethod(route) }
 	guarded := 0
-	for _, route := range rig.served.routes() {
-		if route.HidesRow == nil || !keyedMethod(route) {
+	visits := visitsOf(t, rig.served.deps.TestHooksEnabled, keyedAndHidesRows)
+	for _, route := range composedOf(rig.served) {
+		if !keyedAndHidesRows(route) {
 			continue
 		}
 		guarded++
@@ -515,6 +519,7 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 					t.Errorf("%s: its success is kept as made before the read check, so a repeat replays it to a caller who may no longer read the row", write.route)
 				}
 			}
+			visits.add(route)
 		})
 	}
 	if guarded == 0 {

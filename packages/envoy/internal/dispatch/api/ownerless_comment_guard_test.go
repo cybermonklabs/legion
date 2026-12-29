@@ -520,9 +520,13 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 		request.Header.Set("Content-Type", "application/json")
 		return rig.serve(request)
 	}
+	delegatesACommentWrite := func(route apiRoute) bool {
+		return route.Delegation != "" && route.IDs != nil && route.IDs.Kind == "comment"
+	}
 	gated := 0
-	for _, route := range rig.served.routes() {
-		if route.Delegation == "" || route.IDs == nil || route.IDs.Kind != "comment" {
+	visits := visitsOf(t, rig.served.deps.TestHooksEnabled, delegatesACommentWrite)
+	for _, route := range composedOf(rig.served) {
+		if !delegatesACommentWrite(route) {
 			continue
 		}
 		gated++
@@ -533,6 +537,7 @@ func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T)
 		if control := send(route, own.comment); control.Code != http.StatusBadRequest || gateRefusalOf(control).Code != "INVALID_JSON" {
 			t.Errorf("%s of the comment on the issue: %d %s, want 400 INVALID_JSON", name, control.Code, control.Body.String())
 		}
+		visits.add(route)
 	}
 	if gated == 0 {
 		t.Fatal("the delegated-write gate holds no route of a comment")

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 const issueKeyCensusFile = "testdata/issue_key_census.txt"
@@ -158,6 +159,7 @@ func issueKeyPathCases(t *testing.T, tour *routeTour) []issueKeyCase {
 	for _, row := range pathRows {
 		twins[row.route] = true
 	}
+	routes := composedOf(tour.served)
 	var cases []issueKeyCase
 	for _, step := range tourSteps() {
 		if step.Method == http.MethodGet || !strings.HasPrefix(step.Pattern, "/issues/{key}") && step.route() != issueKeyMarkRoute {
@@ -185,7 +187,7 @@ func issueKeyPathCases(t *testing.T, tour *routeTour) []issueKeyCase {
 		twin.route = route.Method + " /api/v1" + step.Pattern
 		var v1 *apiRoute
 		if !twins[twin.route] {
-			for _, mounted := range tour.served.routes() {
+			for _, mounted := range routes {
 				if mounted.Method+" "+mounted.Pattern == twin.route {
 					twins[twin.route], v1 = true, &mounted
 				}
@@ -305,7 +307,12 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	if row.status >= http.StatusBadRequest && row.code == "" {
 		t.Fatalf("the row of %s names no code for its %d refusal", row.name(), row.status)
 	}
-	call, handler, pid := oneConnectionServerOn(t, served.deps, served.deps.Store.Pool.Config())
+	database, pid := oneConnectionStoreOn(t, served.deps.Store.Pool.Config())
+	deps := served.deps
+	deps.Store, deps.Notices = database, nil
+	handler := http.NewServeMux()
+	call, background := mountComposed(t, handler, t.Context(), deps)
+	testcleanup.Add(t, background.Wait)
 	window := openKeyWindow(t, unborn, row.writes, served, call)
 	defer window.hold.Release()
 	sending := u.tour.request(t, route, request, "")
@@ -358,7 +365,7 @@ func issueKeyRows(t *testing.T, served *server, census map[string]map[string]str
 	wanted := map[string]bool{}
 	seen := map[string]map[string]bool{}
 	var unclassified []string
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		name := route.Method + " " + route.Pattern
 		if route.Method == http.MethodGet {
 			continue
@@ -520,7 +527,7 @@ func projectOfKey(t *testing.T, key string) string {
 
 func (tour *routeTour) mountedRoute(t *testing.T, name string) apiRoute {
 	t.Helper()
-	for _, route := range tour.served.routes() {
+	for _, route := range composedOf(tour.served) {
 		if route.Method+" "+route.Pattern == name {
 			return route
 		}

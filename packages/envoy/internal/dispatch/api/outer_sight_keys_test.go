@@ -39,7 +39,7 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 	private := seeds.place(privateTestProject)
 
 	mounted := map[string]apiRoute{}
-	for _, route := range rig.served.routes() {
+	for _, route := range composedOf(rig.served) {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
 	var outer, kept []unreadableRowWrite

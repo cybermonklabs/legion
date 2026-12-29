@@ -173,7 +173,7 @@ func TestEachAskThreadAndInboxReadHasARoundTripRow(t *testing.T) {
 		inboxRoute:    {"", "assignee=me", "project=RINB", "project=RDOC"}, v1CommentRoute: {""}, v2CommentRoute: {"", "include=blocks"},
 	}
 	declared := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		declared[route.Method+" "+route.Pattern] = true
 	}
 	seen := map[string]bool{}
