@@ -1857,6 +1857,12 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
       if ("refused" in person) return person.refused
       const { entry, prepared, startHandoff, guardWrite } = person
       const run = queued<ChannelDeliveryResult>(async () => {
+        const turn = prepared === undefined ? undefined : await prepared
+        const refusal = entry?.admission === undefined ? undefined : await entry.admission
+        const step = personTurnStep({ entry, write: turn, refusal })
+        if ("early" in step) return step.early
+        const { write } = step
+        checkRecipient()
         if (deferredGapStatus !== undefined) {
           const deferred = deferredGapStatus
           deferredGapStatus = undefined
@@ -1878,12 +1884,6 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
             deferredGapStatus = deferred
           }
         }
-        const turn = prepared === undefined ? undefined : await prepared
-        const refusal = entry?.admission === undefined ? undefined : await entry.admission
-        const step = personTurnStep({ entry, write: turn, refusal })
-        if ("early" in step) return step.early
-        const { write } = step
-        checkRecipient()
         const shown =
           write === undefined
             ? await readWholeBody({ input, rendered, raw, subject, recipient })
@@ -2370,7 +2370,9 @@ function installChannelSetup<Host extends object, Mod>(
     if (notice.kind === "retention_gap") {
       const epoch = ++gapEpoch
       const relay = vars.relay
-      return showStatus(gapNoticeText(notice), "retention-gap", true).then(() => {
+      const eventId =
+        notice.floor !== undefined ? `retention-gap:${notice.floor}` : "retention-gap"
+      return showStatus(gapNoticeText(notice), eventId, true).then(() => {
         if (gapEpoch === epoch && vars.relay === relay && relay !== undefined) {
           gapAckPending = { epoch, relay }
         }

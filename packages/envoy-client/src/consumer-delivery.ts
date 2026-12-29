@@ -86,6 +86,7 @@ export interface ConsumerGapNotice {
   readonly kind: "retention_gap" | "stream_recreated";
   readonly message: string;
   readonly key?: EnvoyGapKey;
+  readonly floor?: number;
 }
 
 const GAP_MESSAGES: Record<ConsumerGapNotice["kind"], string> = {
@@ -289,7 +290,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     kind: ConsumerGapNotice["kind"],
     onAccepted?: () => void,
     onRejected?: () => void,
-    key?: EnvoyGapKey
+    key?: EnvoyGapKey,
+    floor?: number
   ): GapAcceptance => {
     if (kind === "stream_recreated") replacedTold = true;
     try {
@@ -297,6 +299,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
         kind,
         message: GAP_MESSAGES[kind],
         ...(key === undefined ? {} : { key }),
+        ...(floor === undefined ? {} : { floor }),
       });
       if (result instanceof Promise) {
         result.then(
@@ -596,7 +599,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
     if (frame.gap) {
       if (frame.gapKey !== undefined) void tellKeyedGap(frame.gapKey);
-      else if (!gapTold) tellGap("retention_gap");
+      else if (!gapTold) tellGap("retention_gap", undefined, undefined, undefined, gapFloor);
     }
     gapTold = false;
     if (frame.streamID !== streamID) {
@@ -800,7 +803,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
                 gapRestored = true;
                 persist();
               }
-            }
+            },
+            undefined,
+            canSetFloor ? floor : gapFloor
           );
           if (acceptance === "accepted") {
             if (canSetFloor) {
@@ -830,7 +835,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               if (gapGeneration === epoch) {
                 gapRestored = true;
               }
-            }
+            },
+            undefined,
+            gapFloor
           );
           if (retell === "accepted") {
             gapPending = false;
@@ -849,7 +856,9 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
             undefined,
             () => {
               gapRestored = true;
-            }
+            },
+            undefined,
+            gapFloor
           );
           if (retell === "accepted") {
             gapPending = false;

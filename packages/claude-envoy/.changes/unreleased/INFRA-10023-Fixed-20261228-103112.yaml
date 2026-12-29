@@ -1,13 +1,18 @@
 kind: Fixed
 body: |-
-  A retention gap notice now goes through the status path, not the notice path, so it appears
-  as an informational row and does not wake an idle session. The server determines the gap from
-  the stream's first sequence; the client records which floor the host has accepted so the same
-  gap is not shown again after a restart. A pending state persists between the tell and the next
-  turn-start so a crash before turn-start retells the notice. A stream switch, close or restore
-  invalidates any pending async callback. Concurrent duplicate gap answers with the same floor
-  are coalesced so the host sees at most one display per floor value while an earlier display is
-  still in flight.
+  A retention gap notice now goes through the status path with a floor-scoped eventId
+  (retention-gap:{floor}), so writeOnce deduplicates same-floor retells while allowing a
+  raised floor to write a fresh row. The notice is written at tell time (covering typed
+  prompts) and deferred to the enqueue fallback when the tell-time write fails (covering
+  Envoy input). The deferred write in enqueue now runs after personTurnStep and
+  checkRecipient, preventing rejected deliveries from writing a gap status or acknowledging
+  a newer gap. writeOnce verifies stored row records from previous sessions via rowStands;
+  when the row vanished (idle kill before transcript flush), it deletes the stale store
+  record and writes a fresh row. A pending state persists between the tell and the next
+  turn-start so a crash before turn-start retells the notice. A stream switch, close or
+  restore invalidates any pending async callback. Concurrent duplicate gap answers with the
+  same floor are coalesced so the host sees at most one display per floor value while an
+  earlier display is still in flight.
 time: 2026-12-28T10:31:15Z
 custom:
     Issue: INFRA-10023

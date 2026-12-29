@@ -619,6 +619,18 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
             recorded = undefined
           }
+          if (
+            recorded !== undefined &&
+            !writtenEvents.has(eventId) &&
+            recorded.as === "row" &&
+            typeof recorded.uuid === "string"
+          ) {
+            const stands = await engine.rowStands(recorded.uuid).catch(() => undefined)
+            if (stands === false) {
+              await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
+              recorded = undefined
+            }
+          }
           written =
             recorded ??
             standingWrite(eventId) ??
