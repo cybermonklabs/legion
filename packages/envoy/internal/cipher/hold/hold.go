@@ -21,7 +21,7 @@ var errUncheckable = errors.New("hold: whether Dispatch holds this person cannot
 
 var errDeadlinePassed = errors.New("hold: the answer that the person is not held has passed its deadline")
 
-const askTimeout = 3 * time.Second
+const askTimeout = 3200 * time.Millisecond
 
 const readReserve = 700 * time.Millisecond
 
