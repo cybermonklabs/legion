@@ -809,6 +809,47 @@ func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
 	world.requireBlocker(t, "the answer kept for a page opened later", world.open(t, person, world.held).snapshot(t, legionIssueSub).Body, false)
 }
 
+func TestALiveLegionBoardIsReadUnderTheGrantsOfItsSnapshot(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	world := newHeldLegionIssue(t)
+	rig := world.rig
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+	seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+	reader := model.BrowserActor(person)
+	looked, err := rig.hub.server.viewerOf(t.Context(), reader)
+	if err != nil {
+		t.Fatalf("look up what %s sees: %v", person, err)
+	}
+	reader.Viewer = &looked
+	board := func(t *testing.T, granted bool) {
+		t.Helper()
+		spec := deliveryLiveSpec{kind: legionBoardView, project: "SEEN", reader: &reader, visible: looked.Sees}
+		ctx := rig.hub.server.requestContext(socketReaderContext(t.Context(), reader))
+		var read deliveryViewRead
+		body, err := rig.hub.readLegionBoardView(ctx, spec, time.Now(), &read)
+		if err != nil {
+			t.Fatalf("read the board, the grant standing %t: %v", granted, err)
+		}
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encode the board: %v", err)
+		}
+		if named := strings.Contains(string(encoded), world.blocker); named != granted {
+			t.Errorf("the board names %s of HIDE: %t, the grant standing %t: %s", world.blocker, named, granted, encoded)
+		}
+		if sees := slices.Contains(read.viewer.Sees, "HIDE"); sees != granted {
+			t.Errorf("the board was read for a reader who sees HIDE: %t, the grant standing %t", sees, granted)
+		}
+	}
+	board(t, true)
+	accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	board(t, false)
+}
+
 func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
 	t.Parallel()
 	const person = "full@example.com"

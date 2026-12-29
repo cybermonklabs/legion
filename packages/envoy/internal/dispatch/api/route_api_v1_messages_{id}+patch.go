@@ -23,5 +23,6 @@ var routePatchV1MessagesId = declareRoute(routeDecl{
 	Successor:  successorIs(http.MethodPatch, "/messages/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.NotFound},
+	HidesRow:   missingRowV1,
 	Shape:      routeShape{Status: http.StatusOK, Response: model.Message{}, Request: editMessageInput{}},
 })

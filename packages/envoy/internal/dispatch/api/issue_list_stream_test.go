@@ -617,7 +617,7 @@ func TestAListingAtACutAloneRunsWithoutMaterialize(t *testing.T) {
 	usual := usualPlanSettings(t, database)
 	var settings []string
 	cut := asof.WithCut(asRequest(served), asof.CutAt(time.Now()))
-	if err := served.queryListing(cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
+	if err := served.queryListingAtCut(cut, readPlanSettings, nil, func(rows pgx.Rows) (err error) {
 		settings, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
 	}); err != nil {
@@ -728,8 +728,10 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 				tracer:   trace,
 				identity: headerIdentity(sentDB),
 			})
-			for _, filter := range scaleListingFilters(corpus) {
+			longerThanOneRun := scaleListingFilters(corpus)
+			for _, filter := range append(slices.Clone(longerThanOneRun), "open=true") {
 				t.Run(filter, func(t *testing.T) {
+					long := slices.Contains(longerThanOneRun, filter)
 					var streamReader string
 					captureIssueStreamReader(served, &streamReader)
 
@@ -759,8 +761,8 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 							fetches++
 						}
 					}
-					if declares != 1 || fetches < 2 {
-						t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches", declares, fetches)
+					if declares != 1 || long && fetches < 2 {
+						t.Fatalf("stream statements: declares=%d fetches=%d, want 1 declare and >= 2 fetches of a list longer than one", declares, fetches)
 					}
 
 					conn, err := rawDB.Pool.Acquire(t.Context())
@@ -830,8 +832,8 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 					if listing == nil {
 						t.Fatalf("no DECLARE listing statement found in trace")
 					}
-					if runs < 2 || blocks < runs || runKeys != blockKeys {
-						t.Fatalf("the trace holds the values of %d keys in %d runs and the rows of %d in %d blocks, want the same keys in at least 2 runs and as many blocks", runKeys, runs, blockKeys, blocks)
+					if runs < 1 || long && runs < 2 || blocks < runs || runKeys != blockKeys {
+						t.Fatalf("the trace holds the values of %d keys in %d runs and the rows of %d in %d blocks, want the same keys in as many blocks as runs or more, and a long list in at least 2 runs", runKeys, runs, blockKeys, blocks)
 					}
 					base := mainListing(t, *listing)
 					if listing.sql == priorityListings.keys {
@@ -1176,15 +1178,16 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		}
 	}
 
-	if setIssueStreamBlockSize(rigs[0].served, rigs[0].n+1) && setIssueStreamBlockSize(rigs[1].served, rigs[1].n+1) {
-		target := "/api/v1/issues?project=" + rigs[1].corpus.LargestProject
-		smallLive, smallStep := measure(t, rigs[0].ts.URL, target, scaleCorpusReader, "identity")
-		largeLive, largeStep := measure(t, rigs[1].ts.URL, target, scaleCorpusReader, "identity")
-		t.Logf("one-block control heap delta: Scale(%d)=%d bytes, Scale(%d)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
-			scales[0], smallLive, scales[1], largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
-		if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
-			t.Fatalf("control: the heap delta of one block that holds every issue (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
-		}
+	for _, rig := range rigs {
+		setIssueStreamBlockSize(rig.served, rig.n+1)
+	}
+	target := "/api/v1/issues?project=" + rigs[1].corpus.LargestProject
+	smallLive, smallStep := measure(t, rigs[0].ts.URL, target, scaleCorpusReader, "identity")
+	largeLive, largeStep := measure(t, rigs[1].ts.URL, target, scaleCorpusReader, "identity")
+	t.Logf("one-block control heap delta: Scale(%d)=%d bytes, Scale(%d)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
+		scales[0], smallLive, scales[1], largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
+	if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
+		t.Fatalf("control: the heap delta of one block that holds every issue (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
 	}
 }
 
@@ -2286,9 +2289,7 @@ func TestAStreamShapesItsFinalComponentReasonBeforeReleasingItsTransaction(t *te
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		store: rawDB, identity: headerIdentity(rawDB), tracer: trace,
 	})
-	if !setIssueStreamBlocks(served, 2, 2) {
-		t.Fatal("the server has no cursor stream or block-size seam")
-	}
+	setIssueStreamBlocks(served, 2, 2)
 	keys := seedSmallStreamIssues(t, rawDB, "FINAL", 3)
 	reason := unshownText(t.Name() + " cold final reason")
 	if _, err := rawDB.Pool.Exec(t.Context(),
@@ -2473,9 +2474,7 @@ func TestAStreamDoesNotCompleteAfterItsFinalCommitContextEnds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			trace := &issueStreamCommitTrace{}
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: trace})
-			if !setIssueStreamBlocks(served, 2, 2) {
-				t.Fatal("the server has no cursor stream or block-size seam")
-			}
+			setIssueStreamBlocks(served, 2, 2)
 			seedSmallStreamIssues(t, database, "END", 3)
 			setIssueStreamBound(served, 2*time.Second)
 			setIssueStreamBeforeFetch(served, func(_ context.Context, fetch int, tx pgx.Tx) error {

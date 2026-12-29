@@ -54,6 +54,7 @@ var _ = declareRoute(routeDecl{
 	Successor:           successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:          scopeProject,
 	ID:                  &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	HidesRow:            missingRowV1,
 	ApproveOnly:         true,
 	ApproveState:        "answered",
 	ApproveApprovalAsks: true,
