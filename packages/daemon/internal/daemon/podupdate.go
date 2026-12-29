@@ -3015,7 +3015,9 @@ func podOrigin(moved repositoryMove) string {
 	return fmt.Sprintf("of the repository `%s`", moved.from)
 }
 
-const saveOldWork = "Ask each role to save only its own work. If the assigned branch cannot take it, ask the role to use a separate checkout and a new recovery branch. Record the repository, full branch ref and exact commit on the Dispatch task."
+const saveOldWork = "Ask each role to save its own work that it wants to keep. A role may discard its own unwanted unpublished work. " +
+	"If the assigned branch cannot safely take work the role wants to keep, ask the role to use a separate checkout and a new recovery branch. " +
+	"Record the recovery branch's repository, full ref and exact commit on the Dispatch task."
 
 func keptDiskMessage(issue, unpushed string, moved repositoryMove) string {
 	if moved != (repositoryMove{}) {

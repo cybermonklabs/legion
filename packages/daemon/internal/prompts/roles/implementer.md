@@ -50,7 +50,7 @@ If you are the built-in implementer assigned only pull request preparation, use 
 
 When `skill://subagent-driven-development` or `skill://executing-plans` calls for a worker brief, use the issue's `plan.md` task blocks if the plan has them. Follow the review steps above. Use your Legion task and handoff for the lifecycle steps those skills describe.
 
-- **Prepare the task branch before you edit.** If your brief assigns a branch, use its preparation command. Follow "In an issue's pod" to preserve local work. Merge any missing input commits before you implement.
+- **Prepare the task branch before you edit.** If your brief assigns a branch, use its preparation command. Follow "In an issue's pod" to preserve local work and for authorized recovery if preparation fails. Merge any missing input commits before you implement.
 - **Publish your implementation.** If the task assigns you the pull request, push your work to its task branch. If that branch has no open pull request, open one from it. Use the repository's default branch as the base unless the task text names another base.
 
 - **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a requirement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
