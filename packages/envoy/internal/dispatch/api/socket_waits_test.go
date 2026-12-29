@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const documentSocketTestWait = 10 * time.Second
+
+func awaitDocumentSocketHeartbeat(t *testing.T, fake *clocktest.Fake, what string, at time.Time) {
+	t.Helper()
+	testwait.WithinPolling(t, documentSocketTestWait, testwait.Poll, what+" armed for "+at.Format(time.RFC3339Nano), func() bool {
+		return slices.ContainsFunc(fake.Armed(), at.Equal)
+	})
+}
+
 func driveHeartbeats(t *testing.T, fake *clocktest.Fake, first time.Time, n int, every time.Duration, sockets int) time.Time {
 	t.Helper()
 	at := first

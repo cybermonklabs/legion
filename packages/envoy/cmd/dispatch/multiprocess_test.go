@@ -4414,6 +4414,7 @@ func TestHealthzListsEveryPodsFlagAndCommit(t *testing.T) {
 }
 
 type heldFleetPublication struct {
+	t       *testing.T
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
@@ -4423,7 +4424,9 @@ func (*heldFleetPublication) Connected() bool { return true }
 
 func (p *heldFleetPublication) PublishReportingDuplicateWithin(ctx context.Context, _ contracts.Envelope) (bool, error) {
 	p.once.Do(func() { close(p.entered) })
-	<-p.release
+	if _, released := testwait.Within(p.release, 15*time.Second); !released {
+		p.t.Error("the fleet replacement fixture did not release its held publication within 15 seconds")
+	}
 	return false, ctx.Err()
 }
 
@@ -4471,7 +4474,7 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, '{}')`, fleetBuildC1); err != nil {
 		t.Fatal(err)
 	}
-	publisher := &heldFleetPublication{entered: make(chan struct{}), release: make(chan struct{})}
+	publisher := &heldFleetPublication{t: t, entered: make(chan struct{}), release: make(chan struct{})}
 	announcerDB := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns = 2
 		config.MinConns = 0
@@ -4490,7 +4493,9 @@ func TestHealthzListsTheReplacementBeforeTheAnnouncerCanRefresh(t *testing.T) {
 	defer func() {
 		cancel()
 		close(publisher.release)
-		<-finished
+		if _, released := testwait.Within(finished, 5*time.Second); !released {
+			t.Error("the announcer did not stop within 5 seconds after the fleet replacement fixture released it")
+		}
 	}()
 	testwait.Receive(t, "the announcer to start publishing", publisher.entered)
 

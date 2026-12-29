@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -91,11 +92,13 @@ func TestAwaitSettlementIsBounded(t *testing.T) {
 
 func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	setup := settlementFixtureWithin(t, 20*time.Second)
+	ctx := testwait.Context(setup)
+	database := storetest.Open(setup)
 	room := createDocuments(t, database, 1)[0]
 	service, _ := newHeldAppendsService(t, database)
 	holdRoomsResident(t, service)
-	if err := service.warmLiveDocument(t.Context(), room); err != nil {
+	if err := service.warmLiveDocument(ctx, room); err != nil {
 		t.Fatalf("load the issue's room: %v", err)
 	}
 	if service.currentLoad(room) == nil || service.srv.GetDoc(room) == nil {
@@ -111,18 +114,35 @@ func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
 	})
 	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
-	storetest.WaitForLockWaiters(t, holder, 1)
+	waiter := settlementFixtureWithin(t, 4*time.Second)
+	storetest.WaitForLockWaiters(waiter, holder, 1)
 	var canceled bool
-	if err := holder.QueryRow(t.Context(), `
+	if err := holder.QueryRow(testwait.Context(settlementFixtureWithin(t, 2*time.Second)), `
 		select coalesce(bool_or(pg_cancel_backend(pid)), false)
 		from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
 	`).Scan(&canceled); err != nil || !canceled {
 		t.Fatalf("cancel the wake's settlement wait: canceled %t, error %v", canceled, err)
 	}
-	awaitNotifiedClose(t, handled)
+	if _, closed := testwait.Within(handled, testwait.Bounded(t, 8*time.Second, testwait.Margin())); !closed {
+		t.Fatal("the issue wake did not return within its settlement and room-close budget")
+	}
 	if service.srv.GetDoc(room) != nil {
 		t.Fatal("the issue wake left its room open after the settlement wait failed")
 	}
+}
+
+type settlementFixtureWait struct {
+	testing.TB
+	end time.Time
+}
+
+func (w settlementFixtureWait) Deadline() (time.Time, bool) {
+	return testwait.DeadlineGivingUpAt(w.end), true
+}
+
+func settlementFixtureWithin(t *testing.T, span time.Duration) testing.TB {
+	end := time.Now().Add(testwait.Bounded(t, span, testwait.Margin()))
+	return settlementFixtureWait{TB: t, end: end}
 }
 
 func holdBackgroundPGLock(t *testing.T, database *store.Store, sql string, args ...any) pgx.Tx {
@@ -279,18 +299,15 @@ func backgroundPGStore(t *testing.T, database *store.Store) (*store.Store, *stor
 	t.Helper()
 	lifetime, stop := context.WithCancel(context.Background())
 	var dialing sync.Mutex
-	var relays sync.WaitGroup
+	var relays duty.Work
 	t.Cleanup(func() {
 		dialing.Lock()
 		stop()
 		dialing.Unlock()
-		stopped := make(chan struct{})
-		go func() {
-			defer close(stopped)
-			relays.Wait()
-		}()
-		if _, ok := testwait.Within(stopped, 2*time.Second); !ok {
-			t.Error("the PostgreSQL proxy did not close its connections")
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := relays.WaitContext(cleanup); err != nil {
+			t.Errorf("the PostgreSQL proxy did not close its connections: %v", err)
 		}
 	})
 	proxied := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -313,7 +330,7 @@ func backgroundPGStore(t *testing.T, database *store.Store) (*store.Store, *stor
 				return nil, err
 			}
 			client, proxy := net.Pipe()
-			relays.Go(func() { relayBackgroundPG(lifetime, proxy, dial, network, address) })
+			relays.Go(func() { relayBackgroundPG(t, lifetime, proxy, dial, network, address) })
 			return client, nil
 		}
 	})
@@ -328,7 +345,7 @@ func backgroundPGStore(t *testing.T, database *store.Store) (*store.Store, *stor
 	return recorded, sent, pid, stop
 }
 
-func relayBackgroundPG(lifetime context.Context, client net.Conn, dial func(context.Context, string, string) (net.Conn, error), network, address string) {
+func relayBackgroundPG(t *testing.T, lifetime context.Context, client net.Conn, dial func(context.Context, string, string) (net.Conn, error), network, address string) {
 	defer client.Close()
 	closeClient := context.AfterFunc(lifetime, func() { _ = client.Close() })
 	defer closeClient()
@@ -346,7 +363,9 @@ func relayBackgroundPG(lifetime context.Context, client net.Conn, dial func(cont
 	if err != nil {
 		return
 	}
-	context.AfterFunc(lifetime, func() { _ = server.Close() })
+	defer server.Close()
+	closeServer := context.AfterFunc(lifetime, func() { _ = server.Close() })
+	defer closeServer()
 	if _, err := server.Write(startup[:]); err != nil {
 		return
 	}
@@ -361,7 +380,10 @@ func relayBackgroundPG(lifetime context.Context, client net.Conn, dial func(cont
 	}()
 	copyBackgroundPGRequests(server, client)
 	_ = client.Close()
-	<-replies
+	_ = server.Close()
+	if _, stopped := testwait.Within(replies, time.Second); !stopped {
+		t.Error("the PostgreSQL proxy did not stop forwarding replies after both connections closed")
+	}
 }
 
 func copyBackgroundPGRequests(server, client net.Conn) {

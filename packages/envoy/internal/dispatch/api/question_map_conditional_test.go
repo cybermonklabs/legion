@@ -1767,15 +1767,17 @@ func TestAHiddenDeletedDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.
 		`{"kind":"user","id":"alice"}`)
 	removedDocument(t, srv.handler, doc)
 	missing := uuid.NewString()
-	control, _ := srv.poll(t, "bob", "artifact", missing)
-	if control.Code != http.StatusOK || control.Header().Get("ETag") != "" {
-		t.Fatalf("the missing document control answered %d %s with ETag %q, want an untagged result", control.Code, control.Body.String(), control.Header().Get("ETag"))
+	missingResponse, _ := srv.poll(t, "bob", "artifact", missing)
+	if missingResponse.Code != http.StatusOK || missingResponse.Header().Get("ETag") != "" {
+		t.Fatalf("NORESULT: the missing-document control answered %d %s with ETag %q, want an untagged result", missingResponse.Code, missingResponse.Body.String(), missingResponse.Header().Get("ETag"))
 	}
 	actual, _ := srv.poll(t, "bob", "artifact", doc)
-	if actual.Code != control.Code || strings.ReplaceAll(actual.Body.String(), doc, missing) != control.Body.String() ||
-		actual.Header().Get("ETag") != control.Header().Get("ETag") ||
-		actual.Header().Get("Cache-Control") != control.Header().Get("Cache-Control") {
-		t.Fatalf("bob's read of the hidden deleted document: %d %s; missing document: %d %s", actual.Code, actual.Body, control.Code, control.Body)
+	if actual.Code != missingResponse.Code || strings.ReplaceAll(actual.Body.String(), doc, missing) != missingResponse.Body.String() ||
+		actual.Header().Get("ETag") != missingResponse.Header().Get("ETag") ||
+		actual.Header().Get("Cache-Control") != missingResponse.Header().Get("Cache-Control") {
+		t.Fatalf("the hidden and missing documents answered differently for bob. Hidden %d %s, ETag %q, Cache-Control %q. Missing %d %s, ETag %q, Cache-Control %q.",
+			actual.Code, actual.Body, actual.Header().Get("ETag"), actual.Header().Get("Cache-Control"),
+			missingResponse.Code, missingResponse.Body, missingResponse.Header().Get("ETag"), missingResponse.Header().Get("Cache-Control"))
 	}
 	own, _ := srv.poll(t, "alice", "artifact", doc)
 	expectRefusal(t, "read alice's own deleted document", own, http.StatusGone, "ARTIFACT_DELETED")

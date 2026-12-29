@@ -278,7 +278,10 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	lockArtifacts(t, rig.database)
 	checkOnce := func(at time.Time) time.Time {
 		checked := rig.served.heartbeatChecks.Load()
-		after := driveHeartbeats(t, fake, at, 1, check, 1)
+		awaitDocumentSocketHeartbeat(t, fake, "the sockets' check", at)
+		fake.Set(at)
+		after := at.Add(check)
+		awaitDocumentSocketHeartbeat(t, fake, "the sockets' check after the ones the row moved through", after)
 		checksReturnAlone(t, rig.served, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", checked, 1)
 		return after
 	}

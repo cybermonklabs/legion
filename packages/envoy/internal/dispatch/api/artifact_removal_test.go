@@ -391,7 +391,7 @@ func TestTheDeleteTakesEveryWriterOfTheProject(t *testing.T) {
 	}
 	const missingID = "a8016f9d-9177-48bd-8746-39913e73c001"
 	if rows := countRows(t, rig.database, `select count(*) from artifacts where id = $1`, missingID); rows != 0 {
-		t.Fatal("the missing-document control names a stored artifact")
+		t.Fatal("NORESULT: the missing-document control names a stored artifact")
 	}
 	for _, version := range []string{"v1", "v2"} {
 		send := func(id string) *httptest.ResponseRecorder {
