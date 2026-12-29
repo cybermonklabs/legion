@@ -28,25 +28,27 @@ changes nothing.
 `
 
 func deployPointerCommand(ctx context.Context, args []string, databaseURL string, out, errOut io.Writer) int {
-	flags := flag.NewFlagSet("deploy-pointer", flag.ContinueOnError)
-	flags.SetOutput(errOut)
-	reconcile := flags.Bool("reconcile", false, "set each disagreeing pair's pointer to its greatest (deployed_at, id) before comparing")
-	if err := flags.Parse(args); err != nil {
+	if len(args) == 0 {
+		fmt.Fprintf(errOut, "deploy-pointer: name a mode, check or switch\n%s", deployPointerUsage)
 		return 2
 	}
 	var switchReads bool
-	switch mode := flags.Arg(0); {
-	case flags.NArg() == 0:
-		fmt.Fprintf(errOut, "deploy-pointer: name a mode, check or switch\n%s", deployPointerUsage)
-		return 2
-	case flags.NArg() > 1:
-		fmt.Fprintf(errOut, "deploy-pointer: unexpected argument %q\n%s", flags.Arg(1), deployPointerUsage)
-		return 2
-	case mode == "check":
-	case mode == "switch":
+	switch mode := args[0]; mode {
+	case "check":
+	case "switch":
 		switchReads = true
 	default:
 		fmt.Fprintf(errOut, "deploy-pointer: unknown mode %q; the modes are check and switch\n%s", mode, deployPointerUsage)
+		return 2
+	}
+	flags := flag.NewFlagSet("deploy-pointer", flag.ContinueOnError)
+	flags.SetOutput(errOut)
+	reconcile := flags.Bool("reconcile", false, "set each disagreeing pair's pointer to its greatest (deployed_at, id) before comparing")
+	if err := flags.Parse(args[1:]); err != nil {
+		return 2
+	}
+	if flags.NArg() != 0 {
+		fmt.Fprintf(errOut, "deploy-pointer: unexpected argument %q\n%s", flags.Arg(0), deployPointerUsage)
 		return 2
 	}
 	database, ok := openMigratedWithoutBlockSchema(ctx, "deploy-pointer", databaseURL, errOut)
