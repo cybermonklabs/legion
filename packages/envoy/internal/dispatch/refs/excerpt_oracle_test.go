@@ -1348,11 +1348,6 @@ func TestTheExcerptStatementsAnswerAsMainOverEveryState(t *testing.T) {
 			t.Errorf("after its pass, %s holds rebuilt's mention of CORE-21 as %+v; want it recorded at version 1 from its block r-21", s.name, row)
 		}
 	}
-
-	twins := excerptTwins{database: storetest.Open(t)}
-	writeInTx(t, ctx, twins.database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
-	t.Run("each state of a mention row, of the freshness and of the owed row", twins.everyState)
-	t.Run("generated histories", twins.histories)
 }
 
 type invariantSequence struct {
@@ -2165,6 +2160,14 @@ func TestADeferralAfterARuleOneSkipAnswersAsMainWithoutItsRace(t *testing.T) {
 	o.requireAlike("version 3")
 }
 
+func TestAVersionStoresWhatTheStatementOfEveryExcerptStores(t *testing.T) {
+	t.Parallel()
+	twins := excerptTwins{database: storetest.Open(t)}
+	writeInTx(t, context.Background(), twins.database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	t.Run("each state of a mention row, of the freshness and of the owed row", twins.everyState)
+	t.Run("generated histories", twins.histories)
+}
+
 type excerptTwins struct {
 	database *store.Store
 }
@@ -2224,6 +2227,8 @@ func (twins excerptTwins) everyState(t *testing.T) {
 		{name: "empty strings", block: &empty, text: &empty},
 		{name: "a text alone", text: &words},
 		{name: "a block alone", block: &block},
+		{name: "an empty text alone", text: &empty},
+		{name: "an empty block alone", block: &empty},
 	} {
 		for _, stamp := range []int{0, 2, 3, 4} {
 			states = append(states, mentionState{
@@ -2240,6 +2245,8 @@ func (twins excerptTwins) everyState(t *testing.T) {
 		{"another block", &model.GraphExcerpt{BlockID: "block-2", Text: words}},
 		{"another text", &model.GraphExcerpt{BlockID: block, Text: "another text"}},
 		{"an empty excerpt", &model.GraphExcerpt{}},
+		{"that text with an empty block", &model.GraphExcerpt{Text: words}},
+		{"that block with an empty text", &model.GraphExcerpt{BlockID: block}},
 	}
 	mentions := []struct {
 		name, kind string
@@ -2363,6 +2370,15 @@ func (twins excerptTwins) histories(t *testing.T) {
 				}
 			}
 			cut, second, byRow := draw(), draw(), random.IntN(2) == 0
+			owing := func(replacement Replacement, document string, number int, byRow bool) func(*store.WriteBatch) {
+				return func(b *store.WriteBatch) {
+					replacement.Queue(b)
+					OweExcerpts(b, document, number)
+					if byRow {
+						ClearExcerpts(b, document)
+					}
+				}
+			}
 			var step string
 			var write twinWrite
 			switch choice := random.IntN(10); {
@@ -2376,12 +2392,7 @@ func (twins excerptTwins) histories(t *testing.T) {
 					if err != nil {
 						t.Fatalf("plan the references of version %d: %v", latest, err)
 					}
-					twins.send(t, tx, replacement.Queue, func(b *store.WriteBatch) {
-						OweExcerpts(b, document, latest)
-						if byRow {
-							ClearExcerpts(b, document)
-						}
-					})
+					twins.send(t, tx, owing(replacement, document, latest, byRow))
 					return replacement.Changed()
 				})
 			case choice == 2:
@@ -2414,18 +2425,16 @@ func (twins excerptTwins) histories(t *testing.T) {
 					return moved
 				}
 			case choice == 5:
-				step = fmt.Sprintf("two versions in one transaction, the first owing its document: %t", byRow)
+				owes := random.IntN(2) == 0
+				step = fmt.Sprintf("two versions in one transaction, the first owing its document: %t, by row too: %t", owes, owes && byRow)
 				write = numbered(2, func(tx pgx.Tx, build excerptBuild, document string) []Target {
 					replacement, err := PlanReplace(ctx, tx, "artifact", document, cut.found, nil)
 					if err != nil {
 						t.Fatalf("plan the references of version %d: %v", latest-1, err)
 					}
 					var moved []Target
-					first := func(b *store.WriteBatch) {
-						replacement.Queue(b)
-						OweExcerpts(b, document, latest-1)
-					}
-					if !byRow {
+					first := owing(replacement, document, latest-1, byRow)
+					if !owes {
 						if moved, first, err = build.plan(ctx, tx, replacement, document, latest-1, cut.excerpts, false); err != nil {
 							t.Fatalf("work out what version %d writes: %v", latest-1, err)
 						}
