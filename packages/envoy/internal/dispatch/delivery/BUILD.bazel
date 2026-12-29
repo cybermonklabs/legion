@@ -298,6 +298,7 @@ go_test(
         "reconcile_stored_jobs_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "replay_cost_lost_writes_r3_test.go",
         "replay_cost_lost_writes_test.go",
         "replay_cost_ordinary_path_test.go",
         "retry_held_loss_test.go",
