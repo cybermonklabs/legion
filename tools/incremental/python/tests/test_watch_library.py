@@ -939,7 +939,9 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     (root / "lister.py").write_text(f"__import__('os').listdir({str(root)!r})\n")
     (root / name).write_text(code.format(root=str(root)))
     stage.run(sys.executable, name, cwd=root)
-    project = [path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")]
+    project = [
+        path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")
+    ]
     assert project == [str(root)] * listed
     assert read is None or str(root / read) in stage.kinds("r")
 
@@ -982,7 +984,15 @@ def test_a_listing_of_the_project_counts_beside_an_import_from_it(
     order, code = LISTED_BESIDE_AN_IMPORT[case]
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
     found = subprocess.run(
-        [sys.executable, "-c", STAGE_WITH_A_PYTHON, root, scratch, order, code.format(root=str(root))],
+        [
+            sys.executable,
+            "-c",
+            STAGE_WITH_A_PYTHON,
+            root,
+            scratch,
+            order,
+            code.format(root=str(root)),
+        ],
         env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": "", "PYTHONPATH": str(CRATE)},
         cwd=tmp_path,
         capture_output=True,
@@ -1235,14 +1245,13 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
         ["cc", *flags, "-fsanitize=thread", "-o", built, "watch/watch.c"], cwd=CRATE, check=True
     )
     compile_c(tmp_path / "stress", "-fsanitize=thread", "-pthread", PROGRAMS / "stress.c")
-    found = stage.run(
-        tmp_path / "stress",
-        "threads",
-        tmp_path,
-        "20",
-        check=False,
-        env={"LD_PRELOAD": f"{runtime}:{built}"},
-    )
+    command = ["env", f"LD_PRELOAD={runtime}:{built}", tmp_path / "stress", "threads", tmp_path]
+    found = stage.run(*command, "20", check=False)
+    # Its runtime does not start where the kernel spreads addresses wider than it knows.
+    if "unexpected memory mapping" in found.stderr:
+        found = stage.run("setarch", "-R", *command, "20", check=False)
+        if "failed to set personality" in found.stderr:
+            pytest.skip("ThreadSanitizer does not start here, and addresses cannot be fixed")
     assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
     assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 

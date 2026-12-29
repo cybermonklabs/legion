@@ -31,8 +31,16 @@ FAULTS = {
         "int found = 1;",
         "started_python",
     ),
-    "no library is of the project": ("int project = !installed(info->dlpi_name);", "int project = 0;", "of_the_project"),
-    "no look is in a scanned directory": ("if (!count || dir != AT_FDCWD", "if (1 || !count || dir != AT_FDCWD", "os_scandir"),
+    "no library is of the project": (
+        "int project = !installed(info->dlpi_name);",
+        "int project = 0;",
+        "of_the_project",
+    ),
+    "no look is in a scanned directory": (
+        "if (!count || dir != AT_FDCWD",
+        "if (1 || !count || dir != AT_FDCWD",
+        "os_scandir",
+    ),
     "a look at a directory in a scanned one is a read": (
         "if (answer || !S_ISREG(mode) || !in_scanned",
         "if (answer || !in_scanned",
@@ -63,8 +71,16 @@ FAULTS = {
         "return &limit != NULL;",
         "may_not_grow",
     ),
-    "a note changes errno": ("    give_room(room);\n    errno = before;\n}", "    give_room(room);\n    errno = 99;\n}", "errno"),
-    "no library has the mark": ("verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;", "verdict = HEARD;", "own_calls or loaded_later"),
+    "a note changes errno": (
+        "    give_room(room);\n    errno = before;\n}",
+        "    give_room(room);\n    errno = 99;\n}",
+        "errno",
+    ),
+    "no library has the mark": (
+        "verdict = memory_has_mark(info) ? OWN_CALLS : HEARD;",
+        "verdict = HEARD;",
+        "own_calls or loaded_later",
+    ),
     "a started program sees the variables": (
         "char **gone[2] = {watch, ours && !value[self_size] ? preload : NULL};",
         "char **gone[2] = {NULL, NULL};",
@@ -75,7 +91,11 @@ FAULTS = {
         "static int deaf(int given, const char *path, int depth) {\n    if (path) return 0;\n",
         "can_not_be_heard or more_rights or script",
     ),
-    "a #! line is not followed": ("room[1] == '!' && depth < 4", "room[1] == '!' && depth < 0", "script"),
+    "a #! line is not followed": (
+        "room[1] == '!' && depth < 4",
+        "room[1] == '!' && depth < 0",
+        "script",
+    ),
     "a killed writer is not stepped over": (
         "uint64_t past = at + ((4 + (theirs & ~TAKEN) + 7) & ~7ull);",
         "uint64_t past = at;",
@@ -93,14 +113,26 @@ FAULTS = {
         "signal_handler or fork_while",
     ),
     "a note is written past the map": ("if (at + total > p->length || (", "if ((", "no_place"),
-    "the map is 1 GiB or nothing": ("for (; length >= 1ull << 22; length >>= 4) {", "for (; length >= 1ull << 30; length >>= 4) {", "little_address_space"),
+    "the map is 1 GiB or nothing": (
+        "for (; length >= 1ull << 22; length >>= 4) {",
+        "for (; length >= 1ull << 30; length >>= 4) {",
+        "little_address_space",
+    ),
     "the notes grow by a descriptor kept open": (
         "int fd = (int)K3(SYS_openat, AT_FDCWD, PATH_OF(p), O_RDWR | O_CLOEXEC);",
         "int fd = 3;",
         "closes_all",
     ),
-    "the notes grow where the disk has no room": ("    if (got < 0) return 0;\n    while (ready < want", "    while (ready < want", "full_disk"),
-    "watch_begin does not say why": ("    if (fd < 0) return -fd;\n", "    if (fd < 0) return 0;\n", "says_why"),
+    "the notes grow where the disk has no room": (
+        "    if (got < 0) return 0;\n    while (ready < want",
+        "    while (ready < want",
+        "full_disk",
+    ),
+    "watch_begin does not say why": (
+        "    if (fd < 0) return -fd;\n",
+        "    if (fd < 0) return 0;\n",
+        "says_why",
+    ),
     "notes that can not be opened are used": (
         "    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC);\n    if (fd < 0) return NULL;\n",
         "    int fd = (int)K3(SYS_openat, AT_FDCWD, path, O_RDWR | O_CLOEXEC);\n    if (fd < 0) return into->notes = NULL, into;\n",
@@ -116,7 +148,11 @@ FAULTS = {
         "if (!at[n]) return 0;",
         "gives_nowhere",
     ),
-    "a container is not noted": ('!strcmp(name, "docker")', '!strcmp(name, "docker-not")', "container"),
+    "a container is not noted": (
+        '!strcmp(name, "docker")',
+        '!strcmp(name, "docker-not")',
+        "container",
+    ),
     "a new stage does not note the libraries again": (
         "    atomic_store(&here, p);\n    look_at_libraries(1);",
         "    atomic_store(&here, p);\n    look_at_libraries(0);",
@@ -202,7 +238,10 @@ def main() -> int:
         pytest(library, scratch / f"fault-{number}.xml", str(TESTS), "-k", tests)
         bad = failed(scratch / f"fault-{number}.xml")
         unseen += not bad
-        print(f"{name} ({time.monotonic() - started:.0f} s): {'SEEN' if bad else 'NOT SEEN'} by -k {tests!r}", flush=True)
+        print(
+            f"{name} ({time.monotonic() - started:.0f} s): {'SEEN' if bad else 'NOT SEEN'} by -k {tests!r}",
+            flush=True,
+        )
         for test, message in sorted(bad.items()):
             print(f"    {test}: {message[:300]}", flush=True)
     print(f"{len(chosen) - unseen} of {len(chosen)} faults seen")
