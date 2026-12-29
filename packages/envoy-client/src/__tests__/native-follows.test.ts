@@ -891,7 +891,8 @@ test("rule 10: our own added and removed topics are not changes made elsewhere",
 });
 
 test("FO8: only move additions are named as saved after the host saves their news", () => {
-  let state = answer(newFollows({ changes: [], isNew: false }), {
+  const savedList = { at: { logId: "l1", listSeq: 9n }, topics: [] };
+  let state = answer(newFollows({ changes: [], isNew: false, savedList }), {
     status: "stored",
     list: list(10, ["moved", "remote"]),
     refused: [],

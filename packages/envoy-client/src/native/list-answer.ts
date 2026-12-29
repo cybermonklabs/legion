@@ -255,9 +255,8 @@ function differences(
   }
 ): Pick<SessionNews, "takenOff" | "takenOn"> {
   const now = new Set(list.topics);
-  const before = new Set(
-    (state.news.flatMap(({ news }) => news.list ?? []).at(-1) ?? state.savedList)?.topics
-  );
+  const last = state.news.flatMap(({ news }) => news.list ?? []).at(-1) ?? state.savedList;
+  const before = new Set(last?.topics);
   const own = new Set(stored?.call.changes.map(({ topic }) => topic));
   const removals = unsavedRemovals(state, list.taken_off);
   const explained = new Set([
@@ -268,13 +267,10 @@ function differences(
     ...state.saved,
     ...state.news.flatMap(({ news }) => news.takenOff.map(({ topic }) => topic)),
   ]);
-  const again = new Set(
-    addsBack
-      ? [...before].filter(
-          (topic) => !now.has(topic) && state.changes.get(topic)?.kind === "follow"
-        )
-      : []
-  );
+  const again = [...(addsBack ? state.changes : [])]
+    .filter(([topic, word]) => word.kind === "follow" && !now.has(topic))
+    .filter(([topic, word]) => before.has(topic) || chain(word).some((one) => one.wasFollowed))
+    .map(([topic]) => topic);
   const isAdding = (topic: string): boolean => {
     const word = state.changes.get(topic);
     return word?.kind === "follow" && !isAnswerBeingSaved(state, word.id);
@@ -294,7 +290,10 @@ function differences(
   const come = [...now].filter(
     (topic) =>
       moved.has(topic) ||
-      (!before.has(topic) && !own.has(topic) && !asksTo("follow", state.changes.get(topic)))
+      (last !== undefined &&
+        !before.has(topic) &&
+        !own.has(topic) &&
+        !asksTo("follow", state.changes.get(topic)))
   );
   return {
     takenOff: [...removals, ...gone.map((topic) => ({ topic, reason: "changed_elsewhere" }))],

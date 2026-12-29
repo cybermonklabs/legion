@@ -30,10 +30,16 @@ export class SessionRecord {
       .find((act) => act.kind === "save");
     if (act?.kind !== "save" || act.id !== rig.state.saving?.id) throw new Error("no save is open");
     const { news } = act;
-    const { answered, changes: made = [], list, listWasAsked, listAskIsOver } = news;
+    const { answered, changes: made = [], list, listWasAsked, listAskIsOver, takenOn } = news;
     this.options = {
       ...this.options,
-      changes: [...made, ...this.options.changes].filter(({ id }) => !answered.includes(id)),
+      changes: [...made, ...this.options.changes]
+        .filter(({ id }) => !answered.includes(id))
+        .map(({ wasFollowed, ...change }) =>
+          wasFollowed && !takenOn.some(({ topic }) => topic === change.topic)
+            ? { ...change, wasFollowed }
+            : change
+        ),
       ...(list === undefined ? {} : { savedList: list, isNew: false }),
       ...(listWasAsked ? { listWasAsked } : {}),
       ...(listAskIsOver ? { listWasAsked: false } : {}),
