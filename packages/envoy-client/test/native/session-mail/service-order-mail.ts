@@ -11,7 +11,8 @@ export interface Reader {
   readonly held: boolean;
 }
 
-/** @internal The messages that a session has to get: each has a copy, or a gap that was told since covers the time it was stored.
+/** @internal The messages that a session has to get: each has a copy, or a gap that was told since covers the time it was stored,
+ * or an answer said since that no list is there, and the whole list that follows brings the gap.
  * One that fan-out can't tell from what it has read is not among them: it stands at or below fan-out's place, the log lost it
  * under its own identity, the log changed its identity twice, or the session's list had ended by age. */
 export class OwedMail {
@@ -50,6 +51,10 @@ export class OwedMail {
       if (isOver) this.#owed.delete(id);
       else if (!held) mail.isPassed = true;
     }
+  }
+
+  absent(): void {
+    this.#owed.clear();
   }
 
   /** @internal A message that fan-out has passed, and no copy and no gap says so. */
