@@ -319,10 +319,14 @@ func TestAStoredPassTakesNoIssueThatItsVerdictDidNotSee(t *testing.T) {
 	}
 }
 
+// Another project's record of the same repository lets the read ask for the commits, and the judgement
+// after them is the one that answers: the id is recorded during that one.
 func TestAReadDuringWhichTheProjectsIDIsRecordedAnswersTheStoredIssue(t *testing.T) {
 	t.Parallel()
 	r := newCreditedPullRig(t, "open", &creditedIssue, creditedIssue+": the work", false)
+	seedProjectRepositoryID(t, r.ctx, r.pool, "OTHR", deliveryRepo, creditedRepository)
 	pause := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+	pause.skip.Store(1)
 	traced := storetest.Traced(t, r.pool, pause, nil)
 	type read struct {
 		answer CommitPulls
