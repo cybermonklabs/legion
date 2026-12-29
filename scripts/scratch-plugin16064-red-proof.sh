@@ -5,7 +5,7 @@ bun packages/contracts/scripts/gen-api.ts
 cd packages/claude-envoy
 log="$RUNNER_TEMP/equal-start-red.log"
 set +e
-bun test --timeout=60000 --preload @legion/test-fixtures/our-deadline tests/transcript-sources.test.ts -t 'an equal start syncs an entry' > "$log" 2>&1
+bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/transcript-sources.test.ts -t 'an equal start syncs an entry' > "$log" 2>&1
 status=$?
 set -e
 cat "$log"
@@ -18,4 +18,4 @@ if ! grep -q 'Expected: false' "$log" || ! grep -q 'Received: true' "$log"; then
   exit 1
 fi
 printf 'EQUAL_START_EARLY_WORDS_OBSERVED exit=%s\n' "$status"
-bun test --timeout=60000 --preload @legion/test-fixtures/our-deadline tests/agent-stream-control.test.ts -t 'a message that is let go as its session moves'
+bun test --timeout=60000 --preload @legion/test-fixtures/row-deadline tests/agent-stream-control.test.ts -t 'a message that is let go as its session moves'
