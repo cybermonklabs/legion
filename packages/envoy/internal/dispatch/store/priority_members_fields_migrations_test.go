@@ -83,9 +83,7 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 		`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		 values ('issue', 'PMFF-1', 'advances', 'priority', 'fields-a', now(), '{"kind":"user","id":"alice"}', 0, true)`,
 	} {
-		if _, err := db.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the store: %v", err)
-		}
+		execFixture(t, ctx, db, "seed the store", statement)
 	}
 
 	statusConn, statusWrite := openWriteTx(t, ctx, db, "status move")
@@ -130,9 +128,7 @@ func TestThePriorityMembersOrderMigrationsApplyBesideIssueWrites(t *testing.T) {
 		`insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		 values ('issue', 'PMOR-1', 'advances', 'priority', 'order-a', now(), '{"kind":"user","id":"alice"}', 0, true)`,
 	} {
-		if _, err := db.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the store: %v", err)
-		}
+		execFixture(t, ctx, db, "seed the store", statement)
 	}
 
 	rankConn, rankWrite := openWriteTx(t, ctx, db, "rank move")
@@ -209,9 +205,7 @@ func TestThePriorityMembersEventHourMigrationsApplyBesideEventAppends(t *testing
 		 select 'issue', 'PMEH-' || n, 'advances', 'priority', 'hours-a', now(), '{"kind":"user","id":"alice"}', 0, true
 		 from generate_series(1, 3) n`,
 	} {
-		if _, err := db.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the store: %v", err)
-		}
+		execFixture(t, ctx, db, "seed the store", statement)
 	}
 
 	var writes []priorityMembersMigrationWrite
@@ -524,9 +518,7 @@ func requireTheConcurrentBuildHoldsOffNoWrite(t *testing.T, build concurrentBuil
 	ctx := context.Background()
 	db := openMigratedTestStore(t, migrationBefore(t, build.version))
 	for _, statement := range build.seed {
-		if _, err := db.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("seed the store: %v", err)
-		}
+		execFixture(t, ctx, db, "seed the store", statement)
 	}
 	var relation uint32
 	if err := db.Pool.QueryRow(ctx, `select to_regclass($1)::oid`, build.table).Scan(&relation); err != nil {

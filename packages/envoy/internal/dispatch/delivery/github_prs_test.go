@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -8,7 +9,10 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/http/httptest"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -191,6 +195,103 @@ func (f *fakeGitHub) newTestClient(options ...githubapp.Option) *githubapp.Clien
 	return newAppClient(f.t, githubtest.Spec{Handle: f.mux.ServeHTTP}, options...)
 }
 
+var (
+	fakePullPath        = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/pulls/(\d+)$`)
+	fakeCommitPullsPath = regexp.MustCompile(`^/repos/([^/]+/[^/]+)/commits/[^/]+/pulls$`)
+)
+
+// withPullIDs answers as next does, with GitHub's ids on each pull request that a pull request
+// read (`GET /repos/{o}/{r}/pulls/{n}`) or a commit's pull request list
+// (`GET /repos/{o}/{r}/commits/{sha}/pulls`) answered without them, as GitHub always gives them
+// (fillPullIDs). Every other request is answered as next answers it.
+func withPullIDs(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		pull := fakePullPath.FindStringSubmatch(r.URL.Path)
+		list := fakeCommitPullsPath.FindStringSubmatch(r.URL.Path)
+		if r.Method != http.MethodGet || (pull == nil && list == nil) {
+			next(w, r)
+			return
+		}
+		recorded := httptest.NewRecorder()
+		next(recorded, r)
+		if pull != nil {
+			writePullWithIDs(w, recorded, pull[1], pull[2])
+			return
+		}
+		writeCommitPullsWithIDs(w, recorded, list[1])
+	}
+}
+
+func writePullWithIDs(w http.ResponseWriter, recorded *httptest.ResponseRecorder, path, numberText string) {
+	number, _ := strconv.Atoi(numberText)
+	var pull map[string]any
+	writeFilledAnswer(w, recorded, &pull, func() { fillPullIDs(pull, path, number) })
+}
+
+func writeCommitPullsWithIDs(w http.ResponseWriter, recorded *httptest.ResponseRecorder, path string) {
+	var pulls []any
+	writeFilledAnswer(w, recorded, &pulls, func() {
+		for _, entry := range pulls {
+			pull, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			number, _ := pull["number"].(json.Number)
+			n, _ := number.Int64()
+			fillPullIDs(pull, path, int(n))
+		}
+	})
+}
+
+// writeFilledAnswer writes recorded's answer: a 200 whose JSON decodes into answer is written as
+// fill leaves answer, and any other answer as recorded.
+func writeFilledAnswer(w http.ResponseWriter, recorded *httptest.ResponseRecorder, answer any, fill func()) {
+	body := recorded.Body.Bytes()
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if recorded.Code == http.StatusOK && decoder.Decode(answer) == nil {
+		fill()
+		if filled, err := json.Marshal(answer); err == nil {
+			body = filled
+		}
+	}
+	maps.Copy(w.Header(), recorded.Header())
+	w.Header().Del("Content-Length")
+	w.WriteHeader(recorded.Code)
+	_, _ = w.Write(body)
+}
+
+// fillPullIDs gives pull, one pull request of GitHub's answer asked of the repository path, each
+// of GitHub's ids it names none of, as GitHub always names them: its base repository's
+// (testRepositoryID of the base repository's name, or of path where the answer names none) and
+// its own (testPullRequestID). An id the answer names stays its own, and only ids are added: the
+// base repository's name, the head repository and every other field stay as answered.
+func fillPullIDs(pull map[string]any, path string, number int) {
+	if pull == nil {
+		return
+	}
+	base, _ := pull["base"].(map[string]any)
+	if base == nil {
+		base = map[string]any{}
+		pull["base"] = base
+	}
+	repo, _ := base["repo"].(map[string]any)
+	if repo == nil {
+		repo = map[string]any{}
+		base["repo"] = repo
+	}
+	name, named := repo["full_name"].(string)
+	if !named {
+		name = path
+	}
+	if repo["id"] == nil {
+		repo["id"] = testRepositoryID(name)
+	}
+	if pull["id"] == nil {
+		pull["id"] = testPullRequestID(name, number)
+	}
+}
+
 func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
@@ -205,6 +306,9 @@ func newAppClient(t *testing.T, spec githubtest.Spec, options ...githubapp.Optio
 		t.Fatalf("generate fixture key: %v", err)
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	if spec.Handle != nil {
+		spec.Handle = withPullIDs(spec.Handle)
+	}
 	base := githubtest.Server(t, spec)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText}, base, options...)
 	if err != nil {
