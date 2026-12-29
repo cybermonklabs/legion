@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -42,8 +43,7 @@ export function resolveModule(
   specifier: string,
   from: string,
   read: Read,
-  options: TypeScript.CompilerOptions = bundler,
-  externals?: string[]
+  options: TypeScript.CompilerOptions = bundler
 ): string | undefined {
   let byOptions = resolvers.get(read);
   if (byOptions === undefined) {
@@ -72,20 +72,16 @@ export function resolveModule(
     { fileExists: (path) => read(path) !== undefined, readFile: read },
     resolver.cache
   );
-  if (!resolvedModule) return undefined;
-  if (resolvedModule.isExternalLibraryImport) {
-    externals?.push(resolvedModule.resolvedFileName);
-    return undefined;
-  }
+  if (!resolvedModule || resolvedModule.isExternalLibraryImport) return undefined;
   return resolvedModule.resolvedFileName;
 }
 
-export function programOptions(
-  e2e: string,
-  read: Read,
-  scan: Scan = (root, extensions, excludes, includes, depth) =>
-    ts.sys.readDirectory(root, extensions, excludes, includes, depth)
-): OptionsOf {
+interface Programs {
+  readonly optionsOf: OptionsOf;
+  readonly programOf: (path: string) => number;
+}
+
+function programs(e2e: string, read: Read, scan: Scan): Programs {
   const host: TypeScript.ParseConfigFileHost = {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     getCurrentDirectory: () => e2e,
@@ -113,13 +109,24 @@ export function programOptions(
     return parsed;
   };
   const harness = parse(join(e2e, "tsconfig.json"));
-  const programs = [
+  const parsed = [
     harness,
     ...(harness.projectReferences ?? []).map((reference) =>
       parse(ts.resolveProjectReferencePath(reference))
     ),
-  ].map((parsed) => ({ files: new Set(parsed.fileNames), options: parsed.options }));
-  return (path) => (programs.find((program) => program.files.has(path)) ?? programs[0]).options;
+  ].map((program) => ({ files: new Set(program.fileNames), options: program.options }));
+  const programOf = (path: string) =>
+    Math.max(
+      0,
+      parsed.findIndex((program) => program.files.has(path))
+    );
+  return { optionsOf: (path) => parsed[programOf(path)].options, programOf };
+}
+
+export function programOptions(e2e: string, read: Read): OptionsOf {
+  return programs(e2e, read, (root, extensions, excludes, includes, depth) =>
+    ts.sys.readDirectory(root, extensions, excludes, includes, depth)
+  ).optionsOf;
 }
 
 interface UnitWalk {
@@ -406,8 +413,7 @@ function directImports(
   read: Read,
   optionsOf: OptionsOf,
   unit: UnitWalk | undefined,
-  runtimeOnly: boolean,
-  externals?: string[]
+  runtimeOnly: boolean
 ): string[] {
   const source = read(path);
   if (source === undefined) throw new Error(`Missing module ${path}`);
@@ -420,7 +426,7 @@ function directImports(
       direct.push(...workspaceModule(specifier, workspace, read));
       continue;
     }
-    const dependency = resolveModule(specifier, path, read, optionsOf(path), externals);
+    const dependency = resolveModule(specifier, path, read, optionsOf(path));
     if (dependency) {
       direct.push(dependency);
       continue;
@@ -697,157 +703,191 @@ function writeGroupInputs(request: ClosureRequest, root: string): string[] {
   return inputs;
 }
 
-export interface ClosureGroup {
+const MODULE = /\.(?:[cm]?[jt]sx?|json)$/;
+
+const ROOT = "<root>";
+
+function listingKey(root: string, ...scanned: unknown[]): string {
+  return JSON.stringify(scanned, (_, value) =>
+    typeof value === "string" && (value === root || value.startsWith(`${root}/`))
+      ? ROOT + value.slice(root.length)
+      : value
+  );
+}
+
+interface Trace {
+  readonly touched: Set<string>;
+  readonly probes: Set<string>;
+}
+
+function traced(read: Read, trace: Trace): Read {
+  return (path) => {
+    const source = read(path);
+    (source === undefined ? trace.probes : trace.touched).add(path);
+    return source;
+  };
+}
+
+export interface IndexEntry {
+  readonly program: number;
+  readonly direct: readonly string[];
+  readonly touched: readonly string[];
+  readonly probes: readonly string[];
+}
+
+export interface ClosureIndex {
+  readonly directory: string;
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly read_files: readonly string[];
+  readonly listings: Readonly<Record<string, readonly string[]>>;
+  readonly modules: Readonly<Record<string, IndexEntry>>;
+}
+
+export type Sources = Readonly<Record<string, readonly [mode: number, content: string]>>;
+
+export interface IndexRequest {
+  readonly directory: string;
+  readonly files: Readonly<Record<string, string>>;
+  readonly reads: Readonly<Record<string, readonly string[]>>;
+  readonly read_files: readonly string[];
+  readonly index: string;
+  readonly sources: string;
+}
+
+export function writeIndex(request: IndexRequest, root: string): void {
+  const packageDir = join(root, request.directory);
+  const e2e = join(packageDir, "e2e");
+  const texts = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const file = request.files[name];
+      texts.set(name, file === undefined ? undefined : readFileSync(join(root, file), "utf8"));
+    }
+    return texts.get(name);
+  };
+  const listings: Record<string, string[]> = {};
+  const shared = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
+    const found = ts.sys.readDirectory(directory, extensions, excludes, includes, depth);
+    listings[listingKey(root, directory, extensions, excludes, includes, depth)] = found.map(
+      (path) => relative(root, path)
+    );
+    return found;
+  });
+  const modules: Record<string, IndexEntry> = {};
+  for (const name of Object.keys(request.files).sort()) {
+    if (!MODULE.test(name)) continue;
+    const path = join(root, name);
+    const trace: Trace = { touched: new Set(), probes: new Set() };
+    let direct: string[];
+    try {
+      direct = directImports(path, traced(read, trace), shared.optionsOf, undefined, false);
+    } catch {
+      continue;
+    }
+    const names = (paths: Iterable<string>) => [...paths].map((file) => relative(root, file));
+    modules[name] = {
+      program: shared.programOf(path),
+      direct: names(direct),
+      touched: names(trace.touched),
+      probes: names(trace.probes),
+    };
+  }
+  const index: ClosureIndex = {
+    directory: request.directory,
+    reads: request.reads,
+    read_files: request.read_files,
+    listings,
+    modules,
+  };
+  writeFileSync(join(root, request.index), JSON.stringify(index));
+  const sources: Record<string, readonly [number, string]> = {};
+  for (const [name, file] of Object.entries(request.files)) {
+    const path = join(root, file);
+    sources[name] = [statSync(path).mode & 0o7777, readFileSync(path).toString("base64")];
+  }
+  writeFileSync(join(root, request.sources), JSON.stringify(sources));
+}
+
+export interface GroupRequest {
+  readonly index: string;
+  readonly sources: string;
   readonly specs: readonly string[];
+  readonly spec_files: Readonly<Record<string, string>>;
   readonly stack: Stack;
   readonly out: string;
 }
 
-export interface ClosuresRequest {
-  readonly directory: string;
-  readonly files: Readonly<Record<string, string>>;
-  readonly specs: Readonly<Record<string, string>>;
-  readonly reads: Readonly<Record<string, readonly string[]>>;
-  readonly groups: Readonly<Record<string, ClosureGroup>>;
-  readonly read_files?: readonly string[];
-}
-
-interface SharedImports {
-  readonly direct: string[];
-  readonly externals: string[];
-}
-
-function sharedImports(
-  shared: Map<string, SharedImports | undefined>,
-  directOf: (path: string, externals: string[]) => string[] | undefined,
-  same: (path: string) => boolean
-): ImportCache {
-  const own = new Map<string, string[]>();
-  return {
+export function writeGroup(request: GroupRequest, root: string): void {
+  const index = JSON.parse(readFileSync(join(root, request.index), "utf8")) as ClosureIndex;
+  const sources = JSON.parse(readFileSync(join(root, request.sources), "utf8")) as Sources;
+  const packageDir = join(root, index.directory);
+  const e2e = join(packageDir, "e2e");
+  const readFiles = new Set(index.read_files);
+  const own = (name: string) => request.spec_files[name] !== undefined && !readFiles.has(name);
+  const texts = new Map<string, string | undefined>();
+  const read: Read = (path) => {
+    const name = relative(root, path);
+    if (!texts.has(name)) {
+      const shared = sources[name];
+      texts.set(
+        name,
+        own(name)
+          ? readFileSync(join(root, request.spec_files[name]), "utf8")
+          : shared && Buffer.from(shared[1], "base64").toString("utf8")
+      );
+    }
+    return texts.get(name);
+  };
+  const group = programs(e2e, read, (directory, extensions, excludes, includes, depth) => {
+    const key = listingKey(root, directory, extensions, excludes, includes, depth);
+    const shared = index.listings[key];
+    if (shared === undefined) throw new Error(`The closure index lists no files for ${key}`);
+    return [
+      ...new Set([
+        ...shared.map((name) => join(root, name)),
+        ...ts.sys.readDirectory(directory, extensions, excludes, includes, depth),
+      ]),
+    ];
+  });
+  const walked = new Map<string, string[]>();
+  const cache: ImportCache = {
     get(path) {
-      const mine = own.get(path);
-      if (mine !== undefined || !same(path)) return mine;
-      if (!shared.has(path)) {
-        let entry: SharedImports | undefined;
-        try {
-          const externals: string[] = [];
-          const direct = directOf(path, externals);
-          entry = direct && { direct, externals };
-        } catch {
-          entry = undefined;
-        }
-        shared.set(path, entry);
-      }
-      const entry = shared.get(path);
-      return entry?.direct.every(same) && entry.externals.every(same) ? entry.direct : undefined;
+      const found = walked.get(path);
+      if (found !== undefined) return found;
+      const entry = index.modules[relative(root, path)];
+      if (
+        entry === undefined ||
+        entry.program !== group.programOf(path) ||
+        entry.touched.some(own) ||
+        entry.probes.some((name) => request.spec_files[name] !== undefined)
+      )
+        return undefined;
+      return entry.direct.map((name) => join(root, name));
     },
     set(path, direct) {
-      own.set(path, direct);
+      walked.set(path, direct);
     },
   };
-}
-
-function stem(path: string): string {
-  return path.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, "");
-}
-
-interface BrowserPrograms {
-  readonly optionsOf: OptionsOf;
-  readonly scan: Scan;
-  readonly shadowing: readonly string[];
-}
-
-function browserPrograms(
-  request: ClosuresRequest,
-  root: string,
-  e2e: string,
-  every: Read,
-  everyFile: (name: string) => string | undefined
-): BrowserPrograms {
-  const listings = new Map<string, readonly string[]>();
-  const scan: Scan = (directory, extensions, excludes, includes, depth) => {
-    const key = JSON.stringify([directory, extensions, excludes, includes, depth]);
-    let found = listings.get(key);
-    if (found === undefined) {
-      found = ts.sys.readDirectory(directory, extensions, excludes, includes, depth);
-      listings.set(key, found);
-    }
-    return [...found];
-  };
-  const optionsOf = programOptions(e2e, every, scan);
-  const stems = new Map<string, Set<string>>();
-  for (const found of listings.values()) {
-    for (const path of found) {
-      const name = relative(root, path);
-      if (everyFile(name) === undefined) continue;
-      const named = stems.get(stem(name)) ?? new Set<string>();
-      named.add(name);
-      stems.set(stem(name), named);
-    }
-  }
-  const shadowing = Object.keys(request.specs).filter(
-    (name) => request.files[name] !== request.specs[name] && (stems.get(stem(name))?.size ?? 0) > 1
+  const closure = groupClosure(
+    e2e,
+    request.specs.map((spec) => join(packageDir, spec)),
+    request.stack,
+    read,
+    cache,
+    group.optionsOf
   );
-  return { optionsOf, scan, shadowing };
-}
-
-function writeClosures(request: ClosuresRequest, root: string): void {
-  const packageDir = join(root, request.directory);
-  const e2e = join(packageDir, "e2e");
-  const sources = new Map<string, string>();
-  const reader =
-    (fileOf: (name: string) => string | undefined): Read =>
-    (path) => {
-      const file = fileOf(relative(root, path));
-      if (file === undefined) return undefined;
-      let source = sources.get(file);
-      if (source === undefined) {
-        source = readFileSync(join(root, file), "utf8");
-        sources.set(file, source);
-      }
-      return source;
-    };
-  const everyFile = (name: string) => request.files[name] ?? request.specs[name];
-  const every = reader(everyFile);
-  const readFiles = new Set(request.read_files);
-  let browser: BrowserPrograms | undefined;
-  const shared = new Map<string, SharedImports | undefined>();
-  for (const [name, group] of Object.entries(request.groups)) {
-    const own = new Set(group.specs.map((spec) => join(request.directory, spec)));
-    const fileOf = (path: string) =>
-      own.has(path) && !readFiles.has(path) ? request.specs[path] : request.files[path];
-    const read = reader(fileOf);
-    const same = (path: string) => {
-      const file = fileOf(relative(root, path));
-      return file !== undefined && file === everyFile(relative(root, path));
-    };
-    let closure: string[];
-    try {
-      browser ??= browserPrograms(request, root, e2e, every, everyFile);
-      const alone = browser.shadowing.some((spec) => !own.has(spec));
-      const options = alone ? programOptions(e2e, read, browser.scan) : browser.optionsOf;
-      const directOf = (path: string, externals: string[]) =>
-        directImports(path, every, options, undefined, false, externals);
-      closure = groupClosure(
-        e2e,
-        group.specs.map((spec) => join(packageDir, spec)),
-        group.stack,
-        read,
-        alone ? new Map() : sharedImports(shared, directOf, same),
-        options
-      );
-    } catch (error) {
-      throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`, {
-        cause: error,
-      });
-    }
-    for (const path of closureInputs(closure, request.reads, root, packageDir)) {
-      const file = fileOf(path);
-      if (file === undefined)
-        throw new Error(`${name}: ${path} is read by the closure but is no input of the action`);
-      const target = join(root, group.out, path);
-      mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(join(root, file), target);
+  for (const path of closureInputs(closure, index.reads, root, packageDir)) {
+    const shared = sources[path];
+    if (!own(path) && shared === undefined)
+      throw new Error(`${path} is read by the closure but is no input of the action`);
+    const target = join(root, request.out, path);
+    mkdirSync(dirname(target), { recursive: true });
+    if (own(path)) {
+      copyFileSync(join(root, request.spec_files[path]), target);
+    } else if (shared !== undefined) {
+      writeFileSync(target, Buffer.from(shared[1], "base64"));
+      chmodSync(target, shared[0]);
     }
   }
 }
@@ -855,7 +895,12 @@ function writeClosures(request: ClosuresRequest, root: string): void {
 if (import.meta.main) {
   const [requestPath] = process.argv.slice(2);
   if (!requestPath) throw new Error("usage: bun browser-imports.ts <request.json>");
-  const request = JSON.parse(readFileSync(requestPath, "utf8")) as ClosureRequest | ClosuresRequest;
-  if ("groups" in request) writeClosures(request, process.cwd());
+  const request = JSON.parse(readFileSync(requestPath, "utf8")) as
+    | ClosureRequest
+    | IndexRequest
+    | GroupRequest;
+  if ("sources" in request && "index" in request && "files" in request)
+    writeIndex(request, process.cwd());
+  else if ("sources" in request) writeGroup(request, process.cwd());
   else writeGroupInputs(request, process.cwd());
 }

@@ -295,18 +295,21 @@ For a spec you add or change, run the Bazel target that owns it at the proposed 
 
 Each spec group target takes its inputs from `:e2e_<group>_closure` (`e2e/import-closure.bzl`), a
 directory that holds the group's specs, their import closure, and what the closure's modules read by
-path (`e2e/browser-reads.bzl`). One build action, `:e2e_closures`, writes every group's directory.
-`e2e/browser-imports.ts` walks each group over the package's modules (`:e2e_closure_srcs`) in the
-tree being built, the files its modules read by path, and its own specs, not another group's. It
-resolves each module's imports once for all groups, and walks a module again for a group whose own
-files give a different result. It resolves each import with TypeScript's resolver, under the options
-of the program that holds the module: `e2e/tsconfig.json` or a program it references. A spec you
-add, remove or rename, or a module whose imports you change, needs no file written again; a closure
-that is not a numbered group also needs its row in `_E2E_CLOSURE_GROUPS` in `BUILD.bazel`. An
-import of a file outside those files fails the build and names the group, as does a computed import
-outside a callback Playwright runs in the browser (`page.evaluate`, `evaluateHandle`). The served
-web build provides modules for those callbacks. An edit to a module runs the one action again, and
-a group whose directory comes out the same keeps its test's key.
+path (`e2e/browser-reads.bzl`). The shards of one split spec share one closure,
+`:e2e_split_<spec>_closure`. One build action, `:e2e_closure_index`, reads the package's modules
+(`:e2e_closure_srcs`) in the tree being built and the files they read by path, and writes them and
+each module's imports to two files. Each closure's own action takes those two files and its specs,
+and `e2e/browser-imports.ts` walks the group over the shared files and its own specs, not another
+group's: it parses its specs, and takes a shared module's imports from the index when none of its
+specs is a file the module's walk read or looked for. It resolves each import with TypeScript's
+resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a program
+it references. A spec you add, remove or rename, or a module whose imports you change, needs no file
+written again; a closure that is not a numbered group also needs its row in `_E2E_CLOSURE_GROUPS` in
+`BUILD.bazel`. An import of a file outside those files fails the group's build, as does a computed
+import outside a callback Playwright runs in the browser (`page.evaluate`, `evaluateHandle`). The
+served web build provides modules for those callbacks. An edit to a spec runs only its own groups'
+actions. An edit to a shared module runs the index and every group's action again, and a group whose
+directory comes out the same keeps its test's key.
 
 `bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
 Their assignments are in `browser-groups.bzl`; standalone targets such as

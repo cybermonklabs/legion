@@ -1,24 +1,25 @@
 """Import closures: the source files a browser spec group or a web unit shard reads, computed from its imports.
 
-e2e_import_closures writes the closure of every browser spec group of packages/dispatch/BUILD.bazel
-in one action, and each group's e2e_closure_tree gives its test target the group's directory as
-data: a directory, named as the tree target, that holds the group's import closure (its specs, the
-Playwright config, its stack's processes and every module they import, transitively) and what those
-modules read by path (e2e/browser-reads.bzl), each file at its path from the root. The action,
-e2e/browser-imports.ts, walks each group over the files that group declares and no other: the
-shared sources, the files read by path and the group's own specs, not another group's. It resolves
-a module's imports once for all groups and keeps that result for a group when the module and each
-file the result names are files of that group: TypeScript resolves an import to the first candidate
-file that exists, so the group alone would get the same result. It walks the module again over the
-group's own files when they are not. When another group's spec shares its name, less its extension,
-with a file of a TypeScript program, the program's file list can differ by group, so such a group
-is walked alone, as an action of its own would walk it. So an import of a file outside the group's
-files fails the build. So does an import whose path is computed, unless it is inside a callback
-that Playwright runs in the browser (page.evaluate, evaluateHandle), whose module the served web
-build offers. One failing group fails the action, and the error names the group. A group's test
-key holds its directory's contents, not every file the action read: an edit to a module none of
-the group's files import runs the action again, which writes the same directory for the group, and
-the test's key stays as it was.
+Each browser spec group of packages/dispatch/BUILD.bazel takes an e2e_group_closure as data: a
+directory, named as the target, that holds the group's import closure (its specs, the Playwright
+config, its stack's processes and every module they import, transitively) and what those modules
+read by path (e2e/browser-reads.bzl), each file at its path from the root.
+
+The work is split in two so that an edit to one spec runs only that spec's groups. One
+e2e_closure_index action reads the shared sources (every file an import may name beside a group's
+own specs) and writes two files: the sources themselves, with their modes, and an index that gives,
+for each shared module, the modules it imports and every file its walk read or looked for and did
+not find. Each group's e2e_group_closure action takes those two files and its own specs and walks
+the group: it parses its specs, and for a shared module it takes the index's imports when its own
+files give the walk the same answers, that is when none of its specs is a file that walk read or
+looked for and the module is in the same TypeScript program. Otherwise it walks that module again
+over its own files. So each group sees the files it declares and no other: the shared sources, the
+files read by path and its own specs, not another group's, and an import of a file outside them
+fails its build. So does an import whose path is computed, unless it is inside a callback that
+Playwright runs in the browser (page.evaluate, evaluateHandle), whose module the served web build
+offers. A group's test key holds its directory's contents, not every file the action read: an edit
+to a shared module none of the group's files import runs the action again, which writes the same
+directory, and the test's key stays as it was.
 
 e2e_import_closure walks one root set alone. With stack "none", the roots are web unit tests and
 their preloads. The action also walks workspace package exports and copies the files listed in
@@ -28,11 +29,6 @@ With stack "runtime", the action checks that the rig's runtime imports and decla
 reads are in its input set. The original files stay at their ordinary runfiles paths so the
 rig can start the shell launcher and resolve package imports from its copied checkout.
 """
-
-E2eClosuresInfo = provider(
-    doc = "The directories that an e2e_import_closures target writes.",
-    fields = {"trees": "Each closure's name and its directory."},
-)
 
 def _reads(ctx, files):
     reads = {}
@@ -44,7 +40,7 @@ def _reads(ctx, files):
             reads[module] = reads.get(module, []) + [file.short_path for file in read]
     return reads
 
-def _walk(ctx, request, inputs, outputs, progress_message):
+def _walk(ctx, request, inputs, outputs, progress_message, mnemonic = "E2eImportClosure"):
     ctx.actions.run(
         executable = ctx.file._bun,
         arguments = [ctx.file._generator.path, request.path],
@@ -56,7 +52,7 @@ def _walk(ctx, request, inputs, outputs, progress_message):
             "DO_NOT_TRACK": "1",
             "NO_COLOR": "1",
         },
-        mnemonic = "E2eImportClosure",
+        mnemonic = mnemonic,
         progress_message = progress_message,
     )
 
@@ -151,92 +147,94 @@ e2e_import_closure = rule(
     doc = "A web unit shard's import closure and the files it reads, copied into one directory, or a runtime import check.",
 )
 
-def _e2e_import_closures_impl(ctx):
-    directory = ctx.label.package
-    prefix = directory + "/"
+E2eClosureIndexInfo = provider(
+    doc = "The import index and the sources file that an e2e_closure_index target writes.",
+    fields = {
+        "directory": "The package, from the root, whose e2e/tsconfig.json the walks read.",
+        "index": "Each shared module's imports and the files its walk read or looked for, as JSON.",
+        "sources": "Each shared file's mode and bytes, as JSON.",
+    },
+)
+
+def _e2e_closure_index_impl(ctx):
     read_files = {}
     reads = _reads(ctx, read_files)
     files = {file.short_path: file for file in ctx.files.srcs} | read_files
-    specs = {}
-    for file in ctx.files.specs:
-        if not file.short_path.startswith(prefix):
-            fail("%s: the spec %s is not under %s" % (ctx.label, file.short_path, directory))
-        specs[file.short_path] = file
-    unrun = {path: None for path in specs}
-    groups = {}
-    trees = {}
-    for name, members in ctx.attr.closures.items():
-        if name not in ctx.attr.stacks:
-            fail("%s: stacks names no stack for the closure %s" % (ctx.label, name))
-        if not members:
-            fail("%s: the closure %s names no spec" % (ctx.label, name))
-        for member in members:
-            if prefix + member not in specs:
-                fail("%s: the closure %s names %s, which specs does not list" % (ctx.label, name, member))
-            unrun.pop(prefix + member, None)
-        trees[name] = ctx.actions.declare_directory(name)
-        groups[name] = {"out": trees[name].path, "specs": members, "stack": ctx.attr.stacks[name]}
-    if unrun:
-        fail("%s: no closure names the specs %s" % (ctx.label, sorted(unrun)))
-    stray = [name for name in ctx.attr.stacks if name not in groups]
-    if stray:
-        fail("%s: stacks names closures that closures does not: %s" % (ctx.label, stray))
-    request = ctx.actions.declare_file(ctx.label.name + ".json")
+    index = ctx.actions.declare_file(ctx.label.name + ".json")
+    sources = ctx.actions.declare_file(ctx.label.name + ".sources.json")
+    request = ctx.actions.declare_file(ctx.label.name + ".request.json")
     ctx.actions.write(request, json.encode({
-        "directory": directory,
+        "directory": ctx.label.package,
         "files": {path: file.path for path, file in files.items()},
-        "groups": groups,
+        "index": index.path,
         "read_files": sorted(read_files),
         "reads": reads,
-        "specs": {path: file.path for path, file in specs.items()},
+        "sources": sources.path,
     }))
-    _walk(ctx, request, files.values() + specs.values(), trees.values(), "Walking the imports of %d browser closures" % len(trees))
-    return [DefaultInfo(files = depset(trees.values())), E2eClosuresInfo(trees = trees)]
+    _walk(ctx, request, files.values(), [index, sources], "Indexing the imports of %{label}", "E2eClosureIndex")
+    return [
+        DefaultInfo(files = depset([index, sources])),
+        E2eClosureIndexInfo(directory = ctx.label.package, index = index, sources = sources),
+    ]
 
-e2e_import_closures = rule(
-    implementation = _e2e_import_closures_impl,
+e2e_closure_index = rule(
+    implementation = _e2e_closure_index_impl,
     attrs = _WALK_ATTRS | {
-        "closures": attr.string_list_dict(
-            mandatory = True,
-            doc = "Each closure, by the name of its directory and of its e2e_closure_tree, and its specs in order, as paths from the package.",
-        ),
         "reads": attr.label_keyed_string_dict(
             allow_files = True,
             doc = "Each file or target a module reads by path (e2e/browser-reads.bzl), and the modules that read it, from the package, separated by spaces.",
         ),
-        "specs": attr.label_list(
-            allow_files = [".ts", ".tsx"],
-            mandatory = True,
-            doc = "Every spec that closures names, files under the package.",
-        ),
         "srcs": attr.label_list(
             allow_files = True,
             mandatory = True,
-            doc = "Every file an import may name beside a group's own specs: a group's walk reads these, its specs and its reads, and no other file.",
-        ),
-        "stacks": attr.string_dict(
-            mandatory = True,
-            doc = "Each closure, by the name of its directory and of its e2e_closure_tree, and its browser stack: real or stub.",
+            doc = "Every file an import may name beside a group's own specs.",
         ),
     },
-    doc = "Every browser spec group's import closure and the files it reads, each copied into its own directory, from one walk.",
+    doc = "The imports of every shared module and the shared files, written once for every browser spec group's walk.",
 )
 
-def _e2e_closure_tree_impl(ctx):
-    trees = ctx.attr.closures[E2eClosuresInfo].trees
-    if ctx.label.name not in trees:
-        fail("%s: %s writes no closure of this name" % (ctx.label, ctx.attr.closures.label))
-    tree = trees[ctx.label.name]
+def _e2e_group_closure_impl(ctx):
+    shared = ctx.attr.index[E2eClosureIndexInfo]
+    prefix = shared.directory + "/"
+    specs = []
+    for file in ctx.files.specs:
+        if not file.short_path.startswith(prefix):
+            fail("%s: the spec %s is not under %s" % (ctx.label, file.short_path, shared.directory))
+        specs.append(file.short_path[len(prefix):])
+    tree = ctx.actions.declare_directory(ctx.label.name)
+    request = ctx.actions.declare_file(ctx.label.name + ".json")
+    ctx.actions.write(request, json.encode({
+        "index": shared.index.path,
+        "out": tree.path,
+        "sources": shared.sources.path,
+        "spec_files": {file.short_path: file.path for file in ctx.files.specs},
+        "specs": specs,
+        "stack": ctx.attr.stack,
+    }))
+    _walk(ctx, request, [shared.index, shared.sources] + ctx.files.specs, [tree], "Walking the imports of %{label}", "E2eImportClosure")
     return [DefaultInfo(files = depset([tree]), runfiles = ctx.runfiles(files = [tree]))]
 
-e2e_closure_tree = rule(
-    implementation = _e2e_closure_tree_impl,
-    attrs = {
-        "closures": attr.label(
+e2e_group_closure = rule(
+    implementation = _e2e_group_closure_impl,
+    attrs = _WALK_ATTRS | {
+        "index": attr.label(
             mandatory = True,
-            providers = [E2eClosuresInfo],
-            doc = "The e2e_import_closures target that writes this target's closure under its name.",
+            providers = [E2eClosureIndexInfo],
+            doc = "The e2e_closure_index of the shared sources.",
+        ),
+        "specs": attr.label_list(
+            allow_files = [".ts", ".tsx"],
+            mandatory = True,
+            doc = "The group's specs, in order, files under the index's package.",
+        ),
+        "stack": attr.string(
+            mandatory = True,
+            values = [
+                "real",
+                "stub",
+            ],
+            doc = "The processes the specs run against: the real stack or the stub server.",
         ),
     },
-    doc = "One browser spec group's import closure, a directory that e2e_import_closures writes.",
+    doc = "A browser spec group's import closure and the files it reads, copied into one directory named as the target.",
 )
