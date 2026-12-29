@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/sjawhar/envoy/checknames"
 )
 
 // ApprovalCheck is the deployment's approval check: the check run's name and the GitHub App
@@ -79,7 +77,7 @@ func parseApprovalCheck(name, appID string) (ApprovalCheck, error) {
 		return ApprovalCheck{}, fmt.Errorf("the App id %q is not a positive whole number", appID)
 	case id > math.MaxInt32:
 		return ApprovalCheck{}, fmt.Errorf("the App id %q is above %d, the most GitHub's GraphQL Int holds", appID, math.MaxInt32)
-	case name == checknames.MergeWindowCheck || name == checknames.MergeOrderCheck:
+	case IsWindowCheck(name):
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q is the merge window's own check run", name)
 	}
 	return ApprovalCheck{Name: name, AppID: id}, nil

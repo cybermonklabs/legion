@@ -260,9 +260,11 @@ type Querier interface {
 // ReadHeads reads, in one statement, the version that each repository's head row names
 // (ci_check_map_heads joined to ci_check_maps), its renames and workflows included, keyed by the
 // lower-cased owner/name; a repository with no head row, or whose head row the importer retired, is
-// absent, and the empty Map applies to it. So is a repository whose version names, where Parse
-// refuses one, a check that Dispatch's or Legion's own processes post (checknames.DispatchWritten),
-// as an importer that did not refuse it stored it. No repository sends no statement.
+// absent, and the empty Map applies to it. A version that names, where Parse refuses one, a check
+// that Dispatch's or Legion's own processes post (checknames.DispatchWritten), as an importer that
+// did not refuse it stored it, fails the read as a version that does not decode does, naming the
+// repository and the check: dropping that version alone would drop the apps pins of its other names
+// too, and AppOf would then answer GitHub Actions for them. No repository sends no statement.
 func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, error) {
 	heads := map[string]Map{}
 	if len(repos) == 0 {
@@ -300,8 +302,8 @@ func ReadHeads(ctx context.Context, q Querier, repos []string) (map[string]Map, 
 		if creatorLogin != nil && creatorID != nil {
 			read.StatusCreator = &StatusCreator{Login: *creatorLogin, ID: *creatorID}
 		}
-		if namesSelfDependent(read) {
-			continue
+		if name, named := selfDependentName(read); named {
+			return nil, fmt.Errorf("the CI checks map of %s names %q, a check that Dispatch's or Legion's own processes post, which Parse refuses: their own check proves no check", repo, name)
 		}
 		heads[repo] = read
 	}
@@ -326,23 +328,23 @@ func refuseSelfDependent(section, name string) error {
 	return nil
 }
 
-func namesSelfDependent(m Map) bool {
+func selfDependentName(m Map) (string, bool) {
 	for name := range m.Apps {
 		if checknames.DispatchWritten(name) {
-			return true
+			return name, true
 		}
 	}
 	for _, targets := range m.Checks {
-		if slices.ContainsFunc(targets, checknames.DispatchWritten) {
-			return true
+		if i := slices.IndexFunc(targets, checknames.DispatchWritten); i >= 0 {
+			return targets[i], true
 		}
 	}
 	for name := range m.Workflows {
 		if checknames.DispatchWritten(name) {
-			return true
+			return name, true
 		}
 	}
-	return false
+	return "", false
 }
 
 func checkName(section, name string) error {

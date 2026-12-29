@@ -87,22 +87,17 @@ func windowPullRequestCheckRuns(view cievents.WindowChecks) []mergewindow.CheckR
 }
 
 func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, error) {
-	wrote, _, err := recordCurrentWindowObservation(ctx, pool, repo, number, head, in, then)
-	return wrote, err
-}
-
-func recordCurrentWindowObservation(ctx context.Context, pool *store.Pool, repo string, number int, head string, in cievents.WindowChecks, then func(pgx.Tx) error) (bool, bool, error) {
 	if head == "" {
-		return false, false, errors.New("window checks observation names no head")
+		return false, errors.New("window checks observation names no head")
 	}
 	encoded, err := json.Marshal(in)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	failed, _, _, _ := windowCheckLists(in)
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	tag, err := tx.Exec(ctx, `
@@ -110,27 +105,26 @@ func recordCurrentWindowObservation(ctx context.Context, pool *store.Pool, repo 
 		select $1, $2, $3, $4, $5 where ci_window_evidence_current($1, $3, $4)
 		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, failed)
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
 	if tag.RowsAffected() == 1 {
-		err = commitWindowObservation(ctx, tx, then)
-		return true, err == nil, err
+		return true, commitWindowObservation(ctx, tx, then)
 	}
 	var replace, unread bool
 	if err := tx.QueryRow(ctx, `
 		select settlement is distinct from $4::jsonb, unread from pull_request_event_window_checks
 		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head, encoded).Scan(&replace, &unread); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, false, nil
+			return false, nil
 		}
-		return false, false, err
+		return false, err
 	}
 	var current bool
 	if err := tx.QueryRow(ctx, `select ci_window_evidence_current($1, $2, $3)`, repo, head, encoded).Scan(&current); err != nil {
-		return false, false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
+		return false, fmt.Errorf("check freshness of %s#%d at %s: %w", repo, number, head, err)
 	}
 	if !current {
-		return false, false, nil
+		return false, nil
 	}
 	switch {
 	case replace:
@@ -143,8 +137,7 @@ func recordCurrentWindowObservation(ctx context.Context, pool *store.Pool, repo 
 			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head)
 	}
 	if err != nil {
-		return false, false, err
+		return false, err
 	}
-	err = commitWindowObservation(ctx, tx, then)
-	return replace || unread, err == nil, err
+	return replace || unread, commitWindowObservation(ctx, tx, then)
 }

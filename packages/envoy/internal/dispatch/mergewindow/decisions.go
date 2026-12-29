@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -77,8 +76,7 @@ func boundPeerReads(ctx context.Context, lease *pgxpool.Conn, s Snapshot, e Eval
 }
 
 func keepPeerReadPublications(s Snapshot, e Evaluation, now time.Time) {
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
-		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
+	if slices.ContainsFunc(s.RequiredChecks, IsWindowCheck) {
 		return
 	}
 	for i := range e.Heads {

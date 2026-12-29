@@ -54,7 +54,7 @@ The component refuses invalid repository names and any entry that contains comma
 Dispatch lowercases the names and ignores duplicates.
 
 `verificationRepos` is an optional list of the repositories where Dispatch is to write its own check run, `Dispatch verification`, as the GitHub App `DISPATCH_APP_ID` names.
-Dispatch reads and checks the list at startup, but writes no such check yet: its writer comes in a later release.
+Dispatch reads and checks the list at startup, and no part of Dispatch writes that check: an item changes only what startup accepts.
 Each item is one `owner/name=PROJECT` entry, such as `acme/widgets=WIDG`: the repository is one `mergeWindowRepos` names, compared without regard to case, and `PROJECT` is the Dispatch project key that owns the repository's pull requests no issue owns.
 The component renders the items in `DISPATCH_VERIFICATION_REPOS`, in order and separated by commas, and Dispatch keeps the first entry of a repository named more than once.
 An empty list is the default: the component omits the variable.

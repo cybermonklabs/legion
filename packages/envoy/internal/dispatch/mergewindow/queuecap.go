@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 )
 
@@ -71,7 +70,7 @@ func parseQueueCaps(raw string, repos []string, listed bool) (QueueCaps, error) 
 // enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) || slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {
+	if slices.ContainsFunc(s.RequiredChecks, IsWindowCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s

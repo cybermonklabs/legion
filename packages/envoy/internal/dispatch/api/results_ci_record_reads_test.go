@@ -255,15 +255,19 @@ func TestAGapReadsUnreadAtTheNamesItTouchesAlone(t *testing.T) {
 	requireNoCIReadOfGitHub(t, github, "the reads of a head with a gap")
 }
 
-var ciApprovalCheck = mergewindow.ApprovalCheck{Name: "Legion verification", AppID: 5341240}
+// ciApprovalCheck is the merge window's approval check of these tests. Its name is none of the
+// checks Dispatch's or Legion's own processes post, which no ci_check may name (INVALID_CI_CHECK):
+// the approval check's run is left out by the server's settings (cievents.DispatchChecks), not by
+// its name.
+var ciApprovalCheck = mergewindow.ApprovalCheck{Name: "team-approval", AppID: 5341240}
 
-// TestTheApprovalChecksOwnRunIsNoCIEvidence: c1's ci_check is Legion verification, and the CI
-// checks map of acme/widgets gives that name App 5341240 (apps), so a run of that App is the one
-// the selection reads for it. At #7's head Dispatch's record holds a Legion verification success of
-// App 5341240, whole. On a server whose Dispatch checks name that App's run as the approval check
+// TestTheApprovalChecksOwnRunIsNoCIEvidence: c1's ci_check is team-approval, and the CI checks map
+// of acme/widgets gives that name App 5341240 (apps), so a run of that App is the one the selection
+// reads for it. At #7's head Dispatch's record holds a team-approval success of App 5341240, whole.
+// On a server whose Dispatch checks name that App's run as the approval check
 // (testServerOptions.dispatchChecks), both routes read c1 absent, no result and no pass, its detail
 // ending "a run Dispatch writes proves no check."; on a server that names none, the same record
-// passes c1 from that run, so the absence is the list's alone. Mutant: SelectionInput keeping the
+// passes c1 from that run, so the absence is the setting's alone. Mutant: SelectionInput keeping the
 // runs Dispatch writes (c1 passes on the first server; fails).
 func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
 	t.Parallel()

@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -95,7 +94,7 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 			return unchanged, nil
 		}
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
-		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) && !checknames.DispatchWritten(in.context) {
+		if found && held.State != nil && !sameInstant(held.CreatedAt, next.CreatedAt) {
 			if err := holdReplacedHead(ctx, tx, in.repo, in.sha, held.CreatedAt, msg); err != nil {
 				return Applied{}, fmt.Errorf("cievents: hold %s@%s after its status %q was replaced: %w", in.repo, in.sha, in.context, err)
 			}

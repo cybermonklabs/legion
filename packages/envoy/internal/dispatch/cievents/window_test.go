@@ -226,11 +226,12 @@ func TestWindowStatusesMergeWithRunsOfTheirName(t *testing.T) {
 // A gap in the statuses of a name that Dispatch's or Legion's own processes post hides nothing of
 // that name's runs, since the window reads no status of such a name (spec R32); a gap in its runs
 // still leaves it unread, and a gap in the statuses of any other name still hides that name. A hold
-// of the head as a whole that statuses alone caused, such as an ordinary status made before the CI
-// lane's activation, also hides nothing of such a name's runs and hides every other name; a hold of
-// the head that a check run caused hides every name (the control).
-// Mutants: every gap applied alike (Dispatch verification reads unread; fails); the exemption kept
-// to a gap that names the check (the head-wide status hold hides Dispatch verification; fails).
+// of the head as a whole hides every name, such a name included, whether statuses alone caused it
+// (a status made before the CI lane's activation dates the head, and a delivery of any run of it
+// may have been lost) or a check run did.
+// Mutants: every gap applied alike (Dispatch verification reads unread; fails); the exemption
+// widened to every gap that statuses alone caused (the head-wide status hold leaves Dispatch
+// verification passed; fails).
 func TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns(t *testing.T) {
 	t.Parallel()
 	before := contracts.CIOKEvidenceEnd.Add(-time.Hour)
@@ -261,7 +262,7 @@ func TestAGapInTheStatusesOfASelfPostedCheckHidesNothingOfItsRuns(t *testing.T) 
 		passed     map[string]string
 		unread     []string
 	}{
-		{"a head-wide hold that statuses alone caused", true, map[string]string{"Dispatch verification": "success"}, []string{"lint"}},
+		{"a head-wide hold that statuses alone caused", true, map[string]string{}, []string{"Dispatch verification", "lint"}},
 		{"a head-wide hold that a check run caused", false, map[string]string{}, []string{"Dispatch verification", "lint"}},
 	} {
 		held := Head{
@@ -353,30 +354,5 @@ func TestRedecideSelfPostedDecidesTheSelfPostedNamesOfAStoredViewByTheirRunsAlon
 	bare.RedecideSelfPosted()
 	if want := map[string]string{"Dispatch verification": "success"}; !reflect.DeepEqual(bare.Passed, want) || len(bare.Failed) != 0 {
 		t.Errorf("a stored view with no sets: Passed = %v, Failed = %v, want Dispatch verification passed", bare.Passed, bare.Failed)
-	}
-}
-
-// Unread holds a view that leaves any name unread, whether or not it holds a status of that name:
-// one of the six beside its status, one of the six with no status (a status whose body was not
-// stored), and an ordinary name that an older build's head-wide gap left unread. It holds no view
-// whose names are all decided, or not passed for a reason that is no gap.
-// Mutants: every view held; only a name beside its status held; only a self-posted name held.
-func TestUnreadHoldsEveryViewThatLeavesANameUnread(t *testing.T) {
-	t.Parallel()
-	status := func(context string) []WindowStatus { return []WindowStatus{{Context: context, State: "success"}} }
-	for _, row := range []struct {
-		name string
-		view WindowChecks
-		want bool
-	}{
-		{"one of the six unread beside its status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("Dispatch verification")}, true},
-		{"one of the six unread with no status", WindowChecks{NotPassed: map[string]string{"Dispatch verification": "unread: a gap"}, Statuses: status("lint")}, true},
-		{"an ordinary name unread", WindowChecks{Passed: map[string]string{"ci-ok": "success"}, NotPassed: map[string]string{"lint": "unread: a gap"}}, true},
-		{"decided by its runs beside its status", WindowChecks{Passed: map[string]string{"legion-verdict": "success"}, Statuses: status("legion-verdict")}, false},
-		{"not passed for no gap", WindowChecks{NotPassed: map[string]string{"lint": "cancelled"}}, false},
-	} {
-		if got := row.view.Unread(); got != row.want {
-			t.Errorf("%s: Unread = %t, want %t", row.name, got, row.want)
-		}
 	}
 }

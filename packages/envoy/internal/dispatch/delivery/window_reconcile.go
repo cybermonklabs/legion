@@ -69,8 +69,6 @@ type WindowReconcile struct {
 	verdictAppID        string
 	refreshBranches     bool
 	branchRefreshScope  string
-	unreadRebuiltMu     sync.Mutex
-	unreadRebuilt       map[string]bool
 }
 
 // NewWindowReconcile builds the reconcile of repos, reading each head's checks from ci, Dispatch's
@@ -1902,22 +1900,17 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 }
 
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
-	_, err := r.projectChecks(ctx, repo, number, head, cost)
-	return err
-}
-
-func (r *WindowReconcile) projectChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) (bool, error) {
 	event := true
 	if r.legacyCI != nil {
 		var err error
 		event, err = cievents.Serving(ctx, r.pool)
 		if err != nil {
-			return false, err
+			return err
 		}
 	}
 	held, err := r.windowChecksVersion(ctx, repo, number, head, event)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !event {
 		var state cistore.State
@@ -1930,7 +1923,7 @@ func (r *WindowReconcile) projectChecks(ctx context.Context, repo windowRepo, nu
 			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
-			return false, err
+			return err
 		}
 		cause := "no CI record of the head"
 		if err != nil {
@@ -1938,14 +1931,14 @@ func (r *WindowReconcile) projectChecks(ctx context.Context, repo windowRepo, nu
 		}
 		cost.checksUnread++
 		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
-		return false, r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
+		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
-		_, current, err := recordCurrentWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
+		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number, false)
 		})
-		return current, err
+		return err
 	}
 	cause := "no CI record of the head"
 	if err != nil {
@@ -1953,83 +1946,7 @@ func (r *WindowReconcile) projectChecks(ctx context.Context, repo windowRepo, nu
 	}
 	cost.checksUnread++
 	cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
-	return false, r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
-}
-
-func (r *WindowReconcile) rebuildUnreadViews(ctx context.Context, full string, cost *windowPassCost) error {
-	r.unreadRebuiltMu.Lock()
-	done := r.unreadRebuilt[full]
-	r.unreadRebuiltMu.Unlock()
-	if done {
-		return nil
-	}
-	serving := func() (bool, error) {
-		if r.legacyCI == nil {
-			return true, nil
-		}
-		return cievents.Serving(ctx, r.pool)
-	}
-	if event, err := serving(); err != nil || !event {
-		return err
-	}
-	repo, err := settingRepo(full)
-	if err != nil {
-		return err
-	}
-	rows, err := r.pool.Query(ctx, `
-		select c.number, c.head_sha, c.settlement from pull_request_event_window_checks c
-		where c.repo = $1 and jsonb_typeof(c.settlement->'not_passed') = 'object' and c.settlement->'not_passed' <> '{}'::jsonb
-			and exists (select from pull_request_heads h where lower(h.repo) = lower(c.repo) and h.number = c.number
-				and h.head_sha = c.head_sha and h.state = 'open')
-		order by c.number`, full)
-	if err != nil {
-		return err
-	}
-	type storedView struct {
-		number     int
-		head       string
-		settlement []byte
-	}
-	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (storedView, error) {
-		var v storedView
-		return v, row.Scan(&v.number, &v.head, &v.settlement)
-	})
-	if err != nil {
-		return err
-	}
-	var errs []error
-	unprojected := 0
-	for _, v := range held {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(errs, err)...)
-		}
-		var view cievents.WindowChecks
-		if err := json.Unmarshal(v.settlement, &view); err != nil {
-			errs = append(errs, fmt.Errorf("read event checks of #%d at %s: %w", v.number, v.head, err))
-			continue
-		}
-		if !view.Unread() {
-			continue
-		}
-		if event, err := serving(); err != nil || !event {
-			return errors.Join(append(errs, err)...)
-		}
-		projected, err := r.projectChecks(ctx, repo, v.number, v.head, cost)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("#%d at %s: %w", v.number, v.head, err))
-		} else if !projected {
-			unprojected++
-		}
-	}
-	if len(errs) == 0 && unprojected == 0 {
-		r.unreadRebuiltMu.Lock()
-		if r.unreadRebuilt == nil {
-			r.unreadRebuilt = map[string]bool{}
-		}
-		r.unreadRebuilt[full] = true
-		r.unreadRebuiltMu.Unlock()
-	}
-	return errors.Join(errs...)
+	return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 }
 
 type windowChecksRow struct {

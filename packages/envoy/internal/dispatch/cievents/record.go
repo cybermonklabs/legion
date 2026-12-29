@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -73,9 +72,9 @@ const (
 	// spec v26): it holds a fact made before the activation by its GitHub source time, or held one
 	// that a newer fact replaced (ci_lane_head_holds), so deliveries of it may have been lost before
 	// the activation. It touches every name, and only a complete backfill read made after the
-	// activation (ci_lane_covers) clears it. A status of a check that Dispatch's or Legion's own
-	// processes post (checknames.DispatchWritten) holds only its own context, never the head, since
-	// it is no evidence of any check (spec R32).
+	// activation (ci_lane_covers) clears it. A status of any context dates the head, one of the checks
+	// that Dispatch's or Legion's own processes post included: it proves no check, but its time proves
+	// that the head is older than the activation.
 	GapHeadBeforeActivation = "head_before_activation"
 	GapCICopyNotApplied     = "ci_copy_not_applied"
 )
@@ -347,8 +346,7 @@ func Read(ctx context.Context, q store.Queryer, repo, sha string) (Head, error) 
 	if err := head.readReceiptGaps(ctx, q, repo, sha); err != nil {
 		return Head{}, fmt.Errorf("cievents: read the receipt gaps of %s@%s: %w", repo, sha, err)
 	}
-	selfPosted := func(gap Gap) bool { return gap.FromStatus && checknames.DispatchWritten(gap.Name) }
-	if ruled && (lane.heldRow || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !selfPosted(gap) })) {
+	if ruled && (lane.heldRow || head.anyBefore || len(head.laneHolds) > 0) {
 		byCheck := lane.heldByCheck || head.anyBefore || slices.ContainsFunc(head.laneHolds, func(gap Gap) bool { return !gap.FromStatus })
 		head.laneHolds = append(head.laneHolds, Gap{Reason: GapHeadBeforeActivation, FromStatus: !byCheck})
 	}

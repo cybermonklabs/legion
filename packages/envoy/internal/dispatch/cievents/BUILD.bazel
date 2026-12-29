@@ -89,6 +89,7 @@ go_test(
     embed = [":cievents"],
     services = ["postgres_dispatch"],  # keep
     deps = [
+        "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",

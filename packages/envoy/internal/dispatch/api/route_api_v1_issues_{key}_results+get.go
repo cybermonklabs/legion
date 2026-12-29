@@ -21,6 +21,10 @@ var selfPostedCICheckText = "A ci_check may not name a check that Dispatch's or 
 	"400 INVALID_CI_CHECK, settlement removes one from a browser's write, and Dispatch applies no version of a " +
 	"repository's .dispatch/ci-checks.yaml that names one as a mapped name, an apps name or a workflows name. "
 
+var dispatchWrittenRunsText = "In event mode a run Dispatch writes itself is never CI evidence: a run of one of those " +
+	"checks, whichever App posted it, and a run of the merge window's approval check by its App where the server names " +
+	"both. "
+
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/results",
@@ -293,10 +297,8 @@ var _ = declareRoute(routeDecl{
 		"check_run, check_suite, workflow_run and workflow_job deliveries, Dispatch's repairs and the backfill. " +
 		"That read sends GitHub no request for CI. Each distinct repository and head " +
 		"is read once, whichever checks read it, and the check-state settler and the merge bot gate decide each check " +
-		"from the same record. In both modes one selection decides each check at each head. In event mode a run Dispatch writes " +
-		"itself is never CI evidence: the merge window's own runs, legion-verdict by the verdict App where the " +
-		"server names one, and the merge window's approval check by its App where the server names both. " +
-		selfPostedCICheckText +
+		"from the same record. In both modes one selection decides each check at each head. " +
+		selfPostedCICheckText + dispatchWrittenRunsText +
 		"A run of a name counts only by the CI App of that name: the App that the " +
 		"repository's .dispatch/ci-checks.yaml names for the name under apps, else the file's app_id, else " +
 		"GitHub Actions (App 15368); a run of that name by any other App proves nothing. The run of the " +

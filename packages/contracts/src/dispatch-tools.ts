@@ -24,6 +24,7 @@ import {
   COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
+  DISPATCH_WRITTEN_CHECKS,
   ISSUE_COMPONENTS_MODES,
   ISSUE_STATUSES,
   MAX_COMMENT_MENTIONS,
@@ -773,8 +774,7 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Follow skill://dispatch-writing-specs when writing a spec.";
 
-const SELF_POSTED_CHECKS =
-  "Dispatch verification, Legion verification, legion-verdict, Legion merge order, merge-window or merge-bot";
+const SELF_POSTED_CHECKS = `${DISPATCH_WRITTEN_CHECKS.slice(0, -1).join(", ")} or ${DISPATCH_WRITTEN_CHECKS.at(-1)}`;
 
 const CI_CHECK_RULE =
   "To derive a check result from CI, set ci_check to the job that runs the check. Set when to before_merge, supply negative_control, and omit run. " +

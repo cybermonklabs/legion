@@ -5,7 +5,7 @@ title: Dispatch verification
 ## Repository settings
 
 `DISPATCH_VERIFICATION_REPOS` names the repositories where Dispatch is to write its own check run, `Dispatch verification`, as the GitHub App that `DISPATCH_APP_ID` names.
-This release reads and checks the setting at startup, but no part of Dispatch writes the check yet: its writer comes in a later release, and until then an entry changes only what startup accepts.
+Dispatch reads and checks the setting at startup, and no part of Dispatch writes that check: an entry changes only what startup accepts.
 It is a comma-separated list of `owner/name=PROJECT` entries, such as `example/widgets=ACME`.
 Each repository must also be in `DISPATCH_MERGE_WINDOW_REPOS`; Dispatch compares the names without regard to case and keeps the first entry of a repository named more than once.
 `PROJECT` is the Dispatch project key that owns the repository's pull requests that no issue owns.
@@ -20,8 +20,13 @@ An entry does not change the merge window's approval settings.
 
 A Verification check's `ci_check` never names a check that Dispatch's or Legion's own processes post: `Dispatch verification`, `Legion verification`, `legion-verdict`, `Legion merge order`, `merge-window` or `merge-bot`, whichever App posted the run.
 Each is a merge or approval decision, not CI evidence.
+No run of one of them proves a Verification check: the CI selection that the results routes, the check settler and the merge bot's gate share leaves each out, and a waiting review's head stays unread while its record holds only such runs and statuses.
+The issue page's checks chip judges none of them either, and reads `none` for a head with no other run.
 Every API write that would introduce such a `ci_check` is refused with `400 INVALID_CI_CHECK`, and settlement removes one from a browser's write with a `block.invalid` event.
+No CI run proves a check that an earlier build stored with such a `ci_check`.
 A repository's `.dispatch/ci-checks.yaml` may not name one either, as a mapped name, an `apps` name or a `workflows` name.
+A stored version of the map that names one fails each read of it: the checks it would prove read as unread, naming the failure, and an agent's result write that needs the map fails.
 The merge window counts a commit status of one of those names in none of its check lists: only the check's run counts.
-A gap in commit statuses hides none of the check's runs, whatever context caused it and also where it holds the head as a whole; a status of one of those names made before the CI lane's latest activation holds only its own context, never its head as a whole ([CI backfill](/legion/dispatch/server/ci-backfill/), which also says how a hold that an earlier release wrote is cleared).
-A stored view can still leave a check unread by a gap that an earlier release read otherwise; once in each Dispatch process, the merge window's repair takes each stored view of an open head that leaves a check unread again from the CI record, and a pass that cannot decode a stored view, whose read of the CI record fails, or whose write newer evidence made stale leaves that repository to the next pass.
+A gap in the commit statuses of one of those names hides none of that check's runs, since the window reads no status of it.
+That holds only in a view that the store accepts (`ci_window_evidence_current`): the store refuses a head's whole view while, for example, a receipt of the head has no stored copy.
+A hold of the head as a whole hides every name, a status made before the CI lane's latest activation its cause or not: such a status proves no check, but its time proves that the head is older than the activation, so a delivery of any run of it may have been lost ([CI backfill](/legion/dispatch/server/ci-backfill/)).

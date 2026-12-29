@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -611,77 +610,4 @@ func (w *eventWindowTest) requireDecision(stage string, wantPass, wantUnread boo
 		return
 	}
 	w.t.Fatal("window returned no persisted facts for #7")
-}
-
-// A legacy window checks row's failed_checks leaves out a failed status of a check that Dispatch's
-// or Legion's own processes post, as the window reads it (spec R32), and keeps every other failed
-// or cancelled check and failed status, and a failed run of such a name.
-func TestTheLegacyFailedChecksColumnLeavesOutSelfPostedStatuses(t *testing.T) {
-	t.Parallel()
-	s := cistore.Summary{Statuses: []cistore.StatusRef{
-		{Context: "Dispatch verification", State: "failure"},
-		{Context: "legion-verdict", State: "error"},
-		{Context: "lint", State: "failure"},
-		{Context: "docs", State: "success"},
-	}}
-	s.Failed.Checks = []string{"build", "merge-window"}
-	s.Cancelled.Checks = []string{"e2e"}
-	want := []string{"build", "e2e", "lint", "merge-window"}
-	if got := legacyWindowFailedChecks(s); !slices.Equal(got, want) {
-		t.Fatalf("legacyWindowFailedChecks = %v, want %v", got, want)
-	}
-	if got := s.FailedChecks(); !slices.Contains(got, "Dispatch verification") {
-		t.Fatalf("the summary's own FailedChecks = %v, want it to keep every failed status (the control)", got)
-	}
-}
-
-// A legacy row an older build wrote keeps a failed status of a check that Dispatch's or Legion's own
-// processes post in its failed_checks. The next observation of its head mends the column though the
-// settlement it observes is unchanged, and it leaves updated_at and unread as they were and reports
-// no write. A row whose failed_checks already holds what the settlement gives is left alone: its
-// version, which the table's trigger moves on each update, stays.
-// Mutants: the unchanged settlement returning before it compares failed_checks; the mend writing
-// the column without comparing it.
-func TestAnUnchangedLegacySettlementMendsItsFailedChecks(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	s := cistore.Summary{SHA: "h1", Statuses: []cistore.StatusRef{
-		{Context: "Dispatch verification", State: "failure"},
-		{Context: "lint", State: "failure"},
-	}}
-	s.Failed.Checks = []string{"build"}
-	if _, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, "h1", s, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `
-		update pull_request_window_checks set failed_checks = $1, updated_at = '2026-12-01T00:00:00Z'
-		where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`, []string{"Dispatch verification", "build", "lint"}); err != nil {
-		t.Fatal(err)
-	}
-	read := func() (failed []string, updated time.Time, unread bool, version int64) {
-		t.Helper()
-		if err := pool.QueryRow(ctx, `select failed_checks, updated_at, unread, version from pull_request_window_checks
-			where repo = 'acme/widgets' and number = 7 and head_sha = 'h1'`).Scan(&failed, &updated, &unread, &version); err != nil {
-			t.Fatal(err)
-		}
-		return failed, updated, unread, version
-	}
-	stale, before, _, _ := read()
-	var mended int64
-	for i, pass := range []string{"the observation after the older build's write", "the observation after that"} {
-		wrote, err := recordLegacyWindowObservation(ctx, pool, "acme/widgets", 7, "h1", s, nil)
-		if err != nil {
-			t.Fatalf("%s: %v", pass, err)
-		}
-		failed, updated, unread, version := read()
-		if want := []string{"build", "lint"}; wrote || !slices.Equal(failed, want) || !updated.Equal(before) || unread {
-			t.Errorf("%s from failed_checks %v: wrote %t, failed_checks %v, updated_at %s, unread %t; want no write, %v, %s, false",
-				pass, stale, wrote, failed, updated, unread, want, before)
-		}
-		if i == 0 {
-			mended = version
-		} else if version != mended {
-			t.Errorf("%s: version %d, want %d: a row whose failed_checks is already mended was updated again", pass, version, mended)
-		}
-	}
 }

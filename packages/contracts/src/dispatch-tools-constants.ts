@@ -150,3 +150,16 @@ export const STEP_TASK_RULE_WORDS = `lowercase letters, digits and hyphens, star
 export const COMMIT_ID_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export const COMMIT_ID_RULE_WORDS = "40 lowercase hex characters, or 64 for a SHA-256 repository";
+
+// The checks that Dispatch's or Legion's own processes post. A run or a commit status of one of
+// them is no CI evidence, and a ci_check never names one. The Go list is checknames.DispatchWritten
+// in packages/envoy; TestTheToolDescriptionsNameEverySelfPostedCheck holds the tool texts built
+// from this list to it.
+export const DISPATCH_WRITTEN_CHECKS = [
+  "Dispatch verification",
+  "Legion verification",
+  "legion-verdict",
+  "Legion merge order",
+  "merge-window",
+  "merge-bot",
+] as const;

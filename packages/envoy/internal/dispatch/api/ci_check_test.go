@@ -51,13 +51,14 @@ func ciCheckSelfDependentMarkdown(name string) string {
 	return ciCheckOrdinary + ` ci_check="` + name + `"`
 }
 
-// Each text that tells an agent which checks prove nothing lists every check that Dispatch's or
-// Legion's own processes post, as one list (checknames.DispatchWrittenList), so a text that leaves
-// a name out of its list fails even where it names that check elsewhere: the tool specs that carry
-// the ci_check rule or the CHECK_PROVED_BY_CI rule, in their own description or an argument's, the
-// descriptions of the routes that refuse such a ci_check, that of the results write, and those of
-// the results and checks reads, which list the runs Dispatch writes itself.
-func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
+// Each tool spec that tells an agent which checks prove nothing lists every check that Dispatch's or
+// Legion's own processes post, as one list (checknames.DispatchWrittenList), so a spec that leaves a
+// name out of its list fails even where it names that check elsewhere: the tool specs that carry the
+// ci_check rule or the CHECK_PROVED_BY_CI rule, in their own description or an argument's. Those
+// specs are generated from a second copy of the names (SELF_POSTED_CHECKS in
+// packages/contracts/src/dispatch-tools.ts), which this test holds to checknames; the route texts
+// are built from checknames.DispatchWrittenList itself.
+func TestTheToolDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	t.Parallel()
 	for _, name := range ciCheckSelfDependentNames {
 		if !checknames.DispatchWritten(name) {
@@ -90,21 +91,6 @@ func TestTheToolAndRouteDescriptionsNameEverySelfPostedCheck(t *testing.T) {
 	}
 	for _, name := range []string{"dispatch_issue", "dispatch_artifact", "dispatch_doc_edit", "dispatch_result", "dispatch_results"} {
 		requireList("the tool "+name, tools[name])
-	}
-	v1, _ := readOpenAPITreeOf(t, apiV1)
-	v2, _ := readOpenAPITreeOf(t, apiV2)
-	for _, route := range []struct {
-		document     any
-		path, method string
-	}{
-		{v1, "/api/v1/markdown/round-trip", "post"},
-		{v2, "/api/v2/markdown-round-trips", "post"},
-		{v1, "/api/v1/issues/{key}/results", "get"},
-		{v1, "/api/v1/issues/{key}/results", "post"},
-		{v2, "/api/v2/issues/{key}/checks", "get"},
-	} {
-		description, _ := openAPIAt(route.document.(map[string]any), "paths", route.path, route.method)["description"].(string)
-		requireList(route.method+" "+route.path, description)
 	}
 }
 

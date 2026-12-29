@@ -190,7 +190,7 @@ func withoutParameter(kind, key string) func(map[string]any) {
 	}
 }
 
-const noApprovalFailure = "FAIL: ruleset 12331919 requires no approving review and not Dispatch verification on main; a pull request would merge on no approval at all"
+const noApprovalFailure = "FAIL: ruleset 12331919 requires no approving review and not Dispatch verification from Dispatch's own App on main; a pull request would merge on no approval at all"
 
 func TestRequiredSetFromFile(t *testing.T) {
 	t.Parallel()
@@ -206,6 +206,7 @@ func TestRequiredSetFromFile(t *testing.T) {
 		{"legion-verification-is-extra", "cutover-base", withCheck("Legion verification", 5341305), 1, "ruleset has extra required check Legion verification"},
 		{"no-review-no-check", "no-review-or-verification", nil, 1, noApprovalFailure},
 		{"verification-from-wrong-app", "verification-from-wrong-app", nil, 1, "Dispatch verification from App 5341240, not App 5341305"},
+		{"verification-from-wrong-app-no-approval", "verification-from-wrong-app", nil, 1, noApprovalFailure},
 		{"verification-not-required-on-main", "stage-d-b", func(r *requiredSetRecord) {
 			checks := &(*r.MainRules)[mainRule(r, "required_status_checks")].Parameters.RequiredChecks
 			*checks = slices.DeleteFunc(*checks, func(check requiredCheck) bool { return check.Context == "Dispatch verification" })

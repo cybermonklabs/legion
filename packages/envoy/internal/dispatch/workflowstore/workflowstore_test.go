@@ -31,6 +31,16 @@ var t0 = time.Date(2026, 11, 16, 10, 0, 0, 0, time.UTC)
 
 func minute(n int) time.Time { return t0.Add(time.Duration(n) * time.Minute) }
 
+// A waiting review reads the CI of the head its placement binds, whatever the pull request's state:
+// with no CI record of that head it reads checks_unread and is held. A completed check suite with no
+// run holds nothing the gate judges, so it leaves the head unread too. A run of a check that
+// Dispatch's or Legion's own processes post is no CI evidence (spec R32), so a completed
+// merge-window run alone, and a completed Dispatch verification run beside it, leave the head unread
+// and the review held; a completed lint run beside them makes the head known and reads
+// checks_complete (the control). Once CI runs at the head a queued run holds the review, also after
+// the merge, and a pending merge check alone does not.
+// Mutants: the head known by any row of it (the suite alone and the own runs read checks_complete;
+// fails); the head known by a suite too (the suite alone reads checks_complete; fails).
 func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	const repo = "example-org/source"
@@ -75,6 +85,21 @@ func TestReviewChecksUseTheBoundHeadEvenAfterMerge(t *testing.T) {
 	}
 	record(1, original, "ci-ok", "completed", "success")
 	assert("only H1 has evidence", "checks_unread", true)
+	if _, err := pool.Exec(t.Context(), `
+		insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha, app_id, app_slug, status, conclusion,
+			latest_check_runs_count, lists_pull_request, updated_at, completed_attempt, first_stored_at, last_message_at,
+			stream_seq, stream_epoch, delivery)
+		values (90, 1, $1, $2, 15368, 'github-actions', 'completed', 'success', 0, true, now(), 1, now(), now(), 90, 1, 'fixture')
+	`, repo, corrected); err != nil {
+		t.Fatal(err)
+	}
+	assert("only a completed suite with no run at H2", "checks_unread", true)
+	record(3, corrected, "merge-window", "completed", "success")
+	assert("only Dispatch's own merge-window run at H2", "checks_unread", true)
+	record(4, corrected, "Dispatch verification", "completed", "success")
+	assert("only Dispatch's own runs at H2", "checks_unread", true)
+	record(5, corrected, "lint", "completed", "success")
+	assert("a lint run beside Dispatch's own runs at H2", "checks_complete", false)
 	record(2, corrected, "ci-ok", "queued", "")
 	record(3, corrected, "merge-window", "in_progress", "")
 	assert("H2 ci-ok queued", "checks_pending", true, "ci-ok")
