@@ -964,6 +964,10 @@ func resultsGitHubServed(
 	return handler, database, served
 }
 
+func resultsReaderContext(ctx context.Context, served *server) context.Context {
+	return served.requestContext(withRequestViewer(ctx, model.BrowserActor("alice")))
+}
+
 func standingResultsClock(served *server) *clocktest.Fake {
 	stamps := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	served.resultsClock = stamps.Now

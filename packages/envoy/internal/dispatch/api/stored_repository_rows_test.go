@@ -637,6 +637,7 @@ func TestStoredRepositoryRowsReadAsTheirCasesSay(t *testing.T) {
 		f.public = true
 		f.readsAll(t, f.world, drives, storedrowstest.Readers)
 		t.Run("events", func(t *testing.T) { testStoredRowsEvents(t, f) })
+		t.Run("events over the socket", func(t *testing.T) { testStoredRowsSocketEvents(t, f) })
 		t.Run("covered repositories", func(t *testing.T) { testStoredRowsCoveredRepositories(t, f) })
 	})
 	t.Run("a deploy is written where the lookup closes no repository", testDeployWhereNothingIsClosed)

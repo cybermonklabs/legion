@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -364,6 +365,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		tagged = `"the-tag-of-the-unredacted-body"`
 	)
 	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedExec(t, rig.database, "the session of the hidden project", `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, $2, true)`, hiddenWriterSession, privateTestProject)
 	rig.makePrivate(t)
 	served := rig.served
 	holder := model.IssueClaim{At: time.Unix(0, 0).UTC(), Actor: model.Actor{
@@ -377,7 +379,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 	outsider := model.Viewer{Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}}
 	send := func(viewer model.Viewer, etag string, write http.HandlerFunc) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/comments/readable", nil)
-		request = request.WithContext(withHeldViewer(request.Context(), viewer))
+		request = request.WithContext(served.requestContext(withHeldViewer(request.Context(), viewer)))
 		if etag != "" {
 			request.Header.Set("If-None-Match", etag)
 		}
@@ -430,7 +432,7 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		})
 	}
 	hiddenCtx := withHeldViewer(t.Context(), outsider)
-	if _, err := served.fetchHolderLiveness(hiddenCtx, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
+	if _, err := served.fetchHolderLiveness(hiddenCtx, served.deps.Store.Pool, outsider, holder); err == nil || namesHiddenWriter(err.Error()) != "" {
 		t.Errorf("the refusal without a listener names the hidden holder: %v", err)
 	}
 	refusal, err := served.namedClaimConflict(hiddenCtx, claimConflict{claim: holder, liveTitle: hiddenWriterTitle, state: envoy.StateLive})
@@ -478,7 +480,8 @@ func TestARefusalStandsWhereItsReaderCannotBeResolved(t *testing.T) {
 
 func TestEventListsLeaveOutOtherPeoplesMarksForALimitedMember(t *testing.T) {
 	t.Parallel()
-	f, project := newProjectEventFixture(t, nil)
+	pages := &limitedMarkPages{completed: make(chan limitedMarkPage, liveEventsBuffer)}
+	f, project := newProjectEventFixture(t, pages)
 	mark := func(login string) model.Event {
 		return projectOwner(project).event("user_state.updated", model.Actor{Kind: "user", ID: login}, map[string]any{"login": login, "changed": []string{"pinned"}})
 	}
@@ -517,6 +520,203 @@ func TestEventListsLeaveOutOtherPeoplesMarksForALimitedMember(t *testing.T) {
 			})
 		}
 	}
+	t.Run("ws", func(t *testing.T) { checkMarksOnLiveSockets(t, f, project, pages) })
+}
+
+func checkMarksOnLiveSockets(t *testing.T, f projectEventFixture, project string, pages *limitedMarkPages) {
+	t.Helper()
+	issue := createdIssue(t, "file the visible marked issue", f.send(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "title": "A visible issue with personal marks", "force": true}, accessOwner)).Key
+	thread := createdID(t, f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A thread the other person takes part in."}, accessAdmin))
+	requireTaken(t, "reply to the other person's thread", f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A reply to mark read.", "reply_to": thread}, accessOwner), http.StatusCreated)
+	ask := createdID(t, f.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks",
+		map[string]any{"question": "When should this visible work start?"}, accessOwner))
+	host := httptest.NewServer(f.handler)
+	testcleanup.Add(t, host.Close)
+	dial := func(t *testing.T, login string) *socketClient {
+		t.Helper()
+		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(host.URL, "http")+"/ws/live?web_build=personal-mark-test", asUser(login)).
+			servedBy(f.database).read()
+	}
+	type markEvent struct {
+		kind, login, changed string
+	}
+	hidden := []markEvent{
+		{"user_state.updated", accessAdmin, "pinned"},
+		{"user_thread_state.updated", accessAdmin, ""},
+		{"user_state.updated", accessAdmin, "snoozed"},
+		{"settings.project_default_assignee.updated", "", ""},
+	}
+	read := func(t *testing.T, client *socketClient, want markEvent) int64 {
+		t.Helper()
+		_, event := nextEvent(t, client, "events")
+		var payload struct {
+			Login, Project, Assignee string
+			ThreadID                 string `json:"thread_id"`
+			Changed                  []string
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type != want.kind || payload.Login != want.login ||
+			want.changed != "" && !slices.Equal(payload.Changed, []string{want.changed}) {
+			t.Fatalf("recipient received event %d %s %s, want %s for %q changing %q", event.ID, event.Type, event.Payload, want.kind, want.login, want.changed)
+		}
+		if want.kind == "user_thread_state.updated" && payload.ThreadID != thread {
+			t.Fatalf("thread read event = %s, want thread %s", event.Payload, thread)
+		}
+		if want.kind == "settings.project_default_assignee.updated" && (payload.Project != project || payload.Assignee != accessFull) {
+			t.Fatalf("default-assignee event = %s, want %s assigned to %s", event.Payload, project, accessFull)
+		}
+		return event.ID
+	}
+	live := map[string]*socketClient{}
+	for _, login := range []string{accessRestricted, accessFull} {
+		live[login] = dial(t, login)
+	}
+	readUpdate := func(t *testing.T, client *socketClient, title string) {
+		t.Helper()
+		_, event := nextEvent(t, client, "events")
+		if event.Type != "issue.updated" || event.IssueKey == nil || *event.IssueKey != issue || !strings.Contains(string(event.Payload), title) {
+			t.Fatalf("event = %+v, want the visible issue update %q", event, title)
+		}
+	}
+	for _, client := range live {
+		subscribeEvents(t, client, "events", nil)
+	}
+	const readyTitle = "Ready for other people's marks"
+	requireTaken(t, "put a readable barrier before the personal marks", f.send(t, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"title": readyTitle}, accessOwner), http.StatusOK)
+	var since int64
+	for _, client := range live {
+		for {
+			_, event := nextEvent(t, client, "events")
+			if event.Type == "issue.updated" && event.IssueKey != nil && *event.IssueKey == issue && strings.Contains(string(event.Payload), readyTitle) {
+				if since != 0 && since != event.ID {
+					t.Fatalf("the readers received different barrier events: %d and %d", since, event.ID)
+				}
+				since = event.ID
+				break
+			}
+		}
+	}
+	writeMark := func(kind, id, login string, body map[string]any) {
+		t.Helper()
+		requireTaken(t, "write "+login+"'s "+kind+" mark", f.send(t, http.MethodPatch, "/api/v2/me/marks/"+kind+"/"+id, body, login), http.StatusOK)
+	}
+	writeMark("issue", issue, accessAdmin, map[string]any{"pinned": true})
+	writeMark("thread", thread, accessAdmin, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)})
+	writeMark("ask", ask, accessAdmin, map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)})
+	requireTaken(t, "change the visible project's default assignee", f.send(t, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee",
+		map[string]any{"assignee": accessFull}, accessOwner), http.StatusOK)
+	var hiddenIDs []int64
+	for _, want := range hidden {
+		hiddenIDs = append(hiddenIDs, read(t, live[accessFull], want))
+	}
+	pages.await(t, hiddenIDs)
+	for _, login := range []string{accessRestricted, accessFull} {
+		client := dial(t, login)
+		if start := subscribeEventsStart(t, client, "events", &since); start != liveEventsStart("events", since, true) {
+			t.Fatalf("%s's replay of other people's marks = %+v, want a complete replay from %d", login, start, since)
+		}
+		live[login+"/empty-replay"] = client
+		if login == accessFull {
+			for index, want := range hidden {
+				if id := read(t, client, want); id != hiddenIDs[index] {
+					t.Fatalf("replayed event = %d, want %d", id, hiddenIDs[index])
+				}
+			}
+		}
+	}
+	f.appendEvents(t, projectOwner(project).event("user_state.updated", model.Actor{Kind: "user", ID: accessRestricted},
+		map[string]any{"login": accessRestricted, "changed": []string{"pinned"}}))
+	const laterTitle = "Still readable after other people's marks"
+	requireTaken(t, "write a readable event after the filtered page", f.send(t, http.MethodPatch, "/api/v1/issues/"+issue,
+		map[string]any{"title": laterTitle}, accessOwner), http.StatusOK)
+	own := markEvent{"user_state.updated", accessRestricted, "pinned"}
+	for name, client := range live {
+		t.Run("continued/"+name, func(t *testing.T) {
+			read(t, client, own)
+			readUpdate(t, client, laterTitle)
+		})
+	}
+	for _, login := range []string{accessRestricted, accessFull} {
+		t.Run("replay/"+login, func(t *testing.T) {
+			client := dial(t, login)
+			if start := subscribeEventsStart(t, client, "events", &since); start != liveEventsStart("events", since, true) {
+				t.Fatalf("the replay left out events: %+v", start)
+			}
+			if login == accessFull {
+				for index, want := range hidden {
+					if id := read(t, client, want); id != hiddenIDs[index] {
+						t.Fatalf("replayed event = %d, want %d", id, hiddenIDs[index])
+					}
+				}
+			}
+			read(t, client, own)
+			readUpdate(t, client, laterTitle)
+		})
+	}
+}
+
+type limitedMarkPages struct {
+	completed chan limitedMarkPage
+}
+
+type limitedMarkPage struct {
+	ids  []int64
+	rows int64
+	err  error
+}
+
+type limitedMarkPageKey struct{}
+
+func (pages *limitedMarkPages) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	reader, held := model.SocketReader(ctx)
+	if !held || reader.ID != accessRestricted || !strings.Contains(data.SQL, eventSelect) ||
+		!strings.Contains(data.SQL, "where e.id = any($1::bigint[])") {
+		return ctx
+	}
+	ids, ok := data.Args[0].([]int64)
+	if !ok {
+		return ctx
+	}
+	return context.WithValue(ctx, limitedMarkPageKey{}, slices.Clone(ids))
+}
+
+func (pages *limitedMarkPages) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	ids, held := ctx.Value(limitedMarkPageKey{}).([]int64)
+	if !held {
+		return
+	}
+	select {
+	case pages.completed <- limitedMarkPage{ids: ids, rows: data.CommandTag.RowsAffected(), err: data.Err}:
+	case <-ctx.Done():
+	}
+}
+
+func (pages *limitedMarkPages) await(t *testing.T, ids []int64) {
+	t.Helper()
+	seen := map[int64]bool{}
+	for len(seen) < len(ids) {
+		page := testwait.Receive(t, "the limited recipient to read the other people's marks before any readable event", pages.completed)
+		if !slices.ContainsFunc(page.ids, func(id int64) bool { return slices.Contains(ids, id) }) {
+			continue
+		}
+		if page.err != nil {
+			t.Fatalf("read the limited recipient's page: %v", page.err)
+		}
+		if page.rows != 0 {
+			t.Errorf("a limited recipient read %d rows from a page containing only other people's marks: %v", page.rows, page.ids)
+		}
+		for _, id := range page.ids {
+			if slices.Contains(ids, id) {
+				seen[id] = true
+			}
+		}
+	}
 }
 
 func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
@@ -534,7 +734,7 @@ func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
 			servedBy(f.database).read()
 	}
 	live := map[string]*socketClient{}
-	for _, login := range []string{accessFull, accessOwner} {
+	for _, login := range []string{accessRestricted, accessFull, accessOwner} {
 		live[login] = dial(login)
 		subscribeEvents(t, live[login], "events", nil)
 	}
@@ -609,18 +809,32 @@ func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
 			check(t, login, readSocket(t, client))
 		})
 	}
-	for _, kind := range kinds {
-		if !liveEventNeedsProjection(model.Event{Type: kind, Actor: model.Actor{Kind: "user", ID: accessAdmin}, Payload: json.RawMessage(`{}`)}) {
-			t.Errorf("a live %s goes out without a read of its reader", kind)
-		}
-	}
 	queries.take()
+	f.readEvents(t, fmt.Sprintf("/api/v2/events?after=%d", since), accessFull)
+	if people, sessions := queries.take(); people != 0 || sessions != 1 {
+		t.Errorf("a full member's page of %d project events reads the known people %d times and the sessions %d times, want none and one", len(ids), people, sessions)
+	}
 	f.readEvents(t, fmt.Sprintf("/api/v2/events?after=%d", since), accessRestricted)
 	if people, sessions := queries.take(); people != 1 || sessions != 1 {
-		t.Errorf("a page of %d project events reads the known people %d times and the sessions %d times, want one read of each", len(ids), people, sessions)
+		t.Errorf("a limited member's page of %d project events reads the known people %d times and the sessions %d times, want one read of each", len(ids), people, sessions)
+	}
+	client := dial(accessRestricted)
+	queries.take()
+	if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+		t.Fatalf("the replay left out events: %+v", start)
+	}
+	check(t, accessRestricted, readSocket(t, client))
+	if people, sessions := queries.take(); people != 1 || sessions != 1 {
+		t.Errorf("a limited member's replay of %d project events reads the known people %d times and the sessions %d times, want one read of each", len(ids), people, sessions)
 	}
 	other := f.appendEvents(t, projectOwner(project).event("user_state.updated", model.Actor{Kind: "user", ID: accessRestricted},
 		map[string]any{"login": accessRestricted, "changed": []string{"pinned"}}))
+	if _, event := nextEvent(t, client, "events"); event.ID != other[0] {
+		t.Fatalf("the limited member receives event %d, want its own mark %d", event.ID, other[0])
+	}
+	if people, sessions := queries.take(); people != 0 || sessions != 0 {
+		t.Errorf("a live frame with no project event reads the known people %d times and the sessions %d times", people, sessions)
+	}
 	path := fmt.Sprintf("/api/v2/events?after=%d", other[0]-1)
 	awaitHorizonRead(t, f.database, path, func() []projectEventRow {
 		queries.take()
@@ -632,18 +846,20 @@ func TestProjectEventsNameOnlyWhomTheirReaderMayKnow(t *testing.T) {
 }
 
 type projectEventQueries struct {
-	mu               sync.Mutex
-	people, sessions int
+	mu                       sync.Mutex
+	people, sessions, titles int
 }
 
 func (queries *projectEventQueries) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	queries.mu.Lock()
 	defer queries.mu.Unlock()
-	switch data.SQL {
-	case projectNamedPeopleSQL:
+	switch {
+	case data.SQL == projectNamedPeopleSQL:
 		queries.people++
-	case access.RosterSessionsSQL:
+	case data.SQL == access.RosterSessionsSQL:
 		queries.sessions++
+	case strings.Contains(data.SQL, "session_title_readable"):
+		queries.titles++
 	}
 	return ctx
 }
@@ -656,6 +872,14 @@ func (queries *projectEventQueries) take() (people, sessions int) {
 	people, sessions = queries.people, queries.sessions
 	queries.people, queries.sessions = 0, 0
 	return people, sessions
+}
+
+func (queries *projectEventQueries) takeTitles() int {
+	queries.mu.Lock()
+	defer queries.mu.Unlock()
+	titles := queries.titles
+	queries.titles = 0
+	return titles
 }
 
 type projectEventRow struct {

@@ -1704,9 +1704,8 @@ func TestAPersonalTokensLiveUpgradeIsCheckedWhileItsViewerGateWaits(t *testing.T
 // the token, which its 4 s of life end, and whose check refuses it. The upgrade is then refused 401
 // TOKEN_EXPIRED, what a request with the token is answered, while the read still waits.
 //
-// Controls, each a planted edit: the sight gate wrapping the checks' loop (documentSocketHandler
-// handing holdUntilPrivate whileCallerResolves over seenDocumentSocket), so the checks start after
-// the viewer read, arms no check while the read waits, and the row gives up waiting for the first;
+// Controls, each a planted edit: documentSocketHandler reading the viewer (documentSocketViewer) in
+// front of whileCallerResolves, so the checks start after the viewer read, arms no check while the read waits, and the row gives up waiting for the first;
 // documentSocketViewer answering the read's own error in place of the check's refusal answers 500
 // INTERNAL.
 func TestAPersonalTokensDocumentUpgradeIsRefusedAtItsExpiryWhileItsViewerGateWaits(t *testing.T) {

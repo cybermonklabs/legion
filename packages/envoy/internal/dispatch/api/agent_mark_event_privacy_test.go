@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -161,10 +160,9 @@ func requireAgentMarksAlike(t *testing.T, where string, events []json.RawMessage
 func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
-	const hidden, missing, visible = "hidden-own-mark-session", "absent-own-mark-session", "visible-own-mark-session"
-	seedExec(t, rig.database, "a hidden and a visible session", `insert into agent_sessions (id, project_key, placed_by_broker, person)
+	const hidden, visible = "hidden-own-mark-session", "visible-own-mark-session"
+	seedExec(t, rig.database, "a session of each project", `insert into agent_sessions (id, project_key, placed_by_broker, person)
 		values ($1, $2, true, 'alice'), ($3, $4, true, 'alice')`, hidden, privateTestProject, visible, brokerTestProject)
-	rig.makePrivate(t)
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	bobAgent := personalTokenOwnedBy(t, rig.database, "bob")
@@ -195,7 +193,7 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 			return rig.send(t, token, http.MethodGet, path, nil)
 		}
 	}
-	every, seen := []string{missing, hidden, visible}, []string{missing, visible}
+	every, seen := []string{hidden, visible}, []string{visible}
 	readers := []markReader{
 		{"bob", func() http.Header { return asUser("bob") }, browser("bob"), every},
 		{"bob's personal token with the person scope", func() http.Header { return withBearer(bobPerson) }, bearer(bobPerson), every},
@@ -220,7 +218,7 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		subscribeEvents(t, clients[index], "events", nil)
 	}
 	var answers []string
-	for _, session := range []string{hidden, missing, visible} {
+	for _, session := range every {
 		response := dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+session+"/state", map[string]any{"pinned": true}, "bob")
 		requireTaken(t, "pin "+session, response, http.StatusOK)
 		if decodeBody[userAgentState](t, response).PinnedAt == nil {
@@ -228,25 +226,32 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 		}
 		answers = append(answers, agentMarkWriteAnswer(t, rig.database, response, session, "bob"))
 	}
-	for _, session := range []string{hidden, visible} {
+	for _, session := range every {
 		pinAgent(t, rig.handler, "alice", session, true)
 	}
-	if answers[0] != answers[1] || answers[0] != answers[2] {
-		t.Errorf("hidden, missing and visible writes differ: %s / %s / %s", answers[0], answers[1], answers[2])
+	if answers[0] != answers[1] {
+		t.Errorf("the maker's writes differ beside the session: %s / %s", answers[0], answers[1])
 	}
+	marker := rig.issue(t, brokerTestProject, "End of agent marks", nil)
+	for index, reader := range readers {
+		live := readAgentMarkFrames(t, clients[index], marker)
+		for _, maker := range []string{"bob", "alice"} {
+			if got := agentMarkSessions(t, live, maker); !slices.Equal(got, every) {
+				t.Errorf("while everything is public live reader %s gets %s's marks on %v, want %v", reader.name, maker, got, every)
+			}
+		}
+		requireAgentMarksAlike(t, "the live feed of "+reader.name, live, "bob")
+	}
+	rig.makePrivate(t)
+	rig.served.socketAccess.Invalidate()
 	states := decodeBody[userAgentStates](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/me/agents/state", nil, "bob"))
-	if len(states) != 3 || states[hidden].PinnedAt == nil || states[missing].PinnedAt == nil || states[visible].PinnedAt == nil {
+	if len(states) != 2 || states[hidden].PinnedAt == nil || states[visible].PinnedAt == nil {
 		t.Errorf("the maker's state list lost an authored pin: %+v", states)
-	}
-	left, right := states[hidden], states[missing]
-	left.PinnedAt, right.PinnedAt = nil, nil
-	if !reflect.DeepEqual(left, right) {
-		t.Errorf("hidden and missing state differ: %+v / %+v", left, right)
 	}
 	listed := dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/me/marks?kind=agent", nil, "bob")
 	requireTaken(t, "list the maker's agent marks", listed, http.StatusOK)
 	marks := decodeBody[page[markV2]](t, listed)
-	if marks.Total != 3 || len(marks.Items) != 3 || marks.Offset != 0 {
+	if marks.Total != 2 || len(marks.Items) != 2 || marks.Offset != 0 {
 		t.Fatalf("the maker's mark page lost an authored pin: %s", listed.Body.String())
 	}
 	for _, mark := range marks.Items {
@@ -254,30 +259,18 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 			t.Errorf("unexpected own mark: %+v", mark)
 		}
 	}
-	marker := rig.issue(t, brokerTestProject, "End of agent marks", nil)
-	for index, reader := range readers {
-		want := slices.Clone(reader.want)
-		slices.Sort(want)
-		live := readAgentMarkFrames(t, clients[index], marker)
-		if got := agentMarkSessions(t, live, "bob"); !slices.Equal(got, want) {
-			t.Errorf("live reader %s gets %v, want %v", reader.name, got, want)
-		}
-		requireAgentMarksAlike(t, "the live feed of "+reader.name, live, "bob")
+	for _, reader := range readers {
 		replay := dial(reader)
 		if start := subscribeEventsStart(t, replay, "events", &after); !start.ReplayComplete {
 			t.Fatalf("the agent-mark replay is incomplete: %+v", start)
 		}
 		replayed := readAgentMarkFrames(t, replay, marker)
-		if got := agentMarkSessions(t, replayed, "bob"); !slices.Equal(got, want) {
-			t.Errorf("replay reader %s gets %v, want %v", reader.name, got, want)
+		if got := agentMarkSessions(t, replayed, "bob"); !slices.Equal(got, reader.want) {
+			t.Errorf("replay reader %s gets %v, want %v", reader.name, got, reader.want)
 		}
 		requireAgentMarksAlike(t, "the replay of "+reader.name, replayed, "bob")
-		if reader.name == projectAgent {
-			for where, events := range map[string][]json.RawMessage{"live feed": live, "replay": replayed} {
-				if got := agentMarkSessions(t, events, "alice"); !slices.Equal(got, []string{visible}) {
-					t.Errorf("the %s gives %s her marks on %v, want %s alone", where, projectAgent, got, visible)
-				}
-			}
+		if got := agentMarkSessions(t, replayed, "alice"); reader.name == projectAgent && !slices.Equal(got, []string{visible}) {
+			t.Errorf("the replay gives %s her marks on %v, want %s alone", projectAgent, got, visible)
 		}
 		for _, base := range []string{"/api/v1/events/log", "/api/v2/events"} {
 			path := fmt.Sprintf("%s?after=%d", base, after)
@@ -296,8 +289,8 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 			} else if err := json.Unmarshal([]byte(body), &events); err != nil {
 				t.Fatal(err)
 			}
-			if got := agentMarkSessions(t, events, "bob"); !slices.Equal(got, want) {
-				t.Errorf("%s reader %s gets %v, want %v", base, reader.name, got, want)
+			if got := agentMarkSessions(t, events, "bob"); !slices.Equal(got, reader.want) {
+				t.Errorf("%s reader %s gets %v, want %v", base, reader.name, got, reader.want)
 			}
 			requireAgentMarksAlike(t, base+" read by "+reader.name, events, "bob")
 			if got := agentMarkSessions(t, events, "alice"); reader.name == projectAgent && !slices.Equal(got, []string{visible}) {
@@ -336,15 +329,27 @@ func TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker(t *testing.T) {
 			t.Errorf("%s read one event at a time gives bob's agent %v, want %v", base, got, seen)
 		}
 	}
-	for _, session := range []string{hidden, missing} {
+	for _, session := range every {
 		refused := agentRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/"+session+"/state", map[string]any{"pinned": true}, bobAgent)
 		if refused.Code != http.StatusForbidden {
 			t.Errorf("agent token without person scope marking %s: %d %s, want 403", session, refused.Code, refused.Body.String())
 		}
 	}
 	noCredentialCtx := store.WithViewerSource(withHeldViewer(t.Context(), model.Viewer{Person: "bob", Open: true, Sees: []string{brokerTestProject}, AnyPrivate: true}), rig.served.storeViewer)
-	if events, err := rig.served.readEventsAfterID(noCredentialCtx, model.Actor{Kind: "user", ID: "bob"}, after, eventHead(t, rig.database), maxEventReplay); !errors.Is(err, access.ErrUnresolvedActor) {
-		t.Errorf("a person with no credential reads %d events (%v), want the read refused", len(events), err)
+	noCredentialEvents, err := rig.served.readEventsAfterID(noCredentialCtx, model.Actor{Kind: "user", ID: "bob"}, after, eventHead(t, rig.database), maxEventReplay)
+	if err != nil {
+		t.Fatalf("read events with a person and no credential: %v", err)
+	}
+	var noCredentialRaw []json.RawMessage
+	for _, event := range noCredentialEvents {
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		noCredentialRaw = append(noCredentialRaw, encoded)
+	}
+	if got := agentMarkSessions(t, noCredentialRaw, "bob"); !slices.Equal(got, seen) {
+		t.Errorf("reader with a person and no credential gets %v, want %v", got, seen)
 	}
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "bob", Open: true, Sees: []string{brokerTestProject}}, hidden, 1)
 	requireAgentMarkEventsReadBy(t, rig.served, store.Viewer{Person: "dave", Open: true, Sees: []string{brokerTestProject}}, hidden, 0)

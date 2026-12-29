@@ -132,7 +132,7 @@ func (scene Scene) Cases(t testing.TB) []Case {
 // Check fails t where the whole bytes of the frame that reader got hold what they may not, or lack what they must.
 func (framed Case) Check(t testing.TB, reader Reader, frame []byte) {
 	t.Helper()
-	if frame == nil && reader == Limited && framed.Event.Type == notForLimited {
+	if frame == nil && slices.Contains(withheld[framed.Event.Type], reader) {
 		return
 	}
 	if frame == nil {
@@ -221,8 +221,19 @@ const (
 	refusal = `"session AGENT (TITLE) does not advertise btw"`
 )
 
-// notForLimited is the one event type that the event feed keeps from a limited member.
-const notForLimited = "settings.project_default_assignee.updated"
+// withheld are the readers from whom the event feed keeps an event of a type, whoever wrote it. The scene's events about a
+// repository name no stored pull request or deploy, so no project that the limited member sees shows them. A merge batch
+// is for a reader of every project alone.
+var withheld = map[string][]Reader{
+	"settings.project_default_assignee.updated": {Limited},
+	"deploy.recorded":                        {Limited},
+	"deploy.written":                         {Limited},
+	"issue.deployed":                         {Limited},
+	"issue.pull_request_attribution_changed": {Limited},
+	"issue.pull_request_closed":              {Limited},
+	"merge_window.stack_lending_changed":     {Limited},
+	"merge_bot.group_recorded":               {Outside, Limited},
+}
 
 // uncovered are the event types that no Place holds, and the reason.
 var uncovered = map[string]string{
@@ -329,6 +340,8 @@ func written(kind string) string {
 		return `{"` + field + `":"ISSUE"}`
 	}
 	switch {
+	case contracts.IsDispatchChildEvent(kind):
+		return `{"` + contracts.DispatchChildKeyField + `":"ISSUE"}`
 	case strings.HasPrefix(kind, "ask."):
 		return `{"id":"QUESTION","ask_id":"QUESTION","issue_key":"ISSUE","author":` + person + `,"question":"Which way?","options":[],"created_at":` + at + `}`
 	case kind == model.RoleUndeliveredEventType:

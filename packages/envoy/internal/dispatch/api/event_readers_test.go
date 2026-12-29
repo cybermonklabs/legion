@@ -21,18 +21,6 @@ func dialEvents(t *testing.T, server *httptest.Server, database *store.Store, he
 	return openLiveSocketAt(t, gws.DefaultDialer, liveEventsURL(server), header).servedBy(database).read()
 }
 
-func requireNoLiveFeed(t *testing.T, server *httptest.Server, header http.Header) {
-	t.Helper()
-	conn, response, err := dialLive(t, gws.DefaultDialer, liveEventsURL(server), header)
-	if err == nil {
-		_ = conn.Close()
-		t.Fatal("the live socket serves a limited member, so this test must read what it sends them")
-	}
-	if response == nil || response.StatusCode != http.StatusForbidden {
-		t.Fatalf("the live socket answers a limited member %v, %v; want 403", response, err)
-	}
-}
-
 func eventsUntilIssue(t *testing.T, client *socketClient, last string) []json.RawMessage {
 	t.Helper()
 	var events []json.RawMessage

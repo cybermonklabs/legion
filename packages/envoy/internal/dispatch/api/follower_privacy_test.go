@@ -373,11 +373,6 @@ func TestAThreadsHiddenFollowersLeaveItsList(t *testing.T) {
 			if got := rig.followerEvents(t, issue, reader.login, root); !slices.Equal(got, want) {
 				t.Errorf("the reader's events are\n%q, want\n%q", got, want)
 			}
-			for _, kind := range []string{"thread.follower_added", "thread.follower_removed"} {
-				if !liveEventNeedsProjection(model.Event{Type: kind, Actor: model.Actor{Kind: "user", ID: brokerTestPerson}, Payload: json.RawMessage(`{}`)}) {
-					t.Errorf("a live %s goes out without a read of its reader", kind)
-				}
-			}
 		})
 	}
 }
