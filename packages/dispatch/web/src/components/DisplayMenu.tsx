@@ -147,7 +147,6 @@ export function DisplayMenu({
       open={open}
       openOnArrow={openOnArrow}
       panelLabel={label}
-      pressClosesToTrigger={closeOnChoice}
       role={role}
       size={size}
     >

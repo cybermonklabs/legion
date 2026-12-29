@@ -75,7 +75,7 @@ function uncoveredSpan(panel: Element, control: Element): Span {
   return { bottom, top };
 }
 
-function scrollPanelToShow(panel: HTMLElement, control: Element): void {
+export function scrollPanelToShow(panel: HTMLElement, control: Element): void {
   let { bottom, top } = control.getBoundingClientRect();
   for (let box = control.parentElement; box !== null && box !== panel; box = box.parentElement) {
     if (CLIPPING_OVERFLOW[getComputedStyle(box).overflowY] !== true) continue;

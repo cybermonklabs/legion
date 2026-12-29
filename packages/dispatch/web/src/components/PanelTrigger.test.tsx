@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
+import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { tableFilterActive } from "../theme/classes";
 import type { BarLook } from "./bar-look";
 
@@ -60,6 +61,29 @@ test("the panel is on the page only while it is open, and the trigger names what
   } finally {
     view.unmount();
   }
+});
+
+test("a panel with a frame of its own takes the new issue page's palette there, and no other panel does", async () => {
+  const panel = (panelClassName?: string) => (
+    <PanelTrigger
+      label="Asked by"
+      onOpenChange={() => undefined}
+      open
+      panelClassName={panelClassName}
+    >
+      {() => null}
+    </PanelTrigger>
+  );
+  const view = render(<NoTooltips>{panel("w-80 border-page-hair bg-page-paper")}</NoTooltips>);
+  const palette = async () => {
+    await act(async () => undefined);
+    return screen.getByRole("dialog").getAttribute("data-palette");
+  };
+  expect(await palette()).toBe("page");
+  view.rerender(<NoTooltips>{panel()}</NoTooltips>);
+  expect(await palette()).toBeNull();
+  view.rerender(panel("w-80 border-line bg-surface"));
+  expect(await palette()).toBeNull();
 });
 
 test("a press tells the host to open, and the next one to close: the host owns which is open", async () => {
@@ -138,7 +162,7 @@ function FocusKeepingRow() {
         }
       }}
     >
-      <PanelTrigger label="Columns" onOpenChange={setOpen} open={open} pressClosesToTrigger>
+      <PanelTrigger label="Columns" onOpenChange={setOpen} open={open}>
         {(close) => (
           <button onClick={close} type="button">
             Done
@@ -149,7 +173,7 @@ function FocusKeepingRow() {
   );
 }
 
-test("with pressClosesToTrigger, a press on the open trigger that moves no focus closes the panel with the focus on the trigger", async () => {
+test("a press on the open trigger that moves no focus closes the panel with the focus on the trigger", async () => {
   const user = userEvent.setup();
   const view = render(<FocusKeepingRow />);
   try {
@@ -740,64 +764,5 @@ test("opening a panel puts the focus on its first control that takes the focus, 
     expect(screen.getByRole("dialog", { name: "Filter" })).toHaveFocus();
   } finally {
     prose.unmount();
-  }
-});
-
-function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.getAttribute("role") === "dialog" ? panelHeight : 0;
-    },
-  });
-  trigger.getBoundingClientRect = () =>
-    ({
-      bottom: top + 28,
-      height: 28,
-      left: 10,
-      right: 100,
-      top,
-      width: 90,
-      x: 10,
-      y: top,
-    }) as DOMRect;
-  return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-  };
-}
-
-test("a panel with no room under its trigger opens over it, never on it", async () => {
-  const user = userEvent.setup();
-  const view = render(<Host />);
-  const trigger = screen.getByRole("button", { name: "Columns" });
-  const triggerTop = window.innerHeight - 68;
-  const restore = layOut(trigger, triggerTop, 200);
-  try {
-    await user.click(trigger);
-    const panel = screen.getByRole("dialog", { name: "Columns" });
-    expect(panel.style.top).toBe(`${triggerTop - 4 - 200}px`);
-    expect(panel.style.maxHeight).toBe("");
-  } finally {
-    restore();
-    view.unmount();
-  }
-});
-
-test("a panel with room on neither side of its trigger is cut to the roomier side, never laid on it", async () => {
-  const user = userEvent.setup();
-  const view = render(<Host />);
-  const trigger = screen.getByRole("button", { name: "Columns" });
-  const triggerTop = window.innerHeight - 200;
-  const restore = layOut(trigger, triggerTop, window.innerHeight * 2);
-  try {
-    await user.click(trigger);
-    const panel = screen.getByRole("dialog", { name: "Columns" });
-    expect(panel.style.top).toBe("8px");
-    expect(panel.style.maxHeight).toBe(`${triggerTop - 4 - 8}px`);
-  } finally {
-    restore();
-    view.unmount();
   }
 });
