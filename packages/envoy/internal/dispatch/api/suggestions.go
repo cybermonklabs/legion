@@ -838,7 +838,7 @@ func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
-	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool)
+	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool, false)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -896,7 +896,7 @@ func (s *server) runRelatedMeaningQueue(
 }
 
 func (s *server) relatedSearch(
-	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
+	ctx context.Context, tx pgx.Tx, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
 	matches relatedMatches, excluded []string, trees bool, vectors []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
@@ -916,16 +916,21 @@ func (s *server) relatedSearch(
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
 	args = append(args, vectors...)
-	rows, err := q.Query(ctx, query, args...)
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	response, err := scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	parameters := searchParameters{
+		text: relatedSearchQuery(picked.Terms), limit: suggestionSearchDepth, trees: trees,
+		clock: s.clock(), deadline: s.clock().Now().Add(s.relatedAllowance()),
+	}
+	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters,
+		searchSnippetQuery{term: snippetTerm, tsquery: &picked.TSQuery})
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	states, err := relatedAskStates(ctx, q, response.Results)
+	states, err := relatedAskStates(ctx, tx, response.Results)
 	if err != nil && ctx.Err() == nil {
 		s.log().Warn("dispatch: related items carry no ask state", "error", err)
 	}

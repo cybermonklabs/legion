@@ -904,8 +904,8 @@ func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testin
 			t.Errorf("IndexRetired(%q) = true; want false", name)
 		}
 	}
-	if listed := RetiredIndexes(); !slices.Equal(listed, []string{retiredGraph}) {
-		t.Fatalf("RetiredIndexes() = %q; want [%s]", listed, retiredGraph)
+	if listed, want := RetiredIndexes(), withNarrowInboxIndexes(retiredGraph); !slices.Equal(listed, want) {
+		t.Fatalf("RetiredIndexes() = %q; want %q", listed, want)
 	}
 }
 
@@ -951,7 +951,8 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
 	}
 	dropped, err := store.RetireIndexes(ctx)
-	if want := []string{retiredGraph, "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"}; err != nil || !slices.Equal(dropped, want) {
+	want := append(withNarrowInboxIndexes(retiredGraph), "public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew")
+	if err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
 	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {

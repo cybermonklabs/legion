@@ -27,6 +27,17 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 			if servedBootCall(t, w, r, project) {
 				return
 			}
+			key := project + "-1"
+			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				w.Header().Set("Content-Type", "application/json")
+				if err := json.NewEncoder(w).Encode(map[string]any{
+					"issue": key, "project": project, "revision": 2, "open": true, "labeled": true,
+					"status": "todo", "admission": map[string]bool{"eligible": false},
+				}); err != nil {
+					t.Errorf("write Dispatch workflow: %v", err)
+				}
+				return
+			}
 			if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues" {
 				t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
 				http.NotFound(w, r)
@@ -34,7 +45,8 @@ func admissionReconcileSleeping(t *testing.T, seconds int) (config.Config, *pgxp
 			}
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode([]map[string]any{{
-				"key": project + "-1", "project": project, "title": "Listed issue", "status": "backlog", "last_seq": 2,
+				"key": key, "project": project, "title": "Listed issue", "status": "todo", "last_seq": 2,
+				"labels": []string{"legion"}, "resolved_repo": "acme/widgets",
 			}}); err != nil {
 				t.Errorf("write Dispatch listing: %v", err)
 			}
@@ -68,15 +80,20 @@ func TestBootServesAfterAdmissionReconcileOutlastsTheBootBudget(t *testing.T) {
 	ctx := testwait.Context(t)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = repositoriesGitHub(t)
 	o.bootTimeout = budget
+	started := time.Now()
 	startDaemon(t, cfg, o)
+	if elapsed := time.Since(started); elapsed < budget {
+		t.Fatalf("the daemon served after %s, before the held admission exceeded %s", elapsed, budget)
+	}
 
 	var status string
 	if err := pool.QueryRow(ctx, `select status from dispatch_issues where key = $1`, cfg.Project+"-1").Scan(&status); err != nil {
 		t.Fatalf("read the committed listing: %v", err)
 	}
-	if status != "backlog" {
-		t.Fatalf("the committed issue's status = %q, want backlog", status)
+	if status != "todo" {
+		t.Fatalf("the committed issue's status = %q, want todo", status)
 	}
 }
 

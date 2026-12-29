@@ -160,6 +160,8 @@ type DispatchArgs struct {
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
+	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
+
 	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
 	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
 
@@ -313,12 +315,14 @@ type DispatchClusterArgs struct {
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
 
 // DispatchConnectionBudgetArgs are connectionBudget's terms: the instance's connections, each
-// role's budget, and the other processes that hold some of the instance's connections.
+// role's budget, the other processes that hold some of the instance's connections, and, under each
+// role's key, the replicas that an apply lowering that workload's replicas lowers from.
 type DispatchConnectionBudgetArgs struct {
-	MaxConnections int                   `pulumi:"maxConnections"`
-	OtherDatabases int                   `pulumi:"otherDatabases"`
-	Roles          map[string]int        `pulumi:"roles"`
-	OtherProcesses []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+	MaxConnections   int                   `pulumi:"maxConnections"`
+	OtherDatabases   int                   `pulumi:"otherDatabases"`
+	Roles            map[string]int        `pulumi:"roles"`
+	OtherProcesses   []DispatchProcessArgs `pulumi:"otherProcesses,optional"`
+	PreviousReplicas map[string]int        `pulumi:"previousReplicas,optional"`
 }
 
 // Annotate names the type gcp:DispatchConnectionBudget in the schema, for the reason
@@ -620,6 +624,11 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 				return "connectionBudget.roles", true
 			}
 		}
+		for key := range b.PreviousReplicas {
+			if bus.HoldsSeed(key) {
+				return "connectionBudget.previousReplicas", true
+			}
+		}
 		for i, process := range b.OtherProcesses {
 			if bus.HoldsSeed(process.Kind) {
 				return fmt.Sprintf("connectionBudget.otherProcesses[%d].kind", i), true
@@ -676,6 +685,7 @@ type dispatchSettings struct {
 	migrateDeadlineSeconds                      int
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
+	requireOutsideTaskArchitectSession          bool
 	issueCreateOutageProjects                   []string
 	meaningGraphBuildMemory                     *string
 	meaningGraphBuildCPUs                       *int
@@ -1064,6 +1074,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"migrateDeadlineSeconds", args.MigrateDeadlineSeconds != nil},
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
+		{"requireOutsideTaskArchitectSession", args.RequireOutsideTaskArchitectSession},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
 		{"meaningGraphBuildMemory", args.MeaningGraphBuildMemory != nil},
 		{"meaningGraphBuildCpus", args.MeaningGraphBuildCpus != nil},
@@ -2040,6 +2051,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	}
 	s.parentStatusRuleProjects = args.ParentStatusRuleProjects
 	s.issueCreateScope = args.IssueCreateScope
+	s.requireOutsideTaskArchitectSession = args.RequireOutsideTaskArchitectSession
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
 	}

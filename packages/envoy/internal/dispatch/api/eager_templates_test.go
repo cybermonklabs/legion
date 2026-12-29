@@ -36,6 +36,7 @@ var (
 	}
 	filteredBaseUsers = []string{
 		"TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss",
+		"TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
 		"TestFilteredFallbackCannotRefreshItsAllowance",
 		"TestFilteredPassAndExactReadTimeoutsRecover",
