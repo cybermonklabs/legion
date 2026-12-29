@@ -461,12 +461,14 @@ test("FO5: a first page that names only a gap which the host has saved already e
   saveAll(rig);
   giveGap(rig, "handled");
   expect(rig.state.mailbox.savedGaps).toEqual([gap()]);
-  const mail = { ...known(1n), list_seq: null, gaps: true };
+  const mail = { ...known(), list_seq: null };
   rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
   rig.answer("list", { status: "no_list" });
   saveAll(rig);
   rig.answer("list", { ...STORED, list: { ...whole, list_seq: 2n } });
   saveAll(rig);
+  const back = { ...known(1n), list_seq: 2n, gaps: true };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail: back }).run();
   const before = rig.given().length;
   rig.answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
   expect(rig.given().slice(before)).toMatchObject([{ item: { kind: "message" } }]);
