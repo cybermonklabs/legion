@@ -823,7 +823,9 @@ func foldTargetBase(t *testing.T, tour *routeTour, _ apiRoute) (string, tourRequ
 	}
 	caller := newBrokerCaller(t)
 	answer := liveNamedToken(caller.jkt)
-	answer.Session = foldArchitect
+	// liveNamedToken names the broker fixture's own project. authorizeChildFold refuses a caller
+	// whose project is not the fold's (api/issue_fold.go:84), so the token must carry this one.
+	answer.Session, answer.Projects = foldArchitect, []string{project}
 	token := "a-tour-fold-architect-token-" + child
 	tour.brokerSays(token, answer)
 	return project, tourRequest{
