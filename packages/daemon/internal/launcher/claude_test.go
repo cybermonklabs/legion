@@ -1122,6 +1122,24 @@ func (r *runKeeperRig) wantNoRow(path, when string) {
 	}
 }
 
+func TestAClaimTakenBeforeTheFirstConversationPreventsEverySave(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	k := r.claimedKeeper("", "role-before-first", 1)
+	r.takeClaim(k, "role-before-first", 2)
+	first := r.file(claudeSession)
+	write(t, first, "{\"n\":1}\n", time.Now())
+	r.opens(k)(claudeSession)
+	r.save(k)
+	r.wantNoRow(first, "after the claim was taken before the first conversation opened")
+	appendTo(t, first, "{\"n\":2}\n")
+	r.save(k)
+	r.wantNoRow(first, "after a later save of the same conversation")
+	if !k.stale {
+		t.Error("the keeper did not stop saving for the rest of the generation")
+	}
+}
+
 func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)

@@ -300,7 +300,7 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 }
 
 func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
-	if k.fence != nil && !k.placeholder {
+	if k.fence != nil {
 		if err := k.holdsClaim(ctx); err != nil {
 			return err
 		}

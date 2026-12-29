@@ -137,7 +137,7 @@ func (k *claudeKeeper) own(claim string, generation uint64, owner string) {
 func (k *claudeKeeper) fenced() bool { return k != nil && k.fence != nil }
 
 func (k *claudeKeeper) acquire(ctx context.Context, conn *ompsessions.Conn) error {
-	if k.fence == nil || k.placeholder {
+	if k.fence == nil {
 		return nil
 	}
 	opening, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
