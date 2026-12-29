@@ -32,8 +32,8 @@ class DiskGuard(unittest.TestCase):
 
 
     def test_live_observer_replays_pressure_from_real_filesystem(self):
-        store = self.scratch / 'bazel-remote'
-        store.mkdir()
+        store = self.root / 'tmp' / 'legion-bazel' / 'repository-cache' / 'contents'
+        store.mkdir(parents=True)
         (store / 'retained').write_bytes(b'x' * 4096)
         marker = self.scratch / 'ci-build-and-test' / 'build.exit'
         marker.parent.mkdir()
@@ -61,7 +61,7 @@ class DiskGuard(unittest.TestCase):
             text = observer['replay']()
             self.assertRegex(text, r'Runner disk pressure: [\d,]+ bytes and [\d,]+ inodes available')
             self.assertRegex(text, r'Sample: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+00:00')
-            self.assertRegex(text, r'(?m)^.*2 inodes  Bazel local cache store \(proxy\).*'
+            self.assertRegex(text, r'(?m)^.*2 inodes  Bazel repository contents cache.*'
                                    r'scan spans the successful build exit marker')
         finally:
             fixture.terminate()

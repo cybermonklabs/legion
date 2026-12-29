@@ -23,7 +23,7 @@ jobs:
   calibrate:
     name: calibration ${{ matrix.run }}
     runs-on: ubuntu-24.04-arm
-    # A hang guard only: the race build, from the remote cache or from nothing, and two migrations.
+    # A hang guard for the race build and two migrations.
     timeout-minutes: 60
     strategy:
       # Each run reports its own figures, whatever another's does.

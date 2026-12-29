@@ -12,8 +12,6 @@ fi
 case "$tool:$machine" in
   bazelisk:x86_64) row=bazelisk arch=amd64 ;;
   bazelisk:aarch64) row=bazelisk-aarch64 arch=arm64 ;;
-  bazel-remote:x86_64) row=bazel-remote arch=amd64 ;;
-  bazel-remote:aarch64) row=bazel-remote-aarch64 arch=arm64 ;;
   changie:x86_64) row=changie arch=amd64 ;;
   changie:aarch64) row=changie-aarch64 arch=arm64 ;;
   helm:x86_64) row=helm arch=amd64 ;;
@@ -37,7 +35,7 @@ esac
 version=$(ci_tools_field "$row" version)
 [ -n "$version" ] || { echo "fetch-ci-tool.sh: the $row row of .github/ci-tools.yaml names no version" >&2; exit 1; }
 case $tool in
-  bazelisk | bazel-remote | shfmt) member='' ;;
+  bazelisk | shfmt) member='' ;;
   changie | prometheus-nats-exporter) member=$tool ;;
   helm) member=linux-$arch/helm ;;
   nats-server) member=nats-server-v$version-linux-$arch/nats-server ;;

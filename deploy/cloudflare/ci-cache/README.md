@@ -1,12 +1,12 @@
 # Legion CI's remote cache on Cloudflare R2
 
-`Pulumi.yaml` holds the Actions secrets that `.github/actions/setup-bazel` reads to reach the Bazel remote cache on Cloudflare R2:
+`Pulumi.yaml` manages the GitHub Actions secrets for the retained Bazel cache on Cloudflare R2:
 
 - `LEGION_CACHE_R2_ENDPOINT`: the account's S3 host, `<account id>.r2.cloudflarestorage.com`, with no scheme, since bazel-remote's `--s3.endpoint` takes a host;
 - `LEGION_CACHE_R2_BUCKET`: the bucket's name;
 - `LEGION_CACHE_R2_ACCESS_KEY_ID` and `LEGION_CACHE_R2_SECRET_ACCESS_KEY`: the CI key.
 
-CI connects with the region `auto`.
+The cache uses the S3 region `auto`.
 R2 charges nothing for data sent out, so a job's downloads cost nothing; storage and requests are billed (https://developers.cloudflare.com/r2/pricing/).
 
 ## Credentials
@@ -16,7 +16,7 @@ The CI key is an R2 API token with **Object Read & Write** on this bucket alone:
 Its S3 form is an access key id, the token's id, and a secret access key, the SHA-256 of the token's value.
 On the owner's laptop the token is the agent-tier key `R2_API_KEY_LEGION`, and its S3 form is `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
 
-Every job of this repository reads and writes with the one CI key; a run from a fork gets no secret.
+The current Legion CI workflows run without the Cloudflare R2 cache. Older workflow revisions that still configure the cache can use this key. Runs from forks receive no cache secret.
 
 ## Expiry rules
 

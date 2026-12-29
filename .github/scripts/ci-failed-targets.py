@@ -21,6 +21,7 @@ CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
 MAX_XML_BYTES = 16 << 20
 CAS_KEY = r'([0-9a-f]{64})/([0-9]{1,18})'
 CAS_XML = re.compile(r'bytestream://[^/?#]+/(?:[^?#]+/)?blobs/' + CAS_KEY)
+# Older hosted archives index their saved XML by these URIs. Verify the local bytes without fetching the URI.
 HOSTED_CACHE_PREFIX = r'bytestream://127\.0\.0\.1:9092/blobs/'
 HOSTED_CAS_XML = re.compile(HOSTED_CACHE_PREFIX + CAS_KEY)
 HOSTED_CACHE_OUTPUT = re.compile(HOSTED_CACHE_PREFIX + r'[0-9a-f]{64}/[0-9]+')

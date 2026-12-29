@@ -404,7 +404,6 @@ jobs:
           sparse-checkout: |
             /.bazelversion
             /.github/actions/install-changie/
-            /.github/actions/remote-cache-drain/
             /.github/actions/setup-bazel/
             /.github/actions/worker-notice-sources/
             /.github/ci-tools.yaml

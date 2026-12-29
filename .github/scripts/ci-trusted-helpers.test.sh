@@ -36,7 +36,7 @@ merge_of() {
   printf '%s\n' "$merge"
 }
 
-for helper in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+for helper in .github/actions/setup-bazel/action.yml \
   bazel/stage-change-base.py bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
   .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
   mkdir -p "$origin/${helper%/*}"

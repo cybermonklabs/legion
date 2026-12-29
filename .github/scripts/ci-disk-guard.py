@@ -118,7 +118,6 @@ def directories(temp, temporary_root=Path('/tmp')):
     yield Scan('Bazel repository cache root', repository, context=True)
     yield Scan('Bazel repository contents cache', repository / 'repository-cache/contents')
     yield Scan('Bazel repository cache excluding contents', repository / 'repository-cache', 'repository')
-    yield Scan('Bazel local cache store (proxy)', temp / 'bazel-remote')
     comparisons = [temp / name for name in names
                    if name.startswith('bazel-diff.') and (temp / name / 'base').is_dir()]
     if not comparisons:

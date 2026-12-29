@@ -174,7 +174,7 @@ jobs:
           fi
           bazel_version=$(<"$GITHUB_WORKSPACE/.bazelversion")
           printf 'USE_BAZEL_VERSION=%s\n' "$bazel_version" >> "$GITHUB_ENV"
-          for path in .github/actions/setup-bazel/action.yml .github/actions/remote-cache-drain/action.yml \
+          for path in .github/actions/setup-bazel/action.yml \
             bazel/stage-change-base.py bazel/check-inventory.sh bazel/test-inventory.sh .github/scripts/ci-selection-inputs.py \
             .github/scripts/ci-oom-kills.sh bazel/tools/test-docker.sh; do
             base_entry=$(git ls-tree "$LEGION_BASE_SHA" -- "$path")
