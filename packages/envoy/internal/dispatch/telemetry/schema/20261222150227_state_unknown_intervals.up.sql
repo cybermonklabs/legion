@@ -226,4 +226,3 @@ FROM events.issue_facts
 WHERE issue_key != '' AND project IN (
     SELECT project FROM events.legion_state_events WHERE deployment = 'fill' AND issue_key = '' AND kind = 'unknown');
 
-GRANT ON CLUSTER events SELECT ON events.state_unknown_intervals TO legion_dispatch_reader;

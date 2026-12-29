@@ -74,6 +74,6 @@ WHERE project IN (SELECT project_key FROM events.public_projects);
 
 -- legion_dispatch_reader reads both views, legion_reader the public one alone
 -- (20261217065554_events_store says why each statement runs ON CLUSTER events).
-GRANT ON CLUSTER events SELECT ON events.project_deploys TO legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.project_deploys TO legion_dispatch_reader, legion_reader;
 
-GRANT ON CLUSTER events SELECT ON events.project_deploys_public TO legion_reader, legion_dispatch_reader;
+GRANT ON CLUSTER events SELECT ON events.project_deploys_public TO legion_dispatch_reader;
