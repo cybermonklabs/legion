@@ -16,6 +16,7 @@ go_library(
         "lacking_servers.go",
         "stored_record_bytes.go",
         "topology.go",
+        "waiting_items.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",
     visibility = ["//visibility:public"],
@@ -35,6 +36,7 @@ go_test(
         "fixed_infra-9512_test.go",
         "lacking_servers_test.go",
         "topology_test.go",
+        "waiting_items_test.go",
     ],
     deps = [
         ":topology",
