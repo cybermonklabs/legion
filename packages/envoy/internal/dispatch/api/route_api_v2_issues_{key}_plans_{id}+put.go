@@ -64,7 +64,7 @@ var _ = declareRow(func(s *server) routeRow {
 		},
 		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
+			ownerBusyRefusal, undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal,
 			runReportForbiddenRefusal, runReportConflictRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
