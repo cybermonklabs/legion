@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"testing"
@@ -54,10 +55,15 @@ func TestCommandSignInFenceRefusesLapsedMembershipWithoutEndingTheSession(t *tes
 	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); err != nil {
 		t.Fatalf("fresh membership: %v", err)
 	}
+	broken, breakIt := context.WithCancel(ctx)
+	breakIt()
+	var refusal *apiError
+	if err := w.server.confirmGoingSignInOn(broken, pool, grant); err == nil || errors.As(err, &refusal) {
+		t.Fatalf("a read that failed: %v, want the fault itself and not an ended sign-in", err)
+	}
 	if _, err := pool.Exec(ctx, `update people set sub = null, confirmed_at = now() - interval '2 hours' where email = $1`, session.Login); err != nil {
 		t.Fatal(err)
 	}
-	var refusal *apiError
 	if err := w.server.confirmGoingSignInOn(ctx, pool, grant); !errors.As(err, &refusal) || refusal.code != apicode.GoingPlanChanged {
 		t.Fatalf("lapsed membership: %v, want GOING_PLAN_CHANGED", err)
 	}

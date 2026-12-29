@@ -137,6 +137,9 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		if err == nil {
 			err = reader.release(ctx, plan)
 		}
+		if err == nil {
+			err = reader.tell(ctx, plan)
+		}
 		var refused goingplan.Refusal
 		switch {
 		case errors.As(err, &refused):
