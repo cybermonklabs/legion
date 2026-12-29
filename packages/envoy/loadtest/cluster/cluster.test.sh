@@ -12451,6 +12451,8 @@ source "$here/test-sql-proxy.sh"
 source "$here/test-shape-readings.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-requests.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-requests.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-fleet.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

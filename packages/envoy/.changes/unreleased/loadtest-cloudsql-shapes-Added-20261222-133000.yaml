@@ -274,6 +274,7 @@ body: |-
   `campaign -first-alone` takes several shapes, and `-leave-instance` leaves the instance of a shape's first run up for a test of the operator's.
   A copy's two probe projects are public, since production has no private project; `cluster.sh probe-visibility` switches them, and a replay is refused where they do not fit it.
   The campaign ends a data cache's warm-up once the cache settled, by a rule that fits the 15 GiB steps of its metric, and the result says how each warm-up ended.
+  `up` and `shape` take `--dispatch-replicas` and `--dispatch-cpu` with `--layout all`, for several servers that each serve every role.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

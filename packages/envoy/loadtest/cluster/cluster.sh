@@ -16,7 +16,8 @@
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi]
 #                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--bus-allow-batched]
 #                 [--dispatch-env NAME=VALUE]... [--production-env NAME=VALUE]...
-#                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
+#                 [--layout all [--dispatch-replicas 1] [--dispatch-cpu 16]
+#                  | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
 #       Refuses, before it creates anything, a commit with no released or candidate image (naming
@@ -45,9 +46,9 @@
 #       (Dispatch's identity at the copy's listener, below), installs the copy (Postgres at
 #       production's Cloud SQL tier by default, db-custom-32-212992: --pg-cpu 32 / --pg-memory
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
-#       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; Dispatch 16 /
-#       --dispatch-memory, default 32Gi, which state.json keeps as dispatch_memory for every later
-#       render, listener 1 / 3Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
+#       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; each Dispatch
+#       server --dispatch-cpu 16 / --dispatch-memory, default 32Gi, which state.json keeps as
+#       dispatch_memory for every later render, listener 1 / 3Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu 8 / --runner-memory 16Gi), checks that the
 #       listener admits Dispatch's token and takes a send's role mark from it, copies the
 #       loadgen and (with --browsertype-commit) the static browsertype of that commit for browser
@@ -82,7 +83,9 @@
 #       dispatch-pprof, which the load generator calls, select only the pods whose
 #       dispatch-loadtest/api label is "true", the api pods; every Dispatch pod carries
 #       dispatch-loadtest/deployment, its Deployment's name, which the sampler writes into its
-#       cgroup lines. A layout flag beside --layout all, an unknown setting, a size that is no whole
+#       cgroup lines. --layout all runs --dispatch-replicas servers of every role (default 1), each
+#       of --dispatch-cpu CPUs (default 16) and --dispatch-memory, behind the same Services.
+#       A flag of the other layout, an unknown setting, a size that is no whole
 #       number from 1 to 99999 and a setting given twice are refused by name.
 #       The migrate step: before it renders Dispatch, up runs the Job migrate-probe, one pod of
 #       Dispatch's image running `envoy-dispatch settings` and then `envoy-dispatch migrate --help`
@@ -2907,7 +2910,7 @@ render_manifest() {
 
 # shellcheck disable=SC2016 # $cpu and $memory are jq's variables
 DEPLOYMENTS_JQ='def deployments: . as $s | (.deployments // [{name: "dispatch", roles: ["all"], replicas: 1, cpu: $cpu, pools: {}}])
-    | map(if .roles == ["all"] then .memory = ($s.dispatch_memory // $memory) else . end);
+    | map(.memory //= ($s.dispatch_memory // $memory));
   def serves_api: (.roles | index("api") != null or . == ["all"]);
   def dispatch_values: "DISPATCH_NAME=\(.name)", "DISPATCH_API=\(serves_api)", "DISPATCH_ROLES=\(if .roles == ["all"] then "" else .roles | join(",") end)",
     "DISPATCH_CPU=\(.cpu)", "DISPATCH_MEMORY=\(.memory)", (.pools as $p | $pools[] | "\(.)=\($p[.] // "")");'
@@ -7362,7 +7365,7 @@ resolve_runner_pod() {
   note "the runner Job's pod is $RUNNER_POD; every exec and cp of this run names it"
 }
 
-UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
+UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty"
@@ -7378,10 +7381,12 @@ layout_opts() {
           [ -z "${OPT[$role-$f]:-}" ] || die "up: --$role-$f is only for --layout split, where the $role role has a Deployment of its own"
         done
       done
-      # shellcheck disable=SC2016 # $cpu, $m and $n are jq's variables
-      LAYOUT_DEPLOYMENTS=$(jq -cn --arg cpu "$DISPATCH_CPU_DEFAULT" --arg m "$memory" --arg n "${P}dispatch" '[{name: $n, roles: ["all"], replicas: 1, cpu: $cpu, memory: $m, pools: {}}]')
+      LAYOUT_DEPLOYMENTS="[$(layout_role dispatch "${P}dispatch" all "$memory")]"
       ;;
     split)
+      for f in replicas cpu; do
+        [ -z "${OPT[dispatch-$f]:-}" ] || die "up: --dispatch-$f is only for --layout all, whose servers each run every role; --layout split takes --api-$f and --worker-$f"
+      done
       api=$(layout_role api "${P}dispatch" api,rooms "$memory")
       worker=$(layout_role worker "$DISPATCH_WORKER" worker "$memory")
       LAYOUT_DEPLOYMENTS="[$api,$worker]"
@@ -9161,7 +9166,7 @@ cmd_collect() {
 cmd_replay_prepare() {
   parse "namespace run manifest from-dir" "" "$@"
   positional 0 "no positional arguments"
-  local manifest=${OPT[manifest]:-} from_dir=${OPT[from-dir]:-} why
+  local manifest=${OPT[manifest]:-} from_dir=${OPT[from-dir]:-} why servers
   if [ -z "$manifest" ]; then
     use_run
     manifest=$RUN_DIR/tmp/replay-default.json
@@ -9176,6 +9181,9 @@ cmd_replay_prepare() {
   [ -z "${OPT[manifest]:-}" ] || use_run
   [ "$(state '.layout // "all"')" = all ] ||
     die "replay-prepare: run $RUN has layout $(state .layout); replay-prepare starts the one Deployment of every role and waits on its background fills, so it runs on a copy brought up with --layout all"
+  servers=$(dispatch_replicas | cut -d' ' -f2) || die "replay-prepare: reading the run's Dispatch servers from state.json failed"
+  [ "$servers" = 1 ] ||
+    die "replay-prepare: run $RUN has $servers Dispatch servers, and replay-prepare starts one and waits for it to idle, so the replays after it would measure one; bring the copy up with --dispatch-replicas 1"
   replay_prepare_run "$manifest" "$from_dir"
 }
 
