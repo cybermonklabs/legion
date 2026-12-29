@@ -215,7 +215,7 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 		retry := errors.Is(err, errTimelineNotStored) || errors.Is(err, ErrHeadNotStored) || errors.Is(err, errMergedHeadCINotKept)
 		// A pull request applied without the timeline stays owed for the timeline pass, which
 		// applies it with the settings. An authority event has no timeline part.
-		if fields, _ := readOwedPayload(string(delivery.Payload)); err == nil && keepForTimeline && !contracts.IsGitHubAuthorityKind(fields.Kind) {
+		if fields, _ := readOwedPayload(string(delivery.Payload)); err == nil && keepForTimeline && fields.Kind != "" {
 			continue
 		}
 		if err == nil || (!retry && timelineFinal(err)) {

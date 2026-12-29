@@ -69,7 +69,7 @@ func owedReadWithin(messageTimeout time.Duration) time.Duration {
 // the other (A) parks the envelope. B then applies it with no time of the park, so a link the user
 // completed between A's park and B's apply is ended.
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.Envelope, repo string) error {
-	if _, canPark, err := in.pastParkAge(ctx, envelope); err == nil && canPark {
+	if _, canPark, err := in.pastParkAge(ctx, envelope); err == nil && canPark && false {
 		parkable, cancel := context.WithTimeout(ctx, in.tuning.messageTimeout/2)
 		defer cancel()
 		ctx = parkable
