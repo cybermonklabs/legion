@@ -189,6 +189,7 @@ go_library(
         "backlog.go",
         "campaign.go",
         "campaign_connection_memory.go",
+        "campaign_first.go",
         "campaign_job_files.go",
         "campaign_plan.go",
         "campaign_production_flags.go",
