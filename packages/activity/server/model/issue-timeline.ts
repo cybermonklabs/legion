@@ -16,33 +16,50 @@ export class IssueTimelineReadError extends Error {
   }
 }
 
-type SavedIssueTimelineCheckpoint = IssueTimelineCheckpoint & { visibilityHeld: number };
-
-export function issueTimelineCheckpoint(db: Database): SavedIssueTimelineCheckpoint | null {
+export function issueTimelineState(db: Database): {
+  checkpoint: IssueTimelineCheckpoint | null;
+  visibilityHeld: boolean;
+} {
   const tables = db
     .query<{ name: string }, []>(
       `SELECT name FROM sqlite_schema
        WHERE name IN ('issue_timeline_checkpoint', 'issue_timeline_visibility_hold')`
     )
     .all();
-  if (!tables.some(({ name }) => name === "issue_timeline_checkpoint")) return null;
-  const held = tables.some(({ name }) => name === "issue_timeline_visibility_hold")
-    ? "EXISTS (SELECT 1 FROM issue_timeline_visibility_hold h WHERE h.generation_id = g.id)"
-    : "0";
-  return db
-    .query<SavedIssueTimelineCheckpoint, []>(`
-    SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt,
-      ${held} AS visibilityHeld
-    FROM issue_timeline_checkpoint t JOIN generation g ON g.id = t.generation_id
-  `)
-    .get();
+  const checkpoint = tables.some(({ name }) => name === "issue_timeline_checkpoint")
+    ? db
+        .query<IssueTimelineCheckpoint, []>(
+          `SELECT t.visibility_generation AS visibilityGeneration, t.cursor, t.observed_at AS observedAt
+           FROM issue_timeline_checkpoint t JOIN generation g ON g.id = t.generation_id`
+        )
+        .get()
+    : null;
+  const visibilityHeld =
+    tables.some(({ name }) => name === "issue_timeline_visibility_hold") &&
+    db
+      .query<{ singleton: number }, []>(
+        "SELECT h.singleton FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id"
+      )
+      .get() !== null;
+  return { checkpoint, visibilityHeld };
 }
 
-/** Holds the marks of this generation while keeping its certified cursor and observation. */
+/** The last withdrawal stays recorded after a new generation replaces the held one. */
+export function latestIssueTimelineHold(db: Database): string | null {
+  return (
+    db
+      .query<{ generation_id: string }, []>(
+        "SELECT generation_id FROM issue_timeline_visibility_hold WHERE singleton = 1"
+      )
+      .get()?.generation_id ?? null
+  );
+}
+
+/** Holds saved marks while keeping the generation and any certified checkpoint. */
 export function holdIssueTimelineVisibility(db: Database, generation: string) {
   db.run(
     `INSERT OR REPLACE INTO issue_timeline_visibility_hold
-     SELECT 1, generation_id FROM issue_timeline_checkpoint WHERE generation_id = ?`,
+     SELECT 1, id FROM generation WHERE id = ?`,
     [generation]
   );
 }
@@ -129,7 +146,6 @@ export function stageIssueTimeline(
       checkpoint.cursor,
       checkpoint.observedAt,
     ]);
-    written.run("DELETE FROM issue_timeline_visibility_hold");
     written.run("DELETE FROM stage_marks_missing");
     written.run("DELETE FROM stage_issues_refused");
   };

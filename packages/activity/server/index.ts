@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -13,6 +14,7 @@ import {
 import { refreshSecondsSetting } from "./freshness";
 import { createHandler, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
+import { latestIssueTimelineHold } from "./model/issue-timeline";
 import { surfaceHistoryReserveMs } from "./model/surface-history";
 import { serveReads, startReadPool } from "./read-pool";
 import { selfCommand } from "./self-command";
@@ -70,6 +72,11 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
   const main = routeRunner(
     registry.mainRoutes({
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
+      latestIssueTimelineHold() {
+        using metadata = new Database(dbPath, { readonly: true });
+        metadata.run("PRAGMA busy_timeout = 0");
+        return latestIssueTimelineHold(metadata);
+      },
       spawnSurface(name, receive) {
         registry.surfaceProcess(name);
         if (lifetime.signal.aborted) throw new Error("The Activity service is stopping.");

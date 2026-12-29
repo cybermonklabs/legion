@@ -13,7 +13,7 @@ import {
 import { HttpError } from "../../http";
 import { type ReadModel, surfacePreparation } from "../../model";
 import { type ActivityPointCache, readIndexedActivity } from "../../model/activity-index";
-import { issueTimelineCheckpoint } from "../../model/issue-timeline";
+import { issueTimelineState } from "../../model/issue-timeline";
 import { belongingPeriods, sessionSpans } from "../../model/session-spans";
 import {
   currentWorkHistory,
@@ -175,9 +175,10 @@ export class TimelineRead {
     // fill in parts does not reach the start of the window yet.
     markSurfaceAge(this.receipt, surfacePreparation(model.db, timelineSurface), from);
     this.db = model.db;
-    const checkpoint =
-      this.receipt.scope.kind === "experiments" ? null : issueTimelineCheckpoint(this.db);
-    const visibilityHeld = checkpoint?.visibilityHeld === 1;
+    const { checkpoint, visibilityHeld } =
+      this.receipt.scope.kind === "experiments"
+        ? { checkpoint: null, visibilityHeld: false }
+        : issueTimelineState(this.db);
     if (
       this.receipt.scope.kind !== "experiments" &&
       (visibilityHeld || checkpoint?.observedAt !== selection.observedAt)

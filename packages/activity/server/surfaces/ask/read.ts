@@ -3,7 +3,7 @@ import type { Coverage } from "../../../shared/contract";
 import type { TimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
-import { issueTimelineCheckpoint } from "../../model/issue-timeline";
+import { latestIssueTimelineHold } from "../../model/issue-timeline";
 
 export type Value = string | number | null;
 export type ReadStatement = {
@@ -63,8 +63,13 @@ export type ReadResult = {
     columns: string[];
     counts: Record<string, number>;
     sessionCoverage?: SessionCoverage;
+    /** The last visibility withdrawal at the read of issue_events. */
+    issueEventsHold?: string | null;
   };
 };
+
+export const issueEventsUnavailable =
+  "Activity cannot prove visibility for the saved issue events. The result is unknown.";
 
 export class ReaderError extends Error {
   constructor(
@@ -356,15 +361,11 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       .get();
     if (current?.id !== request.generation)
       throw new ReaderError("stale_generation", "A newer snapshot replaced the one being read.");
-    if (
-      explore?.tables.some(({ name }) => name === "issue_events") &&
-      issueTimelineCheckpoint(model.db)?.visibilityHeld === 1
-    )
-      throw new HttpError(
-        503,
-        "source_unavailable",
-        "Activity cannot prove visibility for the saved issue events. The result is unknown."
-      );
+    const issueEventsHold = explore?.tables.some(({ name }) => name === "issue_events")
+      ? latestIssueTimelineHold(model.db)
+      : undefined;
+    if (issueEventsHold === current.id)
+      throw new HttpError(503, "source_unavailable", issueEventsUnavailable);
     // A rolled-back writer leaves session spans from an older generation; a session read over
     // them would silently miss or add sessions.
     const sql = [...request.statements, ...(request.explore?.tables ?? [])].map(
@@ -418,7 +419,12 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     return {
       generation: request.generation,
       results,
-      explore: { ...answer, counts, ...(sessionCoverage && { sessionCoverage }) },
+      explore: {
+        ...answer,
+        counts,
+        ...(issueEventsHold !== undefined && { issueEventsHold }),
+        ...(sessionCoverage && { sessionCoverage }),
+      },
     };
   })();
 }

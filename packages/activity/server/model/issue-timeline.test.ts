@@ -10,19 +10,33 @@ import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel } from "./index";
 import { IssueTimelineReadError } from "./issue-timeline";
 
-test.each(["project", "repository"] as const)(
+test.each(["project", "repository", "legacy project"] as const)(
   "holds saved Timeline marks after the source withdraws %s visibility proof",
   async (scope) => {
     const model = openModel(":memory:", migrations);
     let proved = true;
     let failEarlier = false;
+    const savedStage = {
+      id: "stage-native",
+      at: 20,
+      kind: "stage.review",
+      label: "Review",
+      href: null,
+    };
+    const savedPull = {
+      id: "pull-example/widgets-7-opened",
+      at: 30,
+      kind: "pull.opened",
+      label: "#7 opened",
+      href: "https://github.com/example/widgets/pull/7",
+    };
     const data: Sources = {
       async *issues() {
         if (failEarlier) throw new Error("Issue read failed");
         yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
       },
       async visibleProjects() {
-        return !proved && scope === "project" ? [] : [{ project: "DEMO", issueKey: "DEMO-1" }];
+        return !proved && scope !== "repository" ? [] : [{ project: "DEMO", issueKey: "DEMO-1" }];
       },
       async *memberships() {},
       async *activity() {},
@@ -59,27 +73,21 @@ test.each(["project", "repository"] as const)(
               project: "DEMO",
               issueKey: "DEMO-1",
               version: "saved",
-              marks: [
-                {
-                  id: "stage-native",
-                  at: 20,
-                  kind: "stage.review",
-                  label: "Review",
-                  href: null,
-                },
-                {
-                  id: "pull-example/widgets-7-opened",
-                  at: 30,
-                  kind: "pull.opened",
-                  label: "#7 opened",
-                  href: "https://github.com/example/widgets/pull/7",
-                },
-              ],
+              marks: [savedStage, savedPull],
             },
           ],
         };
       },
     };
+    if (scope === "legacy project") {
+      delete data.issueTimeline;
+      data.markers = async function* () {
+        yield { ...savedPull, issueKey: "DEMO-1" };
+      };
+      data.stageMarkers = async function* () {
+        yield { ...savedStage, issueKey: "DEMO-1" };
+      };
+    }
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -124,11 +132,24 @@ test.each(["project", "repository"] as const)(
         { id: "pull-example/widgets-7-opened" },
         { id: "stage-native" },
       ]);
+      if (scope === "legacy project") {
+        failEarlier = true;
+        await expect(model.refresh(data, second, signal())).rejects.toThrow("reading issues");
+        const stillVisible = await get(saved.id);
+        expect(stillVisible.markers.rows).toEqual(allowed.markers.rows);
+        expect(stillVisible.receipt.coverage).toContainEqual(
+          expect.objectContaining({
+            source: "issue timeline visibility",
+            state: "unknown",
+            code: "no_coverage_record",
+          })
+        );
+      }
       proved = false;
       const refused = expect(model.refresh(data, second, signal())).rejects;
       if (scope === "project")
         await refused.toMatchObject({ cause: expect.any(IssueTimelineReadError) });
-      else await refused.toThrow("reading markers");
+      else await refused.toThrow(scope === "repository" ? "reading markers" : "reading issues");
       const held = await get(saved.id);
       expect(held.markers).toEqual({ rows: [], next: null });
       expect(held.receipt.coverage).toContainEqual(
@@ -140,7 +161,9 @@ test.each(["project", "repository"] as const)(
         })
       );
       expect(held.receipt.generation).toBe(saved.id);
-      expect(checkpoint(model)).toEqual({ cursor: "saved", observed_at: first.observedAt });
+      expect(checkpoint(model)).toEqual(
+        scope === "legacy project" ? null : { cursor: "saved", observed_at: first.observedAt }
+      );
       expect(marks(model)).toEqual(["pull-example/widgets-7-opened", "stage-native"]);
       expect(await getLane(saved.id)).toEqual([[]]);
       expect(readIssueEvents).toThrow("The result is unknown");

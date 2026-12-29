@@ -142,6 +142,7 @@ processRow(
 
 test("main routes take no read model, sources or store in their dependency type", () => {
   const deps: MainRouteDependencies = {
+    latestIssueTimelineHold: () => null,
     spawnSurface() {
       throw new Error("Not used");
     },
@@ -155,14 +156,14 @@ test("main routes take no read model, sources or store in their dependency type"
 });
 
 processRow(
-  "the service serves main routes from its own process with only the Dispatch origin and spawnSurface",
+  "the service gives main routes only their configured origin, visibility lookup and child launcher",
   async () => {
     const service = await startService(temp());
     try {
       const main = await service.get("/api/probe/main");
       expect(await main.json()).toEqual({
         pid: process.pid,
-        dependencies: ["dispatchOrigin", "spawnSurface"],
+        dependencies: ["dispatchOrigin", "latestIssueTimelineHold", "spawnSurface"],
       });
     } finally {
       await service.stop();

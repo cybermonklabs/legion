@@ -53,6 +53,7 @@ export const updateSchema = z.discriminatedUnion("type", [
     sessions: z.array(z.string().min(1)),
     sessionHost: z.string().min(1).nullable(),
     followable: z.boolean(),
+    issueEventsHold: z.string().nullable().optional(),
   }),
   z.strictObject({
     type: z.literal("failed"),
@@ -156,6 +157,7 @@ export async function answer(
   sessions: string[];
   sessionHost: string | null;
   followable: boolean;
+  issueEventsHold?: string | null;
 }> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const asked = parseQuestion(
@@ -192,6 +194,7 @@ export async function answer(
       queryId
     );
   };
+  let issueEventsHold: string | null | undefined;
   const result = await query({
     deps,
     input,
@@ -205,6 +208,9 @@ export async function answer(
     signal,
     onReading,
     onPlanRefusal: (reason) => logPlanRefusal(id, reason),
+    onIssueEventsRead: (lastHold) => {
+      issueEventsHold = lastHold;
+    },
   });
   const checked = askResultSchema.safeParse(result);
   if (!checked.success) {
@@ -219,6 +225,7 @@ export async function answer(
     sessions: parsed.sessions,
     sessionHost: parsed.sessionHost,
     followable: checked.data.kind === "verified" && canBeFollowed(parsed, prior),
+    issueEventsHold,
   };
 }
 

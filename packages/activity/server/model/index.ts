@@ -52,8 +52,8 @@ import { recordExperimentRefusal } from "./experiment-refusals";
 import {
   holdIssueTimelineVisibility,
   IssueTimelineReadError,
-  issueTimelineCheckpoint,
   issueTimelineRefusal,
+  issueTimelineState,
   stageIssueTimeline,
 } from "./issue-timeline";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
@@ -2259,10 +2259,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           });
         }
         let writeIssueTimeline: WriteGeneration | undefined;
-        const lastTimeline = issueTimelineCheckpoint(db);
+        const { checkpoint: lastTimeline, visibilityHeld } = issueTimelineState(db);
         if (sources.issueTimeline) {
           operation = stage("reading certified issue timeline marks");
-          const base = sameProjectsVisible && !lastTimeline?.visibilityHeld ? lastTimeline : null;
+          const base = sameProjectsVisible && !visibilityHeld ? lastTimeline : null;
           const answer = await sources.issueTimeline(cut, base, signal);
           signal.throwIfAborted();
           writeIssueTimeline = stageIssueTimeline(db, cut, base, answer);
@@ -2953,7 +2953,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // the first generation, also before the writer's own report reaches it.
         db.transaction(() => {
           if (writeFailure.run(reason, previous?.id ?? null).changes === 0) return;
-          if (previous && error instanceof IssueTimelineReadError)
+          if (
+            previous &&
+            error instanceof IssueTimelineReadError &&
+            issueTimelineState(db).checkpoint
+          )
             holdIssueTimelineVisibility(db, previous.id);
           if (error instanceof HostCoverageError)
             recordExperimentRefusal(

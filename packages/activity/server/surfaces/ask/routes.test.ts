@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { type AskJob, askJobSchema } from "../../../shared/ask";
 import { callerHeader, createHandler } from "../../http";
 import { openModel } from "../../model";
+import { latestIssueTimelineHold } from "../../model/issue-timeline";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -12,7 +13,7 @@ import type {
 } from "../../surface-modules";
 import { mainRoutes } from "./index";
 import { answer, failureCode, type RunMessage, runJob } from "./job";
-import { runQuery } from "./query";
+import { createQuery, runQuery } from "./query";
 
 const time = Date.parse("2025-02-14T00:00:00.000Z");
 const base = "http://localhost/api/ask";
@@ -100,7 +101,9 @@ async function service(query: typeof runQuery, store: StoreReader = async functi
     );
     return child;
   };
-  const handle = createHandler(mainRoutes({ spawnSurface }));
+  const handle = createHandler(
+    mainRoutes({ spawnSurface, latestIssueTimelineHold: () => latestIssueTimelineHold(model.db) })
+  );
   return { handle, children, model };
 }
 
@@ -120,6 +123,108 @@ async function settle(handle: (request: Request) => Promise<Response>, id: strin
   }
   return job;
 }
+
+test("a visibility withdrawal invalidates saved Ask answers that used issue events", async () => {
+  const query = createQuery({
+    complete: async (_prompt, input) => {
+      const { rows } = JSON.parse(input);
+      return rows
+        ? { text: rows.map(({ label }: { label: string }) => label).join(", ") }
+        : { reports: "other", sql: "SELECT id, label, href FROM issue_events ORDER BY id" };
+    },
+  });
+  const { handle, model } = await service(query);
+  let proved = true;
+  const cut = { from: time - 86_400_000, to: time };
+  const signal = new AbortController().signal;
+  const data: Sources = {
+    async *issues() {
+      yield { key: "DEMO-1", project: "DEMO", title: "Example", status: null, ancestors: [] };
+      yield { key: "NEXT-2", project: "NEXT", title: "Related", status: null, ancestors: [] };
+    },
+    async visibleProjects() {
+      return proved ? [{ project: "DEMO", issueKey: "DEMO-1" }] : [];
+    },
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async transcript() {
+      return [];
+    },
+    async coverage() {
+      return [];
+    },
+    async issueTimeline({ observedAt }) {
+      return proved && observedAt !== undefined
+        ? {
+            base: null,
+            checkpoint: { cursor: "saved", visibilityGeneration: "public", observedAt },
+            replacements: [
+              {
+                project: "DEMO",
+                issueKey: "DEMO-1",
+                version: "v1",
+                marks: [
+                  {
+                    id: "stage-example",
+                    at: time - 1000,
+                    kind: "stage.review",
+                    label: "Example review",
+                    href: null,
+                  },
+                ],
+              },
+            ],
+          }
+        : null;
+    },
+  };
+  const ask = async (question: object) =>
+    askJobSchema.parse(await (await handle(request(`?${selection}`, alice, question))).json()).id;
+  const askEvents = () => ask({ question: "Which events were recorded?", mode: "exploratory" });
+  try {
+    await model.refresh(data, cut, signal);
+    const old = await askEvents();
+    const cancel = await askEvents();
+    const afterRecovery = await askEvents();
+    const count = await ask({ question: "How many issues are in scope?" });
+    for (const id of [old, cancel, afterRecovery])
+      expect(await settle(handle, id)).toMatchObject({
+        status: "complete",
+        answer: {
+          text: "Example review",
+          queries: expect.arrayContaining([
+            expect.objectContaining({
+              rows: [{ id: "stage-example", label: "Example review", href: null }],
+            }),
+          ]),
+        },
+      });
+    expect((await settle(handle, count)).status).toBe("complete");
+    await model.refresh(data, cut, signal);
+    expect((await status(handle, old)).status).toBe("complete");
+    proved = false;
+    await expect(model.refresh(data, cut, signal)).rejects.toThrow("visibility receipt");
+    const unknown = { status: "failed", error: { code: "source_unavailable" } };
+    expect(await status(handle, old)).toMatchObject(unknown);
+    const follow = await handle(
+      request(`?${selection}`, alice, { question: "Show the evidence.", previous: old })
+    );
+    expect(follow.status).toBe(409);
+    expect((await status(handle, count)).status).toBe("complete");
+    const cancelled = await handle(request(`/cancel?id=${cancel}`, alice, {}));
+    expect(askJobSchema.parse(await cancelled.json())).toMatchObject(unknown);
+    const late = await askEvents();
+    expect(await settle(handle, late)).toMatchObject(unknown);
+    proved = true;
+    await model.refresh(data, cut, signal);
+    expect(await status(handle, afterRecovery)).toMatchObject(unknown);
+    expect((await settle(handle, await askEvents())).status).toBe("complete");
+  } finally {
+    model.close();
+  }
+});
 
 const neverQuery: typeof runQuery = () => {
   throw new Error("generation must not run");
@@ -368,7 +473,9 @@ test("a cancelled question discards an answer that arrives after the cancel", as
       kill: () => undefined,
     };
   };
-  const handle = createHandler(mainRoutes({ spawnSurface }));
+  const handle = createHandler(
+    mainRoutes({ spawnSurface, latestIssueTimelineHold: () => latestIssueTimelineHold(model.db) })
+  );
   const job = askJobSchema.parse(
     await (
       await handle(request(`?${selection}`, alice, { question: "How many issues are in scope?" }))
@@ -725,6 +832,7 @@ test("a named session over stale session spans fails as unknown", async () => {
 test("a question whose process cannot start fails at once and frees its place", async () => {
   const handle = createHandler(
     mainRoutes({
+      latestIssueTimelineHold: () => null,
       spawnSurface: () => {
         throw new Error("spawn failed");
       },

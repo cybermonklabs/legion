@@ -28,6 +28,8 @@ export type SurfaceDependencies = {
  * request. It reads in a surface child process instead. */
 export type MainRouteDependencies = {
   dispatchOrigin?: string;
+  /** One metadata row used to decide whether a completed Ask result can be replayed. */
+  latestIssueTimelineHold(): string | null;
   /** Starts the named surface process from the service's entry file. The service kills the child
    * when it stops. */
   spawnSurface(name: string, receive: (message: unknown) => void): SurfaceChild;

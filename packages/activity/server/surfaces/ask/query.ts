@@ -155,6 +155,7 @@ export type QueryRun = {
   signal: AbortSignal;
   onReading: () => void;
   onPlanRefusal?: (reason: string) => void;
+  onIssueEventsRead?: (lastHold: string | null) => void;
 };
 
 type Reader = (model: ReadModel, request: ReadRequest) => ReadResult;
@@ -785,6 +786,8 @@ export function createQuery({
           },
         }).explore;
         if (!explored) throw new Error("The exploratory read returned no result.");
+        if (explored.issueEventsHold !== undefined)
+          run.onIssueEventsRead?.(explored.issueEventsHold);
       } catch (cause) {
         // A publish during the model call or the pull request read replaces the snapshot that
         // the copy must come from; read the new one once instead of failing the question.
