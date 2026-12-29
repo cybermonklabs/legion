@@ -468,7 +468,7 @@ export function createClaudeRecordRuntime(
     },
     find,
     async complete(identity, outcome) {
-      await tracked(
+      void tracked(
         append([record("completion", { identity, confirmation: "confirmed", outcome })]),
       )
     },

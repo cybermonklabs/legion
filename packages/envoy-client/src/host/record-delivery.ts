@@ -323,7 +323,7 @@ export function createDeliveryCoordinator(
             throw new Error("Delivery effect belongs to another binding");
         }
         await beginning?.catch(() => undefined);
-        await append({
+        void append({
           format: 1,
           required: true,
           ...binding,
