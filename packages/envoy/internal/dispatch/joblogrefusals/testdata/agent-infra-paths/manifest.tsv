@@ -1,0 +1,40 @@
+log	path	case	records	classes	receipt	finding
+ci-lane-state-read.primary_403_request_id.txt	ci-lane-state-read	primary_403_request_id	1	primary	1 whole	0
+ci-lane-state-read.primary_403_no_request_id.txt	ci-lane-state-read	primary_403_no_request_id	1	primary	1 whole	0
+sessions-renovate-alert.primary_403_request_id.txt	sessions-renovate-alert	primary_403_request_id	1	primary	1 whole	0
+sessions-renovate-alert.primary_403_no_request_id.txt	sessions-renovate-alert	primary_403_no_request_id	1	primary	1 whole	0
+renovate-debian-snapshot.primary_403_request_id.txt	renovate-debian-snapshot	primary_403_request_id	1	primary	1 whole	0
+renovate-debian-snapshot.primary_403_no_request_id.txt	renovate-debian-snapshot	primary_403_no_request_id	1	primary	1 whole	0
+renovate-pin-metadata-net.primary_403_request_id.txt	renovate-pin-metadata-net	primary_403_request_id	1	primary	1 whole	0
+renovate-pin-metadata-net.primary_403_no_request_id.txt	renovate-pin-metadata-net	primary_403_no_request_id	1	primary	1 whole	0
+renovate-pin-metadata-attestation.primary_403_request_id.txt	renovate-pin-metadata-attestation	primary_403_request_id	1	primary	1 whole	0
+renovate-pin-metadata-attestation.primary_403_no_request_id.txt	renovate-pin-metadata-attestation	primary_403_no_request_id	1	primary	1 whole	0
+renovate-pin-metadata-git.git_unable_to_access_429.txt	renovate-pin-metadata-git	git_unable_to_access_429	1	git_transport|unclassified	1 whole	0
+renovate-pin-metadata-git.git_unable_to_access_404.txt	renovate-pin-metadata-git	git_unable_to_access_404	0	-	0 whole	0
+researcher-manual-release.primary_403_request_id.txt	researcher-manual-release	primary_403_request_id	1	primary	-	0
+researcher-manual-release.primary_403_no_request_id.txt	researcher-manual-release	primary_403_no_request_id	1	primary	-	0
+ctx-applied.primary_403_request_id.txt	ctx-applied	primary_403_request_id	1	primary	1 whole	0
+ctx-applied.primary_403_no_request_id.txt	ctx-applied	primary_403_no_request_id	1	primary	1 whole	0
+fenced-receipt.primary_403_request_id.txt	fenced-receipt	primary_403_request_id	1	primary	1 whole	0
+fenced-receipt.primary_403_no_request_id.txt	fenced-receipt	primary_403_no_request_id	1	primary	1 whole	0
+candidate-pass.primary_403_request_id.txt	candidate-pass	primary_403_request_id	1	primary	1 whole	0
+candidate-pass.primary_403_no_request_id.txt	candidate-pass	primary_403_no_request_id	1	primary	1 whole	0
+candidate-pass.graphql_rate_limited.txt	candidate-pass	graphql_rate_limited	1	primary	1 whole	0
+billing-load.primary_403_request_id.txt	billing-load	primary_403_request_id	1	primary	1 whole	0
+billing-load.primary_403_no_request_id.txt	billing-load	primary_403_no_request_id	1	primary	1 whole	0
+billing-token-scope.primary_403_request_id.txt	billing-token-scope	primary_403_request_id	1	primary	1 whole	0
+billing-token-scope.primary_403_no_request_id.txt	billing-token-scope	primary_403_no_request_id	1	primary	1 whole	0
+app-token.primary_403_request_id.txt	app-token	primary_403_request_id	1	primary	1 whole	0
+app-token.primary_403_no_request_id.txt	app-token	primary_403_no_request_id	1	primary	1 whole	0
+staging-app-token.primary_403_request_id.txt	staging-app-token	primary_403_request_id	1	primary	1 whole	0
+staging-app-token.primary_403_no_request_id.txt	staging-app-token	primary_403_no_request_id	1	primary	1 whole	0
+deploy-app-token.primary_403_request_id.txt	deploy-app-token	primary_403_request_id	1	primary	1 whole	0
+deploy-app-token.primary_403_no_request_id.txt	deploy-app-token	primary_403_no_request_id	1	primary	1 whole	0
+envoy-infra-attested.primary_403_request_id.txt	envoy-infra-attested	primary_403_request_id	1	primary	1 whole	0
+envoy-infra-attested.primary_403_no_request_id.txt	envoy-infra-attested	primary_403_no_request_id	1	primary	1 whole	0
+spend-actions-load.primary_403_request_id.txt	spend-actions-load	primary_403_request_id	1	primary	1 whole	0
+spend-actions-load.primary_403_no_request_id.txt	spend-actions-load	primary_403_no_request_id	1	primary	1 whole	0
+spend-actions-records.primary_403_request_id.txt	spend-actions-records	primary_403_request_id	1	primary	1 whole	0
+spend-actions-records.primary_403_no_request_id.txt	spend-actions-records	primary_403_no_request_id	1	primary	1 whole	0
+litellm-source-archive.git_unable_to_access_429.txt	litellm-source-archive	git_unable_to_access_429	1	git_transport|unclassified	-	0
+litellm-source-archive.git_unable_to_access_404.txt	litellm-source-archive	git_unable_to_access_404	0	-	-	0
