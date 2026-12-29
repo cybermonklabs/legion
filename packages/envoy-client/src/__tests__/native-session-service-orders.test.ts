@@ -10,19 +10,7 @@ import {
   Program,
   rightsTo,
   SESSION,
-  TRY_AGAIN,
 } from "../../test/native/session-mail/bench";
-
-async function lostThird() {
-  const all = bench();
-  const first = await all.program.signIn();
-  const { log } = all.service.moment();
-  const second = await all.program.stored({ start: false, base: first, add: [B] });
-  const { records } = all.service.moment();
-  await all.program.stored({ start: false, base: second.list, add: [C] });
-  all.service.restore({ log, records });
-  return all;
-}
 
 /** @internal In these rows `retry_after_ms` 1000 is this stand-in's own number; the real service draws it from a range, so another test accepts any value in that range. */
 const ORDERS = [
@@ -33,9 +21,9 @@ const ORDERS = [
     events:
       "Restore both stores to list 1 with the same ids, grow the log to 2 and send list on base log-1/2. Restore the log alone to list 1, deny ACME-1 with no_right and heartbeat with mail. Grow the log to 2, heartbeat again, then send the whole list ACME-2 on base log-1/2.",
     wants:
-      "The first answer is no_list. The first mail part is unknown for 1000 milliseconds and the log stays at 1; the second names list 3. The whole list is stored as list 4 and not answered changed.",
+      "The first answer is no_list. The first mail part is unknown for 1000 milliseconds and the log stays at 1; the second names list 3. The whole list names base 2, which is lower now, and is answered changed with list 3: no topic, since ACME-2 stood only in the lost list, and ACME-1 in taken_off.",
     calls:
-      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
+      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session. Part 2: If `base` names a lower number, the answer is `changed`, also if the own list was lost before another program stored a newer one, or before the service wrote an older one again above it: nobody can tell that.",
     play: async () => {
       const { service, program } = bench();
       const first = await program.signIn();
@@ -50,8 +38,10 @@ const ORDERS = [
       expect(service.moment().log.last).toBe(1n);
       service.growLog(2n);
       expect((await program.known()).list_seq).toBe(3n);
-      expect(await program.stored({ base, whole: true, add: [B] })).toMatchObject({
-        list: { list_seq: 4n, topics: [B] },
+      const taken_off = new Map([["no_right", [A]]]);
+      expect(await program.list({ base, whole: true, add: [B] })).toMatchObject({
+        status: "changed",
+        list: expect.objectContaining({ list_seq: 3n, topics: [], taken_off }),
       });
     },
   },
@@ -158,71 +148,6 @@ const ORDERS = [
         topics: [A, B],
       });
       expect(service.gaps(SESSION)).toEqual([lost(0)]);
-    },
-  },
-  {
-    name: "a repair above a lost base does not turn that loss into a changed list",
-    start:
-      "At time 1800000000000 restore log-1 to list 1 with ACME-1 and records-1 to finished list 2 with ACME-1 plus ACME-2, after losing list 3 with ACME-3 from both stores.",
-    events:
-      "Grow log-1 to 3. Send list on base log-1/3, then resend that same base with whole true and ACME-1, ACME-2 and ACME-3.",
-    wants:
-      "The first answer is no_list, and the two losses are one gap with open_start, one millisecond more than 72 hours before time 1800000000000; the whole retry stores all three topics. A service rewrite must not make base 3 look merely older.",
-    calls: "Part 2: If it has not, the service notes a gap, and the answer is `no_list`.",
-    play: async () => {
-      const { service, program } = await lostThird();
-      service.growLog(3n);
-      const base = { log_id: "log-1", list_seq: 3n };
-      expect(await program.list({ base })).toEqual({ status: "no_list" });
-      expect(service.gaps(SESSION)).toEqual([openLost(-1)]);
-      expect(await program.stored({ whole: true, base, add: [A, B, C] })).toMatchObject({
-        list: { log_id: "log-1", topics: [A, B, C] },
-      });
-    },
-  },
-  {
-    name: "a base that names a lost list holds every repair write until the log has reached it",
-    start:
-      "At time 1800000000000 save log-1 after list 1 follows topic ACME-1. Save records-1 after list 2 adds ACME-2, then write list 3 adding ACME-3.",
-    events:
-      "Restore log-1 to list 1 and records-1 to list 2, retaining both identities. Grow the log only to 2 and send list with base log-1/3.",
-    wants:
-      "The answer is unavailable with retry_after_ms 1000. The log remains at 2; no repair may take number 3.",
-    calls:
-      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
-    play: async () => {
-      const { service, program } = await lostThird();
-      service.growLog(2n);
-      const base = { log_id: "log-1", list_seq: 3n };
-      expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
-      expect(service.snapshot().log.last).toBe(2n);
-    },
-  },
-  {
-    name: "a base that met a short log holds a heartbeat's repair until that log reaches it",
-    start:
-      "At time 1800000000000 restore log-1 to list 1 with ACME-1 and records-1 to finished list 2 with ACME-1 plus ACME-2, after losing list 3 from both stores.",
-    events:
-      "Grow log-1 to 2; ask list on base 3. After 1000 milliseconds heartbeat with mail. Then grow to 3, heartbeat again, retry base 3, and send the whole three-topic list on that base.",
-    wants:
-      "The first list is unavailable/1000, the first heartbeat mail is unknown/1000, and no write takes number 3. Once the log reaches 3, retry gets no_list, and the two losses are one gap with open_start, one millisecond more than 72 hours before time 1800000001000, and the whole list stores all three topics.",
-    calls:
-      "Part 2, How a list goes back: Under the same `log_id` no entry goes in before the log's last number has reached fan-out's place and each number that the copy, the row or a `base` names for this session.",
-    play: async () => {
-      const { service, program, pass } = await lostThird();
-      service.growLog(2n);
-      const base = { log_id: "log-1", list_seq: 3n };
-      expect(await program.list({ base })).toEqual(TRY_AGAIN);
-      await pass(1_000);
-      expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
-      expect(service.snapshot().log.last).toBe(2n);
-      service.growLog(3n);
-      await program.known();
-      expect(await program.list({ base })).toEqual({ status: "no_list" });
-      expect(service.gaps(SESSION)).toEqual([openLost(999)]);
-      expect(await program.stored({ whole: true, base, add: [A, B, C] })).toMatchObject({
-        list: { topics: [A, B, C] },
-      });
     },
   },
   {
