@@ -54,6 +54,21 @@ func (rig taskWorkflowRig) holdSettlementRepository(t *testing.T) {
 	setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), settlementRepo)
 }
 
+func (f taskSettlementFixture) recordCurrentPullProof(t *testing.T, revision string) {
+	t.Helper()
+	seedExec(t, f.database, "record the pull's verified repository at its exact head", `
+		update pull_request_heads set attribution_complete = true,
+			verified_head_repository = repo, verified_repository_head_sha = head_sha,
+			verified_repository_event_at = event_at
+		where repo = $1 and number = $2 and issue_key = $3 and head_sha = $4`,
+		settlementRepo, settlementPull, f.issue.Key, revision)
+	head, err := workflowstore.ReadTaskPullHead(t.Context(), f.database.Pool, settlementRepo, settlementPull)
+	if err != nil || head.Head != revision || head.InRepository == nil || !*head.InRepository ||
+		!head.AttributionComplete || !head.Identified() {
+		t.Fatalf("the fixture did not record the identified same-repository pull at %s: %+v (%v)", revision, head, err)
+	}
+}
+
 func (f taskSettlementFixture) confirmAt(t *testing.T, attempt string, worker tourCaller, head string) string {
 	t.Helper()
 	binding := uuid.NewString()
