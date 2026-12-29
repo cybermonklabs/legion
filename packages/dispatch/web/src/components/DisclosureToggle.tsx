@@ -22,7 +22,6 @@ export function ChevronIcon({ expanded }: { expanded: boolean }): ReactNode {
 }
 
 export function DisclosureToggle({
-  compact = false,
   controls,
   expanded,
   label,
@@ -30,7 +29,6 @@ export function DisclosureToggle({
   testId,
   textClassName = textSecondaryOnCanvas,
 }: {
-  compact?: boolean;
   controls?: string;
   expanded: boolean;
   label: string;
@@ -42,17 +40,12 @@ export function DisclosureToggle({
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={
-        compact
-          ? `bar-control flex max-w-full items-center gap-1 text-left ${textClassName}`
-          : `flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`
-      }
-      data-list-group-toggle={compact ? "" : undefined}
+      className={`flex min-h-11 items-center gap-1 text-sm font-medium ${textClassName}`}
       data-testid={testId}
       onClick={onToggle}
       type="button"
     >
-      {compact ? <span className="truncate">{label}</span> : label}
+      {label}
       <span className={disclosureButtonText}>
         <ChevronIcon expanded={expanded} />
       </span>

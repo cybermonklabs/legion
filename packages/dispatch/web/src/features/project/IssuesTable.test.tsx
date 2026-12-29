@@ -2832,6 +2832,30 @@ test("a row's Start next stays held until the list read again takes it away, and
   expect(screen.getByTestId("issues-table-scroll")).not.toHaveFocus();
 });
 
+test("a row's Start next says it is busy while its write is out", async () => {
+  const user = userEvent.setup();
+  const write = Promise.withResolvers<Issue>();
+  const send = spyOn(api, "send").mockImplementation(() => write.promise as never);
+  restores.push(() => send.mockRestore());
+  table(
+    [
+      issue("CORE-1", { labels: ["legion"], rank: "B" }),
+      issue("CORE-2", { labels: ["legion"], rank: "C" }),
+    ],
+    "",
+    { inMain: true }
+  );
+  const row = await screen.findByRole("row", { name: "CORE-2 Work CORE-2" });
+  const startNext = within(row).getByRole("button", { name: "Start next" });
+  expect(startNext).not.toHaveAttribute("aria-busy");
+  await user.click(startNext);
+  await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(startNext).toHaveAttribute("aria-busy", "true");
+  expect(startNext).toHaveAttribute("aria-disabled", "true");
+  await act(async () => write.resolve(savedIssue("CORE-2")));
+  await afterFrameAndTasks();
+});
+
 test("a row's Start next refused after an unanswered attempt, whose list read again lands past the request deadline, is let go at that deadline, and its row keeps the focus when the read takes Start next away", async () => {
   const send = spyOn(api, "send")
     .mockImplementationOnce((request, bounds) => {

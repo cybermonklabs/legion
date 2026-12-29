@@ -4,6 +4,7 @@
 import type { Issue } from "../web/src/api/types";
 import { CONTROL } from "../web/src/components/control-names";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
+import { writer } from "./agent-name";
 import {
   type FakeSession,
   listedSession,
@@ -2154,6 +2155,133 @@ test("the issues table box makes no unnamed Tab stop @firefox", async ({ browser
 
     const stops = await walkTabStops(page, { bound: 500 });
     expectNoUnnamedScrollStop({ "project issues table at 1280": stops });
+  } finally {
+    await context.close();
+  }
+});
+
+const QUEUED_AUTHOR =
+  "Dispatch list migration agent for headings, tables and the controls a reader presses on the project List";
+const PLAIN_AUTHOR =
+  "Dispatch table migration agent for the project List, its group headings and their counts";
+const NAME_LEAST = 64;
+const LEAST_CONTRAST = 3;
+
+function headingSizes(control: Element) {
+  const drawn = (node: Element | undefined) => {
+    if (node === undefined) throw new Error(`a part is missing in "${control.textContent}"`);
+    const words = document.createRange();
+    words.selectNodeContents(node);
+    const box = node.getBoundingClientRect();
+    return {
+      cut: node.scrollWidth > node.clientWidth,
+      right: box.right,
+      text: (node.textContent ?? "").trim(),
+      width: box.width,
+      words: words.getBoundingClientRect().width,
+    };
+  };
+  const parts = [...control.querySelectorAll("span")];
+  const continued = parts.find((part) => part.textContent === "(continued)");
+  return {
+    continued: continued === undefined ? null : drawn(continued),
+    count: drawn(parts.find((part) => /\bissues?\b/.test(part.textContent ?? ""))),
+    height: control.getBoundingClientRect().height,
+    name: drawn(parts.find((part) => part.hasAttribute("title"))),
+    right: control.getBoundingClientRect().right,
+  };
+}
+
+function triangleContrast(control: Element): number {
+  const pen = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+  const triangle = control.querySelector("svg");
+  if (pen === null || triangle === null) throw new Error("no canvas, or no triangle to read");
+  let paper: Element | null = control;
+  while (paper !== null && getComputedStyle(paper).backgroundColor === "rgba(0, 0, 0, 0)") {
+    paper = paper.parentElement;
+  }
+  if (paper === null) throw new Error("nothing is painted behind the heading");
+  const light = (colour: string) => {
+    if (!CSS.supports("color", colour)) throw new Error(`no colour: "${colour}"`);
+    pen.fillStyle = colour;
+    pen.fillRect(0, 0, 1, 1);
+    const [red = 0, green = 0, blue = 0] = [...pen.getImageData(0, 0, 1, 1).data].map((value) => {
+      const part = value / 255;
+      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+  };
+  const ink = light(getComputedStyle(triangle).color);
+  const ground = light(getComputedStyle(paper).backgroundColor);
+  return (Math.max(ink, ground) + 0.05) / (Math.min(ink, ground) + 0.05);
+}
+
+// SLOW(>=2s): thirty-one issues seeded, read at three widths, two groupings and both schemes.
+test("a group heading on one line cuts its name first, to 64 px, and only then its count, and its fold triangle stands out", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const queued = await Promise.all(
+    Array.from({ length: 28 }, (_unused, index) =>
+      createIssue(
+        { project: "CORE", title: `Queued ${index}` },
+        writer("e2e-queued", QUEUED_AUTHOR)
+      )
+    )
+  );
+  await Promise.all(
+    queued.map((issue) => patchIssue(issue.key, { labels: ["legion"], status: "todo" }))
+  );
+  await Promise.all(
+    Array.from({ length: 3 }, (_unused, index) =>
+      createIssue({ project: "CORE", title: `Plain ${index}` }, writer("e2e-plain", PLAIN_AUTHOR))
+    )
+  );
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const headingOf = (name: string) =>
+      page.locator("[data-list-group-toggle]").filter({ hasText: name });
+    await page.goto("/projects/CORE/issues?group=author&nofilter=1&size=25&page=2");
+    for (const width of [1440, 390, 360]) {
+      await page.setViewportSize({ height: 844, width });
+      const long = await headingOf(QUEUED_AUTHOR).evaluate(headingSizes);
+      const plain = await headingOf(PLAIN_AUTHOR).evaluate(headingSizes);
+      const read = `${width} px: ${JSON.stringify({ long, plain })}`;
+      expect(long.continued?.cut, `"(continued)" is whole at ${read}`).toBe(false);
+      expect(plain.count.cut, `a plain count is whole at ${read}`).toBe(false);
+      for (const { count, height, name, right } of [long, plain]) {
+        expect(height, `the toggle is one line high at ${read}`).toBe(28);
+        expect(name.width, `the name keeps its room at ${read}`).toBeGreaterThanOrEqual(NAME_LEAST);
+        expect(count.right, `the count ends inside its toggle at ${read}`).toBeLessThanOrEqual(
+          right + 0.5
+        );
+        if (count.cut) {
+          expect(name.width, `the name gave way before the count at ${read}`).toBeLessThanOrEqual(
+            NAME_LEAST + 0.5
+          );
+        }
+      }
+      if (width === 360) expect(long.count.cut, `the long count is cut at ${read}`).toBe(true);
+    }
+
+    await page.goto("/projects/CORE/issues?group=status&nofilter=1");
+    const todo = await headingOf("Todo").evaluate(headingSizes);
+    expect(todo.name.text).toBe("Todo");
+    expect(
+      Math.abs(todo.name.width - todo.name.words),
+      `"Todo" is no wider than its words: ${JSON.stringify(todo.name)}`
+    ).toBeLessThanOrEqual(0.5);
+
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+      await page.reload();
+      await expect(headingOf("Todo")).toBeVisible();
+      expect(
+        await headingOf("Todo").evaluate(triangleContrast),
+        `the triangle's contrast on its line in ${colorScheme}`
+      ).toBeGreaterThanOrEqual(LEAST_CONTRAST);
+    }
   } finally {
     await context.close();
   }

@@ -168,7 +168,7 @@ function KeptEditEntry({
           {refusal}
         </p>
       )}
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-end gap-2 pr-1 xl:any-pointer-coarse:gap-y-4">
         {insertsText ? (
           <>
             <p

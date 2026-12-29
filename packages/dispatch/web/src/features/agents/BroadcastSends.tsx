@@ -136,7 +136,7 @@ export function BroadcastSends({
       aria-label="Sends"
       className={`max-h-28 overflow-y-auto rounded-xl border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
     >
-      <ul className="space-y-1">
+      <ul className="space-y-1 xl:any-pointer-coarse:space-y-3">
         {rows.map((row) => {
           const count = agentCount(row.send.input.session_ids.length);
           const restoreReasonId = `${reasonId}-${row.id}`;

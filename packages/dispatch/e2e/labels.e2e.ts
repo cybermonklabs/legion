@@ -284,7 +284,9 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await labelSearch.blur();
     await labelSearch.tap({ position: { x: 12, y: 12 } });
     await expect(labelSearch).toBeFocused();
-    expect(await labelSearch.evaluate(node => (node as HTMLInputElement).selectionStart)).toBeLessThan(4);
+    expect(
+      await labelSearch.evaluate((node) => (node as HTMLInputElement).selectionStart)
+    ).toBeLessThan(4);
     await labelSearch.clear();
     const shots = process.env.DISPATCH_LABEL_SCREENSHOT_DIR;
     if (shots !== undefined) {
@@ -302,7 +304,10 @@ test("the label controls keep touch-sized targets and the filtered list fits the
     await expectFieldRow(page.getByRole("option", { exact: true, name: "docs, 1 issue" }));
     await expectFieldRow(page.getByRole("button", { name: "Clear labels" }));
     await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
-    await expect(page.getByRole("option", { exact: true, name: "docs, 1 issue" })).toHaveAttribute("aria-selected", "false");
+    await expect(page.getByRole("option", { exact: true, name: "docs, 1 issue" })).toHaveAttribute(
+      "aria-selected",
+      "false"
+    );
     await page.getByRole("option", { exact: true, name: "docs, 1 issue" }).tap();
     await page.getByRole("button", { name: "Clear labels" }).tap();
     await expect(page.getByRole("option", { selected: true })).toHaveCount(0);
@@ -328,10 +333,10 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
     const title = page
       .getByTestId("issue-header")
       .getByRole("heading", { level: 1, name: "Long labels" });
-    for (const [width, height] of [
-      [1280, 900],
-      [390, 844],
-    ]) {
+    for (const [width, height, moreHeight] of [
+      [1280, 900, 28],
+      [390, 844, 44],
+    ] as const) {
       await page.setViewportSize({ height, width });
       await patchIssue(issue.key, { labels: [] });
       await page.goto(`/issues/${issue.key}`);
@@ -344,7 +349,7 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
       await expect(page.getByText(labels[10] ?? "", { exact: true })).toHaveCount(0);
       const more = page.getByRole("button", { name: "+2, show all 12 labels" });
       await expect(more).toHaveText("+2");
-      expect((await more.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
+      expect(Math.round((await more.boundingBox())?.height ?? 0)).toBe(moreHeight);
 
       expect(await title.boundingBox()).toEqual(titleBefore);
       const tops = await page
@@ -381,6 +386,86 @@ test("twelve thirty-character labels wrap in the header, ten then +2, without wi
         path: shot,
       });
     }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a project, an issue and twelve long labels are seeded, and the header is read twice.
+test("under a finger at 1280 px the +N label control takes a 44 px press that reaches no chip or link beside it", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Long labels under a finger" });
+  const labels = Array.from({ length: 12 }, (_, index) => `label-${index}-`.padEnd(30, "x"));
+  await patchIssue(issue.key, { labels });
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const more = page.getByRole("button", { name: "+2, show all 12 labels" });
+    await expect(more).toHaveText("+2");
+    const press = await more.evaluate((control) => {
+      const box = control.getBoundingClientRect();
+      const before = getComputedStyle(control, "::before");
+      const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
+      const width = Math.max(box.width, drawn(before.width));
+      const height = Math.max(box.height, drawn(before.height));
+      const middle = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      return {
+        bottom: middle.y + height / 2,
+        height: Math.round(height),
+        left: middle.x - width / 2,
+        right: middle.x + width / 2,
+        top: middle.y - height / 2,
+        width: Math.round(width),
+      };
+    });
+    expect(
+      Math.min(press.width, press.height),
+      `the "+2" control takes a press of ${press.width}x${press.height} px under a finger`
+    ).toBeGreaterThanOrEqual(44);
+    const chips = page
+      .getByTestId("issue-labels")
+      .locator("span")
+      .filter({ hasText: /^label-/ });
+    await expect(chips, "the header draws another number of label chips").toHaveCount(10);
+    const covered = await chips.evaluateAll((drawn, square) => {
+      const over = (box: DOMRect) =>
+        box.left < square.right &&
+        box.right > square.left &&
+        box.top < square.bottom &&
+        box.bottom > square.top;
+      return drawn
+        .filter((chip) => over(chip.getBoundingClientRect()))
+        .map((chip) => (chip.textContent ?? "").trim().slice(0, 12));
+    }, press);
+    expect(covered, `the "+2" press covers ${covered.join(", ")}`).toEqual([]);
+    const reached = await more.evaluate((control, square) => {
+      const over = (box: DOMRect) =>
+        box.left < square.right &&
+        box.right > square.left &&
+        box.top < square.bottom &&
+        box.bottom > square.top;
+      return [...document.querySelectorAll("a[href], button")]
+        .filter(
+          (node) =>
+            node !== control &&
+            !node.contains(control) &&
+            !control.contains(node) &&
+            over(node.getBoundingClientRect())
+        )
+        .map(
+          (node) =>
+            `${node.tagName.toLowerCase()} "${(node.textContent ?? "").trim().slice(0, 20)}"`
+        );
+    }, press);
+    expect(reached, `the "+2" press reaches ${reached.join(", ")}`).toEqual([]);
+    await more.tap();
+    await expect(page.getByText(labels[11] ?? "", { exact: true })).toBeVisible();
   } finally {
     await context.close();
   }

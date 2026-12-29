@@ -33,3 +33,32 @@ test("a disclosure button's triangle stands before its label in the disclosure c
   rerender(<DisclosureButton open>Ended tokens (2)</DisclosureButton>);
   expect(button.firstElementChild?.classList.contains("rotate-90")).toBe(true);
 });
+
+test("a dense disclosure button keeps a 44 px press square by touch without a 44 px box", () => {
+  render(
+    <DisclosureButton dense open={false}>
+      Today
+    </DisclosureButton>
+  );
+  const button = screen.getByRole("button", { name: "Today" });
+  expect(button.classList.contains("min-h-11")).toBe(false);
+  expect(button.classList.contains("min-h-7")).toBe(true);
+  expect(button.className).toContain("any-pointer-coarse:before:min-h-11");
+});
+
+test("a disclosure button of the inherited tone takes the type and colour of the line it sits in, its triangle too", () => {
+  render(
+    <h2 className="text-xs text-ink-muted-strong">
+      <DisclosureButton open={false} tone="inherit">
+        <span className="truncate">Today</span>
+      </DisclosureButton>
+    </h2>
+  );
+  const button = screen.getByRole("button", { name: "Today" });
+  expect(button.classList.contains("text-sm")).toBe(false);
+  expect(button.classList.contains("text-empty-state")).toBe(false);
+  expect(button.lastElementChild?.className).toBe("truncate");
+  const triangle = button.firstElementChild;
+  expect(triangle?.getAttribute("fill")).toBe("currentColor");
+  expect([...(triangle?.classList ?? [])].filter((name) => name.includes("text-"))).toEqual([]);
+});

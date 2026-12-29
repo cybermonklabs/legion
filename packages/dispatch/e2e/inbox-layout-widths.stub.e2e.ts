@@ -510,10 +510,13 @@ const HEADINGS = {
   table: { lines: "tr[data-hand-off-container]", named: "table heading" },
 } as const;
 
+const TRIANGLE_CONTRAST = 3;
+
 /** Reads each group heading `where` draws, records the tallest as `<named> <window>`, and holds
  *  it to `HEADING_AT_MOST`. Under a finger (`touch`, the row's own context) it also holds each
  *  heading's fold toggle to a press of `TOUCH_TARGET` both ways - the larger of its box and the
- *  square its `::after` draws past the line - and records the least as `<named> press <window>`. */
+ *  square its `::before` draws past the line, which the shared control lays over itself - and
+ *  records the least as `<named> press <window>`. */
 async function expectCompactHeadings(
   page: Page,
   named: string,
@@ -532,14 +535,69 @@ async function expectCompactHeadings(
   expect
     .soft(tallest, `${named}: the tallest ${kind}, of ${heights.join(", ")} px`)
     .toBeLessThanOrEqual(HEADING_AT_MOST);
+  const contrasts = await headings.locator("button[aria-expanded] svg").evaluateAll((all) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const pen = canvas.getContext("2d");
+    if (pen === null) throw new Error("this browser gives no 2d canvas to read a colour with");
+    const painted = (value: string): number[] => {
+      pen.fillStyle = "#010203";
+      pen.fillStyle = value;
+      if (pen.fillStyle === "#010203" && value.trim().toLowerCase() !== "#010203") {
+        throw new Error(`this browser cannot read the colour "${value}"`);
+      }
+      pen.clearRect(0, 0, 1, 1);
+      pen.fillRect(0, 0, 1, 1);
+      const [red = 0, green = 0, blue = 0, alpha = 0] = pen.getImageData(0, 0, 1, 1).data;
+      return [red, green, blue, alpha / 255];
+    };
+    const laidOver = (colour: number[], under: number[]): number[] =>
+      [0, 1, 2].map((part) =>
+        Math.round(
+          (colour[part] ?? 0) * (colour[3] ?? 1) + (under[part] ?? 255) * (1 - (colour[3] ?? 1))
+        )
+      );
+    const behind = (node: Element | null): number[] => {
+      if (node === null) return [255, 255, 255];
+      const paper = painted(getComputedStyle(node).backgroundColor);
+      return paper[3] === 1 ? paper.slice(0, 3) : laidOver(paper, behind(node.parentElement));
+    };
+    const light = (colour: readonly number[]) => {
+      const parts = colour.map((value) => {
+        const part = value / 255;
+        return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * (parts[0] ?? 0) + 0.7152 * (parts[1] ?? 0) + 0.0722 * (parts[2] ?? 0);
+    };
+    return all.map((triangle) => {
+      const paper = behind(triangle.parentElement);
+      const [bright = 0, dim = 0] = [
+        light(laidOver(painted(getComputedStyle(triangle).color), paper)),
+        light(paper),
+      ].sort((a, b) => b - a);
+      return Math.round(((bright + 0.05) / (dim + 0.05)) * 10) / 10;
+    });
+  });
+  const faintest = Math.min(...contrasts);
+  expect(contrasts.length, `${named}: every measured ${kind} has a fold triangle`).toBe(
+    heights.length
+  );
+  numbers[`${kind} triangle ${named}`] = faintest;
+  expect
+    .soft(faintest, `${named}: the faintest ${kind} triangle, of ${contrasts.join(", ")} to 1`)
+    .toBeGreaterThanOrEqual(TRIANGLE_CONTRAST);
   if (!touch) return;
   const presses = await headings.locator("button[aria-expanded]").evaluateAll((all) =>
     all.map((button) => {
       const box = button.getBoundingClientRect();
-      const after = getComputedStyle(button, "::after");
+      const before = getComputedStyle(button, "::before");
       const drawn = (value: string) => (value.endsWith("px") ? Number.parseFloat(value) : 0);
       return Math.round(
-        Math.min(Math.max(box.width, drawn(after.width)), Math.max(box.height, drawn(after.height)))
+        Math.min(
+          Math.max(box.width, drawn(before.width)),
+          Math.max(box.height, drawn(before.height))
+        )
       );
     })
   );
@@ -1091,7 +1149,8 @@ async function auditsAt(page: Page, scene: LayoutItems, width: number): Promise<
   if (width === 1440) {
     const fault = await more.evaluateHandle((button) => {
       const style = document.createElement("style");
-      style.textContent = '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
+      style.textContent =
+        '[data-inbox-head] button[aria-label="More"] { height: 40px !important; }';
       button.ownerDocument.head.append(style);
       return style;
     });

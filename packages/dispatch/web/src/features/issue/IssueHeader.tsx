@@ -454,7 +454,7 @@ export function IssueHeader({
         label: row.label,
         value: (
           <CappedGroup
-            className="flex min-w-0 flex-col items-start gap-1"
+            className="flex min-w-0 flex-col items-start gap-1 xl:any-pointer-coarse:gap-2"
             label={row.label.toLowerCase()}
             name={row.id}
           >

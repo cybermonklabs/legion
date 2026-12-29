@@ -83,6 +83,22 @@ export function Page() {
           </Button>
         </div>
       </Section>
+      <Section heading="Small buttons">
+        <div className={CONTROL_ROW} data-row="small">
+          <Button onClick={press} variant="secondary-compact">
+            +3
+          </Button>
+          <Button onClick={press} variant="secondary-compact">
+            Undo the send
+          </Button>
+          <Button onClick={press} variant="secondary-small">
+            Details
+          </Button>
+          <Button onClick={press} pending variant="secondary-compact">
+            Unfollowing
+          </Button>
+        </div>
+      </Section>
       <Section heading="Text buttons">
         <div className="flex w-64 flex-col gap-4">
           <div className={CONTROL_ROW}>

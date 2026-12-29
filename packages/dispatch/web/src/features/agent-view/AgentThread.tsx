@@ -1084,7 +1084,7 @@ export function AgentThread({
             scrollToBottomOnThreadSwitch={false}
           >
             {}
-            <div className="flow-root" ref={setTurnList}>
+            <div className="flow-root pb-1" ref={setTurnList}>
               {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
                 <EarlierTurnsControl
                   control={earlierTurns}

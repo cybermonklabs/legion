@@ -531,7 +531,6 @@ a {
   --color-border-choice: var(--color-page-quiet);
   --color-text: var(--color-page-ink);
   --color-text-muted: var(--color-page-muted);
-  --color-text-disabled: var(--color-page-quiet);
   --color-accent: var(--color-page-ink);
   --color-danger: var(--color-page-failed);
   --color-empty-state: var(--color-page-quiet);
@@ -549,7 +548,6 @@ a {
   --color-border-choice: var(--app-border-choice);
   --color-text: var(--app-text);
   --color-text-muted: var(--app-text-muted);
-  --color-text-disabled: var(--app-text-disabled);
   --color-accent: var(--app-accent);
   --color-danger: var(--app-danger);
   --color-empty-state: var(--app-empty-state);
@@ -681,7 +679,8 @@ html[data-issue-page-drawn] {
 @media (width < 80rem) and (any-pointer: coarse) {
   .ds-control:is(button, select, textarea, label, [role]),
   a.ds-control:not(.prose a):not(.dispatch-inline-link),
-  input.ds-control:not([type="checkbox"]):not([type="radio"]) {
+  input.ds-control:not([type="checkbox"]):not([type="radio"]),
+  [data-list-group-toggle] {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -789,7 +788,7 @@ html[data-issue-page-drawn] {
     min-width: var(--bar-control-target);
   }
 
-  :is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after {
+  [data-control="control-row"] :is(button, a[href])::after {
     content: "";
     position: absolute;
     left: 50%;
