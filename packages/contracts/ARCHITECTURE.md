@@ -10,7 +10,7 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, and the launcher's contract into `launcherwire`.
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
   The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
 
@@ -19,7 +19,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
 
-- `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, and, in `statements`, what each runner's judge refuses.
+- `fixtures/envoy-native/role-mail-runs.json` holds fault runs for role mail that a client library in either language can play on a runner of its own: the scripts, the faults, how the role service and the host behave, in `statements` what each runner's judge refuses, and in `words` how a runner makes every order of the host's words.
   A runner judges its library from outside alone, so one file serves both languages.
   Go's runner is `packages/envoy/internal/rolemailruns`.
 
@@ -27,7 +27,9 @@ The side that defines a shape holds its source; the other side is generated from
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
   The runtime readers of a run report receipt and its write recipients check their field names and decoded types against those generated types.
 
-- The daemon's wire shapes are written in Go (`packages/daemon/internal/api`); `src/legion-api.ts` mirrors them by hand, held to them by fixtures the Go tests write (`fixtures/daemon-api/`).
+- The daemon's wire shapes are written in Go (`packages/daemon/internal/api`, `internal/record` and `internal/stateevent`).
+  Its exporter writes the three canonical JSON Schemas under `schemas/daemon-state/`; Dispatch's selected Go transport is generated from them, while observation and history policy are in Dispatch.
+  `src/legion-api.ts` is a hand-written TypeScript mirror held to fixtures the daemon's tests write (`fixtures/daemon-api/`).
 
 - The Codex bridge writes the `hook-context` phase event and the native relay consumption receipt in Go (`packages/daemon/internal/codexbridge`).
   The Claude Envoy package reads them with hand-written TypeScript schemas, and the shared vectors in `fixtures/codex-phase/` exercise the Go producer and TypeScript consumer.
@@ -59,6 +61,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
   So a replay never holds a `plan` or `subagents` frame: a session must send both live, an empty list too, after each replay it answers and each time a watch starts again.
   A subagent is `incomplete` when it was stopped or when no end was recorded for it.
+  A subagent's `transcriptCursor` goes out as a history request's `before`, and the answer is a history page that names the parent session, so the relay and the server pass it as they pass any page.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 
@@ -87,6 +90,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 Bun and browser bundles read `src/` through `exports`; Node reads `dist/`, which `bun run build` writes.
 In CI, `bun run check:go` and `go run ./cmd/dispatch openapi --check` refuse a stale generated file.
+The daemon-state models are the one output of `gen:go` that needs Go; the Envoy image's web stage has only Bun, so it runs `gen:go:envoy-web`, which leaves them as committed.
 
 ## Where to start
 

@@ -1,6 +1,8 @@
 ---
 name: legion-plan-review
 description: "Use when a finished plan needs review before approval, registration or handoff, or when a later version changes a task's steps or scope."
+metadata:
+  plugins: pi-legion
 ---
 
 # Plan review

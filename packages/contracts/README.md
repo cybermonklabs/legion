@@ -23,6 +23,10 @@ Run each from this directory.
 
 - `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
   `bun run check:go` names a stale one without changing any generated files in the checkout.
+  The daemon-state models come from go-jsonschema v0.24.1, which `tools/pinned/go-jsonschema` pins: `go tool` runs it with `GOWORK=off`, or `LEGION_GO_JSONSCHEMA` names the executable, as `//packages/contracts:check_go` does.
+
+- `bun run gen:go:envoy-web` writes every output but the daemon-state models, so it needs no Go.
+  The Envoy image's web stage runs it, and so does `packages/envoy/scripts/build-dispatch-build.sh` at a commit that has it.
 
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` again;
   a default developer `bun install` at the repository root runs it through the root `package.json`'s postinstall.
@@ -32,6 +36,10 @@ Run each from this directory.
 
 Change the source and regenerate; never edit these by hand.
 
+- `schemas/daemon-state/` holds the daemon's full state, observed state and state-lane message schemas.
+  From `packages/daemon`, run `go run ./cmd/legion-state-contract --out ../contracts/schemas/daemon-state`, then `bun run gen:go` here to regenerate Dispatch's selected transport models in `internal/dispatch/legion/state_wire_generated.go`.
+  Add `--check` to the exporter to compare without rewriting.
+
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (the schema's one Go reader, which `DecodeEnvelope`
@@ -39,6 +47,7 @@ Change the source and regenerate; never edit these by hand.
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
+  `internal/dispatch/webcaps/generated.go` (the page capability that Dispatch's server alone reads),
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), `internal/dispatch/api/issue_tree_history_fields_generated_test.go` (the
   inventory of the issue tree's members at a stored version, from
@@ -52,8 +61,8 @@ Change the source and regenerate; never edit these by hand.
   connection and the saved requests, from `schemas/launcher.schema.json`),
   and here `src/block-schema.generated.ts`, `src/envelope.generated.ts` and
   `src/launcher.generated.ts`.
-  `listenerwire/native/role_service_generated.go` and `token_generated.go` come from
-  `src/envoy-native-*.ts` in the same way.
+  `listenerwire/native/role_service_generated.go`, `token_generated.go` and
+  `rolecaller/question_generated.go` come from `src/envoy-native-*.ts` in the same way.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
@@ -268,7 +277,8 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 ### GitHub's body on the envelope
 
 With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
-`pull_request_review` and `push` envelopes, including any mention copies:
+`pull_request_review` and `push` envelopes, including any mention copies. A `repository_ruleset`
+readiness envelope carries `github_event` and GitHub's whole body as `github_body` too:
 
 - `github_event`: the delivery's `X-GitHub-Event`.
 - `github_body`: a JSON object encoded as a string. It keeps only the fields the event's decoder
@@ -279,17 +289,29 @@ With `ENVOY_GITHUB_BODIES=on`, the listener adds these fields to `pull_request`,
   (the incoming webhook size). It identifies the delivery and its object using the repository,
   pull request number, review ID or push ref, as applicable.
 
-The capped `payload` is unchanged. Other events and listeners with the setting off do not add
-these fields. Go readers use `githubbody.Of` to check the body against the envelope's subject.
+The capped `payload` is unchanged. With the setting on, a `repository_ruleset` delivery from the
+readiness App also carries `github_event` and, as `github_body`, GitHub's ruleset body whole, on its
+`notifications.github.{owner}.{repo}.readiness` envelope. Other events, and listeners with the
+setting off, do not add these fields. Go readers use `githubbody.Of` to check the body against the
+envelope's subject.
 The separate CI copies do not use these fields.
 
-Each delivery that carries these fields is published once more, after its own envelopes, on
-`notifications.github.{owner}.{repo}.body`: its own envelope, with the same `event_id`,
-`dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`. A reader of the
-whole projection takes that one copy. Only a topic that names the `body` kind receives it. A copy
-that would not fit goes as the `github_body_omitted` marker, under the hub's limit with its
-headers, so its reader knows to read the object from GitHub; the listener logs
-`github body copy omitted` with the delivery, the topic, `body_bytes` and the reason.
+Each `pull_request`, `pull_request_review` and `push` delivery that carries these fields is
+published once more, last, after its own envelopes and its CI copy records, on
+`notifications.github.{owner}.{repo}.body` under the repository's current name alone: the envelope
+the stream holds for the delivery, with the same `event_id`, `trace_id`, `issued_at`,
+`dedupe_key`, `payload`, `github_event` and `github_body` or `github_body_omitted`, also when
+GitHub sends the delivery again. A `repository_ruleset` readiness envelope gets no copy. A reader
+of the whole projection takes that one copy. Only a topic that names `body` in the kind position
+receives it; the owner and repository may be wildcards. Where the delivery's envelope did not fit
+and went as the `github_body_omitted` marker, under the hub's limit with its headers, its copy is
+that marker, so its reader knows to read the object from GitHub; the listener logs
+`github body copy omitted` (`copy=marker`) with the delivery, the topic, the marker's `body_bytes`
+and the reason when it stores the copy. A copy write that fails for any other cause than its size
+fails the delivery, so a redelivery can store the copy. A retry's copy that no longer fits the hub
+is left out, the delivery still goes, and after the delivery's required work the listener logs
+`github body copy omitted` (`copy=left_out`) once, unless the stream already holds the copy, when
+it sends nothing.
 
 ### Subscription granularity
 
@@ -308,7 +330,11 @@ The `*` wildcard matches exactly one level.
 A session's topic reaches `ci`, `stream`, `readiness` or `body` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
 A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
 The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
-Dispatch's narrowed intake filters exclude both kinds.
+Dispatch's narrowed intake leaves out `ci`, `stream`, `readiness` and `body`, and names two of
+those subjects itself: `notifications.github.*.*.stream.*.merge_conflict` and
+`notifications.github.*.*.readiness`. While its NATS grant refuses those filters, Dispatch's intake
+uses the one filter `notifications.github.>`; it then receives the `body` copies too and
+acknowledges each without decoding it.
 
 `{owner}` and `{repo}` are each one level:
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.

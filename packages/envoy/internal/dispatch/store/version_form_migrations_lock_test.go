@@ -110,13 +110,13 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		after := recordedVersions(t, store)
 		var applied []string
 		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
+			if migration.Baseline == nil && slices.Contains(after, migration.Version) && !slices.Contains(before, migration.Version) {
 				applied = append(applied, migration.Name)
 			}
 		}
 		var want []string
 		for _, migration := range shippedMigrations(t) {
-			if slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion {
+			if migration.Baseline == nil && (slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion) {
 				want = append(want, migration.Name)
 			}
 		}
@@ -352,7 +352,7 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		}
 	}
 	base := slices.DeleteFunc(slices.Clone(shipped), func(migration pgmigrate.Migration) bool {
-		return slices.Contains(versionFormMigrations, migration.Name) || migration.Version >= readerGrantVersion
+		return slices.Contains(versionFormMigrations, migration.Name) || coversTheVersionForm(migration) || migration.Version >= readerGrantVersion
 	})
 	store := openMigratedTestStore(t, below)
 	applyAbove(t, store, base, below, latestVersion)
@@ -374,6 +374,15 @@ func previousReleaseStore(t *testing.T, first int) *Store {
 		t.Fatalf("register a server process: %v", err)
 	}
 	return store
+}
+
+func coversTheVersionForm(migration pgmigrate.Migration) bool {
+	if migration.Baseline == nil {
+		return false
+	}
+	return slices.ContainsFunc(migration.Baseline.Covers, func(covered pgmigrate.Covered) bool {
+		return slices.Contains(versionFormMigrations, covered.Identity.Name)
+	})
 }
 
 type relationLock struct {

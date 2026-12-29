@@ -31,7 +31,9 @@ import (
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -299,7 +301,7 @@ func openAPIYieldObjectFields(t reflect.Type, yield func(rawFieldKeyOf, reflect.
 			continue
 		}
 		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		if name == "-" {
+		if name == "-" || field.Tag.Get("jsonschema") == "-" {
 			continue
 		}
 		if field.Anonymous && name == "" {
@@ -332,6 +334,9 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 }
 
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
+	if p.Field.Tag.Get("jsonschema") == "-" {
+		return jsonschema.ErrSkipProperty
+	}
 	if !p.Processed {
 		return nil
 	}
@@ -367,10 +372,10 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
+	if p.PropertySchema != nil {
 		if p.Field.Tag.Get("nullable") == "true" {
 			p.PropertySchema.AddType(jsonschema.Null)
-		} else {
+		} else if !openAPIStatesItsSchema(p.Field.Type) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
 	}
@@ -409,7 +414,10 @@ func (e *openAPIEmitter) closeObject(params jsonschema.InterceptSchemaParams) (b
 	for goType.Kind() == reflect.Pointer {
 		goType = goType.Elem()
 	}
-	if goType.Kind() != reflect.Struct || e.requestBodies[goType] || openAPIMarshalsItself(goType) {
+	if goType.Kind() != reflect.Struct || e.requestBodies[goType] {
+		return false, nil
+	}
+	if openAPIMarshalsItself(goType) && goType != reflect.TypeFor[legion.Admission]() {
 		return false, nil
 	}
 	closed := false
@@ -1005,6 +1013,15 @@ func (e *openAPIEmitter) parameters(
 		parameter := openapi31.Parameter{
 			Name:   name,
 			In:     openapi31.ParameterInPath,
+			Schema: map[string]any{"type": "string"},
+		}
+		parameter.WithRequired(true)
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
+	}
+	if route.RequiresRequestKey {
+		parameter := openapi31.Parameter{
+			Name:   contracts.IdempotencyKeyHeader,
+			In:     openapi31.ParameterInHeader,
 			Schema: map[string]any{"type": "string"},
 		}
 		parameter.WithRequired(true)

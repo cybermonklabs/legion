@@ -120,7 +120,8 @@ type Outbox struct {
 	token    string
 	// wake is the holder's one-slot wake channel: every source of a scan (signal) sends to it
 	// without blocking, so wakes that come while one is pending fold into it.
-	wake chan struct{}
+	wake     chan struct{}
+	rankWake chan struct{}
 	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
 	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
 	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
@@ -207,6 +208,7 @@ func New(deps Deps) *Outbox {
 		instance:    uuid.New(),
 		token:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		wake:        make(chan struct{}, 1),
+		rankWake:    make(chan struct{}, 1),
 		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
@@ -287,6 +289,9 @@ func (o *Outbox) Run(ctx context.Context) {
 	defer wg.Wait()
 	// None of these carries the publisher's marker below: a connection one of them holds must
 	// never count as one the publisher holds.
+	if o.deps.RunRankOrders != nil {
+		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
+	}
 	wg.Go(func() { o.listen(ctx) })
 	wg.Go(func() { o.wakeOnCommits(ctx) })
 	wg.Go(func() { o.wakeOnLog(ctx) })
@@ -313,6 +318,13 @@ func (o *Outbox) signal() {
 	}
 }
 
+func (o *Outbox) signalRankOrders() {
+	select {
+	case o.rankWake <- struct{}{}:
+	default:
+	}
+}
+
 func (o *Outbox) signalStandby() {
 	select {
 	case o.standbyWake <- struct{}{}:
@@ -328,9 +340,10 @@ func (o *Outbox) listen(ctx context.Context) {
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{events.LogChannel, intentsChannel, duty.HoldReleasedChannel},
+		Channels: []string{events.LogChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
 		OnConnected: func() {
 			o.signal()
+			o.signalRankOrders()
 			o.signalIntents()
 			o.signalStandby()
 			if o.afterListening != nil {
@@ -341,6 +354,8 @@ func (o *Outbox) listen(ctx context.Context) {
 			switch {
 			case channel == events.LogChannel:
 				o.signal()
+			case channel == "dispatch_rank_orders":
+				o.signalRankOrders()
 			case channel == intentsChannel:
 				o.signalIntents()
 			case payload == publisherHold:

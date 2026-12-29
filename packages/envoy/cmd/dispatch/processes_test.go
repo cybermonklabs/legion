@@ -46,6 +46,10 @@ func provisionNATS(t *testing.T, url string) {
 	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
+		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
+	}
 }
 
 const multiprocessSigningKey = "multiprocess-signing-key"
@@ -75,11 +79,6 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 	t.Helper()
 	pair := newPair(t)
 	pair.binary = binary
-	_, js := streamCheckBus(t, pair.nats)
-	durable := bus.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
-		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
-	}
 	return pair
 }
 
