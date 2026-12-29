@@ -307,7 +307,7 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 	// line with no status, or the rest of a message after one with it. A gh line whose own message
 	// is one of the six documented messages folds nothing, so rule (A) takes away no refusal a
 	// script prints after it.
-	if !annotated && bytes.HasPrefix(body, ghPrefix) && e&permissionWords == 0 {
+	if !annotated && ghEntries(body) {
 		s.fold, s.foldLine, s.foldIn = p, n, e != 0
 	}
 	if e == 0 {
