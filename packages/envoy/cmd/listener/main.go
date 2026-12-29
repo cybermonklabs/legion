@@ -56,6 +56,7 @@ type listenerDeps struct {
 	keepRoleWithoutSourceSession bool
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
+	checkWaitShutdown            context.Context
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -1531,6 +1532,8 @@ func main() {
 			"1 while the private projects' bucket does not exist and this listener has never seen it exist, so it reads no project as private, as before the private projects; 0 otherwise, and always with ENVOY_STREAMS_OPERATOR_MADE=1",
 			private.absent)
 	}
+	checkWaitShutdown, stopCIWaits := context.WithCancel(context.Background())
+	defer stopCIWaits()
 	parts := listenerParts{
 		server:      server,
 		profile:     profileServer,
@@ -1544,6 +1547,7 @@ func main() {
 		stopWakes:   stopWakeReports,
 		rewrites:    rewrites,
 		handovers:   deliveryConfig.roleKeepDrains,
+		stopCIWaits: stopCIWaits,
 		stopPrivate: stopPrivate,
 		privateDone: privateDone,
 	}
@@ -1581,6 +1585,7 @@ func main() {
 		privateProjects:      private,
 		repositoryWarnings:   &repositoryWarningCache{},
 		registrationBudget:   storeRequestWait(),
+		checkWaitShutdown:    checkWaitShutdown,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
@@ -1847,6 +1852,7 @@ type listenerParts struct {
 	stopWakes   func()
 	rewrites    *sessionRewrites
 	handovers   *roleKeepGuards
+	stopCIWaits context.CancelFunc
 	stopPrivate func()
 	privateDone <-chan struct{}
 }
@@ -1866,6 +1872,9 @@ func shutdownListener(logger *logging.Logger, parts listenerParts, loops listene
 }
 
 func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoops) {
+	if parts.stopCIWaits != nil {
+		parts.stopCIWaits()
+	}
 	if loops.stop != nil {
 		loops.stop()
 	}

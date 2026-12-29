@@ -149,3 +149,162 @@ func (c *Client) FetchCIFrom(ctx context.Context, stream, durable string, max in
 	}
 	return messages, nil
 }
+
+// NotificationPull reads an ephemeral consumer on the connection that created it.
+type NotificationPull struct {
+	watch connWatch
+	name  string
+}
+
+// CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
+func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.ConsumerConfig) (*NotificationPull, error) {
+	changed := c.ConnectionChanged()
+	conn := c.ConnectedConn()
+	if conn == nil {
+		return nil, ErrRequestLostWithConnection
+	}
+	if err := c.markerUnreadWithin(ctx, conn); err != nil {
+		return nil, err
+	}
+	watch, answered := readWithin(ctx, func() connWatch { return c.watchConnectionOn(changed, conn) })
+	if !answered {
+		return nil, context.Cause(ctx)
+	}
+	pull := &NotificationPull{watch: watch, name: config.Name}
+	data, err := json.Marshal(consumerConfigRequest{Stream: Stream, Config: &config, Action: "create"})
+	if err != nil {
+		return nil, err
+	}
+	if err := pull.consumerAction(ctx, "CREATE", data); err != nil {
+		return nil, err
+	}
+	return pull, nil
+}
+
+// CheckInfo confirms that the new consumer is readable.
+func (p *NotificationPull) CheckInfo(ctx context.Context) error {
+	return p.consumerAction(ctx, "INFO", nil)
+}
+
+func (p *NotificationPull) consumerAction(ctx context.Context, op string, data []byte) error {
+	reply, err := p.request(ctx, op, data, 0)
+	if err != nil {
+		return err
+	}
+	var response consumerResponse
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return err
+	}
+	if response.Error != nil {
+		eventline.APIErrorCode("NotificationPull.consumerAction", "CONSUMER."+op, int(response.Error.ErrorCode))
+		return response.Error
+	}
+	return nil
+}
+
+// DeleteNotificationConsumer removes the named consumer on the client's current connection.
+func (c *Client) DeleteNotificationConsumer(ctx context.Context, name string) error {
+	response, _, err := Bounded(ctx, nil, func() (consumerResponse, error) {
+		var response consumerResponse
+		err := c.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+		return response, err
+	})
+	if err != nil {
+		return err
+	}
+	if response.Error != nil && !errors.Is(response.Error, jetstream.ErrConsumerNotFound) {
+		return response.Error
+	}
+	return nil
+}
+
+// Next pulls one message, with the same idle heartbeat bound as JetStream Fetch.
+func (p *NotificationPull) Next(ctx context.Context, expires time.Duration) (*nats.Msg, error) {
+	const interval = 5 * time.Second
+	var heartbeat time.Duration
+	if expires >= 2*interval {
+		heartbeat = interval
+	}
+	data, err := json.Marshal(struct {
+		Batch     int           `json:"batch"`
+		Expires   time.Duration `json:"expires"`
+		Heartbeat time.Duration `json:"idle_heartbeat,omitempty"`
+	}{Batch: 1, Expires: expires, Heartbeat: heartbeat})
+	if err != nil {
+		return nil, err
+	}
+	msg, err := p.request(ctx, "MSG.NEXT", data, heartbeat)
+	if err != nil {
+		return nil, err
+	}
+	if status, description := pullStatus(msg); status != "" {
+		return nil, fmt.Errorf("bus: pull of notification consumer %s: %s %s", p.name, status, description)
+	}
+	return msg, nil
+}
+
+func (p *NotificationPull) request(ctx context.Context, op string, data []byte, heartbeat time.Duration) (*nats.Msg, error) {
+	watch := p.watch
+	bounded, stop := watch.bound(ctx)
+	defer stop()
+	reply, answered, err := Bounded(bounded, nil, func() (*nats.Msg, error) {
+		if watch.lost() {
+			return nil, ErrRequestLostWithConnection
+		}
+		return p.requestOnConnection(bounded, op, data, heartbeat)
+	})
+	if !answered {
+		return nil, context.Cause(bounded)
+	}
+	return reply, err
+}
+
+func (p *NotificationPull) requestOnConnection(requestCtx context.Context, op string, data []byte, heartbeat time.Duration) (*nats.Msg, error) {
+	conn, client := p.watch.conn, p.watch.client
+	inbox := conn.NewInbox()
+	requestCtx, unwatch := client.watchNotificationInbox(requestCtx, conn, inbox)
+	defer unwatch()
+	replies := make(chan *nats.Msg, 1)
+	sub, err := conn.Subscribe(inbox, func(msg *nats.Msg) {
+		select {
+		case replies <- msg:
+		case <-requestCtx.Done():
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer endReplies(sub, false)
+	subject := consumerAPI(op, p.name)
+	return refusedByContext(client, requestCtx, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
+		if sendCtx.Err() != nil {
+			return nil, context.Cause(sendCtx)
+		}
+		if err := conn.PublishRequest(subject, inbox, data); err != nil {
+			return nil, err
+		}
+		return nextNotificationReply(sendCtx, replies, heartbeat)
+	})
+}
+
+func nextNotificationReply(ctx context.Context, replies <-chan *nats.Msg, heartbeat time.Duration) (*nats.Msg, error) {
+	for {
+		wait, cancel := ctx, func() {}
+		if heartbeat > 0 {
+			wait, cancel = context.WithTimeout(ctx, 2*heartbeat)
+		}
+		select {
+		case msg := <-replies:
+			cancel()
+			if status, _ := pullStatus(msg); status != pullStatusHeartbeat {
+				return msg, nil
+			}
+		case <-wait.Done():
+			cancel()
+			if cause := context.Cause(ctx); cause != nil {
+				return nil, cause
+			}
+			return nil, jetstream.ErrNoHeartbeat
+		}
+	}
+}

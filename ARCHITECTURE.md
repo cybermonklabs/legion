@@ -47,6 +47,7 @@ For a plan that lists tasks, it decides task readiness, who holds each attempt, 
 The daemon acts on those decisions.
 
 Each package below belongs to one part or is shared by several; its line names the package's own `ARCHITECTURE.md`.
+The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/daemon/ARCHITECTURE.md`: the Go daemon and the `legion` CLI.
   Each issue has its architect, and the daemon starts workers for ready tasks in the selected plan.
@@ -107,6 +108,7 @@ Each package below belongs to one part or is shared by several; its line names t
   It trades the machine's identity, or the sign-in of a person on the machine, for a broker token through `@legion/cipher-client`.
 
 - The daemon calls Dispatch's HTTP API and the listener's `/v1` API, and takes Dispatch and GitHub events from Envoy's stream.
+  The Go command `legion gh wait-ci` reads a check settlement for one repository, pull request and full head SHA directly from the [Listener API](packages/envoy/docs/architecture.md#listener-api).
 
 - `packages/daemon` and `packages/envoy` are two Go modules.
   The daemon imports only packages of the Envoy module that are outside `packages/envoy/internal/`, since Go's internal rule bars it from those.

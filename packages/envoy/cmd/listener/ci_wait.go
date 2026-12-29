@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -19,7 +21,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const checkWaitCleanupTimeout = time.Second
+const (
+	checkWaitCleanupTimeout = time.Second
+	checkWaitInactive       = time.Minute
+)
 
 var (
 	errCheckWaitRepository = errors.New("repository is outside the caller's projects")
@@ -38,13 +43,22 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		subject := contracts.GithubSubject(owner, repo, "pr."+wait.PR+".checks")
 		ctx, cancel := context.WithTimeout(r.Context(), wait.Timeout)
 		defer cancel()
-		if expires, proved := brokerTokenExpires(r); proved && !expires.IsZero() {
+		if d.checkWaitShutdown != nil {
+			var cancelShutdown context.CancelCauseFunc
+			ctx, cancelShutdown = context.WithCancelCause(ctx)
+			defer cancelShutdown(nil)
+			stop := context.AfterFunc(d.checkWaitShutdown, func() { cancelShutdown(errCheckWaitLost) })
+			defer stop()
+			if d.checkWaitShutdown.Err() != nil {
+				cancelShutdown(errCheckWaitLost)
+			}
+		}
+		if expires, proved := verifiedCredentialExpires(r); proved && !expires.IsZero() {
 			var cancelCredential context.CancelFunc
 			ctx, cancelCredential = context.WithDeadlineCause(ctx, expires, errCheckWaitCredential)
 			defer cancelCredential()
 		}
 		deadline, _ := ctx.Deadline()
-		// The final response needs its own write window after consumer cleanup.
 		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(checkWaitCleanupTimeout + time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			writeJSONError(w, http.StatusServiceUnavailable, "check subscription could not set its write deadline")
 			return
@@ -71,6 +85,9 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 		if err == nil {
 			err = authorized()
 		}
+		if err == nil {
+			err = revalidateCheckWaitCredential(r.WithContext(ctx))
+		}
 		switch {
 		case r.Context().Err() != nil:
 			return
@@ -79,7 +96,11 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 				Code:  listenerwire.CheckWaitCredentialExpired,
 				Error: errCheckWaitCredential.Error(),
 			})
-		case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		case errors.Is(err, errCheckWaitCredentialRefused):
+			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
+		case errors.Is(context.Cause(ctx), errCheckWaitLost):
+			writeJSONError(w, http.StatusServiceUnavailable, "check subscription unavailable")
+		case errors.Is(ctx.Err(), context.DeadlineExceeded) && !errors.Is(err, errCheckWaitLost):
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 		case errors.Is(err, errCheckWaitRepository):
 			writeJSONError(w, http.StatusForbidden, err.Error())
@@ -94,71 +115,54 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 	}
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait) (string, error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait) (_ string, err error) {
+	if ctx.Err() != nil {
+		return "", context.Cause(ctx)
+	}
 	deadline, _ := ctx.Deadline()
 	if client == nil {
 		return "", errCheckWaitLost
 	}
-	changed := client.ConnectionChanged()
-	conn := client.ConnectedConn()
-	if conn == nil {
-		return "", errCheckWaitLost
-	}
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return "", err
-	}
 	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer stopSetup()
 	name := "ci-wait-" + id.New()
-	if err := client.CreateNotificationConsumer(setup, jetstream.ConsumerConfig{
+	defer func() {
+		if err != nil && !errors.Is(err, ctx.Err()) {
+			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
+		defer cancel()
+		_ = client.DeleteNotificationConsumer(cleanup, name)
+	}()
+	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
 		Name:              name,
 		FilterSubject:     subject,
 		DeliverPolicy:     jetstream.DeliverAllPolicy,
 		AckPolicy:         jetstream.AckNonePolicy,
 		MemoryStorage:     true,
-		InactiveThreshold: time.Until(deadline) + time.Minute,
-	}); err != nil {
+		InactiveThreshold: checkWaitInactive,
+	})
+	if err != nil {
 		return "", err
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
-		defer cancel()
-		_ = js.DeleteConsumer(cleanup, bus.Stream, name)
-	}()
-	consumer, err := js.Consumer(setup, bus.Stream, name)
+	err = pull.CheckInfo(setup)
 	stopSetup()
 	if err != nil {
 		return "", err
 	}
-	pullCtx, stopPull := context.WithDeadline(context.WithoutCancel(ctx), deadline.Add(time.Second))
-	defer stopPull()
 	var latest checkWaitResult
 	for ctx.Err() == nil {
-		one, err := consumer.Fetch(1, jetstream.FetchContext(pullCtx))
+		msg, err := pull.Next(ctx, time.Until(deadline)+time.Second)
 		if err != nil {
 			return "", err
 		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-changed:
-			return "", errCheckWaitLost
-		case msg, ok := <-one.Messages():
-			if !ok {
-				if err := one.Error(); err != nil {
-					return "", err
-				}
-				return "", errCheckWaitLost
-			}
-			latest.observe(msg, subject, wait)
-			meta, err := msg.Metadata()
-			if err != nil {
-				return "", err
-			}
-			if meta.NumPending == 0 && latest.payload != "" {
-				return latest.payload, nil
-			}
+		latest.observe(msg, subject, wait)
+		meta, err := msg.Metadata()
+		if err != nil {
+			return "", err
+		}
+		if meta.NumPending == 0 && latest.payload != "" {
+			return latest.payload, nil
 		}
 	}
 	return "", ctx.Err()
@@ -170,9 +174,9 @@ type checkWaitResult struct {
 	attemptIDs map[string]int64
 }
 
-func (latest *checkWaitResult) observe(msg jetstream.Msg, subject string, wait listenerwire.CheckWait) {
+func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait listenerwire.CheckWait) {
 	var envelope contracts.Envelope
-	if msg.Subject() != subject || json.Unmarshal(msg.Data(), &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject {
+	if msg.Subject != subject || json.Unmarshal(msg.Data, &envelope) != nil || envelope.Source != "github" || envelope.Topic != subject {
 		return
 	}
 	settlement, match := wait.Match([]byte(envelope.Payload))

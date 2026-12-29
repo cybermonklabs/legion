@@ -18,6 +18,22 @@ EVENT_STORE = ["TestOneRecordThroughTheListenerPart%d" % (part + 1) for part in 
 _GROUP4_RECONNECT = ["TestFirstRegistrationsAfterAHeldHubReconnectAnswer200"]
 
 # keep
+_CI_WAIT = [
+    "TestCIWaitChecksTheExactRepositoryNameAtTheEdge",
+    "TestCIWaitDeletesConsumerAfterCreateReplyIsLost",
+    "TestCIWaitMatchesStoredHeadAndNeverReportsAnAbsentHead",
+    "TestCIWaitOrdersSettlementsForOneSHA",
+    "TestCIWaitPreservesDeliveryLossWhenCleanupRunsPastTheDeadline",
+    "TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement",
+    "TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting",
+    "TestCIWaitReportsADeniedConsumerGrant",
+    "TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply",
+    "TestCIWaitReportsShortWaitAdmissionRefusals",
+    "TestCIWaitReturnsUnavailableWhenListenerStops",
+    "TestCIWaitStopsAtDirectCredentialExpiry",
+]
+
+# keep
 _MISSING_STORE_LINE = [
     "TestAListenerNamesAMissingPrivateProjectsBucketAgainEachMinute",
     "TestTheAgentRegistryNamesAMissingBucketAgainEachMinute",
@@ -1414,6 +1430,22 @@ go_tagged_test(
     tag = "notice_delivery_replay",
     tags = ["block-network"],
     tools = ["quint"],
+)
+
+# keep
+go_test_part(
+    name = "listener_ci_wait_test",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_CI_WAIT),
+    ],
+    deadline = 60,
+    services = ["postgres"],
+    shared = True,
+    tags = ["manual"],
 )
 
 # keep

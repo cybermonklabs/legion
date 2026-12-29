@@ -1570,18 +1570,14 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
 }
 
-// CreateNotificationConsumer creates a pull consumer and reports a publish denial as a grant error.
-func (c *Client) CreateNotificationConsumer(ctx context.Context, config jetstream.ConsumerConfig) error {
-	_, err := c.upsertConsumer(ctx, config.Name, config, "create")
-	return err
+type consumerConfigRequest struct {
+	Stream string                    `json:"stream_name"`
+	Config *jetstream.ConsumerConfig `json:"config"`
+	Action string                    `json:"action"`
 }
 
 func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
+	request := consumerConfigRequest{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
 	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err

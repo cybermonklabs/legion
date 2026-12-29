@@ -395,6 +395,7 @@ type Client struct {
 	closeWatch        *closeWatch
 
 	deniedPublishes            map[string][]publishViolation
+	notificationInboxes        map[notificationInboxKey]context.CancelCauseFunc
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -1613,6 +1614,9 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	defer c.mu.Unlock()
 	if nc != c.Conn {
 		return
+	}
+	if cancel := c.notificationInboxes[notificationInboxKey{conn: nc, inbox: refusal.subject}]; cancel != nil && refusal.queue == "" {
+		cancel(err)
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()

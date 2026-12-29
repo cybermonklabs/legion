@@ -1,16 +1,27 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -144,6 +155,60 @@ func TestCIWaitReportsADeniedConsumerGrant(t *testing.T) {
 	}
 }
 
+func TestCIWaitReportsShortWaitAdmissionRefusals(t *testing.T) {
+	t.Parallel()
+	const machine = "ci-wait-refusal"
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const consumer = bus.Stream + ".ci-wait-"
+	for _, tc := range []struct {
+		name, publishDeny, subscribeDeny, violation string
+	}{
+		{"INFO", "$JS.API.CONSUMER.INFO." + bus.Stream + ".*", "", "$JS.API.CONSUMER.INFO." + consumer},
+		{"MSG.NEXT", "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + ".*", "", "$JS.API.CONSUMER.MSG.NEXT." + consumer},
+		{"reply inbox", "", "_INBOX.*", `Permissions Violation for Subscription to "_INBOX.`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			seed, public := testnats.User(t)
+			grant := testnats.ListenerGrant(t, machine)
+			if tc.publishDeny != "" {
+				grant.Publish.Deny = append(grant.Publish.Deny, tc.publishDeny)
+			}
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+			admin := setupPublishTestClientOn(t, server.AdminURL)
+			client, err := bus.Connect([]string{server.URL()}, heldClient(t, bus.WithReplicas(1), bus.WithEnvironment(testnats.SeedOnly(seed)))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			mux := http.NewServeMux()
+			registerV1Routes(mux, &listenerDeps{client: client}, machine, logging.New(machine))
+			request := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+head+"&timeout=5s", nil)
+			var reply *httptest.ResponseRecorder
+			if tc.subscribeDeny == "" {
+				reply = httptest.NewRecorder()
+				mux.ServeHTTP(reply, request)
+				testwait.Eventually(t, "NATS to log the denied publish", func() bool {
+					return strings.Contains(strings.Join(violations(server.Log()), "\n"), tc.violation)
+				})
+			} else {
+				const subject = "notifications.github.example.repo.pr.42.checks"
+				answer := startCIWaitForCredential(t, admin, mux, request, subject)
+				grant.Subscribe.Deny = append(grant.Subscribe.Deny, tc.subscribeDeny)
+				server.Regrant(t, testnats.GrantedUser{Public: public, Grant: grant})
+				reply = testwait.Receive(t, "the response after revoking the pending pull's inbox", answer)
+				testwait.Eventually(t, "the client to receive the subscription refusal", func() bool {
+					err := client.Connection().LastError()
+					return errors.Is(err, nats.ErrPermissionViolation) && strings.Contains(err.Error(), tc.violation)
+				})
+			}
+			if reply.Code != http.StatusServiceUnavailable || strings.TrimSpace(reply.Body.String()) != `{"error":"check subscription unavailable"}` {
+				t.Errorf("HTTP %d %s, want HTTP 503 for the denied %s", reply.Code, reply.Body, tc.name)
+			}
+		})
+	}
+}
+
 func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -210,6 +275,102 @@ func TestCIWaitOrdersSettlementsForOneSHA(t *testing.T) {
 	}
 }
 
+func TestCIWaitPreservesDeliveryLossWhenCleanupRunsPastTheDeadline(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	admin := setupPublishTestClientOn(t, url)
+	hold := testnats.StartReplyHold(t, url)
+	client, err := bus.Connect([]string{hold.URL()}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	const consumerPrefix = bus.Stream + ".ci-wait-"
+	pull := hold.WatchReply("$JS.API.CONSUMER.MSG.NEXT." + consumerPrefix)
+	cleanup := hold.Hold("$JS.API.CONSUMER.DELETE." + consumerPrefix)
+
+	const subject = "notifications.github.example.repo.pr.42.checks"
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	const timeout = 900 * time.Millisecond
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-loss", logging.New("ci-wait-loss"))
+	request := httptest.NewRequest(http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+head+"&timeout="+timeout.String(), nil)
+	start := time.Now()
+	answer := startCIWaitForCredential(t, admin, mux, request, subject)
+	var consumer string
+	for name := range admin.JS().ConsumerNames(bus.Stream) {
+		if strings.HasPrefix(name, "ci-wait-") {
+			consumer = name
+		}
+	}
+	if consumer == "" {
+		t.Fatal("no consumer found after observing a pending pull")
+	}
+	if err := admin.JS().DeleteConsumer(bus.Stream, consumer); err != nil {
+		t.Fatalf("delete %q while its pull is pending: %v", consumer, err)
+	}
+	testwait.Receive(t, "JetStream to tell the pull that its consumer is gone", pull)
+	testwait.Receive(t, "the listener to start cleanup after the loss", cleanup.Withheld())
+	if elapsed := time.Since(start); elapsed >= timeout {
+		t.Fatalf("delivery loss did not reach cleanup before the wait deadline: %v", elapsed)
+	}
+	reply := testwait.Receive(t, "the listener to answer after slow cleanup", answer)
+	if elapsed := time.Since(start); elapsed < timeout {
+		t.Errorf("cleanup did not cross the wait deadline: %v", elapsed)
+	}
+	if reply.Code != http.StatusServiceUnavailable {
+		t.Errorf("HTTP %d %s, want 503 because delivery failed before the wait deadline", reply.Code, reply.Body)
+	}
+}
+
+func TestCIWaitDeletesConsumerAfterCreateReplyIsLost(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	admin := setupPublishTestClientOn(t, url)
+	hold := testnats.StartReplyHold(t, url)
+	client, err := bus.Connect([]string{hold.URL()}, heldClient(t, bus.WithReplicas(1))...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(client.Close)
+	created := hold.Hold("$JS.API.CONSUMER.CREATE." + bus.Stream + ".ci-wait-")
+
+	const head = "1234567890abcdef1234567890abcdef12345678"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha="+head+"&timeout=24h", nil)
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-cleanup", logging.New("ci-wait-cleanup"))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mux.ServeHTTP(httptest.NewRecorder(), request)
+	}()
+	testwait.Receive(t, "the server accepted CREATE and its reply was held", created.Withheld())
+
+	var name string
+	for consumer := range admin.JS().ConsumerNames(bus.Stream) {
+		if strings.HasPrefix(consumer, "ci-wait-") {
+			name = consumer
+		}
+	}
+	if name == "" {
+		t.Fatal("the held reply did not establish that a CI wait consumer exists")
+	}
+	info, err := admin.JS().ConsumerInfo(bus.Stream, name)
+	if err != nil {
+		t.Fatalf("read the created consumer: %v", err)
+	}
+	if got := info.Config.InactiveThreshold; got <= 0 || got > time.Minute {
+		t.Errorf("inactivity threshold = %s for a 24h wait, want a positive bound at most one minute", got)
+	}
+	cancel()
+	testwait.Receive(t, "the handler to return after cancellation and cleanup", done)
+	if _, err := admin.JS().ConsumerInfo(bus.Stream, name); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Errorf("consumer %q after the handler returned: %v, want it deleted", name, err)
+	}
+}
+
 func TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply(t *testing.T) {
 	t.Parallel()
 	const machine = "ci-wait-expiry"
@@ -247,4 +408,169 @@ func TestCIWaitReportsCredentialExpiryWhenDeleteGetsNoReply(t *testing.T) {
 	testwait.Eventually(t, "NATS to deny deletion of the wait's consumer", func() bool {
 		return strings.Contains(strings.Join(violations(server.Log()), "\n"), deletePrefix+"ci-wait-")
 	})
+}
+
+func TestCIWaitStopsAtDirectCredentialExpiry(t *testing.T) {
+	t.Parallel()
+	const path = "/v1/github/checks/wait?repo=example%2Frepo&pr=42&sha=1234567890abcdef1234567890abcdef12345678&timeout=5s"
+	for _, kind := range []string{credentialOIDC, credentialGoogle} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			client := setupPublishTestClient(t)
+			logger := logging.New("ci-wait-direct-expiry")
+			mux := http.NewServeMux()
+			registerV1Routes(mux, &listenerDeps{client: client}, "ci-wait-direct-expiry", logger)
+			issuer := oidctest.New(t)
+			key := issuer.PublishKey(t, "wait-expiry-key")
+			verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
+			if err := verifier.Discover(testwait.Context(t)); err != nil {
+				t.Fatalf("discover the token issuer: %v", err)
+			}
+			claims := issuer.Claims(listenerTestSubject, listenerTestAudience)
+			auth := listenerAPIAuth{logger: logger}
+			if kind == credentialGoogle {
+				auth.google = &googleIdentities{verifier: verifier, accounts: []string{listenerGoogleAccount}}
+				claims["email"], claims["email_verified"] = listenerGoogleAccount, true
+			} else {
+				auth.verifier = verifier
+			}
+			claims["exp"] = time.Now().Add(3 * time.Second).Unix()
+			request := bearerRequest(path, "Bearer "+issuer.Mint(t, key, claims))
+			reply := httptest.NewRecorder()
+			apiAuth(auth, mux).ServeHTTP(reply, request)
+			if reply.Code != http.StatusUnauthorized || !strings.Contains(reply.Body.String(), `"code":"credential_expired"`) {
+				t.Fatalf("HTTP %d %s, want HTTP 401 with credential_expired after an admitted %s token expires", reply.Code, reply.Body, kind)
+			}
+		})
+	}
+}
+
+func TestCIWaitRefusesARealBrokerTokenRevokedWhileWaiting(t *testing.T) {
+	t.Parallel()
+	broker := ciphertest.NewRig(t)
+	key := ciphertest.NewSigningKey(t)
+	form := ciphertest.PodExchangeForm(broker.MintSubjectToken(t, ciphertest.ExchangeAccount, "ci-wait-revocation"), "")
+	token := ciphertest.TokenForm(t, broker.URL, key, form)
+	if token.Status != http.StatusOK || token.AccessToken == "" {
+		t.Fatalf("the real broker issued HTTP %d %s, want an access token", token.Status, token.Body)
+	}
+	rig, _ := delegationListener(t, broker, key)
+	const repo, pr, subject = "example/repo", 42, "notifications.github.example.repo.pr.42.checks"
+	request := brokerTokenRequest(t, rig.caller, http.MethodGet, ciWaitGrantPath(repo, pr), token.AccessToken, "")
+	answer := startCIWaitForCredential(t, rig.deps.client, rig.handler, request, subject)
+
+	revoke := url.Values{"token": {token.AccessToken}, "client_id": {oauthwire.ExchangeClientID}}
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, broker.URL+"/v1/oauth/revoke", strings.NewReader(revoke.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+broker.UIToken)
+	response, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("revoke the admitted token: %v", err)
+	}
+	body, readErr := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || readErr != nil {
+		t.Fatalf("revoke: HTTP %d %s (%v), want 200", response.StatusCode, body, readErr)
+	}
+	var grant ciphertoken.Introspection
+	if err := json.Unmarshal(broker.RawIntrospect(t, token.AccessToken), &grant); err != nil || grant.Active {
+		t.Fatalf("introspection after revocation has active=%t (%v), want inactive", grant.Active, err)
+	}
+
+	publish(t, rig.deps.client, newEnvelope("github", subject, ciWaitGrantPayload(repo, pr)))
+	reply := testwait.Receive(t, "wait response after revocation and settlement publication", answer)
+	if reply.Code != http.StatusUnauthorized || strings.Contains(reply.Body.String(), `"check_runs"`) {
+		t.Fatalf("the revoked token received HTTP %d %s, want 401 without a settlement", reply.Code, reply.Body)
+	}
+}
+
+func TestCIWaitRechecksTheBrokerGrantBeforeReleasingASettlement(t *testing.T) {
+	t.Parallel()
+	rig := newEdgeRig(t)
+	rig.repositories.answer("PRIV", "acme/private_repo")
+	for i, tc := range []struct {
+		name   string
+		change func(*ciphertoken.Introspection)
+		want   int
+	}{
+		{"unchanged grant", nil, http.StatusOK},
+		{"revoked token", func(grant *ciphertoken.Introspection) { *grant = ciphertoken.Introspection{} }, http.StatusUnauthorized},
+		{"held membership", func(grant *ciphertoken.Introspection) { grant.Held = true }, http.StatusUnauthorized},
+		{"changed projects", func(grant *ciphertoken.Introspection) { grant.Projects = []string{"OTHER", "PRIV"} }, http.StatusUnauthorized},
+		{"changed proof key", func(grant *ciphertoken.Introspection) { grant.Thumbprint += "-changed" }, http.StatusUnauthorized},
+		{"unavailable broker", nil, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := fmt.Sprintf("ses_ci_wait_grant_%d", i)
+			token := "token-" + session
+			grant := sessionAnswer(session, "outside@example.com", rig.caller.JKT())
+			grant.Projects = []string{"PRIV"}
+			grant.ExpiresAt = time.Now().Add(time.Minute).Unix()
+			rig.broker.Says(token, grant)
+			const repo = "acme/private_repo"
+			pr := 42 + i
+			subject := fmt.Sprintf("notifications.github.acme.private_repo.pr.%d.checks", pr)
+			request := brokerTokenRequest(t, rig.caller, http.MethodGet, ciWaitGrantPath(repo, pr), token, "")
+			client := rig.harness.client
+			answer := startCIWaitForCredential(t, client, rig.handler, request, subject)
+
+			if tc.change != nil {
+				tc.change(&grant)
+				rig.broker.Says(token, grant)
+			}
+			if tc.want == http.StatusServiceUnavailable {
+				rig.broker.Answers(token, func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) })
+			}
+			payload := ciWaitGrantPayload(repo, pr)
+			publish(t, client, newEnvelope("github", subject, payload))
+			reply := testwait.Receive(t, "response after settlement publication", answer)
+			if reply.Code != tc.want {
+				t.Fatalf("HTTP %d %s, want %d after %s", reply.Code, reply.Body, tc.want, tc.name)
+			}
+			if tc.want == http.StatusOK && strings.TrimSpace(reply.Body.String()) != payload {
+				t.Fatalf("unchanged grant received %s, want %s", reply.Body, payload)
+			}
+			if tc.want != http.StatusOK && strings.Contains(reply.Body.String(), `"check_runs"`) {
+				t.Fatalf("the refused request received settlement data: %s", reply.Body)
+			}
+		})
+	}
+}
+
+const ciWaitGrantSHA = "1234567890abcdef1234567890abcdef12345678"
+
+func ciWaitGrantPath(repo string, pr int) string {
+	return fmt.Sprintf("/v1/github/checks/wait?repo=%s&pr=%d&sha=%s&timeout=10s", repo, pr, ciWaitGrantSHA)
+}
+
+func ciWaitGrantPayload(repo string, pr int) string {
+	return fmt.Sprintf(`{"kind":"checks","repo":%q,"number":"%d","sha":%q,"check_runs":[{"name":"test","id":12,"conclusion":"success"}]}`, repo, pr, ciWaitGrantSHA)
+}
+
+func startCIWaitForCredential(t *testing.T, client *bus.Client, handler http.Handler, request *http.Request, subject string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		reply := httptest.NewRecorder()
+		handler.ServeHTTP(reply, request)
+		answer <- reply
+	}()
+	testwait.Eventually(t, "the admitted request has a pending pull for the settlement", func() bool {
+		select {
+		case reply := <-answer:
+			t.Fatalf("wait returned before publication: HTTP %d %s", reply.Code, reply.Body)
+		default:
+		}
+		waiting := false
+		for info := range client.JS().ConsumersInfo(bus.Stream, nats.Context(testwait.Context(t))) {
+			if info.Config.FilterSubject == subject && strings.HasPrefix(info.Name, "ci-wait-") && info.NumWaiting > 0 {
+				waiting = true
+			}
+		}
+		return waiting
+	})
+	return answer
 }
