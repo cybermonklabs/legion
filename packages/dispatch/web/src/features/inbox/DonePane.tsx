@@ -286,10 +286,10 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
   const after = (
-    <>
+    <div className="px-4 pb-4 max-md:px-3">
       <DoneActLine answered={answered} change={false} className="mt-3" />
       <DoneRecord answered={answered} />
-    </>
+    </div>
   );
   const thread = answered.thread === undefined ? undefined : inboxThreadRow(answered.thread);
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
