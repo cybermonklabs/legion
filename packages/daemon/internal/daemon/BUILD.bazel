@@ -437,6 +437,10 @@ go_test_part(
     images = [],
     race = "off",
     services = ["postgres_dispatch"],
+    tools = [
+        "git",
+        "jj",
+    ],
 )
 
 # keep

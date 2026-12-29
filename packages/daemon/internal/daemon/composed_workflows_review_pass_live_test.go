@@ -485,10 +485,20 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	}
 	pull := f.openDeliveryPull(listener, issue.Key, claim.IssueBranch(issue.Key), "main")
 	f.reviewPassRequireMergeWindow(pull)
-	testwait.Eventually(t, "Dispatch to record the opened pull", func() bool {
-		return slices.ContainsFunc(f.workflow("opened-pull", issue.Key).PullRequests, func(observed composedOutsidePull) bool {
-			return observed.Repository == composedSourceRepo && observed.Number == pull.number && observed.Head == pull.head
-		})
+	db, err := pgx.Connect(t.Context(), f.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
+	testwait.Eventually(t, "Dispatch to store the opened pull's head", func() bool {
+		var stored bool
+		err := db.QueryRow(t.Context(), `select exists (
+			select from pull_request_heads where lower(repo) = $1 and number = $2 and head_sha = $3 and state = 'open'
+		)`, composedSourceRepo, pull.number, pull.head).Scan(&stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stored
 	})
 	build := composedOutsideTask("a")
 	build["repository"], build["pull_request"], build["merges"] = composedSourceRepo, pull.number, true
@@ -500,6 +510,11 @@ func composedReviewFailure(t *testing.T, name string, checkGitHubReviews bool) c
 	plan := f.publishPlan("review-pass-plan-document", team, issue.Key, composedPlanMarkdown("a", "review", composedReviewOwner))
 	f.selectAs("review-pass-selected-plan", team, issue.Key, uuid.NewString(),
 		composedPlanBody("owner", plan, 1, build, technical, owner), http.StatusOK)
+	if !slices.ContainsFunc(f.workflow("bound-pull", issue.Key).PullRequests, func(observed composedOutsidePull) bool {
+		return observed.Repository == composedSourceRepo && observed.Number == pull.number && observed.Head == pull.head
+	}) {
+		t.Fatalf("the selected plan did not bind %s#%d at head %s", composedSourceRepo, pull.number, pull.head)
+	}
 	work := f.worker(f.home, issue.Key, claim.RoleImplementer)
 	f.assertStart(work, issue.Key, f.workflow("first-implementation", issue.Key).slot(t, "a"))
 	implementation := f.submitWorkerReport(work, composedWorkerReportInput{AwaitNextTask: true,
