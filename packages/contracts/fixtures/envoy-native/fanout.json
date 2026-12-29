@@ -30,8 +30,10 @@
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
         ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
         ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
-        ["Envoy-Kind", "gap"]
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"]
       ],
       [
         [
@@ -56,27 +58,102 @@
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
         ["Envoy-Mailbox-Before", "01"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
         ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
-        ["Envoy-Kind", "gap"]
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"]
       ],
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
         ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
         ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
         ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"],
         ["envoy-kind", "gap"]
       ],
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
         ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
         ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
         ["Envoy-Kind", "gap"],
-        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"]
+        ["Envoy-Change", "2"],
+        ["Envoy-Log-Seq", "1"]
       ],
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
         ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
         ["Envoy-Kind", "gap"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"],
+        ["envoy-log-id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"],
+        ["envoy-change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "bad id"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        [
+          "Envoy-Log-Id",
+          "Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._x"
+        ],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "2"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "01"]
+      ],
+      [
+        ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
+        ["Envoy-Mailbox-Before", "7"],
+        ["Envoy-Log-Id", "fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef"],
+        ["Envoy-Message-Id", "7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c7c1e0a9b4d3f2e1c"],
+        ["Envoy-Kind", "gap"],
+        ["Envoy-Change", "18446744073709551616"]
       ],
       [
         ["Envoy-Mailbox-Id", "0123456789abcdef0123456789abcdef.fedcba9876543210fedcba9876543210"],
@@ -261,18 +338,26 @@
     },
     "FanoutBehind": {
       "valid": [
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{ \"topics\" : [] },\"change\":\"2\",\"reason\":\"copies_in_line\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"change\":\"2\",\"reason\":\"copies_in_line\",\"new_session\":{\"counts\":[{\"count\":\"0\",\"last_seq\":\"90\"},{\"count\":\"1\",\"last_seq\":\"91\"},{\"count\":\"2\",\"last_seq\":\"92\"},{\"count\":\"3\",\"last_seq\":\"93\"},{\"count\":\"4\",\"last_seq\":\"94\"}],\"log_first\":\"80\"}}"
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{ \"topics\" : [] },\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\",\"new_session\":{\"counts\":[{\"count\":\"0\",\"last_seq\":\"90\"},{\"count\":\"1\",\"last_seq\":\"91\"},{\"count\":\"2\",\"last_seq\":\"92\"},{\"count\":\"3\",\"last_seq\":\"93\"},{\"count\":\"4\",\"last_seq\":\"94\"}],\"log_first\":\"80\"}}"
       ],
       "refused": [
         "{}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"change\":\"2\",\"reason\":\"future\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":[],\"change\":\"2\",\"reason\":\"copies_in_line\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":\"{}\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":null,\"change\":\"2\",\"reason\":\"copies_in_line\"}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"change\":\"2\",\"reason\":\"copies_in_line\",\"new_session\":{\"counts\":[{\"count\":\"1\",\"last_seq\":\"91\"},{\"count\":\"2\",\"last_seq\":\"92\"},{\"count\":\"3\",\"last_seq\":\"93\"},{\"count\":\"4\",\"last_seq\":\"94\"}],\"log_first\":\"80\"}}",
-        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"change\":\"2\",\"reason\":\"copies_in_line\",\"new_session\":{\"counts\":[{\"count\":\"0\",\"last_seq\":\"90\"},{\"count\":\"1\",\"last_seq\":\"91\"},{\"count\":\"2\",\"last_seq\":\"92\"},{\"count\":\"3\",\"last_seq\":\"93\"},{\"count\":\"4\",\"last_seq\":\"94\"}]}}",
-        "{\"log_id\":\"Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._x\",\"log_seq\":\"10\",\"list\":{},\"change\":\"2\",\"reason\":\"copies_in_line\"}"
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"future\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":[],\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":\"{}\",\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":null,\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\",\"new_session\":{\"counts\":[{\"count\":\"1\",\"last_seq\":\"91\"},{\"count\":\"2\",\"last_seq\":\"92\"},{\"count\":\"3\",\"last_seq\":\"93\"},{\"count\":\"4\",\"last_seq\":\"94\"}],\"log_first\":\"80\"}}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\",\"new_session\":{\"counts\":[{\"count\":\"0\",\"last_seq\":\"90\"},{\"count\":\"1\",\"last_seq\":\"91\"},{\"count\":\"2\",\"last_seq\":\"92\"},{\"count\":\"3\",\"last_seq\":\"93\"},{\"count\":\"4\",\"last_seq\":\"94\"}]}}",
+        "{\"log_id\":\"Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._-Az09._x\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"09\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"bad id\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"bad\",\"list_count_from\":\"7\",\"change\":\"2\",\"reason\":\"copies_in_line\"}",
+        "{\"log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"log_seq\":\"10\",\"list\":{},\"list_log_seq\":\"9\",\"list_log_id\":\"fedcba9876543210fedcba9876543210.0123456789abcdef0123456789abcdef\",\"list_write_id\":\"fedcba9876543210fedcba9876543210\",\"list_count_from\":7,\"change\":\"2\",\"reason\":\"copies_in_line\"}"
       ]
     },
     "FanoutSign": {
@@ -306,13 +391,15 @@
     "FanoutGap": {
       "valid": [
         "{\"reason\":\"stood_still\",\"since\":1798500000000}",
-        "{\"reason\":\"list_chain_broken\",\"last_lost_log_seq\":\"18446744073709551615\",\"since\":1798500000000}"
+        "{\"reason\":\"list_chain_broken\",\"last_lost_log_seq\":\"18446744073709551615\",\"since\":1798500000000}",
+        "{\"reason\":\"subagent_mail_before_list\",\"since\":1798500000000}"
       ],
       "refused": [
         "{}",
         "{\"reason\":\"future\",\"since\":1}",
         "{\"reason\":\"stood_still\",\"last_lost_log_seq\":\"0\",\"since\":1}",
-        "{\"reason\":\"list_lost\",\"since\":1}"
+        "{\"reason\":\"list_lost\",\"since\":1}",
+        "{\"reason\":\"subagent_mail_before_list\",\"last_lost_log_seq\":\"5\",\"since\":1}"
       ]
     }
   },

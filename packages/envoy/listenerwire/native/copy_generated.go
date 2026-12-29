@@ -18,8 +18,8 @@ const (
 	CopyMentionKeysMaxBytes = 16384
 	CopyBodyMaxBytes        = 1024674
 	CopyHeaderBlockMaxBytes = 547
-	FanoutGapHeaderMaxBytes = 274
-	FanoutGapMaxBytes       = 106
+	FanoutGapHeaderMaxBytes = 423
+	FanoutGapMaxBytes       = 99
 )
 
 // The headers of a stored copy. Generated from COPY_HEADER_FIELDS.
@@ -46,7 +46,7 @@ const (
 // copyKinds is every kind, in COPY_KINDS's order.
 var copyKinds = []string{CopyKindMessage, CopyKindTooLarge, CopyKindProjectRemoved, CopyKindGap}
 
-// CopyHeader names a stored mailbox copy or a gap entry. A gap entry carries MailboxID, Before, MessageID, Kind alone, and the others are zero.
+// CopyHeader names a stored mailbox copy or a gap entry. A gap entry carries MailboxID, Before, LogID, MessageID, Kind, Change alone, and the others are zero.
 type CopyHeader struct {
 	MailboxID string
 	Before    uint64
@@ -64,15 +64,15 @@ func (h CopyHeader) Lines() map[string][]string {
 	lines := map[string][]string{
 		CopyHeaderMailboxID:     {h.MailboxID},
 		CopyHeaderMailboxBefore: {strconv.FormatUint(h.Before, 10)},
+		CopyHeaderLogID:         {h.LogID},
 		CopyHeaderMessageID:     {h.MessageID},
 		CopyHeaderKind:          {h.Kind},
+		CopyHeaderChange:        {strconv.FormatUint(h.Change, 10)},
 	}
 	if h.Kind != CopyKindGap {
 		lines[CopyHeaderLogSeq] = []string{strconv.FormatUint(h.LogSeq, 10)}
-		lines[CopyHeaderLogID] = []string{h.LogID}
 		lines[CopyHeaderListSeq] = []string{strconv.FormatUint(h.ListSeq, 10)}
 		lines[CopyHeaderLogTime] = []string{strconv.FormatInt(h.LogTime, 10)}
-		lines[CopyHeaderChange] = []string{strconv.FormatUint(h.Change, 10)}
 	}
 	return lines
 }
@@ -122,11 +122,7 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 		}
 		h.LogSeq = n
 	}
-	if gap {
-		if _, ok := values[strings.ToLower(CopyHeaderLogID)]; ok {
-			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderLogID)
-		}
-	} else {
+	{
 		text, err := copyHeaderValue(values, CopyHeaderLogID)
 		if err != nil {
 			return h, err
@@ -186,11 +182,7 @@ func ParseCopyHeader(lines map[string][]string) (CopyHeader, error) {
 		}
 		h.LogTime = int64(n)
 	}
-	if gap {
-		if _, ok := values[strings.ToLower(CopyHeaderChange)]; ok {
-			return h, fmt.Errorf("native: gap header forbids %s", CopyHeaderChange)
-		}
-	} else {
+	{
 		text, err := copyHeaderValue(values, CopyHeaderChange)
 		if err != nil {
 			return h, err
@@ -323,7 +315,7 @@ func checkCopyBody(v *CopyBody, removal bool) error {
 type FanoutGap struct {
 	// Why mail may be missing.
 	Reason string
-	// The last log number lost, where fan-out knows it.
+	// The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.
 	LastLostLogSeq uint64
 	// Since when mail may be missing, in milliseconds since 1970.
 	Since uint64
@@ -337,6 +329,9 @@ func readFanoutGap(r *recordReader) *FanoutGap {
 		v.LastLostLogSeq = r.uintText("last_lost_log_seq")
 		if v.LastLostLogSeq == 0 {
 			r.fail("%s is 0", "last_lost_log_seq")
+		}
+		if v.Reason == "subagent_mail_before_list" {
+			r.fail("%s does not stand beside %s %s", "last_lost_log_seq", "reason", "subagent_mail_before_list")
 		}
 	}
 	v.Since = r.integer("since", JSONSequenceMax)
@@ -353,6 +348,13 @@ func writeFanoutGap(v *FanoutGap) []byte {
 	return o.bytes()
 }
 
+func checkFanoutGap(v *FanoutGap) error {
+	if v.Reason == "subagent_mail_before_list" && v.LastLostLogSeq != 0 {
+		return fmt.Errorf("native: FanoutGap: %s does not stand beside reason subagent_mail_before_list", "last_lost_log_seq")
+	}
+	return nil
+}
+
 // DecodeFanoutGap reads a stored FanoutGap and refuses what its form does not hold.
 func DecodeFanoutGap(raw []byte) (FanoutGap, error) {
 	r := readRecord("FanoutGap", raw, FanoutGapMaxBytes)
@@ -362,5 +364,8 @@ func DecodeFanoutGap(raw []byte) (FanoutGap, error) {
 
 // Encode writes v in the one text that DecodeFanoutGap reads back to it, and refuses what it refuses.
 func (v FanoutGap) Encode() ([]byte, error) {
+	if err := checkFanoutGap(&v); err != nil {
+		return nil, err
+	}
 	return checked(writeFanoutGap(&v), DecodeFanoutGap)
 }

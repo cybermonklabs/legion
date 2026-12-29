@@ -77,6 +77,10 @@ for (const [name, text, max] of [
         log_id: store,
         log_seq: u,
         list: `{"a":"${"l".repeat(ENVOY_SESSION_LIST_MAX_BYTES - 8)}"}`,
+        list_log_seq: u,
+        list_log_id: store,
+        list_write_id: id,
+        list_count_from: u,
         change: u,
         reason: "rights_not_readable",
         new_session: {
@@ -108,7 +112,7 @@ for (const [name, text, max] of [
     "gap",
     () =>
       c.encodeFanoutGap({
-        reason: "subagent_mail_before_list",
+        reason: "chain_not_readable",
         last_lost_log_seq: u,
         since: Number.MAX_SAFE_INTEGER,
       }),

@@ -397,6 +397,30 @@ export const FANOUT_WIRE_FORMS = {
       doc: "The list entry in force at that place: one JSON object.",
     },
     {
+      name: "list_log_seq",
+      go: "ListLogSeq",
+      kind: "uint",
+      doc: "That list entry's own number in the log.",
+    },
+    {
+      name: "list_log_id",
+      go: "ListLogID",
+      kind: "store",
+      doc: "The log identity under which list_log_seq counts.",
+    },
+    {
+      name: "list_write_id",
+      go: "ListWriteID",
+      kind: "id",
+      doc: "That list entry's Envoy-List-Write id.",
+    },
+    {
+      name: "list_count_from",
+      go: "ListCountFrom",
+      kind: "uint",
+      doc: "The position in the log from which that list entry counts.",
+    },
+    {
       name: "change",
       go: "Change",
       kind: "uint",
@@ -459,7 +483,7 @@ export const FANOUT_WIRE_FORMS = {
       name: "at",
       go: "At",
       kind: "uint",
-      doc: "The server stored time of the store's entry at through, in milliseconds since 1970; with through 0, the time of the draw or rebuild less 72 hours.",
+      doc: "The server stored time of the store's entry at through, or, where that entry no longer stands, of the nearest lower entry that does, in milliseconds since 1970; with through 0, or no such entry standing, the time of the draw or rebuild less 72 hours.",
     },
     {
       name: "stream_id",

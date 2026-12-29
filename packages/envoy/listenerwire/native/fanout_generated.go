@@ -36,7 +36,7 @@ const (
 	FanoutRowMaxBytes    = 7467
 	FanoutPlaceMaxBytes  = 607
 	FanoutOwnerMaxBytes  = 526
-	FanoutBehindMaxBytes = 82531
+	FanoutBehindMaxBytes = 82775
 	FanoutSignMaxBytes   = 369
 	FanoutLossMaxBytes   = 228
 )
@@ -615,6 +615,14 @@ type FanoutBehind struct {
 	LogSeq uint64
 	// The list entry in force at that place: one JSON object.
 	List json.RawMessage
+	// That list entry's own number in the log.
+	ListLogSeq uint64
+	// The log identity under which list_log_seq counts.
+	ListLogID string
+	// That list entry's Envoy-List-Write id.
+	ListWriteID string
+	// The position in the log from which that list entry counts.
+	ListCountFrom uint64
 	// The change by which the session came to its path.
 	Change uint64
 	// Why the session's copies wait.
@@ -624,11 +632,15 @@ type FanoutBehind struct {
 }
 
 func readFanoutBehind(r *recordReader) *FanoutBehind {
-	r.keys([]string{"log_id", "log_seq", "list", "change", "reason"}, "new_session")
+	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "new_session")
 	v := new(FanoutBehind)
 	v.LogID = r.matching("log_id", ValidStoreIdentity, "a store identity")
 	v.LogSeq = r.uintText("log_seq")
 	v.List = r.listObject("list", 81920)
+	v.ListLogSeq = r.uintText("list_log_seq")
+	v.ListLogID = r.matching("list_log_id", ValidStoreIdentity, "a store identity")
+	v.ListWriteID = r.matching("list_write_id", isRandomID, "a random id")
+	v.ListCountFrom = r.uintText("list_count_from")
 	v.Change = r.uintText("change")
 	v.Reason = r.matching("reason", func(s string) bool { return slices.Contains(fanoutBehindWords, s) }, "a word of fanoutBehindWords")
 	if r.has("new_session") {
@@ -642,6 +654,10 @@ func writeFanoutBehind(v *FanoutBehind) []byte {
 	o.text("log_id", v.LogID)
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	o.raw("list", v.List)
+	o.text("list_log_seq", strconv.FormatUint(v.ListLogSeq, 10))
+	o.text("list_log_id", v.ListLogID)
+	o.text("list_write_id", v.ListWriteID)
+	o.text("list_count_from", strconv.FormatUint(v.ListCountFrom, 10))
 	o.text("change", strconv.FormatUint(v.Change, 10))
 	o.text("reason", v.Reason)
 	if v.NewSession != nil {
@@ -727,8 +743,9 @@ type FanoutLoss struct {
 	Before string
 	// The store's last number up to which nothing was lost under before, 0 at the first draw.
 	Through uint64
-	// The server stored time of the store's entry at through, in milliseconds since 1970; with through
-	// 0, the time of the draw or rebuild less 72 hours.
+	// The server stored time of the store's entry at through, or, where that entry no longer stands,
+	// of the nearest lower entry that does, in milliseconds since 1970; with through 0, or no such
+	// entry standing, the time of the draw or rebuild less 72 hours.
 	At uint64
 	// The store's envoy_stream_id.
 	StreamID string

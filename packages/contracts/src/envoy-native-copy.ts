@@ -51,12 +51,12 @@ export const COPY_HEADER_FIELDS = [
   { field: "mailbox_id", go: "MailboxID", header: "Envoy-Mailbox-Id", kind: "store", gap: true },
   { field: "before", go: "Before", header: "Envoy-Mailbox-Before", kind: "uint", gap: true },
   { field: "log_seq", go: "LogSeq", header: "Envoy-Log-Seq", kind: "uint" },
-  { field: "log_id", go: "LogID", header: "Envoy-Log-Id", kind: "store" },
+  { field: "log_id", go: "LogID", header: "Envoy-Log-Id", kind: "store", gap: true },
   { field: "list_seq", go: "ListSeq", header: "Envoy-List-Seq", kind: "uint" },
   { field: "message_id", go: "MessageID", header: "Envoy-Message-Id", kind: "digest", gap: true },
   { field: "kind", go: "Kind", header: "Envoy-Kind", kind: "kind", gap: true },
   { field: "log_time", go: "LogTime", header: "Envoy-Log-Time", kind: "time" },
-  { field: "change", go: "Change", header: "Envoy-Change", kind: "uint" },
+  { field: "change", go: "Change", header: "Envoy-Change", kind: "uint", gap: true },
 ] as const satisfies readonly HeaderField[];
 
 export const COPY_HEADER_MAILBOX_ID = COPY_HEADER_FIELDS[0].header;
@@ -223,7 +223,8 @@ export const COPY_WIRE_FORMS = {
       kind: "uint",
       optional: true,
       positive: true,
-      doc: "The last log number lost, where fan-out knows it.",
+      absentWith: ["reason", "subagent_mail_before_list"],
+      doc: "The last log number lost, where fan-out knows it; never beside subagent_mail_before_list.",
     },
     {
       name: "since",

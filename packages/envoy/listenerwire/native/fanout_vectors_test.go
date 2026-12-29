@@ -237,10 +237,10 @@ func TestFanoutMaximumValues(t *testing.T) {
 		{"row", native.FanoutRowMaxBytes, native.FanoutRow{Copy: u, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: u, LogTime: ns, Change: u, FromChange: u, List: entry, PreviousList: entry, RemovalSeq: u, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: u, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: u, WriteID: id}}.Encode},
 		{"place", native.FanoutPlaceMaxBytes, native.FanoutPlace{LogID: store, LogSeq: u, LogAt: ns, MailboxID: store, MailboxSeq: u, NamedSeq: u, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopMailboxesFull, Since: ns}}.Encode},
 		{"owner", native.FanoutOwnerMaxBytes, native.FanoutOwner{Process: strings.Repeat("\"", native.FanoutProcessMaxBytes)}.Encode},
-		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: u, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), Change: u, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: u}}.Encode},
+		{"behind", native.FanoutBehindMaxBytes, native.FanoutBehind{LogID: store, LogSeq: u, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: u, ListLogID: store, ListWriteID: id, ListCountFrom: u, Change: u, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: u}}.Encode},
 		{"sign", native.FanoutSignMaxBytes, native.FanoutSign{Store: store, Bucket: store, Seq: u, PublicationDigest: digest, StoredAt: ns}.Encode},
 		{"loss", native.FanoutLossMaxBytes, native.FanoutLoss{Value: id, Before: id, Through: u, At: u, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode},
-		{"gap", native.FanoutGapMaxBytes, native.FanoutGap{Reason: native.FanoutGapSubagentMailBeforeList, LastLostLogSeq: u, Since: native.JSONSequenceMax}.Encode},
+		{"gap", native.FanoutGapMaxBytes, native.FanoutGap{Reason: native.FanoutGapChainNotReadable, LastLostLogSeq: u, Since: native.JSONSequenceMax}.Encode},
 		{"copy body", native.CopyBodyMaxBytes, func() ([]byte, error) { return body.Encode(native.CopyKindMessage) }},
 	} {
 		if raw, err := v.encode(); err != nil || len(raw) != v.max {
@@ -248,7 +248,7 @@ func TestFanoutMaximumValues(t *testing.T) {
 		}
 	}
 	largest := native.CopyHeader{MailboxID: store, Before: u, LogSeq: u, LogID: store, ListSeq: u, MessageID: digest, Kind: native.CopyKindProjectRemoved, LogTime: ns, Change: u}
-	gap := native.CopyHeader{MailboxID: store, Before: u, MessageID: digest, Kind: native.CopyKindGap}
+	gap := native.CopyHeader{MailboxID: store, Before: u, LogID: store, MessageID: digest, Kind: native.CopyKindGap, Change: u}
 	for _, h := range []struct {
 		value native.CopyHeader
 		max   int

@@ -171,6 +171,10 @@ function readStatement(forms: Forms, name: string, field: FormField): string {
     checks.push(
       `if v.${goOf(fields, field, field.zeroUnless)} == "" && ${value} != 0 { r.fail("%s is not 0 while %s is empty", ${k}, ${JSON.stringify(field.zeroUnless)}) }`
     );
+  if (field.absentWith !== undefined)
+    checks.push(
+      `if v.${goOf(fields, field, field.absentWith[0])} == ${JSON.stringify(field.absentWith[1])} { r.fail("%s does not stand beside %s %s", ${k}, ${JSON.stringify(field.absentWith[0])}, ${JSON.stringify(field.absentWith[1])}) }`
+    );
   if (field.kind === "project" && hasRemoval(forms, name))
     checks.push(`if removal && ${value} == "" { r.fail("%s names no project", ${k}) }`);
   let assign: string;
@@ -284,6 +288,7 @@ function needsCheck(forms: Forms, name: string): boolean {
       (field.when !== undefined && !field.kept) ||
       field.kind === "list" ||
       field.messageOnly ||
+      field.absentWith !== undefined ||
       (isForm(forms, field) && needsCheck(forms, field.kind))
   );
 }
@@ -300,6 +305,10 @@ function checkFunction(forms: Forms, name: string): string {
     if (field.when !== undefined && !field.kept)
       out.push(
         `if !(${condition(fields, field)}) && ${nonZero(forms, field)} { ${refuse(k, "is not held here")} }`
+      );
+    if (field.absentWith !== undefined)
+      out.push(
+        `if v.${goOf(fields, field, field.absentWith[0])} == ${JSON.stringify(field.absentWith[1])} && ${nonZero(forms, field)} { ${refuse(k, `does not stand beside ${field.absentWith[0]} ${field.absentWith[1]}`)} }`
       );
     if (field.messageOnly)
       out.push(

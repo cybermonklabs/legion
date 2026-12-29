@@ -71,6 +71,8 @@ export interface FormField {
   readonly kept?: true;
   /** A uint that is 0 while this earlier field is the empty text. */
   readonly zeroUnless?: string;
+  /** Never stands while this earlier word field holds this word. */
+  readonly absentWith?: readonly [field: string, word: string];
   readonly words?: readonly string[];
   /** The prefix of the Go constants of `words`. */
   readonly wordPrefix?: string;
@@ -276,6 +278,10 @@ function readForm(
     if (field.positive && value === 0n) reader.fail(`${field.name} is 0`);
     if (field.zeroUnless !== undefined && out[field.zeroUnless] === "" && value !== 0n)
       reader.fail(`${field.name} is not 0 while ${field.zeroUnless} is empty`);
+    if (field.absentWith !== undefined && out[field.absentWith[0]] === field.absentWith[1])
+      reader.fail(
+        `${field.name} does not stand beside ${field.absentWith[0]} ${field.absentWith[1]}`
+      );
     out[field.name] = value;
   }
   return out;
@@ -377,26 +383,47 @@ function valueMaxBytes(forms: Forms, field: FormField): number {
 }
 
 /** The most bytes an encoding of form `name` holds, every field at its bound. A flag that `unless`
- *  names stands apart from the fields that it excludes, so the larger of the two counts. */
+ *  names stands apart from the fields that it excludes, and a field with `absentWith` apart from
+ *  its word, so the largest of those encodings counts. */
 export function formMaxBytes(forms: Forms, name: string): number {
   const fields = forms[name] ?? [];
-  const flags = new Set(
-    fields.flatMap((field) => (field.unless === undefined ? [] : [field.unless]))
-  );
-  if (flags.size > 1) throw new Error(`${name} has more than one excluding flag`);
-  const [flag] = flags;
-  const without = (drop: (field: FormField) => boolean) => {
-    const members = fields
-      .filter((field) => !drop(field))
-      .map((field) => quoted(field.name.length) + 1 + valueMaxBytes(forms, field));
-    return 2 + members.reduce((sum, bytes) => sum + bytes, 0) + members.length - 1;
+  type Variant = {
+    readonly drop: ReadonlySet<string>;
+    readonly without: ReadonlyMap<string, string>;
   };
-  return flag === undefined
-    ? without(() => false)
-    : Math.max(
-        without((field) => field.name === flag),
-        without((field) => field.unless === flag)
-      );
+  let variants: Variant[] = [{ drop: new Set(), without: new Map() }];
+  for (const flag of new Set(
+    fields.flatMap((field) => (field.unless === undefined ? [] : [field.unless]))
+  )) {
+    const excluded = fields.filter((field) => field.unless === flag).map((field) => field.name);
+    variants = variants.flatMap(({ drop, without }) => [
+      { drop: new Set([...drop, flag]), without },
+      { drop: new Set([...drop, ...excluded]), without },
+    ]);
+  }
+  for (const field of fields) {
+    if (field.absentWith === undefined) continue;
+    const [words, word] = field.absentWith;
+    variants = variants.flatMap(({ drop, without }) => [
+      { drop: new Set([...drop, field.name]), without },
+      { drop, without: new Map([...without, [words, word]]) },
+    ]);
+  }
+  return Math.max(
+    ...variants.map(({ drop, without }) => {
+      const members = fields
+        .filter((field) => !drop.has(field.name))
+        .map((field) => {
+          const word = without.get(field.name);
+          const counted =
+            word === undefined
+              ? field
+              : { ...field, words: wordsOf(field).filter((w) => w !== word) };
+          return quoted(field.name.length) + 1 + valueMaxBytes(forms, counted);
+        });
+      return 2 + members.reduce((sum, bytes) => sum + bytes, 0) + members.length - 1;
+    })
+  );
 }
 
 export function decodeForm<T>(
