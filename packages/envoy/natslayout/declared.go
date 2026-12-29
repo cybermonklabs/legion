@@ -573,6 +573,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}
 	return append(p, place(natsgrant.KindCaptureRead, natscred.CaptureReadUser, ClientsAccount),
+		place(natsgrant.KindRoleService, natscred.RoleServiceUser, ClientsAccount),
 		place(KindSession, "", ClientsAccount), place(KindStatic, "", ClientsAccount))
 }
 
