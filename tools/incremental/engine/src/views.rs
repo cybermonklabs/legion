@@ -413,11 +413,8 @@ impl Keys {
     pub fn names_of(&self, keys: &[Group]) -> Set<u64> {
         let mut found = Set::default();
         for (kinds, names) in keys {
-            for name in names {
-                if self.first_of(&[(kinds.clone(), vec![*name])]).is_some() {
-                    found.insert(*name);
-                }
-            }
+            let mine = self.of_kinds(kinds);
+            found.extend(names.iter().filter(|name| self.kind_with(&mine, **name).is_some()));
         }
         found
     }
@@ -433,24 +430,27 @@ impl Keys {
     /// The first of these keys that is among those used.
     pub fn first_of(&self, keys: &[Group]) -> Option<(u64, u64)> {
         for (kinds, names) in keys {
-            let mine = kinds.iter().filter_map(|kind| Some((*kind, self.of_kind.get(kind)?)));
-            let mine: Vec<(u64, &Vec<usize>)> = mine.collect();
-            if mine.is_empty() {
-                continue;
-            }
-            for name in names {
-                let (word, bit) = place_of(*name, self.filter.len());
-                if self.filter[word] & bit == 0 {
-                    continue;
-                }
-                let has =
-                    |places: &&Vec<usize>| places.iter().any(|place| self.groups[*place].1.binary_search(name).is_ok());
-                if let Some((kind, _)) = mine.iter().find(|(_, places)| has(places)) {
-                    return Some((*kind, *name));
-                }
+            let mine = self.of_kinds(kinds);
+            if let Some(key) = names.iter().find_map(|name| Some((self.kind_with(&mine, *name)?, *name))) {
+                return Some(key);
             }
         }
         None
+    }
+
+    /// The places of the groups that have one of these kinds.
+    fn of_kinds(&self, kinds: &[u64]) -> Vec<(u64, &Vec<usize>)> {
+        kinds.iter().filter_map(|kind| Some((*kind, self.of_kind.get(kind)?))).collect()
+    }
+
+    /// The first of these kinds under which there is this name.
+    fn kind_with(&self, of_kinds: &[(u64, &Vec<usize>)], name: u64) -> Option<u64> {
+        let (word, bit) = place_of(name, self.filter.len());
+        if of_kinds.is_empty() || self.filter[word] & bit == 0 {
+            return None;
+        }
+        let has = |places: &[usize]| places.iter().any(|place| self.groups[*place].1.binary_search(&name).is_ok());
+        of_kinds.iter().find(|(_, places)| has(places)).map(|(kind, _)| *kind)
     }
 }
 

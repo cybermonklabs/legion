@@ -223,7 +223,9 @@ A side whose `answer` is `false` gave nothing: then name every key of the other 
 Say `null` if you do not know, and every key counts.
 Your reply may depend on nothing but the two answers, because the engine keeps it for as long as `version` stays the same.
 
-- A question that joins the list, leaves it, or stands on another side of one that stayed gives all its keys.
+- A question that joins the list or leaves it gives all its keys.
+- A question that stands on another side of others than before counts where the unit used one of its keys, and one of those others gives a used key with the same name.
+  So let the keys that a unit puts together share their name: with other names, nobody sees that their order changed.
 - If nothing vouches for the content under a key that the run used, say so in `complete`: `differs` cannot show it later, because the answer may stay the same.
 - What only several questions together can answer is no key. Make it a question of your own.
 - Only a run writes a record. If a unit is kept although something that it sees changed, the engine notes that beside the record.
