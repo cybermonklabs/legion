@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -155,25 +155,25 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 	return found
 }
 
-func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) bus.StoredMessage {
+func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) envoybustest.StoredMessage {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
-		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+uuid.NewString())
-	item.SourceEventID = bus.DispatchPostEventID(post)
+		contracts.RoleTopicPrefix+role, envoybustest.PublishDedupePrefix+uuid.NewString())
+	item.SourceEventID = envoybustest.DispatchPostEventID(post)
 	return keepCopy(t, rig, role, item)
 }
 
-func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) bus.StoredMessage {
+func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) envoybustest.StoredMessage {
 	t.Helper()
 	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ack, err := rig.client.JS().Publish(bus.KeptRoleSubject(role), data, natsgo.MsgId(bus.KeptMsgID(item.DedupeKey, role)))
+	ack, err := rig.client.JS().Publish(envoybustest.KeptRoleSubject(role), data, natsgo.MsgId(envoybustest.KeptMsgID(item.DedupeKey, role)))
 	if err != nil {
 		t.Fatalf("keep the copy %s (source event %s) on role %s's kept lane: %v", item.EventID, item.SourceEventID, role, err)
 	}
-	stored, err := rig.client.NextStoredMessage(context.Background(), bus.KeptRoleSubject(role), ack.Sequence)
+	stored, err := rig.client.NextStoredMessage(context.Background(), envoybustest.KeptRoleSubject(role), ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the kept copy at %d back: sequence %d, %v", ack.Sequence, stored.Sequence, err)
 	}
