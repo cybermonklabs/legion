@@ -410,3 +410,71 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 		})
 	}
 }
+
+func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload(t *testing.T) {
+	t.Parallel()
+	session := "s1"
+	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
+		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
+	for _, tc := range []struct {
+		name, path string
+		send       func(*server) sendOutcome
+		wantKey    string
+	}{
+		{name: "a post for a session", path: "/v1/messages/send", wantKey: "m1:steer", send: func(s *server) sendOutcome {
+			d := testDelivery(ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}, "session:s1")
+			d.frame = frame
+			return s.sendResolvedDelivery(context.Background(), d)
+		}},
+		{name: "a post for a role that no session holds", path: "/v1/messages/publish", wantKey: "m1:steer", send: func(s *server) sendOutcome {
+			d := testDelivery(keptForPlanner(), "role:planner")
+			d.frame = frame
+			return s.sendResolvedDelivery(context.Background(), d)
+		}},
+		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "q1:btw", send: func(s *server) sendOutcome {
+			err := s.sendSystemFrame(context.Background(), systemFrame{
+				id: "q1", body: strings.Repeat("a", 2*model.StandInFieldBytes), writer: "s1", key: "q1:btw", mode: "btw",
+			})
+			if err != nil {
+				return sendOutcome{failure: err.Error()}
+			}
+			return sendOutcome{}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			posts := make(chan listenerwire.MessageBody, 3)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body listenerwire.MessageBody
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.URL.Path != tc.path {
+					t.Errorf("the listener was posted %s (%v), want a message on %s", r.URL.Path, err, tc.path)
+				}
+				posts <- body
+				if len(posts) == 1 {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					_, _ = w.Write([]byte(`{"error":"the message is too large"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+			}))
+			testcleanup.Add(t, listener.Close)
+			s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+			if outcome := tc.send(s); outcome.failure != "" {
+				t.Fatalf("the send failed: %s", outcome.failure)
+			}
+			if len(posts) != 2 {
+				t.Fatalf("the listener took %d posts, want the whole copy and the small one", len(posts))
+			}
+			whole, small := <-posts, <-posts
+			if whole.Payload == nil || small.Payload == nil {
+				t.Fatalf("the listener took the payloads %v and %v, want two frames", whole.Payload, small.Payload)
+			}
+			if whole.IdempotencyKey != tc.wantKey || small.IdempotencyKey != tc.wantKey {
+				t.Errorf("the copies went out under the keys %q and %q, want %q for both", whole.IdempotencyKey, small.IdempotencyKey, tc.wantKey)
+			}
+			if *small.Payload != model.StandInFrame(*whole.Payload) || *small.Payload == *whole.Payload {
+				t.Errorf("the second copy carries %s, want the first with its payload left out", *small.Payload)
+			}
+		})
+	}
+}

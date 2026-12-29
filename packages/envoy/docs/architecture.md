@@ -630,7 +630,7 @@ attempt:
 | The store read did not answer (its second ran out, or the read failed any other way) | `503 {"error":"envoy: the message bus did not answer: <reason>"}` with `Retry-After: 1` |
 | The target's entry, or for a target with no entry its known-session record when that record carries capabilities, does not advertise the frame's `delivery.mode`, or that mode cannot be read unambiguously | `403` naming the session, and the mode when it could be read |
 | The request body is longer than 4 MiB, the `/v1` body limit | `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, recorded `too_large`, with nothing read past the limit and nothing stored (see “Request body limits”) |
-| The message is past the server's max payload, its headers included: the envelope as the route built it, with the message id header its stored publish carries, or alone on a role topic, which the stream does not store. Both routes check it once the request's own field, source and principal checks pass and before the sender limit, so before any store read, probe, role resolution, wake report, keep or hand-off (`refuseTooLargeToPublish`, `bus.Client.TooLargeToPublish`); a send marked with a `role`, which may be kept or handed off rather than stored for its target, is held here to this bound alone (`bus.Client.TooLargeToStore`) | `413` naming `a message of <n> bytes, its headers included, against the server's max payload of <m> bytes`, with no `Retry-After`, recorded `too_large`, with nothing read, reported or stored |
+| The message is past the server's max payload, its headers included: the envelope as the route built it, with the message id header its stored publish carries, or alone on a role topic, which the stream does not store. Both routes check it once the request's own field, source and principal checks pass and before the sender limit, so before any store read, probe, role resolution, wake report, keep or hand-off (`refuseTooLargeToPublish`, `bus.Client.TooLargeToPublish`). A message of Dispatch, which is one under the source `dispatch` or marked with a `role`, is held here to this bound alone, always with a message id header, and it must leave 8 KiB of the max payload free (`bus.Client.SessionCopyTooLarge`, `native.OriginHeaderRoomBytes`), so that a later copy of it has room for its origin header | `413` naming `a message of <n> bytes, its headers included, against the server's max payload of <m> bytes`, and for a message of Dispatch the bytes that it must leave free, with no `Retry-After`, recorded `too_large`, with nothing read, reported or stored. Dispatch sends such a message once more, with its payload left out ("Dispatch's stand-in", below) |
 | The message is within the max payload, and its relay frame, the envelope with the most bytes the relay's headers can take (`bus.RelayFrameHeaderBytes`: 264 bytes and the subject's length), is not: a send to a session's own subject, a publish on a topic the stream stores, and a role send's forward to a live holder's agent subject (`ownTopicTooLarge`, the one rule `bus.Client.TooLargeToPublish` and `publishJetStream` share, and `bus.Client.RelayFrameTooLarge`) | `413` naming `a message of <n> bytes, which reaches a session in a relay frame of <f> bytes with the relay's headers, against the server's max payload of <m> bytes`, with no `Retry-After`, recorded `too_large` |
 | The message passes the route's check and is past one of those bounds only at a later send: with the sender stamp the listener adds after the check, as a role forward under its own message id and keep headers, as a role-marked send stored on its target's own subject, whose frame's room the route leaves to that store, or as a keep under its own headers | The `413` of the bound it passed, from that send's own check before it sends anything (`publishJetStream`, `bus.Client.RelayFrameTooLarge`), once the route's reads are done. A message for a role no live session holds is held to the max payload alone, since no holder's subject is known: a keep that fits is the `202` kept, and its kept copy reaches the role's next holder whole or as the relay's notice ("A frame too large to publish" under "Runtime shape") |
 | The publish is refused for its subject or key (`bus.ErrRefused`) | `400` naming the refusal, with no `Retry-After` |
@@ -748,7 +748,7 @@ proves, else the request's `source_session`. Only a message whose `source` is `a
 and that has a sender is counted. So a message of Dispatch (`dispatch`) or of Envoy itself
 (`envoy`) is not counted, and neither is the Legion daemon's notice, which names no sender. The
 check comes after the request's own checks, the publish route's `ReachesNoSession` 400 included,
-and after the route's size check (`refuseTooLargeToPublish`, `bus.Client.TooLargeToStore`), so a
+and after the route's size check (`refuseTooLargeToPublish`, `bus.Client.SessionCopyTooLarge`), so a
 sender at its limit is told that the message is too large, not to wait; it comes before the route
 reads a session, resolves a role, reports a wake or stores anything (`senderLimit.admit`).
 
@@ -3079,7 +3079,7 @@ see the comment twice if it claimed the role later. A first copy that is kept fo
 waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
 a later release sends (`decideRoleIntentCopy`).
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
-goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
+goes once more with its payload left out ("Dispatch's stand-in", below), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
 place, before the next event (`refusedAtOnce`). After the third keep (`maxRoleKeeps`) has expired, the
 outbox stops and writes one comment that names the event, the role, when the event was first kept,
@@ -3108,6 +3108,20 @@ API's comment writer queues the comment's statements and sends them only as it c
 hold comes after them, so the hold's renewal never waits behind a record that is itself waiting on
 an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are single statements that
 check the hold themselves.
+
+Dispatch's stand-in: a message past its size bound goes out once more with its payload left out
+(`model.StandInFrame`), under the same message id, dedupe key and project, and one WARN line names it.
+Each copy that Dispatch addresses to one session or keeps for a role leaves 8 KiB of the max payload
+free (`native.OriginHeaderRoomBytes`), so that a later copy of it has room for the subject it was first
+published on (`Envoy-Origin-Subject`). The outbox's bus client holds each send to that by the subject it
+goes on (`leavesOriginRoom`, `internal/bus/payload_size.go`), as does the copy that Dispatch stores for a
+session no store of the listener's holds (`bus.Client.PublishSessionCopy`). The listener's send and publish
+routes hold Dispatch's messages to it, and Dispatch's client answers their 413 with the stand-in, once
+(`envoy.Client.Send`, `envoy.Client.PublishToRole`): a caller that gets `envoy.ErrTooLarge` knows that the
+stand-in was refused too. An event on an owner's topic is held to the max payload alone, and so is the
+forward that hands over a copy the stream holds already (`bus.RequestOptions.LaterCopy`). The stand-in of
+a delivery stays one that each host reads: its body stands there empty and marked cut
+(`body_truncated`), and the first of its deliveries stays.
 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
@@ -3169,9 +3183,10 @@ event that is released at once counts a try all the same where the role service'
 when Dispatch stops while the copy is on its way.
 
 Envoy keeps a copy for a silent holder too, so only a holder that could not be read holds an event
-back. A copy that is too large goes once more with its payload left out, under the same id, and only a
-refusal of that copy ends it. An event of the controller feed goes to a running session alone
-(`connected_only`): while none holds the role it waits, with no attempt counted.
+back. Dispatch measures no send that it hands to the role sender: the answer `too_large` alone says
+that one is too large. An event's copy then goes once more with its payload left out, under the same id,
+and only a refusal of that copy ends it; a post ends. An event of the controller feed goes to a
+running session alone (`connected_only`): while none holds the role it waits, with no attempt counted.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a

@@ -127,8 +127,8 @@ func (w *window) payloadLimit() int64 {
 	return limit
 }
 
-func (w *window) checkSend(msg *nats.Msg) error {
-	refused := payloadTooLarge(int64(MessageBytes(msg)), w.payloadLimit())
+func (w *window) checkSend(msg *nats.Msg, laterCopy bool) error {
+	refused := windowSendTooLarge(msg, laterCopy, w.payloadLimit())
 	if refused == nil {
 		return nil
 	}
@@ -156,7 +156,7 @@ func (c *Client) batchRefusal(msg *nats.Msg, limit int64) error {
 	if err := c.lineFits(msg, asyncReply); err != nil {
 		return err
 	}
-	if err := payloadTooLarge(int64(MessageBytes(msg)), limit); err != nil {
+	if err := windowSendTooLarge(msg, false, limit); err != nil {
 		return err
 	}
 	if c.lineFits(msg, batchReply) != nil {
@@ -270,7 +270,7 @@ func (w *window) PublishBatchAsync(ctx context.Context, items []contracts.Envelo
 	}
 	if pinned := w.payloadLimit(); pinned != limit {
 		for _, msg := range messages {
-			if err := payloadTooLarge(int64(MessageBytes(msg)), pinned); err != nil {
+			if err := windowSendTooLarge(msg, false, pinned); err != nil {
 				return refuseItem(err)
 			}
 		}
