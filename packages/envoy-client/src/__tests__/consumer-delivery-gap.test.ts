@@ -1071,23 +1071,28 @@ describe("keyed gaps", () => {
   });
 
   for (const scenario of [
-    { label: "new", resume: undefined },
-    { label: "same", resume: { stream_id: STREAM, seq: 100 } },
-    { label: "replaced", resume: { stream_id: "earlier-stream", seq: 100 } },
+    { label: "new", resume: undefined, replaced: false },
+    { label: "same", resume: { stream_id: STREAM, seq: 100 }, replaced: false },
+    { label: "replaced", resume: { stream_id: "earlier-stream", seq: 100 }, replaced: true },
   ] as const) {
     test(`overlapping identical relay key while first write is pending on ${scenario.label} stream`, async () => {
       const pending = Promise.withResolvers<void>();
-      const told: ConsumerGapNotice[] = [];
-      let calls = 0;
+      const keyed: ConsumerGapNotice[] = [];
+      const replaced: ConsumerGapNotice[] = [];
+      let keyedCalls = 0;
       const writes: ConsumerDeliverySnapshot[] = [];
       const delivery = createConsumerDelivery({
         sessionID: SESSION,
         host: {
           deliver: () => undefined,
           gap: (n) => {
-            told.push(n);
-            calls += 1;
-            if (calls === 1) return pending.promise;
+            if (n.kind === "stream_recreated") {
+              replaced.push(n);
+              return;
+            }
+            keyed.push(n);
+            keyedCalls += 1;
+            if (keyedCalls === 1) return pending.promise;
           },
           log: () => undefined,
         },
@@ -1107,7 +1112,11 @@ describe("keyed gaps", () => {
       await turn();
       delivery.receive(frame(201, true, FIRST));
       await turn();
-      expect(told).toHaveLength(1);
+      expect(keyed).toHaveLength(1);
+      if (scenario.replaced) {
+        expect(replaced).toHaveLength(1);
+        expect(replaced[0]?.kind).toBe("stream_recreated");
+      }
 
       pending.resolve();
       await turn();
