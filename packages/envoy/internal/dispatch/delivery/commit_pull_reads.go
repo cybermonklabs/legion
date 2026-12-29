@@ -403,9 +403,13 @@ func takeCommitPullReadAt(ctx context.Context, pool *store.Pool, installation in
 type commitPullPacing struct {
 	pool    *store.Pool
 	refused atomic.Bool
+	owner   string
 }
 
 func (p *commitPullPacing) permit(ctx context.Context, installation int64) error {
+	owner := fnv.New32a()
+	_, _ = owner.Write([]byte(strings.ToLower(strings.SplitN(p.owner, "/", 2)[0])))
+	installation = int64(owner.Sum32())
 	if installation <= 0 {
 		p.refused.Store(true)
 		return ErrCommitPullPaced
