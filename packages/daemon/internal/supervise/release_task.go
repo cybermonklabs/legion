@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
@@ -35,21 +36,31 @@ The daemon starts your process again in a new pod, in this same session, after t
 
 var ErrStartCutShort = errors.New("a project release cut the start short to stop its claim")
 
-func (m *Machine) CutStartShort(generation uint64, why string) bool {
+func (m *Machine) CutStartShort(generation uint64, why string) (string, bool) {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	if generation == 0 || m.cancelStart == nil || m.startGeneration != generation {
-		return false
+		return "", false
 	}
-	m.log.Info("supervise: cancelling the start in flight", "why", why, "generation", generation)
+	m.log.Info("supervise: cancelling the start in flight", "why", why, "generation", generation, "attempt", m.startAttempt)
 	m.cancelStart(ErrStartCutShort)
 	m.startStopped = true
-	return true
+	m.cutStartAttempt = m.startAttempt
+	return m.startAttempt, true
+}
+
+func (m *Machine) endNamesAnotherStart(request RequestEnd) bool {
+	if request.StartAttempt == "" {
+		return false
+	}
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	return request.StartAttempt != m.startAttempt || m.cancelStart != nil && m.startGeneration == 0
 }
 
 func (m *Machine) markStartGeneration() {
 	m.startMu.Lock()
-	m.startGeneration = m.claim.Generation
+	m.startGeneration, m.startAttempt = m.claim.Generation, rand.Text()
 	m.startMu.Unlock()
 }
 
@@ -69,8 +80,11 @@ func (m *Machine) SettleCutStart(ctx context.Context, generation uint64, clear f
 	defer m.unlock()
 	m.section = "SettleCutStart"
 	m.startMu.Lock()
-	cut := m.cutStartNoProcess
+	cut, held := m.cutStartNoProcess, m.cutStartAttempt == m.startAttempt
 	m.startMu.Unlock()
+	if !held {
+		return false, nil
+	}
 	if generation == 0 || cut != generation || m.claim.Generation != generation || !m.claim.UnfinishedLaunch() {
 		return false, nil
 	}
@@ -95,9 +109,9 @@ func (m *Machine) unprovenLaunch(ctx context.Context) string {
 		return ""
 	}
 	m.startMu.Lock()
-	cut := m.cutStartNoProcess
+	cut, held := m.cutStartNoProcess, m.cutStartAttempt == m.startAttempt
 	m.startMu.Unlock()
-	if cut != 0 && cut == c.Generation {
+	if cut != 0 && cut == c.Generation && held {
 		return ""
 	}
 	finder, ok := m.deps.Runtime.(runtime.TaskProcessFinder)

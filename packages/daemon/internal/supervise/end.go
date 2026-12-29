@@ -28,7 +28,7 @@ func endFenced(c Claim, request RequestEnd) bool {
 
 func endSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
-	if endFenced(m.claim, request) {
+	if endFenced(m.claim, request) || m.endNamesAnotherStart(request) {
 		return nil
 	}
 	if request.ProjectRelease && m.launchRecordsNoProcess() {

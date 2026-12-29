@@ -257,6 +257,7 @@ type RequestEnd struct {
 	PodUID         string
 	TurnStart      *time.Time
 	StartRow       int64
+	StartAttempt   string
 }
 
 type RequestFreshSession struct {

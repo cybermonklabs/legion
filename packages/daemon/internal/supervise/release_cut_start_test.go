@@ -77,7 +77,7 @@ func TestALeftPodsClaimIsStoppedOnlyWithProofItsLaunchMadeNoProcess(t *testing.T
 		}
 		h.start(queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, "the project release leaves its pod") {
+		if _, cut := h.m.CutStartShort(1, "the project release leaves its pod"); !cut {
 			t.Fatal("the release's cut did not reach the start in flight")
 		}
 		testwait.Receive(t, "the cut start", done)
@@ -174,7 +174,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, why) {
+		if _, cut := h.m.CutStartShort(1, why); !cut {
 			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
 		}
 		if err := testwait.Receive(t, "the cut start", done); !errors.Is(err, runtime.ErrNoProcessStarted) {
@@ -193,7 +193,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		c.Generation = 1
 		h := newHarnessOf(t, c)
 		done, release := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if h.m.CutStartShort(1, why) {
+		if _, cut := h.m.CutStartShort(1, why); cut {
 			t.Fatal("the release's cut of the generation it read, 1, cut the newer start at generation 2")
 		}
 		select {
@@ -232,7 +232,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutAfterTheStartWentOut)
-		if !h.m.CutStartShort(1, why) {
+		if _, cut := h.m.CutStartShort(1, why); !cut {
 			t.Fatal("the release's cut did not reach the start in flight")
 		}
 		if err := testwait.Receive(t, "the start cut after it went out", done); err == nil || errors.Is(err, runtime.ErrNoProcessStarted) {
@@ -248,14 +248,15 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, why) {
+		attempt, cut := h.m.CutStartShort(1, why)
+		if !cut {
 			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
 		}
 		testwait.Receive(t, "the cut start", done)
 		again, ends := h.m.startable(h.ctx)
 		defer ends()
 		h.m.markStartGeneration()
-		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true})
+		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true, StartAttempt: attempt})
 		if err := context.Cause(again); err != nil {
 			t.Fatalf("the release's end (%v) cut the second start at generation 1 by %v, want it in flight, since the release cut the start before it", endErr, err)
 		}
@@ -268,13 +269,14 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, why) {
+		attempt, cut := h.m.CutStartShort(1, why)
+		if !cut {
 			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
 		}
 		testwait.Receive(t, "the cut start", done)
 		again, ends := h.m.startable(h.ctx)
 		defer ends()
-		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true})
+		endErr := h.m.Handle(h.ctx, RequestEnd{Claim: h.token, Reason: why, CutsTurn: true, ProjectRelease: true, StartAttempt: attempt})
 		if err := context.Cause(again); err != nil {
 			t.Fatalf("the release's end (%v) cut a second start that had not yet taken its generation by %v, want it in flight, since the release cut the start before it", endErr, err)
 		}
@@ -287,7 +289,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, why) {
+		if _, cut := h.m.CutStartShort(1, why); !cut {
 			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
 		}
 		testwait.Receive(t, "the cut start", done)
@@ -312,7 +314,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		}
 		h.start(queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, why) {
+		if _, cut := h.m.CutStartShort(1, why); !cut {
 			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
 		}
 		testwait.Receive(t, "the cut start", done)
@@ -328,7 +330,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
 		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
-		if !h.m.CutStartShort(1, why) {
+		if _, cut := h.m.CutStartShort(1, why); !cut {
 			t.Fatal("the release's cut did not reach the start in flight")
 		}
 		testwait.Receive(t, "the cut start", done)

@@ -213,9 +213,19 @@ func (r *projectReleaser) cutStartsShort(run *releaseRun, tokens []claim.Token, 
 			continue
 		}
 		m, ok := r.machines.Machine(c.Token)
-		if !ok || !m.CutStartShort(c.Generation, reason) {
+		if !ok {
 			continue
 		}
+		attempt, cut := m.CutStartShort(c.Generation, reason)
+		if !cut {
+			continue
+		}
+		run.mu.Lock()
+		if run.cutStarts == nil {
+			run.cutStarts = map[claim.Token]string{}
+		}
+		run.cutStarts[c.Token] = attempt
+		run.mu.Unlock()
 		r.log.Info("project release: cut short the start in flight of a claim it stops, so the issue's task order reaches its stop",
 			"release", run.id, "claim", c.Token, "generation", c.Generation, "reason", reason)
 	}
@@ -287,7 +297,11 @@ func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens
 			refused.set(token, releaseNoMachine)
 			continue
 		}
-		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, request, refused)
+		each := request
+		run.mu.Lock()
+		each.StartAttempt = run.cutStarts[token]
+		run.mu.Unlock()
+		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, each, refused)
 	}
 	return refused
 }
