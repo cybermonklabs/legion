@@ -357,7 +357,6 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	}
 	listed := createAtCutIssue(t, handler, project, "A listed issue", nil)
 	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+listed, map[string]any{"status": "in_progress"}, "alice")
-	asked := createAtCutIssue(t, handler, other, "An issue with every other ask", nil)
 	cut := cutAfterSettling(t, database, func() {
 		t.Helper()
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
@@ -366,16 +365,27 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	})
 	template := readCutBulkTemplate(t, database)
 	standing := []cutBulkState{{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`}}
-	cutBulk{project: project, first: 1001, count: 300, title: `'A listed issue ' || n`, states: standing}.write(t, database, template)
+	seed := func(project, title string, first, count int) {
+		cutBulk{project: project, first: first, count: count, title: title, states: standing}.write(t, database, template)
+		seedExec(t, database, "a document of each", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+			select key, project_key, 'spec', 'spec.md', 'doc', true, created_by, created_at from issues where project_key = $1 and number >= $2`, project, first)
+		seedExec(t, database, "an ask of each", `with asked as (
+				insert into asks (id, issue_key, author, question, created_at, state)
+				select gen_random_uuid(), key, '{"kind":"session","id":"another-agent"}', 'A question?', $3::timestamptz, 'open'
+				from issues where project_key = $1 and number >= $2 returning id, issue_key, author, question, created_at
+			)
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+			select issue_key, 2, 'ask.opened', author, jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question,
+				'options', '[]'::jsonb, 'created_at', created_at, 'state', 'open'), false, created_at, created_at
+			from asked`, project, first, cut.Time().Add(-2*time.Hour))
+	}
+	seed(project, `'A listed issue ' || n`, 1001, 300)
 	next := 1001
 	lists := "/api/v1/issues?project=" + project
 	requireNoMoreWork(t, []string{lists + "&limit=250", lists}, 0, func(target string) rowsRead {
 		return recorder.readAtTheCut(t, handler, database, target, cut, "asks", "artifacts")
 	}, func() {
-		cutBulk{project: other, first: next, count: 4000, title: `'An unlisted issue ' || n`, states: standing}.write(t, database, template)
-		seedExec(t, database, "their documents", `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
-			select key, project_key, 'spec', 'spec.md', 'doc', true, created_by, created_at from issues where project_key = $1 and number >= $2`, other, next)
-		seedExec(t, database, "asks", askedQuestions, asked, 4000, cut.Time().Add(-2*time.Hour), "another-agent", false)
+		seed(other, `'An unlisted issue ' || n`, next, 4000)
 		next += 4000
 		vacuumCutTables(t, database)
 		if _, err := database.Pool.Exec(t.Context(), `vacuum (analyze) asks, artifacts`); err != nil {

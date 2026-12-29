@@ -24,10 +24,6 @@ func searchBM25StatusItem(p searchBM25Params) string {
 	return `(s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)`
 }
 
-func searchBM25StatusItem(p searchBM25Params) string {
-	return `(s.kind = 'comment' and ` + searchBM25StatusComment(searchParam(p.viewer)) + `)`
-}
-
 func searchBM25NewestCommentVector(viewer string) string {
 	return `(case when ` + searchBM25StatusComment(viewer) + ` then
       (select ` + searchStatusCommentVectorSQL(refs.StatusCommentProjectedSQL("c.body", viewer)) + `
