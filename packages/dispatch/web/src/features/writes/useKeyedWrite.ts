@@ -385,9 +385,12 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
       } as const;
       const replaceEndedRow = () => {
         const id = rowOfPress.current.get(press);
-        const row = id === undefined
-          ? writes.picked({ pressedKey: key }).find((each) => each.status === "refused" && !each.claimed)
-          : writes.picked({ id })[0];
+        const row =
+          id === undefined
+            ? writes
+                .picked({ pressedKey: key })
+                .find((each) => each.status === "refused" && !each.claimed)
+            : writes.picked({ id })[0];
         if (row?.status === "refused" && !row.claimed) writes.supersede(row.id);
       };
       let started: Promise<TData | null>;
@@ -430,7 +433,8 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         noteLanding(context, () => onError(error, press.variables, result, context))),
     onMutate: onMutate && ((press, context) => onMutate(press.variables, context)),
     onSettled: async (data, error, press, result, context) => {
-      if (error !== null && newestMade.current === press) endedRow.current = rowOfPress.current.get(press);
+      if (error !== null && newestMade.current === press)
+        endedRow.current = rowOfPress.current.get(press);
       const mayHaveLanded =
         error === null || endingLeftOpen({ refusal: error }, kind?.mayHaveLanded);
       try {
@@ -546,9 +550,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     const row = rowId === undefined ? undefined : writes.picked({ id: rowId })[0];
     if (row !== undefined && isLive(row)) return;
     if (again(newest)) return;
-    const next = newPress(newest.variables, unseenUnderANewKey(
-      row?.status === "refused" ? row.refusal : mutation.error
-    ));
+    const next = newPress(
+      newest.variables,
+      unseenUnderANewKey(row?.status === "refused" ? row.refusal : mutation.error)
+    );
     if (rowId !== undefined) rowOfPress.current.set(next, rowId);
     makePress(next);
   }, [again, makePress, mutation.error, newest, newPress, writes]);
@@ -579,14 +584,18 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           }
           return;
         }
-        const heldHere = held.current.some((each) =>
-          each.key === key || rowOfPress.current.get(each) === id
+        const heldHere = held.current.some(
+          (each) => each.key === key || rowOfPress.current.get(each) === id
         );
         if (!heldHere && endedRow.current !== id) return;
-        held.current = held.current.filter((each) =>
-          each.key !== key && rowOfPress.current.get(each) !== id
+        held.current = held.current.filter(
+          (each) => each.key !== key && rowOfPress.current.get(each) !== id
         );
-        if (key === press?.key || (press !== undefined && rowOfPress.current.get(press) === id) || endedRow.current === id) {
+        if (
+          key === press?.key ||
+          (press !== undefined && rowOfPress.current.get(press) === id) ||
+          endedRow.current === id
+        ) {
           endedRow.current = undefined;
           reset();
         }

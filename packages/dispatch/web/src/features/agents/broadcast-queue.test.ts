@@ -462,35 +462,55 @@ test.each(["unanswered", "refused"] as const)(
     await onFakeClock(async () => {
       const tab = keptTab();
       const client = signedIn();
-      const send = spyOn(api, "send").mockImplementation(async (request) => created(request.body as CreateBroadcastInput) as never);
+      const send = spyOn(api, "send").mockImplementation(
+        async (request) => created(request.body as CreateBroadcastInput) as never
+      );
       const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
         bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
-        return Promise.reject(first === "unanswered"
-          ? new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-          : new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" }));
+        return Promise.reject(
+          first === "unanswered"
+            ? new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+            : new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" })
+        );
       });
       const writes = new Writes(client, tab.page(), memoryFiles());
-      const viewOf = (store: Writes) => render(createElement(
-        QueryClientProvider, { client }, createElement(
-          MemoryRouter, null, createElement(BroadcastSends, {
-            onDiscard: () => {}, onRestore: () => {}, onRetry: () => {}, onStop: () => {},
-            restoreRefusal: null, rows: broadcastRows(store.rows()),
-          })
-        )
-      ));
+      const viewOf = (store: Writes) =>
+        render(
+          createElement(
+            QueryClientProvider,
+            { client },
+            createElement(
+              MemoryRouter,
+              null,
+              createElement(BroadcastSends, {
+                onDiscard: () => {},
+                onRestore: () => {},
+                onRetry: () => {},
+                onStop: () => {},
+                restoreRefusal: null,
+                rows: broadcastRows(store.rows()),
+              })
+            )
+          )
+        );
       try {
         enqueueBroadcast(writes, press("Ship it.", keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS)));
         await settle();
         jest.advanceTimersByTime(FIRST_BACKOFF_MS);
         await settle();
-        createBroadcast.mockRejectedValue(new ApiError(400, {
-          code: "BROADCAST_INPUT", error: "no recipient is running",
-        }));
+        createBroadcast.mockRejectedValue(
+          new ApiError(400, {
+            code: "BROADCAST_INPUT",
+            error: "no recipient is running",
+          })
+        );
         writes.retry(writes.rows()[0]?.id ?? 0);
         await settle();
         const view = viewOf(writes);
         expect(screen.getByRole("status").textContent).toContain("no recipient is running");
-        expect(screen.getByRole("status").textContent?.includes("An earlier send may have been posted.")).toBe(first === "unanswered");
+        expect(
+          screen.getByRole("status").textContent?.includes("An earlier send may have been posted.")
+        ).toBe(first === "unanswered");
         view.unmount();
 
         const after = new Writes(client, tab.page(), memoryFiles());
@@ -498,7 +518,9 @@ test.each(["unanswered", "refused"] as const)(
         await settle();
         const restored = viewOf(after);
         expect(screen.getByRole("status").textContent).toContain("no recipient is running");
-        expect(screen.getByRole("status").textContent?.includes("An earlier send may have been posted.")).toBe(first === "unanswered");
+        expect(
+          screen.getByRole("status").textContent?.includes("An earlier send may have been posted.")
+        ).toBe(first === "unanswered");
         restored.unmount();
         createBroadcast.mockImplementation(async (input) => created(input));
         after.retry(after.rows()[0]?.id ?? 0);
@@ -539,7 +561,9 @@ test("restoring a stopped broadcast keeps the mark of an earlier key while reusi
       writes.discard(stopped.id);
       createBroadcast.mockImplementation((input, bounds) => {
         bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
-        return Promise.reject(new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" }));
+        return Promise.reject(
+          new ApiError(400, { code: "BROADCAST_INPUT", error: "no recipient is running" })
+        );
       });
       const restored = composedBroadcast(
         { ...composition.result.current, delivery: "btw" },
@@ -548,12 +572,24 @@ test("restoring a stopped broadcast keeps the mark of an earlier key while reusi
       enqueueBroadcast(writes, { ...restored, picked: false, selected: ["planner-session"] });
       await tick(0);
       expect(createBroadcast.mock.calls.at(-1)?.[1].key).toBe(key);
-      const view = render(createElement(QueryClientProvider, { client },
-        createElement(MemoryRouter, null, createElement(BroadcastSends, {
-          onDiscard: () => {}, onRestore: () => {}, onRetry: () => {}, onStop: () => {},
-          restoreRefusal: null, rows: broadcastRows(writes.rows()),
-        }))
-      ));
+      const view = render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(BroadcastSends, {
+              onDiscard: () => {},
+              onRestore: () => {},
+              onRetry: () => {},
+              onStop: () => {},
+              restoreRefusal: null,
+              rows: broadcastRows(writes.rows()),
+            })
+          )
+        )
+      );
       try {
         expect(screen.getByRole("status")).toHaveTextContent(
           "Could not send to 1 agent: no recipient is running. An earlier send may have been posted."

@@ -336,8 +336,9 @@ func TestADelegatedWriteOfAnotherSessionsDirectPostIsRefused(t *testing.T) {
 // its take of one, under an Idempotency-Key, and session T, whose token proves the same person,
 // sends that request under the same key. At each version T gets the refusal it gets with no key,
 // whether the body names S, T or no one, with neither the answer's text and id nor the post's
-// text. S's own repeat is answered from its key wherever the route takes one, so each row reaches
-// a key that holds an answer. A key that belongs to the tokens' person answers T with S's answer.
+// text. S's own repeat is answered from its key wherever the route takes one, so each row meets
+// a key that holds an answer. gateDeliveryAnswer refuses T before the key is looked up, so the rows
+// do not say whose the key is.
 func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -384,12 +385,11 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 // answer. With the same token and with one renewed since, S is answered what the first request
 // was, from the key. The take of /api/v1 takes no key, so its repeat is 409 ACCEPT_ALREADY_ACCEPTED,
 // and so is a second take under another key, which a session sends whose record of the first was
-// lost. The session the listener confirms as S's
-// successor has no share in the key: S's own request from it, naming S, is 403
-// ACTOR_SESSION_MISMATCH. Naming itself under a key of its own, it is answered 200 with S's answer,
-// marked duplicate, and its take is 403 ACCEPT_FORBIDDEN. No repeat stores a post, a take or an
-// event. A key that no second request of the session finds fails S's rows, and one that belongs to
-// the tokens' person the successor's.
+// lost. The session the listener confirms as S's successor gets no answer from the key: S's own
+// request from it, naming S, is 403 ACTOR_SESSION_MISMATCH. Naming itself under a key of its own,
+// it is answered 200 with S's answer, marked duplicate, and its take is 403 ACCEPT_FORBIDDEN. No
+// repeat stores a post, a take or an event. A key that no second request of the session finds
+// fails S's rows.
 func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)

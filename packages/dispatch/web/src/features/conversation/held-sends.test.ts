@@ -925,7 +925,10 @@ test.each(["composer", "dialog"] as const)(
   async (surface) => {
     await onFakeClock(async () => {
       const tab = keptTab();
-      const name = surface === "dialog" ? ["agent-composer", "inbox-compose", "dialog", "planner-session"] : agentKey;
+      const name =
+        surface === "dialog"
+          ? ["agent-composer", "inbox-compose", "dialog", "planner-session"]
+          : agentKey;
       const expired = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS);
       let answer: () => Promise<CommentWithTrees> = down;
       const { createDirectPost, keys } = postsAnswered(() => answer());
@@ -947,7 +950,8 @@ test.each(["composer", "dialog"] as const)(
         await settle();
         expect(held.get(name)?.status).toBe("refused");
 
-        answer = () => Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+        answer = () =>
+          Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
         retryHeld(held, name);
         await settle();
         expect(keys.at(-1)).not.toBe(expired);
@@ -964,13 +968,16 @@ test.each(["composer", "dialog"] as const)(
         const restored = reloaded.writes.rows()[0];
         expect(restored?.status).toBe("refused");
         const restoredName = restored?.detail as { mutationKey: readonly string[] };
-        expect(words(reloaded.held, restoredName.mutationKey)).toContain("An earlier send may have been posted.");
+        expect(words(reloaded.held, restoredName.mutationKey)).toContain(
+          "An earlier send may have been posted."
+        );
 
         answer = () => Promise.resolve(sentPost);
         retryHeld(reloaded.held, restoredName.mutationKey);
         await settle();
         expect(reloaded.writes.rows()).toEqual([]);
-        answer = () => Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+        answer = () =>
+          Promise.reject(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
         reloaded.held.send(name, { ...agentSend, sendKey: "later" });
         await settle();
         expect(words(reloaded.held)).not.toContain("may have been posted");

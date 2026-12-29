@@ -165,7 +165,7 @@ export function cardCommand(frame: string, session: string, answer: string): str
 }
 
 export function commandOf(notice: string): string[] {
-  const command = /^To send it again: (dispatch [^]+)$/m.exec(notice)?.[1];
+  const command = /^To send it again: (dispatch [\s\S]+)$/m.exec(notice)?.[1];
   if (command === undefined) throw new Error(`the notice names no command: ${notice}`);
   const stub = `dispatch() { printf '%s\\0' "$@"; }`;
   const { stdout } = Bun.spawnSync(["bash", "-c", `${stub}\n${command}`]);

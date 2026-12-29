@@ -1573,7 +1573,7 @@ function keptDeliveryComposer(commentRoute: boolean, currentMode: "aside" | "btw
     body: commentRoute
       ? { body, delivery: "btw", mentions: [{ target: "session:A" }], reply_to: replyTo.id }
       : { body, delivery: "btw", in_reply_to: replyTo.id, target: "session:A" },
-    method: "POST",
+    method: "POST" as const,
     path: `/api/v1/issues/CORE-1/${commentRoute ? "comments" : "messages"}`,
   };
   window.sessionStorage.setItem(
@@ -1724,25 +1724,30 @@ test("a stopped comment keeps its notice of the Aside that Retry will repeat", a
   }
 });
 
-test.each([
+test.each<{
+  readonly before: string[];
+  readonly kept: string;
+  readonly notice: string;
+  readonly now: string[];
+}>([
   {
+    before: ["aside"],
     kept: "aside",
     notice: "Sending as Aside: Planner does not advertise Send.",
     now: ["aside", "btw"],
-    then: ["aside"],
   },
   {
+    before: everyMode,
     kept: "steer",
     notice:
       "Planner does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
     now: ["aside"],
-    then: everyMode,
   },
 ])("a stopped reply in a Send thread says that its Retry goes as $kept", async (row) => {
   const user = userEvent.setup();
   const createComment = spyOn(api, "createComment").mockRejectedValue(new SendStoppedError());
   const { rerender, view } = renderComposer({
-    agents: [{ ...planner, capabilities: row.then }],
+    agents: [{ ...planner, capabilities: row.before }],
     replyTo: steerThread,
   });
   try {
@@ -4659,10 +4664,14 @@ test("a replacement refusal names the earlier unanswered send in the composer", 
     await jump(IDEMPOTENCY_KEY_TTL_MS);
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
-    createDirectPost.mockRejectedValue(new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" }));
+    createDirectPost.mockRejectedValue(
+      new ApiError(400, { code: "COMMENT_INPUT", error: "the body is empty" })
+    );
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await tick(0);
-    expect(screen.getByText(/Couldn't send — the body is empty/)).toHaveTextContent("An earlier send may have been posted.");
+    expect(screen.getByText(/Couldn't send — the body is empty/)).toHaveTextContent(
+      "An earlier send may have been posted."
+    );
   } finally {
     view.unmount();
     createDirectPost.mockRestore();

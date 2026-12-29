@@ -19,7 +19,12 @@ import {
 import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { earlierWriteNote, SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
+import {
+  earlierWriteNote,
+  SendExpiredError,
+  SendInterruptedError,
+  SendStoppedError,
+} from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { EVERY_WRITE } from "../writes/write-groups";
 import { useWriteSelection, useWrites } from "../writes/write-store";

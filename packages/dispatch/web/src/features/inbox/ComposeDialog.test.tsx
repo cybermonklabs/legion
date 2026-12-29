@@ -1720,7 +1720,11 @@ test.each(["broadcast", "issue comment"] as const)(
     };
     const earlier = "Couldn't send — Dispatch refused it. An earlier send may have been posted.";
     try {
-      dialog.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      dialog.queryClient.setQueryData(["whoami"], {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
       await pickRecipients(user, ["Planner", "Reviewer"]);
       if (kind === "issue comment") await pickIssue(user);
       await write(user, "Broadcast message", "Status please.");
@@ -1919,8 +1923,11 @@ test.each([
   const aged = resend === "key expires while mounted";
   const changed = resend === "same address, edited text";
   const retry = (state === "stopped" || state === "interrupted") && !moved && !changed && !aged;
-  const kept = !retry && (state !== "refused" || moved) &&
-    !(state === "expired" && !moved && !changed) && !aged;
+  const kept =
+    !retry &&
+    (state !== "refused" || moved) &&
+    !(state === "expired" && !moved && !changed) &&
+    !aged;
   const note = {
     expired:
       "Dispatch has not confirmed your comment: it may have been posted. The first try is 24 " +
@@ -2048,7 +2055,11 @@ test.each(["refused", "stopped"] as const)(
     const user = userOnFakeClock();
     const pane = within(screen.getByRole("dialog", { name: "New message" }));
     try {
-      dialog.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+      dialog.queryClient.setQueryData(["whoami"], {
+        event_head: "0",
+        kind: "user",
+        login: "alice",
+      });
       await pickRecipients(user, ["Planner"]);
       await pickIssue(user);
       await write(user, "Comment", "Keep these words.");
@@ -2058,7 +2069,9 @@ test.each(["refused", "stopped"] as const)(
       if (ending === "refused") {
         send.mockImplementation((request, bounds) => {
           bounds.sent?.(request);
-          return refuseOnNextTick(new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused the comment" }));
+          return refuseOnNextTick(
+            new ApiError(400, { code: "SEND_REFUSED", error: "Dispatch refused the comment" })
+          );
         });
       }
       await user.click(pane.getByRole("button", { name: "Retry" }));
@@ -2068,13 +2081,20 @@ test.each(["refused", "stopped"] as const)(
         await user.click(pane.getByRole("button", { name: "Stop trying" }));
         await tick(0);
       }
-      expect((pane.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).value).toContain("Keep these words.");
-      expect(pane.getByText(ending === "stopped" ? /may have been posted/ : /An earlier send may have been posted/)).toBeVisible();
+      expect(
+        (pane.getByRole("textbox", { name: "Comment" }) as HTMLTextAreaElement).value
+      ).toContain("Keep these words.");
+      expect(
+        pane.getByText(
+          ending === "stopped" ? /may have been posted/ : /An earlier send may have been posted/
+        )
+      ).toBeVisible();
       const rows = writesOf(dialog.queryClient).rows();
       expect(rows).toHaveLength(1);
       expect(rows[0]?.key).not.toBe(first);
       expect(window.sessionStorage.getItem(`dispatch.write:${first}`)).toBeNull();
-      if (ending === "refused") expect(pane.getByText(/Dispatch refused the comment/)).toBeVisible();
+      if (ending === "refused")
+        expect(pane.getByText(/Dispatch refused the comment/)).toBeVisible();
 
       const client = reloadAfterSend(dialog);
       recovery = renderRecovery(client);

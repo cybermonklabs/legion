@@ -473,9 +473,7 @@ export function ComposeDialog({
       replyTo: null,
     });
     const unseen =
-      request.sendKey === prior?.request.sendKey
-        ? prior.unseen
-        : unseenUnderANewKey(prior?.error);
+      request.sendKey === prior?.request.sendKey ? prior.unseen : unseenUnderANewKey(prior?.error);
     beginSend(request.sendKey);
     writes
       .run({

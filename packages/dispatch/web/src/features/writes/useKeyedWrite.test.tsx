@@ -1396,11 +1396,16 @@ test.each(["page", "list"] as const)(
     });
     client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const writes = writesOf(client);
-    const hook = renderHook(() => useKeyedWrite({
-      label: () => "Answer to “Ship?”",
-      request: (choice: string) => answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
-      target: () => undefined,
-    }), { wrapper: providerOf(client) });
+    const hook = renderHook(
+      () =>
+        useKeyedWrite({
+          label: () => "Answer to “Ship?”",
+          request: (choice: string) =>
+            answerAskRequest("ask-1", { expected_edited_at: null, selected: [choice] }),
+          target: () => undefined,
+        }),
+      { wrapper: providerOf(client) }
+    );
     try {
       act(() => hook.result.current.mutate("Ship"));
       await stopTheLateWrite(client);

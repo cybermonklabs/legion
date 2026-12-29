@@ -92,8 +92,8 @@ import {
   stoppedWriteNote,
 } from "../writes/keyed-write";
 import { endedStopped, stoppedNote } from "../writes/useKeyedWrite";
-import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { writesOf } from "../writes/write-store";
+import { KEY_HOURS, SEND_KIND_WORDS } from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -300,12 +300,13 @@ function refusalMessage(
       stopped: refusal,
     });
   }
-  const reason = anchorMissing ||
+  const reason =
+    anchorMissing ||
     refusal instanceof SendMovedError ||
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
-    ? refusal.message
-    : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
+      ? refusal.message
+      : `${COMPOSER_WORDS.refused.before}${apiErrorMessage(refusal, COMPOSER_WORDS.refused.unanswered)}`;
   const earlier = earlierWriteNote(refusal, request === undefined ? "POST" : sendMethod(request));
   return earlier === undefined ? reason : `${reason}. ${earlier}`;
 }
