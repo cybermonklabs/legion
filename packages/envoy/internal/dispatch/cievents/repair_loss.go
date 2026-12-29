@@ -280,6 +280,9 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 		scanned, started, probeErr = s.recoverInterior(ctx, interior[0], stream, scan, requests, seen)
 		scanLeft, requestsLeft = scanLeft-scanned, requestsLeft-started
 	}
+	if lostConnection(probeErr) {
+		return probeErr
+	}
 	return errors.Join(probeErr, s.recoverPrefixes(ctx, cursors, stream, scanLeft, requestsLeft, seen, legacy))
 }
 
@@ -307,6 +310,9 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				if !readCoverage {
 					receipts, coverageErr = s.readReceiptCoverage(ctx)
 					readCoverage = true
+				}
+				if lostConnection(coverageErr) {
+					return coverageErr
 				}
 				if coverageErr != nil {
 					continue
@@ -448,7 +454,9 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 			seen[key] = true
 			started++
-			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
+			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); lostConnection(err) {
+				return processed, started, marked, err
+			} else if err != nil {
 				s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
 					"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
 					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
