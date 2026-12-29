@@ -330,7 +330,7 @@ bun_test(
         bun_args = [
             "e2e/harness-endings.test.ts",
             "--test-name-pattern",
-            "^" + group + " ",
+            "\"^%s \"" % group,
         ],
         data = _HARNESS_START_INPUTS + [
             "e2e/disk-stall.ts",

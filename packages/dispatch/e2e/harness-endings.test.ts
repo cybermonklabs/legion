@@ -337,9 +337,12 @@ describe.if(process.platform === "linux")("Harness commands", () => {
     expect(said).toContain("partial compiler diagnostic");
   });
 
-  test.each([false, true])(
-    "the template migration reports its result when killed=%s",
-    async (killed) => {
+  test.each([
+    ["exits normally", false],
+    ["ends by a real-time signal", true],
+  ] as const)(
+    "the template migration reports its result when the command %s",
+    async (_ending, killed) => {
       const { directory, env } = binaries(stand(""));
       const server = join(directory, "path", "stand-in-server");
       const migrated = join(directory, "migrated");

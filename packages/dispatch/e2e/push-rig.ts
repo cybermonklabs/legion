@@ -211,9 +211,11 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
               primaryPID,
               standbyPID: peer.pid,
               crashPrimary: async () => {
-                process.kill(primaryPID, "SIGKILL");
-                await primary.exited;
-                if (primary.child.signalCode !== "SIGKILL") {
+                const { child } = primary;
+                const running = child.exitCode === null && child.signalCode === null;
+                const killed = running && child.kill("SIGKILL") !== false;
+                if (killed) await primary.exited;
+                if (!killed || child.signalCode !== "SIGKILL") {
                   throw new Error("The primary Dispatch process did not crash");
                 }
               },

@@ -40,7 +40,8 @@ interface Group {
 }
 
 export interface SupervisedChild extends EndedChild {
-  readonly pid: number | undefined;
+  readonly pid?: number | undefined;
+  kill(signal: NodeJS.Signals): boolean | void;
 }
 
 export interface PipedChild extends SupervisedChild {
@@ -48,17 +49,18 @@ export interface PipedChild extends SupervisedChild {
   readonly stderr: AsyncIterable<Uint8Array>;
 }
 
-interface Running extends Group {
-  readonly name: string;
-  readonly child: SupervisedChild;
+interface Spawned<Child extends SupervisedChild> {
+  readonly child: Child;
   readonly exited: Promise<void>;
 }
 
-export interface PipedRunning extends Running {
-  readonly child: PipedChild;
+interface Running<Child extends SupervisedChild> extends Spawned<Child> {
+  readonly name: string;
 }
 
-interface Tracked extends Running {
+export type PipedRunning = Running<PipedChild>;
+
+interface Tracked<Child extends SupervisedChild = SupervisedChild> extends Running<Child> {
   expectedStop: boolean;
 }
 
@@ -68,8 +70,20 @@ function startChild(
   argv: readonly string[],
   cwd: string,
   env: Record<string, string | undefined>,
+  output: "pipe"
+): Spawned<PipedChild>;
+function startChild(
+  argv: readonly string[],
+  cwd: string,
+  env: Record<string, string | undefined>,
+  output: "inherit"
+): Spawned<SupervisedChild>;
+function startChild(
+  argv: readonly string[],
+  cwd: string,
+  env: Record<string, string | undefined>,
   output: "inherit" | "pipe"
-): { readonly child: SupervisedChild; readonly exited: Promise<void> } {
+): Spawned<SupervisedChild> {
   if (typeof Bun === "undefined") {
     const [command, ...rest] = argv;
     const child = spawn(command, rest, {
@@ -94,6 +108,7 @@ function startChild(
   } catch (error) {
     const unstarted: PipedChild = {
       exitCode: null,
+      kill: () => false,
       pid: undefined,
       signalCode: null,
       stderr: noOutput,
@@ -155,20 +170,17 @@ export class Supervisor {
     cwd: string,
     env: Record<string, string | undefined>
   ): PipedRunning {
-    return this.#spawn(name, argv, cwd, env, "pipe") as PipedRunning;
+    return this.#spawn(name, () => startChild(argv, cwd, env, "pipe"));
   }
 
-  #spawn(
+  #spawn<Child extends SupervisedChild>(
     name: string,
-    argv: readonly string[],
-    cwd: string,
-    env: Record<string, string | undefined>,
-    output: "inherit" | "pipe"
-  ): Tracked {
+    launch: () => Spawned<Child>
+  ): Tracked<Child> {
     if (this.#stopping.signal.aborted) throw new Interrupted(`${name}: the harness is stopping`);
-    const { child, exited } = startChild(argv, cwd, env, output);
+    const { child, exited } = launch();
     const key = child.pid === undefined ? undefined : groupKey(child.pid);
-    const tracked: Tracked = {
+    const tracked: Tracked<Child> = {
       child,
       exited: exited.finally(() => {
         if (key !== undefined) stopReaping(key);
@@ -202,7 +214,7 @@ export class Supervisor {
     env: NodeJS.ProcessEnv = process.env
   ): Promise<void> {
     const name = argv.join(" ");
-    const step = this.#spawn(name, argv, cwd, env, "inherit");
+    const step = this.#spawn(name, () => startChild(argv, cwd, env, "inherit"));
     step.expectedStop = true;
     await this.untilInterrupted(step.exited);
     this.#forget(step);

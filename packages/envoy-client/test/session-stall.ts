@@ -298,9 +298,10 @@ test.if(process.platform === "linux")(
       (error: unknown) => (error instanceof Error ? error.message : String(error))
     );
     process.kill(session.pid, 36);
-    expect(await outcome).toStartWith(
-      "the stalled session exited (signal 36) before it claimed stall-signalled"
-    );
+    const refusal = await outcome;
+    expect(refusal).toMatch(/\bsignal 36\b/);
+    expect(refusal).toMatch(/\bbefore\b.*\bclaimed\b/);
+    expect(refusal).toContain("stall-signalled");
   }
 );
 

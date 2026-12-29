@@ -15,6 +15,7 @@ import {
   announceWait,
   Interrupted,
   interruptedBefore,
+  type PipedChild,
   type PipedRunning,
   type SupervisedChild,
   Supervisor,
@@ -44,7 +45,7 @@ function keeperDirectory(ids: readonly string[]): string {
 
 export interface HarnessProcess {
   readonly listener: HarnessListener;
-  readonly child: SupervisedChild;
+  readonly child: PipedChild;
   readonly exited: Promise<void>;
   readonly log: string | undefined;
   readonly drained: Promise<void>;
