@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::*};
 use std::sync::{Mutex, MutexGuard};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
@@ -108,11 +108,13 @@ pub struct World {
     pub calls: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
+    /// How many programs set a handler after which a signal ends a call for good.
+    changes: AtomicU64,
 }
 
 impl World {
-    /// A world for one process, which is `first`, under what the client said. `name` tells its shared lists from another process's.
-    pub fn new(settings: Settings, env: &[(String, OsString)], first: i32, name: String) -> Self {
+    /// A world for one process, under what the client said. `name` tells its shared lists from another process's.
+    pub fn new(settings: Settings, env: &[(String, OsString)], name: String) -> Self {
         let by_family = settings.accepted.iter().any(|one| one == crate::PLUG_IN);
         let value = |name: &String| match env.iter().find(|(other, _)| other == name) {
             None => Got::Absent,
@@ -120,7 +122,7 @@ impl World {
         };
         let given = settings.variables.iter().map(|name| (name.clone(), value(name))).collect();
         let state = State {
-            spans: Spans::new(settings.mark.as_deref(), first, by_family, name),
+            spans: Spans::new(settings.mark.as_deref(), by_family, name),
             answers: Vec::new(),
             places: HashMap::new(),
             by_file: HashMap::new(),
@@ -141,7 +143,13 @@ impl World {
             given,
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
         }
+    }
+
+    /// The first process of the work is there.
+    pub fn begins(&self, first: i32) {
+        self.state().spans.begins(first);
     }
 
     /// A thread that failed wrote that into the record ([`World::take`]), so what it held is still good to read.
@@ -917,12 +925,24 @@ impl World {
         })
     }
 
-    /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody read.
-    pub fn take(&self, call: &Call) {
+    /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
+    /// read. Says whether a signal can end the call for good.
+    pub fn take(&self, call: &Call) -> bool {
         self.calls.fetch_add(1, Relaxed);
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call))).is_err() {
+        let read = || {
+            let can_end = self.state().spans.calls(call.tid);
+            self.read(call);
+            can_end
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
             self.blind(format!("the recorder failed at call {}", call.nr));
-        }
+            true
+        })
+    }
+
+    /// Goes up each time that a signal can end more calls for good than before.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(SeqCst)
     }
 
     fn read(&self, call: &Call) {
@@ -1033,10 +1053,12 @@ impl World {
             }
             SYS_prctl => self.state().spans.reaps(tid),
             SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
-                Ok([handler, flags]) if handler > SIG_IGN as u64 && flags & SA_RESTART as u64 == 0 => {
-                    self.state().spans.can_be_ended(tid);
+                Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
+                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => self.state().spans.restarts(tid),
+                Ok(_) => {
+                    let is_new = self.state().spans.handles(tid);
+                    self.changes.fetch_add(u64::from(is_new), SeqCst);
                 }
-                Ok(_) => {}
                 Err(error) => self.unread(call, error),
             },
             SYS_fork | SYS_vfork => self.state().spans.fork(tid),
@@ -1172,17 +1194,20 @@ impl World {
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
             SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
+            SYS_kill | SYS_tkill | SYS_rt_sigqueueinfo => {
+                self.sends(tid, args[0], args[1]);
+                self.process(tid, args[0] as i32);
+            }
+            SYS_tgkill | SYS_rt_tgsigqueueinfo => {
+                self.sends(tid, args[1], args[2]);
+                self.process(tid, args[0] as i32);
+            }
+            // Its process was seen where the descriptor was made.
+            SYS_pidfd_send_signal => self.sends(tid, 0, args[1]),
             // Go asks so for each program that it starts, and for itself.
-            SYS_kill
-            | SYS_pidfd_open
-            | SYS_getpgid
-            | SYS_getsid
-            | SYS_prlimit64
-            | SYS_tkill
-            | SYS_tgkill
-            | SYS_rt_sigqueueinfo
-            | SYS_rt_tgsigqueueinfo
-            | SYS_sched_rr_get_interval => self.process(tid, args[0] as i32),
+            SYS_pidfd_open | SYS_getpgid | SYS_getsid | SYS_prlimit64 | SYS_sched_rr_get_interval => {
+                self.process(tid, args[0] as i32)
+            }
             SYS_sched_getparam
             | SYS_sched_getscheduler
             | SYS_sched_getattr
@@ -1286,12 +1311,12 @@ impl World {
         }
     }
 
-    /// A call left the queue before the recorder took it. Its caller died, or a signal came, and that ends also a call which
-    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again. A process
-    /// with a handler that has not got that can have gone another way than it goes else.
+    /// A call ended that the recorder never took. Its caller died, or a signal came, and that ends also a call which
+    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again.
+    /// A process with a handler that has not got that can have gone another way than it goes else.
     pub fn lost(&self) {
         let mut state = self.state();
-        for target in state.spans.where_a_signal_ends_calls() {
+        for target in state.spans.losers() {
             let what =
                 "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
             state.spans.gap(target, "signal", b"", what);
@@ -1337,6 +1362,16 @@ impl World {
         let is_known = who != -1 && self.state().spans.is_known(first);
         if !is_known && (who == -1 || ![Whose::Work, Whose::Client].contains(&mem::whose(first))) {
             self.gap(tid, "process", "it asks for a process that is not the work's".to_owned());
+        }
+    }
+
+    /// A signal goes to this thread or process, and 0 stands for one that is not told. A handler for a signal of a
+    /// fault does not count ([`crate::filter::OF_A_FAULT`]), and yet such a signal can end a call of another one than
+    /// the sender.
+    fn sends(&self, tid: i32, to: u64, signal: u64) {
+        if crate::filter::OF_A_FAULT.contains(&(signal as i32)) && to as i32 != tid {
+            let what = format!("signal {signal} was sent, and nobody sees whether it ended a call");
+            self.state().spans.gap(SHARED, "signal", b"", what);
         }
     }
 

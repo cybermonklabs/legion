@@ -2,6 +2,7 @@
 
 use crate::answer::errno;
 use libc::*;
+use std::collections::HashMap;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -235,11 +236,24 @@ pub fn process(pid: i32) -> Option<(i32, u64)> {
     Some((parent, words.nth(17)?.parse().ok()?))
 }
 
-/// When a process began, and where the stack of its program begins.
+/// When a process began, and where the stack of its program begins: 0 where nobody says it, as of one that has ended.
+/// Once the first thread of a process has ended, only another one says it.
 pub fn program(pid: i32) -> Option<(u64, u64)> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(19);
-    Some((words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?))
+    look(pid).map(|(_, now)| now)
+}
+
+/// The parent of a process, and what [`program`] says of it, in one look.
+fn look(pid: i32) -> Option<(i32, (u64, u64))> {
+    let of = |thread: &str| {
+        let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
+        let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(1);
+        let parent: i32 = words.next()?.parse().ok()?;
+        Some((parent, (words.nth(17)?.parse().ok()?, words.nth(5)?.parse().ok()?)))
+    };
+    let (parent, (began, stack)): (_, (_, u64)) = of(&pid.to_string())?;
+    let another = |tid| of(&format!("{pid}/task/{tid}")).map(|(_, (_, stack))| stack).filter(|stack| *stack != 0);
+    let stack = if stack == 0 { threads(pid).find_map(another).unwrap_or(0) } else { stack };
+    Some((parent, (began, stack)))
 }
 
 /// The time now, as [`process`] gives it.
@@ -250,12 +264,18 @@ pub fn now() -> u64 {
     now.tv_sec.unsigned_abs() * ticks + now.tv_nsec.unsigned_abs() * ticks / 1_000_000_000
 }
 
+/// Every process that is there now, with its parent and when it began.
+fn tree() -> HashMap<i32, (i32, u64)> {
+    let names = std::fs::read_dir("/proc").into_iter().flatten();
+    let pids = names.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
+    pids.filter_map(|pid| Some((pid, process(pid)?))).collect()
+}
+
 /// A process that began at this time or later and still runs, below `by`, or as an orphan of the work. `first` is the first
 /// process of the work. `is_adopted` says of a parent and of the time at which its child began, whether it only took it in.
 pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64) -> bool) -> Option<i32> {
     let me = std::process::id().cast_signed();
-    let names = std::fs::read_dir("/proc").ok()?.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
-    let all: std::collections::HashMap<i32, (i32, u64)> = names.filter_map(|pid| Some((pid, process(pid)?))).collect();
+    let all = tree();
     let is_below = |pid: i32| {
         let mut at = pid;
         for _ in 0..64 {
@@ -275,6 +295,37 @@ pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64)
     all.iter().find(|(pid, (_, began))| began + 1 >= at && is_below(**pid) && runs(**pid)).map(|(pid, _)| *pid)
 }
 
+/// The orphans of some work, which this process was given (`PR_SET_CHILD_SUBREAPER`), with all below them. They have a
+/// filter that it has not, and no recorder waits for them. With two recorders in one program nobody can tell of which
+/// work they are.
+pub fn orphans() -> Vec<i32> {
+    let mut about: siginfo_t = unsafe { std::mem::zeroed() };
+    if unsafe { waitid(P_ALL, 0, &raw mut about, WEXITED | WNOHANG | WNOWAIT) } != 0 {
+        return Vec::new(); // this process has no child at all
+    }
+    let me = std::process::id().cast_signed();
+    let all = tree();
+    let is_orphan = |pid: i32| {
+        let mut at = pid;
+        for _ in 0..256 {
+            match all.get(&at) {
+                Some((parent, _)) if *parent == me => return !is_owned(at),
+                Some((parent, _)) => at = *parent,
+                None => return false,
+            }
+        }
+        false
+    };
+    let filters = |pid| status(pid, "Seccomp_filters");
+    let own = filters(me);
+    all.keys().copied().filter(|pid| is_orphan(*pid) && filters(*pid) > own).collect()
+}
+
+/// Whether a process of some work whose first process has ended still runs.
+pub fn is_work_left() -> bool {
+    orphans().into_iter().any(|pid| !has_ended(pid))
+}
+
 fn status(pid: i32, key: &str) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     s.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix(':')?.trim().parse().ok())
@@ -285,20 +336,74 @@ pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)
 }
 
-/// The thread's process and every process above it, up to and without the recorder. The kernel uses its numbers again, so
-/// a caller forgets these at each mark.
-pub fn parents(tid: i32) -> Vec<i32> {
+/// The thread's process and every process above it, up to and without the recorder, each with what [`program`] says of
+/// it. The kernel uses its numbers again, so a caller forgets these at each mark.
+pub fn parents(tid: i32) -> Vec<(i32, Option<(u64, u64)>)> {
     let me = std::process::id() as i32;
     let mut chain = Vec::new();
     let mut at = group(tid);
     while at > 1 && at != me && chain.len() < 64 {
-        chain.push(at);
-        match status(at, "PPid") {
-            Some(up) => at = up,
+        let now = look(at);
+        chain.push((at, now.map(|(_, now)| now)));
+        match now {
+            Some((up, _)) => at = up,
             None => break,
         }
     }
     chain
+}
+
+/// That no thread of a process has a processor.
+#[derive(Clone)]
+pub struct Rest {
+    pid: i32,
+    began: u64,
+    /// Its threads, and how often each was given a processor until then.
+    turns: Vec<(i32, u64)>,
+}
+
+impl Rest {
+    /// `None` where one is at work, or where the kernel does not count that.
+    pub fn of(pid: i32) -> Option<Self> {
+        let (_, began) = process(pid)?;
+        let turns = threads(pid).map(|tid| Some((tid, Self::turns(pid, tid)?))).collect::<Option<Vec<_>>>()?;
+        // The kernel says in which call a thread waits only while it has no processor. That comes after the count. So
+        // any call that it makes later comes with a higher one.
+        let rests = |tid: i32| {
+            let call = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/syscall"));
+            call.is_ok_and(|call| !call.starts_with("running"))
+        };
+        let is_so = !turns.is_empty() && turns.iter().all(|(tid, _)| rests(*tid));
+        let is_all = is_so && threads(pid).eq(turns.iter().map(|(tid, _)| *tid));
+        is_all.then_some(Self { pid, began, turns })
+    }
+
+    /// Whether no thread of it had a processor since then, so that it made no call and no thread.
+    pub fn goes_on(&self) -> bool {
+        self.turns.iter().all(|(tid, turns)| Self::turns(self.pid, *tid) == Some(*turns)) && lives(self.pid, self.began)
+    }
+
+    /// How often a thread was given a processor.
+    fn turns(pid: i32, tid: i32) -> Option<u64> {
+        let text = std::fs::read_to_string(format!("/proc/{pid}/task/{tid}/schedstat")).ok()?;
+        text.split_ascii_whitespace().nth(2)?.parse().ok().filter(|turns| *turns > 0)
+    }
+}
+
+/// The threads of a process. None where it has ended and is buried.
+fn threads(pid: i32) -> impl Iterator<Item = i32> {
+    let all = std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten();
+    all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+}
+
+/// Whether a process has ended, also where nobody has buried it yet. Its first thread can end before the others.
+fn has_ended(pid: i32) -> bool {
+    is_dead(pid) && threads(pid).all(is_dead)
+}
+
+/// Whether the process with this number is still the one that began then, and has not ended.
+pub fn lives(pid: i32, began: u64) -> bool {
+    process(pid).is_some_and(|(_, now)| now == began) && !has_ended(pid)
 }
 
 /// Whether a thread has ended, also where nobody has buried it yet.
@@ -310,13 +415,21 @@ pub fn is_dead(tid: i32) -> bool {
     }
 }
 
+/// For a test here that starts a process, and one that counts who has a socket: until its program starts, the new process
+/// has all that is open in this one.
+#[cfg(test)]
+pub static STARTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The processes that a [`crate::Watched`] waits for itself. Nothing else may bury one of them: two recorders can run in
 /// one process, and each has to hear how its own work ended.
 static OWNED: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 
-/// Says that this process is waited for by its own recorder.
-pub fn own(pid: i32) {
-    OWNED.lock().unwrap_or_else(|held| held.into_inner()).push(pid);
+/// Makes a process that its own recorder waits for. Nobody can take it for an orphan before it is known as that.
+pub fn own(make: impl FnOnce() -> std::io::Result<i32>) -> std::io::Result<i32> {
+    let mut owned = OWNED.lock().unwrap_or_else(|held| held.into_inner());
+    let pid = make()?;
+    owned.push(pid);
+    Ok(pid)
 }
 
 /// Says that nobody waits for it any more.
@@ -381,7 +494,7 @@ pub fn whose(pid: i32) -> Whose {
 }
 
 fn whose_again(pid: i32, me: i32) -> Whose {
-    if parents(pid).last().and_then(|top| process(*top)).is_some_and(|(parent, _)| parent == me) {
+    if parents(pid).last().and_then(|(top, _)| process(*top)).is_some_and(|(parent, _)| parent == me) {
         Whose::Work
     } else {
         Whose::Stranger
@@ -390,15 +503,13 @@ fn whose_again(pid: i32, me: i32) -> Whose {
 
 /// All processes below this one.
 pub fn below(first: i32) -> Vec<i32> {
-    let names = std::fs::read_dir("/proc").into_iter().flatten();
-    let pids = names.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok());
-    let all: std::collections::HashMap<i32, i32> = pids.filter_map(|pid| Some((pid, process(pid)?.0))).collect();
+    let all = tree();
     let is_below = |pid: &i32| {
         let mut at = *pid;
         for _ in 0..256 {
             match all.get(&at) {
-                Some(parent) if *parent == first => return true,
-                Some(parent) => at = *parent,
+                Some((parent, _)) if *parent == first => return true,
+                Some((parent, _)) => at = *parent,
                 None => return false,
             }
         }
