@@ -164,13 +164,13 @@ type CloseSnapshot struct {
 // (mergeOfIssueQuery), its linked merges and each fact queries names, together with the view the
 // edit of a closing write proposes. The proposed repository starts from the issue's proposed
 // repository and parent and walks the stored rows of its ancestors, so a proposed parent whose
-// chain returns to the issue reads the issue's stored parent there; every other fact of the
-// proposed view is the stored view's, and its Holds add the ancestry of each result commit of
-// queries.Commits against each merge commit of its own linked merges. The landings a walked
-// landing set leads to, and the ancestry of each landing of a walked set and of each result commit
-// of queries.Commits against each candidate merge commit where LandingHolds would ask its lookup,
-// are read with it, so a landing stored after the keys were chosen is answered in the same
-// snapshot, and a looked-up pair storage holds no answer for comes back answered as absent.
+// chain returns to the issue reads the issue's stored parent there. Its heads and linked merges
+// are recomputed against the proposed repository, parent and links, while the facts whose keys do
+// not change are read from the same stored rows. Its Holds add the ancestry of each result commit
+// of queries.Commits against each candidate merge in the proposed linked merges. A walked landing
+// set's further landings, their ancestry and each result commit's ancestry against candidate
+// merges are read with it wherever LandingHolds asks its lookup, so a landing stored after key
+// selection is answered in the same snapshot and an unanswered pair is returned as absent.
 func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries) (CloseSnapshot, error) {
 	keys := closeKeysOf(queries)
 	args := []any{issue, keys.headRepos, keys.headCommits, keys.branchRepos, keys.branches, keys.branchCommits,
