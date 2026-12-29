@@ -251,7 +251,7 @@ bun_test(
         data = _TEST_DATA + _PACKS + [":built"],
         env = _BUILT_ENV,
         script = "test:main",
-        tags = ["cpu:3"],
+        tags = ["cpu:4"] if name == "bun_test_artifacts" else ["cpu:3"],
         tmpdir_left_empty = True,
     )
     for name, srcs in {
@@ -276,7 +276,7 @@ bun_test(
     srcs = _CODEX_TESTS,
     data = _TEST_DATA,
     script = "test:main",
-    tags = ["cpu:3"],
+    tags = ["cpu:4"],
     tmpdir_left_empty = True,
     tools = ["codex"],
 )
@@ -288,7 +288,7 @@ bun_test(
         srcs = [test_file],
         data = _TEST_DATA,
         script = "test:main",
-        tags = ["cpu:2"],
+        tags = ["cpu:2"] if name == "bun_test_codex_native_relay_wait_recovery" else ["cpu:4"],
         tmpdir_left_empty = True,
         tools = ["codex"],
     )
