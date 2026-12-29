@@ -447,15 +447,15 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 	for _, row := range []struct {
 		name  string
 		off   bool
-		drive func(t *testing.T, rig *outcomeRig, lines *cmdtest.LockedBuffer, sessionID string) (runs []string)
+		drive func(t *testing.T, c relayEndCase, lines *cmdtest.LockedBuffer) (runs []string)
 		want  []string
 	}{
 		{name: "a new epoch between the first run's restart and its start",
-			drive: func(t *testing.T, rig *outcomeRig, lines *cmdtest.LockedBuffer, sessionID string) []string {
+			drive: func(t *testing.T, c relayEndCase, lines *cmdtest.LockedBuffer) []string {
+				rig, sessionID := c.rig, c.sessionID
 				locks, held := &rig.deps.consumers.locks, make(chan struct{})
 				rig.deps.consumers.afterStoredRowRead = sync.OnceFunc(func() { locks.mu.Lock(); close(held) })
 				release := sync.OnceFunc(locks.mu.Unlock)
-				gate := newLoopGate(t, rig.relays)
 				rig.relays.setOwned(true)
 				testwait.Receive(t, "the first run to read the session's topics under its lock", held)
 				t.Cleanup(release)
@@ -463,14 +463,14 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 				unstarted(t, rig, sessionID)
 				rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 				second := rig.awaitRelay(t, sessionID, "pass to the new epoch's run", func(view relayView) bool { return view.owner != first.owner })
-				gate.holdLoop(t, rig.relays)
+				c.gate.holdLoop(t, rig.relays)
 				unstarted(t, rig, sessionID)
 				replaced := relayRecordsIn(lines.String(), relayEventRunReplaced, map[string]any{"session_id": sessionID, "run_id": second.owner})
 				starts := relayRecordsIn(lines.String(), relayEventStart, map[string]any{"session_id": sessionID})
 				if len(replaced) != 1 || len(starts) != 0 {
 					t.Errorf("before the first run's start the relay wrote the replacements %v and the starts %v, want one replacement and no start", replaced, starts)
 				}
-				gate.release()
+				c.gate.release()
 				release()
 				rig.awaitRelay(t, sessionID, "restart in the new run", func(view relayView) bool { return view.started && view.restarted })
 				losesTheBinding(t, rig, sessionID)
@@ -478,49 +478,50 @@ func TestARelayThatHasNotStartedItsConsumerRecordsItsReplacementsAndItsEnd(t *te
 			},
 			want: []string{"run 1 relay_start binding", "run 2 relay_end binding_lost", "run 2 run_replaced new_epoch"}},
 		{name: "a registration after the first run found no consumer",
-			drive: func(t *testing.T, rig *outcomeRig, _ *cmdtest.LockedBuffer, sessionID string) []string {
-				first := returnsWithNoConsumer(t, rig, sessionID)
-				rig.register(t, sessionID)
-				second := rig.awaitStarted(t, sessionID)
-				losesTheBinding(t, rig, sessionID)
+			drive: func(t *testing.T, c relayEndCase, _ *cmdtest.LockedBuffer) []string {
+				first := returnsWithNoConsumer(t, c.rig, c.sessionID)
+				c.rig.register(t, c.sessionID)
+				second := c.rig.awaitStarted(t, c.sessionID)
+				losesTheBinding(t, c.rig, c.sessionID)
 				return []string{first, second.owner}
 			},
 			want: []string{"run 2 relay_end binding_lost", "run 2 relay_start binding", "run 2 run_replaced resumed_after_end"}},
 		{name: "the binding lost after the only run found no consumer",
-			drive: func(t *testing.T, rig *outcomeRig, _ *cmdtest.LockedBuffer, sessionID string) []string {
-				only := returnsWithNoConsumer(t, rig, sessionID)
-				losesTheBinding(t, rig, sessionID)
+			drive: func(t *testing.T, c relayEndCase, _ *cmdtest.LockedBuffer) []string {
+				only := returnsWithNoConsumer(t, c.rig, c.sessionID)
+				losesTheBinding(t, c.rig, c.sessionID)
 				return []string{only}
 			},
 			want: []string{"run 1 relay_end binding_lost"}},
 		{name: "the listener's stop while the only run waits to restart",
-			drive: func(t *testing.T, rig *outcomeRig, _ *cmdtest.LockedBuffer, sessionID string) []string {
-				deleteConsumer(t, rig, sessionID)
-				for range cap(rig.relays.restarts) {
-					rig.relays.restarts <- struct{}{}
+			drive: func(t *testing.T, c relayEndCase, _ *cmdtest.LockedBuffer) []string {
+				deleteConsumer(t, c.rig, c.sessionID)
+				for range cap(c.rig.relays.restarts) {
+					c.rig.relays.restarts <- struct{}{}
 				}
-				rig.relays.setOwned(true)
-				only := rig.awaitRelay(t, sessionID, "have a run", func(relayView) bool { return true })
-				unstarted(t, rig, sessionID)
+				c.rig.relays.setOwned(true)
+				only := c.rig.awaitRelay(t, c.sessionID, "have a run", func(relayView) bool { return true })
+				unstarted(t, c.rig, c.sessionID)
 				return []string{only.owner}
 			},
 			want: []string{"run 1 relay_end listener_stopping"}},
 		{name: "the binding lost after the only run found no consumer, with the setting off", off: true,
-			drive: func(t *testing.T, rig *outcomeRig, _ *cmdtest.LockedBuffer, sessionID string) []string {
-				only := returnsWithNoConsumer(t, rig, sessionID)
-				losesTheBinding(t, rig, sessionID)
+			drive: func(t *testing.T, c relayEndCase, _ *cmdtest.LockedBuffer) []string {
+				only := returnsWithNoConsumer(t, c.rig, c.sessionID)
+				losesTheBinding(t, c.rig, c.sessionID)
 				return []string{only}
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig, sessionID := newOutcomeRig(t), "ses_log_unstarted_"+id.New()
+			gate := newLoopGate(t, rig.relays)
 			log, lines := withRelayLog(t, rig)
 			if row.off {
 				rig.relays.setLog(newRelayLog(false, logging.NewWithWriter(relayLogMachine, lines), metrics.NewProcessIdentity()))
 			}
 			rig.register(t, sessionID)
-			runs := row.drive(t, rig, lines, sessionID)
+			runs := row.drive(t, relayEndCase{rig: rig, sessionID: sessionID, gate: gate}, lines)
 			stopOutcomeRelays(t, rig)
 
 			var events []string

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -986,6 +987,27 @@ func TestAMessagePulledDuringAStreamReadWaitsForTheNextRead(t *testing.T) {
 		t.Errorf("after the next read the relay owes %v, want nothing", owed)
 	}
 	rig.requireRemoved(t, 3)
+}
+
+// A pause probe sends a held message again without pulling it, so a probe during a read of the stream
+// does not put off the message's removal. Control: a probe that counts as a pull.
+func TestAProbeDuringAStreamReadPutsOffNoRemoval(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_presence_probed"
+	rig, fake := newRelayRigUnownedOnFakeClock(t)
+	met := countOutcomes(rig)
+	rig.relays.setOwned(true)
+	standIn := startSessionStandIn(t, rig.url, sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	requireFrames(t, standIn.receive(t, 1), item)
+	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+	backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
+	since := rig.relays.presenceReadStarts()
+	fake.Set(backoff)
+	requireFrames(t, standIn.receive(t, 1), item)
+	rig.relays.presenceSweep(rig.streamID(t), seq+1, since)
+	requireCounts(t, met, outcomeCounts{expirySeries(expiryStreamRemoved): 1})
 }
 
 func TestTheHeldFirstSequenceFollowsTheStreamWithNoRegistration(t *testing.T) {

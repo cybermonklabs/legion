@@ -730,6 +730,9 @@ func TestAMessagePulledDuringTheExpiryWalkOutlivesTheFrontReadBeforeIt(t *testin
 	awaitCounts(t, met, outcomeCounts{openReceiptsMetric: 1})
 	release()
 	fake.AwaitArmedAt(t, "the presence cycle to end", due.Add(presenceInterval))
+	if wrong := (outcomeCounts{openReceiptsMetric: 1, expirySeries(expiryStreamRemoved): 0}).mismatches(t, met); wrong != "" {
+		t.Errorf("after the cycle, before the session's done: %s", wrong)
+	}
 	standIn.reply(frame, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, holder, seq)
 	requireCounts(t, met, outcomeCounts{outcomeSeries(outcomeDone): 1, openReceiptsMetric: 0, expirySeries(expiryStreamRemoved): 0})
