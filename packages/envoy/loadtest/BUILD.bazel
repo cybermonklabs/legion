@@ -1521,6 +1521,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
