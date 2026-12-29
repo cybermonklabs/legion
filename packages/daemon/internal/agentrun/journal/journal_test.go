@@ -518,6 +518,20 @@ func TestAKeyWithoutItsFileIsForgotten(t *testing.T) {
 	r.wantSaved("with a there again", r.end(r.begin(""), launcherwire.EndReasonCompleted, "a", "b"), "a")
 }
 
+func TestTheCallerCannotChangeTheKeysAfterEndTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	keys := []string{"a", "b"}
+	r.end(r.begin(""), launcherwire.EndReasonCompleted, keys...)
+	keys[0] = "c"
+	for _, when := range []string{"in memory", "after a reopen"} {
+		if !r.Given("a") || r.Given("c") {
+			t.Errorf("%s: Given is %v for a, which the end has, and %v for c, which came into the caller's list later", when, r.Given("a"), r.Given("c"))
+		}
+		r.reopen()
+	}
+}
+
 func TestTheFailedTriesAreCountedUntilATurnCompletes(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
