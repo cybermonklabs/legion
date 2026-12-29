@@ -273,7 +273,7 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 				t.Fatalf("the stand-in reported %+v, %v, want its pending delivery masked", info, err)
 			}
 			target := int64(event.Sequence)
-			testwait.Eventually(t, "the quiet read to record the stored matching event at the new cut", func() bool {
+			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the quiet read to record the stored matching event at the new cut", func() bool {
 				if position, err := tc.read(consumers, ctx, target); err != nil || position.Reached(target) {
 					t.Fatalf("position for the stored matching event = %+v, %v, want it short of %d", position, err, target)
 				}
@@ -282,7 +282,7 @@ func TestDispatchPositionStaysShortWhileAStoredMessageIsNotCounted(t *testing.T)
 				}
 				clock.Set(clock.Now().Add(dispatchCoverageRetry))
 				return false
-			}, testwait.Span(10*time.Second))
+			})
 		})
 	}
 }
