@@ -21,6 +21,7 @@ import {
 import { dialogOwnsFocus, tellPanelsDialogOpens } from "../../components/panel-nesting";
 import { selectionBarKeys } from "../threads/quote-reply";
 import { DIALOG_SCOPE, type KeyBinding, takesText, useKeymap, useKeymapScope } from "./keymap";
+import { focusOnDocument } from "./roving";
 
 export const COMPACT_VIEWPORT_QUERY = "(width < 80rem)";
 export const PHONE_VIEWPORT_QUERY = "(max-width: 767px)";
@@ -482,6 +483,35 @@ export interface PackageDialogHandle {
 
 const keepFocusWhereThePageLeftIt = (): false => false;
 
+function useFocusBackFromOutsidePress(container: HTMLElement | null): void {
+  useEffect(() => {
+    if (container === null) {
+      return;
+    }
+    const active = document.activeElement;
+    let inside = active instanceof HTMLElement && container.contains(active) ? active : null;
+    let timer: number | undefined;
+    const focused = (event: FocusEvent) => {
+      if (event.target instanceof HTMLElement) inside = event.target;
+    };
+    const clicked = (event: MouseEvent) => {
+      if (!(event.target instanceof Node) || container.contains(event.target)) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!focusOnDocument() || [...openDialogs].at(-1) !== container) return;
+        (inside?.isConnected ? inside : container).focus({ preventScroll: true });
+      });
+    };
+    container.addEventListener("focusin", focused);
+    document.addEventListener("click", clicked, true);
+    return () => {
+      window.clearTimeout(timer);
+      container.removeEventListener("focusin", focused);
+      document.removeEventListener("click", clicked, true);
+    };
+  }, [container]);
+}
+
 export function usePackageDialog({
   initialFocusRef,
   onClose,
@@ -498,6 +528,7 @@ export function usePackageDialog({
   restoreFocusToRef.current = restoreFocusTo;
   const openerRef = useOpener(open);
   useDialogKeys(open, containerRef, onCloseRef);
+  useFocusBackFromOutsidePress(container);
 
   const focusRecord = useRef<FocusRecord | null>(null);
 

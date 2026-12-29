@@ -316,3 +316,26 @@ test("a press outside a package dialog closes it only on its backdrop, so the ap
     elsewhere.holder.remove();
   }
 });
+
+test("a press outside a package dialog that leaves the focus on the page gives it back to the control it left", async () => {
+  const retry = bodyButton("Retry", true);
+  retry.button.addEventListener("click", () => retry.button.remove());
+  const view = render(
+    <KeymapProvider>
+      <Page />
+    </KeymapProvider>
+  );
+  try {
+    const user = await openRename(view);
+    const save = view.getByRole("button", { name: "Save" });
+    await user.click(save);
+    expect(document.activeElement).toBe(save);
+    await user.click(retry.button);
+    await act(afterFrameAndTasks);
+    expect([retry.presses(), retry.button.isConnected]).toEqual([1, false]);
+    expect(document.activeElement, "the focus stayed on the page").toBe(save);
+  } finally {
+    view.unmount();
+    retry.holder.remove();
+  }
+});
