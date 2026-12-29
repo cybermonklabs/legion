@@ -48,7 +48,7 @@ type commentInput struct {
 	} `json:"suggestion"`
 	Visibility string       `json:"visibility" enum:"project,author"`
 	Under      *string      `json:"under" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
-	After      *string      `json:"after" description:"With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. Without after, the comment stands after every node under under made before it."`
+	After      *string      `json:"after" description:"With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it."`
 	Actor      *model.Actor `json:"actor"`
 }
 
