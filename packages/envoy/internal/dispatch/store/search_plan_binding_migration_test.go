@@ -25,6 +25,7 @@ const (
 	planSearchTask  = ":::plan_task{#build needs=\"dispatch://PRIV-1/artifact/plan-md#b-umbraflint\" " +
 		"owner=\"literal issue=\" issue=\"dispatch://ZKADJACENT-2\" role=\"implementer\"}\nSearch the cinnabar compass.\n:::\n"
 	planSearchFencedAsk = "```\n:::ask{#q1}\n```\n\n"
+	planSearchAskEnding = ":::ask{#q1}\nWhich one? :::"
 )
 
 var planSearchTypedWords = []string{"umbraflint", "zkadjac"}
@@ -231,7 +232,7 @@ func seedPlansAfterTheChange(t *testing.T, db *Store) {
 	seedSearchItemsVersion(t, db, planSearchPlan, 3, "Future revision.\n\n"+planSearchTask)
 	seedPlanHistory(t, db, 3)
 	narrowPlanHistory(t, db, 2)
-	seedSearchItemsVersion(t, db, planSearchNotes, 3, planSearchTask)
+	seedSearchItemsVersion(t, db, planSearchNotes, 3, planSearchAskEnding+planSearchTask)
 	drainSearchItems(t, db)
 	seedSearchItemsVersion(t, db, planSearchNotes, 4, "Again no task. Search spruce needles.")
 }
