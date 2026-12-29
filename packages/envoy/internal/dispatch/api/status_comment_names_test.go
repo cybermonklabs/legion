@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -409,6 +410,70 @@ func TestDefineReadsAStatusCommentsThreadAsThePersonAskingSeesIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAStoppedDefineReadsAStatusCommentForItsProjectAlone(t *testing.T) {
+	t.Parallel()
+	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{Text: accessCaseDefinition}})
+	rig := newPrivateProjectRig(t, testServerOptions{
+		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
+	})
+	const otherProject = "OTHR"
+	requireTaken(t, "create the other project",
+		rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": otherProject, "name": otherProject}), http.StatusCreated)
+	parent := rig.issue(t, privateTestProject, "Parent of the change", nil)
+	listed := rig.issue(t, privateTestProject, "Changed issue of the listed project", nil)
+	other := rig.issue(t, otherProject, "Changed issue of the other project", nil)
+	ask := rig.openAsk(t, parent)
+	rig.makePrivate(t)
+	seedExec(t, rig.database, "make the other project private too",
+		`update projects set visibility = 'private', owner = $2 where key = $1`, otherProject, brokerTestPerson)
+	for _, project := range []string{privateTestProject, otherProject} {
+		seedMember(t, rig.database, rig.deps, accessFull, "full", project)
+	}
+	listedMoves := "Dispatch changed the issues below.\n\n- " + listed + " moved from `backlog` to `todo`\n"
+	seedExec(t, rig.database, "the status comment in the ask's thread",
+		`insert into comments (issue_key, author, body, ask_id, created_at) values ($1, $2::jsonb, $3, $4::uuid, now() - interval '1 minute')`,
+		parent, parentStatusRuleActor, listedMoves+"- "+other+" moved from `icebox` to `done`", ask)
+	token := mintListingToken(t, rig.handler, accessFull, "a token for one project", []string{privateTestProject})
+	finished := func(id string) definitionRead {
+		return testwait.Until(t, "the definition to finish", func() (definitionRead, bool) {
+			read := tokenRequest(t, rig.handler, http.MethodGet, "/api/v1/definitions/"+id, nil, token, "")
+			requireTaken(t, "read the definition", read, http.StatusOK)
+			defined := decodeBody[definitionRead](t, read)
+			return defined, defined.State != definitionDefining
+		})
+	}
+	response := tokenRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions", map[string]any{"ask_id": ask, "words": []string{"node"}}, token, "")
+	requireTaken(t, "define the ask's words", response, http.StatusCreated)
+	id := decodeBody[definitionRead](t, response).ID
+	finished(id)
+	testwait.Returns(t, "the first run to end", rig.served.detached.Wait)
+	seedExec(t, rig.database, "the first run stopped before its model answered", `
+		update definitions set started_at = now() - $2::interval, heartbeat_at = now() - $2::interval,
+			finished_at = null, definitions = '[]' where id = $1::uuid`,
+		id, intervalOf(runHeartbeatLapse+time.Second))
+	if err := rig.served.resumeDefinition(t.Context(), id, accessFull); err != nil {
+		t.Fatalf("resume the stopped definition: %v", err)
+	}
+	if resumed := finished(id); len(resumed.Definitions) != 1 {
+		t.Fatalf("the resumed definition = %+v, want the model's one definition", resumed)
+	}
+	calls := stand.Requests()
+	if len(calls) != 2 {
+		t.Fatalf("the Define and its resumed run made %d model calls, want one each", len(calls))
+	}
+	shown := listedMoves + contracts.DispatchStatusCommentHiddenMove
+	for index, run := range []string{"first", "resumed"} {
+		if !strings.Contains(calls[index].Text, shown) {
+			t.Errorf("the %s run did not send the thread text %q: %s", run, shown, calls[index].Text)
+		}
+		for _, word := range []string{other, "icebox"} {
+			if strings.Contains(calls[index].Text, word) {
+				t.Errorf("the %s run sent %q, which the token hides: %s", run, word, calls[index].Text)
+			}
+		}
 	}
 }
 
