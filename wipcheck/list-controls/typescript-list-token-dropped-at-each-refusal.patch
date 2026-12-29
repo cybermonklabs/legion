@@ -1,0 +1,14 @@
+# typescript-list-token-dropped-at-each-refusal: a TypeScript host asks for a new token at each refusal for its list.
+# package: ./cmd/cipherd/
+# must fail: TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree
+--- a/packages/envoy-client/src/nats-credential.ts
++++ b/packages/envoy-client/src/nats-credential.ts
+@@ -469,7 +469,7 @@
+       const session = token.tokenSession();
+       const droppedBefore = session !== undefined && droppedFor.has(session);
+       const listDiffers = token.listDiffers();
+-      if (refusals !== REFUSALS_BEFORE_DROP || session === undefined || droppedBefore) {
++      if (session === undefined) {
+         return { droppedBefore, dropped: false, listDiffers };
+       }
+       droppedFor.add(session);
