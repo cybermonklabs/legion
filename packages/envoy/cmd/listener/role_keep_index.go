@@ -159,7 +159,7 @@ func (x *keptLaneIndex) noteFound(lane keptLane, start uint64, stored bus.Stored
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	open, ok := x.walk.open[lane]
-	if !x.published || x.retired || gen != x.gen || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
+	if !x.published || x.retired || !ok || open.unseen || start > open.from || stored.Sequence < open.from || stored.Sequence > open.through {
 		return
 	}
 	found := walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(stored)}
