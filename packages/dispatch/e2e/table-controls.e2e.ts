@@ -51,7 +51,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { recordClipboard } from "./clipboard";
-import { CONTROL_HEIGHT } from "./design-audits";
+import { CONTROL_HEIGHT, designFindings } from "./design-audits";
 import { seedDismissedThreads } from "./dismissed-seed";
 import { documentEditor, placeCaret } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -5070,6 +5070,24 @@ test("with the agent list refused, the project List's header filters keep each c
 
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
+
+  // SLOW(>=2s): an issue seeded, the project page loaded, and its filter panel opened with two filters set.
+  test("at 1440 a press on a control of the open Issues filter panel, two filters on, lands on that control and on no neighbour", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await createProject({ key: "CORE", name: "Core" });
+    await createIssue({ project: "CORE", title: "Unclaimed issue" });
+    await page.goto("/projects/CORE/issues");
+    const panel = await openFilterPanel(page);
+    for (const name of ["Unread", "Unclaimed"]) {
+      await panel.getByRole("button", { exact: true, name }).click();
+    }
+    await expect(panel.getByRole("button", { name: REMOVE_CHIP })).toHaveCount(2);
+    expect(await designFindings(page, '[role="dialog"][aria-label="Filter"]', "presses")).toEqual(
+      []
+    );
+  });
 
   // SLOW(>=2s): ninety issues of an epic seeded, and one Take out of epic read once the box settles.
   // If this test fails because it is brittle, delete it.

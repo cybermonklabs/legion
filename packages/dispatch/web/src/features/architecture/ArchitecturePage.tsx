@@ -364,7 +364,10 @@ function ArchitectureTreeView({
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:gap-y-3"
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>

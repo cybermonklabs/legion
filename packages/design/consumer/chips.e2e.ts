@@ -55,13 +55,29 @@ test("a chip too long for its room cuts its words and keeps its mark", async ({ 
   expect(drawn).toEqual({ cut: true, inRoom: true, markInside: true });
 });
 
+test("a chip in a disabled group does not look as if it can be pressed", async ({ page }) => {
+  await open(page, 1440);
+  const underThePointer = async (name: string) => {
+    const chip = page.getByRole("button", { exact: true, name }).first();
+    const border = () => chip.evaluate((node) => getComputedStyle(node).borderTopColor);
+    const rest = await border();
+    await chip.hover();
+    return {
+      cursor: await chip.evaluate((node) => getComputedStyle(node).cursor),
+      lights: (await border()) !== rest,
+    };
+  };
+  expect(await underThePointer("No choice")).toEqual({ cursor: "pointer", lights: true });
+  expect(await underThePointer("Off")).toEqual({ cursor: "default", lights: false });
+});
+
 test.describe("with a touch screen", () => {
   test.use({ hasTouch: true });
 
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 33);
+      await expectOwnTouchTargets(page, 34);
     });
   }
 });

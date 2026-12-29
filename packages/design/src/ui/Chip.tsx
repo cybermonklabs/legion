@@ -13,8 +13,9 @@ const SELECTED: Readonly<Record<ChipTone, string>> = {
 
 export type ChipProps = Omit<
   ComponentPropsWithRef<"button">,
-  "aria-pressed" | "children" | "className" | "disabled" | "style" | "type"
+  "aria-disabled" | "aria-pressed" | "children" | "className" | "disabled" | "style" | "type"
 > & {
+  readonly "aria-disabled"?: boolean;
   readonly label: string;
   readonly removable?: boolean;
   readonly selected?: boolean;
@@ -23,7 +24,9 @@ export type ChipProps = Omit<
 };
 
 export function Chip({
+  "aria-disabled": held,
   label,
+  onClick,
   removable = false,
   selected,
   size = "comfortable",
@@ -34,9 +37,11 @@ export function Chip({
   return (
     <button
       {...props}
+      aria-disabled={held}
       aria-pressed={selected}
-      className={`${CONTROL_TARGET} inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap not-aria-disabled:hover:border-accent aria-disabled:cursor-default ${BAR_FACE[size]} ${selected ? SELECTED[tone] : RESTING}`}
+      className={`${CONTROL_TARGET} any-pointer-coarse:before:w-[calc(100%+2px)] inline-flex max-w-full shrink-0 cursor-pointer items-center gap-1 rounded-full border text-xs font-medium whitespace-nowrap not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${BAR_FACE[size]} ${selected ? SELECTED[tone] : RESTING}`}
       data-design-focus=""
+      onClick={held ? undefined : onClick}
       type="button"
     >
       <span className="truncate" title={title}>

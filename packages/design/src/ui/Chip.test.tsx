@@ -21,12 +21,23 @@ test("a removable chip keeps its mark out of its name and its whole text on its 
   expect(screen.getByTitle("Type: Question, Approval").textContent).toBe("Type: Question");
 });
 
-test("a held chip stays reachable, and passes its caller's attributes on", () => {
-  render(<Chip aria-disabled aria-expanded={false} data-kind="question" label="Question" />);
+test("a held chip stays reachable, sends no press, and passes its caller's attributes on", () => {
+  const press = mock(() => {});
+  render(
+    <Chip
+      aria-disabled
+      aria-expanded={false}
+      data-kind="question"
+      label="Question"
+      onClick={press}
+    />
+  );
   const chip = screen.getByRole("button", { name: "Question", expanded: false });
   expect(chip.getAttribute("aria-disabled")).toBe("true");
   expect(chip.hasAttribute("disabled")).toBe(false);
   expect(chip.getAttribute("data-kind")).toBe("question");
+  fireEvent.click(chip);
+  expect(press).not.toHaveBeenCalled();
 });
 
 // If this test fails because it is brittle, delete it.
