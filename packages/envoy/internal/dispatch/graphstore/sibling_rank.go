@@ -13,23 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// treeUnderKinds are the kinds a node of an issue's conversation tree stands under by part_of, and
-// treePlacedKinds the kinds that stand under one by part_of.
 const (
 	treePlacedKinds = `'` + KindAsk + `', '` + KindComment + `', '` + KindMessage + `', '` + KindRequirement + `', '` + KindCheck + `', '` + KindConstraint + `'`
 	treeUnderKinds  = `'` + KindIssue + `', ` + treePlacedKinds
 )
 
-// treeReplied is true where the post kind/id stands under a post by its reply columns, which win
-// over its part_of: a comment's answers, reply_to or ask_id, a message's in_reply_to.
 func treeReplied(kind, id string) string {
 	return `(exists (select from comments c where c.id = ` + treePost(kind, id, KindComment) + `
 			and (c.answers is not null or c.reply_to is not null or c.ask_id is not null))
 		or exists (select from messages m where m.id = ` + treePost(kind, id, KindMessage) + ` and m.in_reply_to is not null))`
 }
 
-// treePlacedUnder is the node the newest current part_of of kind/id names among the kinds a node
-// stands under, as kind || '/' || id; null where it has none.
 func treePlacedUnder(kind, id string) string {
 	return `(select p.to_kind || '/' || p.to_id from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
@@ -41,13 +35,6 @@ func treePlacedUnder(kind, id string) string {
 		limit 1)`
 }
 
-// siblingsSQL lists each node that stands right under the node $1/$2 of an issue's conversation
-// tree, the tree's roots where $1 is issue and $2 the issue's key, with its place
-// (SiblingPlaceSQL): the replies by answers, reply_to (with no answers) and ask_id (with neither),
-// and by in_reply_to; the nodes whose newest current part_of names it and that no reply column
-// places elsewhere; and under the issue, each ask, comment and message of the issue that stands
-// under nothing, whether or not the read shows it. The read of the tree shows a part of these, in
-// the same order.
 var siblingsSQL = `with below(kind, id, made_at) as (
 	select '` + KindComment + `'::text, r.id::text, r.created_at from comments r
 	where r.answers = ` + treePost("$1::text", "$2::text", KindComment) + `
@@ -127,9 +114,11 @@ func (p TreePlace) First() bool { return p.AfterKind == p.ParentKind && p.AfterI
 // next, the key stays among the places of nodes with no rank, so that a node written later with
 // no wish for its place still comes after it: right above the node it comes after and below the
 // least time place above that node's place (nextTimePlace), even where that node was made by a
-// clock ahead of this one; or, first under a parent with no node under it, the key rank.Between
-// makes below its own time place, one digit below that place's first, which every time place of
-// this millennium sorts after. found is false where After names no node that stands under the
+// clock ahead of this one; or, first under a parent with no node under it, a key below its own
+// time place, which every time place of this millennium sorts after. Where a key fits above it, the
+// key is not the beginning of a time place's shape (beginsTimePlace): the only keys between such a
+// key and the least time place above it are that key followed by '0's, so a node placed after it
+// would leave room for few more. found is false where After names no node that stands under the
 // parent.
 func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, selfID string, at time.Time) (key string, found bool, err error) {
 	siblings, err := Siblings(ctx, q, place.ParentKind, place.ParentID)
@@ -164,8 +153,6 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 	if upper == "" {
 		upper = SiblingPlaceTime(at, selfID)
 		if lower != "" {
-			// No key lies between lower and lower followed by one '0', so where nextTimePlace is
-			// that, the key takes the time place after it: no node holds either but by chance.
 			for bound, more := nextTimePlace(lower); ; bound, more = nextTimePlace(bound) {
 				if upper = bound; !more || rank.Fits(lower, upper) {
 					break
@@ -176,19 +163,34 @@ func PlaceRank(ctx context.Context, q store.Queryer, place TreePlace, selfKind, 
 	if !rank.Fits(lower, upper) {
 		return "", false, fmt.Errorf("no rank fits between the places %q and %q under %s/%s", lower, upper, place.ParentKind, place.ParentID)
 	}
-	return rank.Between(lower, upper), true, nil
+	key = rank.Between(lower, upper)
+	for beginsTimePlace(key) && rank.Fits(key, upper) {
+		key = rank.Between(key, upper)
+	}
+	return key, true, nil
 }
 
-// A time place (SiblingPlaceTime) is timePlaceLength characters long: timePlaceDigits decimal
-// digits of a UTC time, then the lower-case hex digits of a uuid.
+func beginsTimePlace(key string) bool {
+	if len(key) >= timePlaceLength {
+		return false
+	}
+	for at := range len(key) {
+		allowed := "0123456789"
+		if at >= timePlaceDigits {
+			allowed = "0123456789abcdef"
+		}
+		if strings.IndexByte(allowed, key[at]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
 const (
 	timePlaceDigits = 20
 	timePlaceLength = timePlaceDigits + 32
 )
 
-// nextTimePlace is the least string of a time place's shape (timePlaceDigits decimal digits, then
-// hex digits up to timePlaceLength) that sorts after place byte by byte, so that no time place lies
-// between place and it; more is false, and next "", where no string of that shape sorts after it.
 func nextTimePlace(place string) (next string, more bool) {
 	digits := func(at int) string {
 		if at < timePlaceDigits {

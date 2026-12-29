@@ -587,9 +587,11 @@ func (b *batch) parseSource(key nodeKey, address string) (nodeKey, error) {
 	return nodeKey{}, needs()
 }
 
-// treeNode is the node of the issue's conversation tree address names, as a write's under or after
-// takes it: a requirement or a check, an ask, a comment or a message of the issue, or a constraint.
 func (b *batch) treeNode(address string) (nodeKey, bool) {
+	return treeNodeOf(b.issue, address)
+}
+
+func treeNodeOf(issue, address string) (nodeKey, bool) {
 	if node, ok := parseNodeAddress(address); ok {
 		return node, true
 	}
@@ -599,7 +601,7 @@ func (b *batch) treeNode(address string) (nodeKey, bool) {
 	}
 	switch ref.Kind {
 	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
-		if ref.IssueKey != b.issue {
+		if ref.IssueKey != issue {
 			return nodeKey{}, false
 		}
 	case graphstore.KindConstraint:
@@ -607,6 +609,33 @@ func (b *batch) treeNode(address string) (nodeKey, bool) {
 		return nodeKey{}, false
 	}
 	return nodeKey{kind: ref.Kind, id: ref.ID}, true
+}
+
+// AfterNode is the node a write's after names in issue's conversation tree, other than the
+// parent the write names: a requirement, a check, a constraint, or an ask, a comment or a message
+// of issue, deleted or not, that every reader of the issue sees (its graph row is of the project's
+// visibility, with no parties). ok is false for any other address. Whether the node stands right
+// under the parent is graphstore.PlaceRank's to answer.
+func AfterNode(ctx context.Context, q store.Queryer, issue, after string) (kind, id string, ok bool, err error) {
+	named, ok := treeNodeOf(issue, after)
+	if !ok {
+		return "", "", false, nil
+	}
+	if ok, err = seenByEveryReader(ctx, q, named); err != nil || !ok {
+		return "", "", false, err
+	}
+	return named.kind, named.id, true, nil
+}
+
+func seenByEveryReader(ctx context.Context, q store.Queryer, node nodeKey) (bool, error) {
+	var shown bool
+	if err := q.QueryRow(ctx, `
+		select exists (select from graph_nodes n
+			where n.kind = $1 and n.id = $2 and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)
+	`, node.kind, node.id, graphstore.VisibilityProject).Scan(&shown); err != nil {
+		return false, fmt.Errorf("read who sees the %s %s: %w", node.kind, node.id, err)
+	}
+	return shown, nil
 }
 
 func servedRequirements(kind string, addresses []string, create bool) ([]string, error) {
@@ -729,31 +758,21 @@ func currentValues(ctx context.Context, q store.Queryer, key nodeKey) (map[strin
 	return values, nil
 }
 
-// place is the rank that stands key, under parent (under being the address the write named it by),
-// right after the node after names, first under parent where after names parent itself, or after
-// every node under parent where after is empty (graphstore.PlaceRank). A node after names that
-// not every reader of the issue sees, a post its author alone sees, is refused like one that does
-// not stand under parent.
 func (b *batch) place(ctx context.Context, key, parent nodeKey, under, after string) (string, error) {
 	refused := refuse(apicode.UnderInput, "%s", AfterRefused("a "+key.kind, under, after))
 	place := graphstore.TreePlace{ParentKind: parent.kind, ParentID: parent.id}
 	if after != "" {
-		named, ok := b.treeNode(after)
-		if !ok {
-			return "", refused
-		}
-		place.AfterKind, place.AfterID = named.kind, named.id
-		if !place.First() {
-			var shown bool
-			if err := b.tx.QueryRow(ctx, `
-				select exists (select from graph_nodes n
-					where n.kind = $1 and n.id = $2 and n.visibility = $3 and coalesce(cardinality(n.parties), 0) = 0)
-			`, named.kind, named.id, graphstore.VisibilityProject).Scan(&shown); err != nil {
-				return "", fmt.Errorf("read who sees the %s %s: %w", named.kind, named.id, err)
+		if named, ok := b.treeNode(after); ok && named == parent {
+			place.AfterKind, place.AfterID = parent.kind, parent.id
+		} else {
+			kind, id, ok, err := AfterNode(ctx, b.tx, b.issue, after)
+			if err != nil {
+				return "", err
 			}
-			if !shown {
+			if !ok {
 				return "", refused
 			}
+			place.AfterKind, place.AfterID = kind, id
 		}
 	}
 	position, found, err := graphstore.PlaceRank(ctx, b.tx, place, key.kind, key.id, b.at)
