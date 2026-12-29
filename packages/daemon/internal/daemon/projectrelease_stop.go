@@ -302,7 +302,7 @@ func (r *projectReleaser) endClaims(ctx context.Context, run *releaseRun, tokens
 		}
 		each := request
 		run.mu.Lock()
-		each.StartAttempt = run.cutStarts[token]
+		each.StartAttempt = ""
 		run.mu.Unlock()
 		go r.endClaim(pg.Worker(ctx, pg.ClassSupervise), m, token, each, refused)
 	}
