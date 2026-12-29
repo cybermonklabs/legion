@@ -445,7 +445,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
         );
         if (setOff !== undefined) {
           await page.evaluate((path) => {
-            void fetch(path);
+            void fetch(path).then((answer) => answer.text());
           }, setOff);
         }
       });

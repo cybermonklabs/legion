@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -24,9 +25,7 @@ type undeliveredEvent struct {
 	writtenAt  time.Time
 	stopped    time.Time
 	document   undeliveredDocument
-	// second is the key of the issue that the event tells its owner of: a child, or the issue that
-	// recorded a result for a check. Of a step or a plan it is the owner itself.
-	second *string
+	payload    map[string]any
 }
 
 type undeliveredDocument struct {
@@ -45,15 +44,13 @@ func readUndeliveredEvent(ctx context.Context, tx pgx.Tx, eventID int64) (undeli
 	err := tx.QueryRow(ctx, `
 		select e.type, e.issue_key, e.artifact_id::text, coalesce(e.payload ->> 'id', ''), e.created_at, now(),
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
-		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false),
-		       case when e.payload ? $2 then coalesce(e.payload ->> $2, '')
-		            when e.payload ? 'issue' then coalesce(e.payload ->> 'issue', '') end
+		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false), e.payload
 		from events e
 		left join artifacts ar on ar.id::text = coalesce(e.artifact_id::text, e.payload ->> 'artifact_id')
 		where e.id = $1
-	`, eventID, contracts.DispatchChildKeyField).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID, &event.writtenAt, &event.stopped,
+	`, eventID).Scan(&event.eventType, &event.issueKey, &event.artifactID, &event.postID, &event.writtenAt, &event.stopped,
 		&document.id, &document.issueKey, &document.project, &document.session, &document.slug, &document.kind, &document.primary,
-		&event.second)
+		&event.payload)
 	return event, err
 }
 
@@ -68,11 +65,9 @@ func (e undeliveredEvent) project() string {
 // tellsOfAnotherProject says whether the event tells its owner of an issue of another project. A key
 // that names no project counts as one.
 func (e undeliveredEvent) tellsOfAnotherProject() bool {
-	if e.second == nil {
-		return false
-	}
-	project, ok := contracts.IssueProject(*e.second)
-	return !ok || project != e.project()
+	second, told := rolesend.SecondIssue(e.payload)
+	project, ok := contracts.IssueProject(second)
+	return told && (!ok || project != e.project())
 }
 
 func (e undeliveredEvent) owner() (issueKey, artifactID *string) {
