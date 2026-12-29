@@ -133,6 +133,11 @@ func TestTheGitHubProxyReadsItsClientsCloseAs499(t *testing.T) {
 	}
 }
 
+// A sign-in on the proxy that fails for any other reason than the client's close, and is answered
+// with a 5xx, writes one WARN line beside its answer that names the route, the code and the cause
+// as apirefusal.LogFields renders it, never the error's text, which can name the person: here a
+// login no request carries. A sign-in refused 401 writes no such line.
+//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
 func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 	for _, row := range []struct {
@@ -203,6 +208,10 @@ func TestTheGitHubProxysSignInFailureLogsOneWarnNamingItsCause(t *testing.T) {
 	}
 }
 
+// A restricted-member read that fails while its client stays connected is the server's fault: the
+// proxy answers 500 and writes one ERROR line that names the cause as apirefusal.LogFields renders
+// it, here a passed deadline, and no part of the error's text.
+//
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureDebugLog).
 func TestTheGitHubProxysRestrictedMemberReadFailureLogsItsCause(t *testing.T) {
 	handler := storeRouterWith(t, storetest.Open(t), func(*peoplestore.PgPeopleStore) identity.Identity {

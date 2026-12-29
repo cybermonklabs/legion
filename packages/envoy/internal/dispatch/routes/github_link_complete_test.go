@@ -65,7 +65,7 @@ func (g *linkGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if g.refusal != "" {
-			_, _ = fmt.Fprintf(w, `{"error":"bad_verification_code","error_description":%q}`, g.refusal)
+			_, _ = fmt.Fprintf(w, `{"error":%q}`, g.refusal)
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"access_token":%q,"expires_in":28800,"refresh_token":"ghr_linkrows_refresh_not_a_secret",`+

@@ -92,7 +92,7 @@ func TestASignInFailureAnswersAFixedMessage(t *testing.T) {
 		})
 	}
 	t.Run("GitHub link callback and exchange", func(t *testing.T) {
-		github := &linkGitHub{refusal: exchangeText + ": " + canary}
+		github := &linkGitHub{refusal: canary}
 		rig := newLinkCompletionRig(t, github)
 		flow := rig.startAt(t, linkOrigin, rig.cookies)
 		var logged logtest.Buffer

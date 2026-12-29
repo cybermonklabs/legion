@@ -4,16 +4,15 @@ body: |-
   carries the issuer's error is refused `400 AUTH_PARAMS_INVALID` with "sign-in callback was refused
   by the sign-in issuer", and a code exchange that fails while the issuer answers is refused
   `502 SIGNIN_FAILED` with "sign-in failed: the sign-in issuer's answer could not be used". The
-  access-log lines of the router's other refusals now name the refusal's code too: those of
-  sign-in, the static files and retained assets, the GitHub account link, CSP reports, the RUM
-  forward, local sign-in, and a caller lookup that fails on the router or the document socket; the
-  GitHub proxy's own refusals do not name it yet. The line `dispatch: sign-in refused` gives its
-  `reason` as a fixed word (`not-member`, `not-in-domain`, `email-not-verified`, `no-email`,
-  `no-person` or `refused`), and a sign-in pool's line names the person's address in an `email`
-  field. The log lines of failed sign-ins, GitHub account links, the retained asset store, caller
-  lookups, the GitHub proxy's member read, a commit's branch and merge answers, and a merge window's
-  unread readiness facts name the error's structured fields instead of its text. No other answer
-  changes.
+  access-log lines of the router's refusals of sign-in, the GitHub account link, CSP reports, the
+  RUM forward, local sign-in and a caller lookup that fails on the router or the document socket
+  now name the refusal's code too; the GitHub proxy's own refusals do not name it yet. The line
+  `dispatch: sign-in refused` gives its `reason` as a fixed word (`not-member`, `not-in-domain`,
+  `email-not-verified`, `no-email`, `no-person` or `refused`), and a sign-in pool's line names the
+  person's address in an `email` field. The log lines of failed sign-ins, GitHub account links,
+  the retained asset store, caller lookups, the GitHub proxy's member read, a commit's branch and
+  merge answers, and a merge window's unread readiness facts name the error's structured fields
+  instead of its text. No other answer changes.
 time: 2026-12-29T07:30:00Z
 custom:
     Issue: router-refusal-writer
