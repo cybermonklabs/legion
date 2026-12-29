@@ -482,7 +482,7 @@ test.each([
 ] as const)("Open next agent to the side, %s", async (_, open) => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(open));
   const rect = Element.prototype.getBoundingClientRect;
   const wide = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -524,7 +524,7 @@ test.each([
 
 test("Open next agent to the side keeps the focus and says why when, on a wide window, the room for the panes becomes too narrow for two", async () => {
   api.getMyAgentState = async () => ({});
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   window.sessionStorage.setItem(
     "dispatch.agents.open:alice",
     JSON.stringify(["planner-session", "reviewer-session"])
