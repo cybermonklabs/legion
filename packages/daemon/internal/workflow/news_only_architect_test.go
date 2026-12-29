@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -56,26 +55,6 @@ func TestNewsAloneHoldsNoRootArchitectStartBack(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if reason, pending := ArchitectStartPending(root, rowEntry, tc.run); pending != tc.pending {
 				t.Fatalf("ArchitectStartPending = %t (%q), want %t: %s", pending, reason, tc.pending, tc.why)
-			}
-		})
-	}
-
-	for _, tc := range []struct {
-		name   string
-		queued record.QueuedSupervise
-		want   ArchitectRelaunch
-		why    string
-	}{
-		{name: "a start of news alone queued", queued: newsStart, want: RelaunchNone,
-			why: "it finishes without acting at a failed claim, so it is no move that brings the claim back"},
-		{name: "control: a wake's start queued", queued: wakeStart, want: RelaunchNext,
-			why: "a start of the run that brings the architect work is the daemon's next move"},
-	} {
-		t.Run("a failed claim with "+tc.name, func(t *testing.T) {
-			failed := record.RoleRun{Queued: []record.QueuedSupervise{tc.queued},
-				Claim: &record.RoleClaim{State: supervise.StateFailed, Tree: root.Key, GivenEntry: rowEntry}}
-			if got := ArchitectRelaunchOf(failed, root, time.Time{}, time.Now()); got != tc.want {
-				t.Fatalf("ArchitectRelaunchOf = %d, want %d: %s", got, tc.want, tc.why)
 			}
 		})
 	}

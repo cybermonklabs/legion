@@ -1,0 +1,20 @@
+A slice that learns of a mark with an answer does not compare it, and compares nothing in any minute.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -327,14 +327,14 @@
+     val heard = SESSIONS.filter(s => if (isAll) x.marks.get(s) != x.follows.get(f).get(s) else x.marks.get(s).rev > last.n)
+     val y = { ...x, asked: x.asked.set(f, { store: x.ids.get("marks"), n: x.seqs.get("marks") }),
+       follows: x.follows.setBy(f, old => SESSIONS.mapBy(s => if (heard.contains(s)) x.marks.get(s) else old.get(s))) }
+-    if (not(isUp(x, f)) or x.isMute) x else if (leads(x, f)) lookAt(y, f, heard) else y
++    if (not(isUp(x, f)) or x.isMute) x else if (leads(x, f)) lookAt(y, f, heard.filter(s => x.mail.get(s).id != x.marks.get(s).id)) else y
+   }
+   // Until the store of marks answers, each "nothing waits" among its own answers is a standing mark to
+   // the slice.
+   pure def known(x: World, f: str): Set[str] = SESSIONS.filter(s =>
+     x.follows.get(f).get(s).st != "missing" or (x.isMute and x.mail.get(s).st == "none"))
+   // At the start of a slice, after a loss, and once a minute.
+-  pure def compare(x: World, f: str): World = if (leads(x, f)) lookAt(x, f, known(x, f)) else x
++  pure def compare(x: World, _f: str): World = x
+   pure def takeOver(x: World, f: str): World =
+     if (not(isUp(x, f)) or leads(x, f)) x
+     else {
