@@ -881,6 +881,14 @@ func issueKeyPathRows() []issueKeyRow {
 		row("POST /api/v2/_test/issues/{key}/ask-repair", http.StatusNotFound, "NOT_FOUND", on(person, key, fixed(nil))),
 		row("POST /api/v1/issues/{key}/_test/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": testEventArtifactRemoved}))),
 		row("POST /api/v2/_test/issues/{key}/events", http.StatusNotFound, "ISSUE_NOT_FOUND", on(person, key, fixed(map[string]any{"type": testEventArtifactRemoved}))),
+		row("PUT /api/v2/issues/{key}/workflow/import", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", on(person, key,
+			fixed(map[string]any{"import_id": uuid.NewString(), "attempts": []any{}}))),
+		row("PUT /api/v2/issues/{key}/workflow/import/continuation", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", on(person, key,
+			fixed(map[string]any{"import_id": uuid.NewString()}))),
+		row("PUT /api/v2/issues/{key}/workflow/waits/{id}", http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN", on(person, keyAnd("id", uuid.NewString()),
+			fixed(map[string]any{"ask_id": uuid.NewString(), "ask_revision": 1}))),
+		row("PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", http.StatusForbidden, "ROLE_HOLDER_FORBIDDEN", on(person, keyAnd("id", uuid.NewString()),
+			fixed(map[string]any{"answer_event_id": 1}))),
 	}
 }
 
