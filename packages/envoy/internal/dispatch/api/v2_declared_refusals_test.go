@@ -45,7 +45,7 @@ func formatRoutePolicyViolations(violations []apirefusal.Violation) string {
 	for _, violation := range violations {
 		fmt.Fprintf(&out, "  %s: the %s wrote %s: %s\n", violation.Route, violation.Scope, violation.Code, violation.Detail)
 	}
-	out.WriteString("A handler's refusal is declared by its row (Refusals) or is a code the row's columns derive (handlerRefusalCodes);\n")
+	out.WriteString("A handler's refusal is declared by its row (Refusals) or is a code the row's columns derive (apiRoute.refusalPolicy);\n")
 	out.WriteString("a layer's is one the published document names for the row (apiRoute.refusalPolicy).\n")
 	return out.String()
 }
