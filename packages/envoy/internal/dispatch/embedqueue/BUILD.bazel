@@ -14,8 +14,8 @@ ALONE = [
 
 # keep
 REPORT = [
-    "TestARoundAfterTheActivationAsksForNoRecountOfTheKeptCounts",
     "TestARoundCountsTheItemsOfEveryProjectAndNamesNone",
+    "TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers",
     "TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts",
     "TestARoundWhoseWorkerStopsWhileItReadsIsLeftToTheNextWorker",
     "TestTheReportFindsTheKindsThatWaitTooLongAndTheFailedOnes",

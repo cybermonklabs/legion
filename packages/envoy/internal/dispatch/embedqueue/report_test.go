@@ -243,23 +243,37 @@ level=INFO msg="dispatch embedqueue: search coverage reported" items=12 current=
 	}
 }
 
-// After the activation nothing recounts the counts that the kept triggers fed, so a database on which
-// no such recount ever ended still gets its round whole, from the search upkeep's counts.
-func TestARoundAfterTheActivationAsksForNoRecountOfTheKeptCounts(t *testing.T) {
+// Once the search upkeep's counts answer, a round asks nothing of the kept counts: no recount of
+// them has ended in the first case, and the contract step has dropped their table in the second.
+func TestARoundNeedsNoKeptCountsOnceTheUpkeepAnswers(t *testing.T) {
 	t.Parallel()
-	database := openHeadCoverage(t)
-	seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
-	var recounted bool
-	if err := database.Pool.QueryRow(t.Context(), `select exists (select from search_coverage_counts where kind = $1)`, recountedKind).Scan(&recounted); err != nil || recounted {
-		t.Fatalf("a recount of the kept counts has ended: %t, %v; want a database without one", recounted, err)
-	}
-	ticks := clocktest.New(reportStart)
-	worker := startReport(t, ticks, database, database)
-	ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
-	worker.stop()
-	logged := worker.logs.String()
-	if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
-		t.Errorf("the round after the activation wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
+	for _, row := range []struct {
+		name string
+		open func(t *testing.T) *store.Store
+	}{
+		{"no recount of the kept counts has ended", func(t *testing.T) *store.Store {
+			t.Helper()
+			database := storetest.Open(t)
+			stop := headCoverageWorker(t, database, nil)()
+			waitForHeadCoverage(t, database)
+			stop()
+			return database
+		}},
+		{"the kept counts are dropped", openHeadCoverage},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := row.open(t)
+			seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
+			ticks := clocktest.New(reportStart)
+			worker := startReport(t, ticks, database, database)
+			ticks.AwaitArmedAt(t, "the round after the first", reportStart.Add(ReportInterval))
+			worker.stop()
+			logged := worker.logs.String()
+			if worker.reported() != 1 || linesFound(refusedRule, logged) != 0 || !strings.Contains(logged, "kind=issue items=1 current=0 lacking=1 failed=0 ") {
+				t.Errorf("the round wrote\n%s\nwant one whole report whose one issue lacks its vector", logged)
+			}
+		})
 	}
 }
 
