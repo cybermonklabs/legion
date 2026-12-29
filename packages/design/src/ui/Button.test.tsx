@@ -18,6 +18,28 @@ test("a small secondary button keeps the native focus outline", () => {
   expect(button.hasAttribute("data-design-focus")).toBe(false);
 });
 
+test.each(["success", "danger"] as const)(
+  "a %s-outline button has a line and words in its colour, no fill, and the size of the other buttons",
+  (role) => {
+    render(
+      <>
+        <Button variant={`${role}-outline`}>Decide</Button>
+        <Button variant="ghost">Later</Button>
+      </>
+    );
+    const words = [...screen.getByRole("button", { name: "Decide" }).classList];
+    const other = [...screen.getByRole("button", { name: "Later" }).classList];
+    expect(words.filter((word) => !other.includes(word))).toEqual([
+      `border-callout-${role}-line`,
+      `text-${role}`,
+    ]);
+    expect(other.filter((word) => !words.includes(word))).toEqual([
+      "border-transparent",
+      "text-text",
+    ]);
+  }
+);
+
 test("a refused button keeps its label and Tab stop, says why, and a press does nothing", () => {
   const press = mock(() => {});
   render(
