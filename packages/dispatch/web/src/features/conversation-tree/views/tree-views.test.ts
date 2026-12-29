@@ -5,7 +5,7 @@ import type { ConversationNode } from "../conversation-wire";
 import { KEY } from "../tree-fixtures";
 import { furtherSources, specGroups, verificationEntries } from "./tree-views";
 import { VIEW_IDS, VIEW_ROWS, viewNodes } from "./view-fixtures";
-import { storyNodes } from "./view-story";
+import { storyNodes } from "./view-story-fixture";
 
 function informedBy(values: readonly unknown[]): ConversationNode[] {
   return viewNodes().map((node) =>
@@ -13,23 +13,33 @@ function informedBy(values: readonly unknown[]): ConversationNode[] {
   );
 }
 
-test("a further source is read from an ask's address, with or without the issue key, as its answer", () => {
+test("a further source is read from the canonical address of an ask as its answer, and of a comment or a constraint as that node", () => {
   const tree = assembleTree(
-    informedBy([`dispatch://${KEY}/ask/${VIEW_IDS.q2}`, `dispatch://ask/${VIEW_IDS.q2}`])
+    informedBy([
+      `dispatch://${KEY}/ask/${VIEW_IDS.q2}`,
+      `dispatch://${KEY}/comment/${VIEW_IDS.post}`,
+      `dispatch://constraint/${VIEW_IDS.constraint}`,
+      `dispatch://${KEY}/ask/${VIEW_IDS.q2}`,
+    ])
   );
   const r2 = tree.rows.get(VIEW_ROWS.r2);
   if (r2 === undefined) throw new Error("the tree holds no r2");
-  expect(furtherSources(tree, r2)).toEqual([VIEW_ROWS.answer2]);
+  expect(furtherSources(tree, r2)).toEqual([
+    VIEW_ROWS.answer2,
+    VIEW_ROWS.post,
+    VIEW_ROWS.constraint,
+  ]);
 });
 
 test("a further source the tree does not hold, a rejected one, the parent and a value that is not an address are left out", () => {
   const tree = assembleTree(
     informedBy([
-      "dispatch://ask/a-not-here",
+      `dispatch://${KEY}/ask/a-not-here`,
+      `dispatch://${KEY}/message/m-not-here`,
       `dispatch://requirement/${VIEW_IDS.rGone}`,
-      `dispatch://ask/${VIEW_IDS.q1}`,
+      `dispatch://${KEY}/ask/${VIEW_IDS.q1}`,
       42,
-      `dispatch://comment/${VIEW_IDS.post}`,
+      `dispatch://${KEY}/comment/${VIEW_IDS.post}`,
     ])
   );
   const r2 = tree.rows.get(VIEW_ROWS.r2);

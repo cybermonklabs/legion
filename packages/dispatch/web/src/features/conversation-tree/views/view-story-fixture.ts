@@ -1,8 +1,9 @@
 import type { ConversationNode } from "../conversation-wire";
-import { answered, READER, treeNode } from "../tree-fixtures";
+import { answered, KEY, READER, treeNode } from "../tree-fixtures";
 
 const requirement = (id: string): string => `dispatch://requirement/${id}`;
-const ask = (id: string): string => `dispatch://ask/${id}`;
+/** The canonical address of an ask or a comment, as the read names a requirement's further sources. */
+const said = (kind: "ask" | "comment", id: string): string => `dispatch://${KEY}/${kind}/${id}`;
 
 let minute = 0;
 const at = (): string =>
@@ -130,7 +131,7 @@ export function storyNodes(): ConversationNode[] {
   const r4 = agent(
     {
       id: "9b5a2d47-6c18-4e3f-8a90-2e7d4c1b6f53",
-      informed_by: [ask("a-story-q1")],
+      informed_by: [said("ask", "a-story-q1")],
       kind: "requirement",
       state: "settled",
       text: "When two offline changes to the same note meet, both versions are kept and the writer is asked which one stays; no change is lost without the writer choosing it.",
@@ -292,7 +293,7 @@ export function storyNodes(): ConversationNode[] {
   const r9 = agent(
     {
       id: "d5b1f8e3-2c94-4a67-b3d0-8e6f2a4c9b18",
-      informed_by: [ask("a-story-q1")],
+      informed_by: [said("ask", "a-story-q1")],
       kind: "requirement",
       state: "settled",
       text: "Waiting notes and photos are kept in the app's private storage, never in shared storage where another app could read or delete them.",
@@ -338,7 +339,7 @@ export function storyNodes(): ConversationNode[] {
   const r10 = agent(
     {
       id: "1f6d3b9a-8e25-4c71-9f40-3a7c5e2d8b64",
-      informed_by: [ask("a-story-q3")],
+      informed_by: [said("ask", "a-story-q3")],
       kind: "requirement",
       state: "proposed",
       text: "The home screen shows how many notes and photos wait on the phone, and one tap opens the list of them.",
@@ -430,7 +431,7 @@ export function storyNodes(): ConversationNode[] {
   const r13 = agent(
     {
       id: "6c1b8e4a-2f73-4d96-9e05-8b4a2c7f3d19",
-      informed_by: ["dispatch://comment/c-story-p4"],
+      informed_by: [said("comment", "c-story-p4")],
       kind: "requirement",
       state: "settled",
       text: "With no connection, the app tries again after 30 seconds, then waits twice as long each time, up to 15 minutes between tries.",

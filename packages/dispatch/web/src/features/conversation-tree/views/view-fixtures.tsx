@@ -32,6 +32,7 @@ export const VIEW_ROWS = {
   c1: rowIdOf("check", VIEW_IDS.c1),
   c2: rowIdOf("check", VIEW_IDS.c2),
   cGone: rowIdOf("check", VIEW_IDS.cGone),
+  constraint: rowIdOf("constraint", VIEW_IDS.constraint),
   post: rowIdOf("comment", VIEW_IDS.post),
   q1: rowIdOf("ask", VIEW_IDS.q1),
   q2: rowIdOf("ask", VIEW_IDS.q2),
@@ -102,7 +103,7 @@ export function viewNodes(): ConversationNode[] {
   const r2 = treeNode(
     {
       id: VIEW_IDS.r2,
-      informed_by: [address("ask", VIEW_IDS.q2)],
+      informed_by: [`dispatch://${KEY}/ask/${VIEW_IDS.q2}`],
       kind: "requirement",
       made_at: "2026-12-20T12:05:00Z",
       state: "settled",
