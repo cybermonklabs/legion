@@ -553,7 +553,8 @@ A marked build embeds the whole database again.
 Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
 A build from before the counts loop answers coverage from live rows and is read at once.
 Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
-A copy holds most of Dispatch's ten retired one-time fills as unfinished, so a build that still runs them (`git merge-base --is-ancestor fd07553d <commit>` exits 1) runs them again while it answers, and a comparison with it can be wrong.
+A build that still runs Dispatch's ten retired one-time fills (`git merge-base --is-ancestor fd07553d <commit>` exits 1) does not start or become ready on a copy whose schema holds migration `20261228100954_drop_finished_fill_tables`.
+A copy from before that migration holds most of the fills as unfinished, so such a build runs them again while it answers, and a comparison with it can be wrong.
 On a copy that you serve yourself, measure such a build only once the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` answers `0`; the Job does not wait for it.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
@@ -594,6 +595,7 @@ Omit it to seed with the tool commit.
 Before serving any build on a seeded database (including `round_trip.prepare_vectors`), the Job refuses a seed whose `schema_migrations` lacks a retired-fill creating migration that a build under test holds; omit `seed_commit` or use `head`, `main`, or a commit that holds those migrations.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
+The tool commit's migrations run first and drop the tables of the retired fills, so a `seed_commit` there must be `legion-envoy-v54.0.0` or later: the seed of `legion-envoy-v51.8.5` still writes to one of them.
 Add `"round_trip": {}` to dump each of the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
