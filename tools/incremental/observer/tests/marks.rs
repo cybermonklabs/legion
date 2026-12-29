@@ -1094,13 +1094,13 @@ fn a_unit_looked_at_a_path_whoever_did_it_for_it_and_whatever_was_there() {
         ),
         (
             "the first time that it ran",
-            &["dir tool/dir", "begin one", "read tool/dir/none", "end one", "begin one", "end one"],
+            &["begin one", "dir tool/dir", "read tool/dir/none", "end one", "begin one", "end one"],
             "tool/dir/none",
             true,
         ),
         (
             "a helper of another unit, which lives on",
-            &["dir tool/dir", "begin two", "helper", "ask tool/dir/none", "end two", "begin one", "end one"],
+            &["begin two", "dir tool/dir", "helper", "ask tool/dir/none", "end two", "begin one", "end one"],
             "tool/dir/none",
             true,
         ),
