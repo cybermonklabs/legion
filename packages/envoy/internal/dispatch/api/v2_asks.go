@@ -834,6 +834,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			}
 			current.Selected, current.Text = ask.Answer.Selected, ask.Answer.Text
 			if putChangesNothing(sent, current, setBy(model.CanonicalLogin(ask.Answer.User)), actor.ID) {
+				if !s.noteBodyActingSession(w, r, actor, body.Actor) {
+					return
+				}
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
@@ -842,11 +845,11 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case resolveAskStateInput:
-		actor, ok := s.requireActor(w, r, body.Actor)
+		actor, noted, ok := s.sessionOrPerson(w, r, body.Actor)
 		if !ok {
 			return
 		}
-		if actor, ok = s.askCloser(w, r, actor, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
+		if actor, ok = s.askCloser(w, r, actor, noted, body.Actor, func() (model.Actor, error) { return ask.Author, nil }); !ok {
 			return
 		}
 		if resolution := ask.Resolution; ask.State == "resolved" && resolution != nil && resolution.Kind == body.State {
@@ -879,6 +882,9 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 			sent, current := body, body
 			sent.Reason, current.Reason = &note, &stored
 			if putChangesNothing(sent, current, setBy(actorIdentity(resolution.Actor)), actorIdentity(actor)) {
+				if !s.noteBodyActingSession(w, r, actor, body.Actor) {
+					return
+				}
 				written.writeUnchanged(w, r, http.StatusOK, id)
 				return
 			}
