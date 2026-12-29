@@ -293,7 +293,11 @@ function startHarness(
   return {
     atEnd: () => read().atEnd,
     count: () => read().newCount,
-    holdLine: () => read().holdLine(),
+    holdLine: () => {
+      const hold = read().holdLine;
+      if (hold === undefined) throw new Error("the reader is not placed yet");
+      return hold();
+    },
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
@@ -1357,6 +1361,27 @@ test("a replaced viewport element still answers the reader's scroll", () => {
   }
 });
 
+test("a line held while a rebuild waits for its turns stays in place once they are drawn", async () => {
+  jest.useFakeTimers();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.update({ contentIds: [...SIX, "g"], renderedIds: [...SIX], replayCount: 1 });
+    const release = live.holdLine();
+    expect(offsetOf(live, "c")).toBe(80);
+    live.layout({ grown: { b: 60 } });
+    await live.updateRendered([...SIX, "g"]);
+
+    expect(offsetOf(live, "c")).toBe(80);
+    expect(live.position()).toBe(180);
+    release();
+  } finally {
+    realClock();
+    live.stop();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a rebuild whose turns reach the DOM a commit later still finds the reader's turn gone", async () => {
   jest.useFakeTimers();
@@ -1381,20 +1406,23 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
-test("a view that wakes at a stored place reports the reader placed only once the replay has drawn their turn back where they left it", async () => {
+test("a view that wakes at a stored place reports the reader placed, and offers a line to hold, only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });
 
   try {
     expect(live.placed()).toBe(false);
+    expect(live.holdLine).toThrow("not placed yet");
 
     live.update({ contentIds: [...SIX], renderedIds: [], replayCount: 1 });
     expect(live.placed()).toBe(false);
+    expect(live.holdLine).toThrow("not placed yet");
 
     await live.updateRendered([...SIX]);
 
     expect(offsetOf(live, "c")).toBe(-10);
     expect(live.placed()).toBe(true);
+    live.holdLine()();
   } finally {
     realClock();
     live.stop();
@@ -1455,6 +1483,61 @@ test("an answered Dispatch read with neither Send anchor restores the live end",
     expect(live.atEnd()).toBe(false);
     live.update({ storedPending: false });
     expect(live.position()).toBe(300);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a line held before the view leaves the front is where the reader left it when the view comes back, though its own turn reflowed above it meanwhile", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const parts = [400, 40, 400].map((height) => {
+      const part = document.createElement("div");
+      part.setAttribute("data-height", String(height));
+      return part;
+    });
+    const [above, reading] = parts;
+    drawnTurn(live, "c").append(...parts);
+    await settle();
+    live.scroll({ scrollTop: 460 });
+    await settle();
+    const place = () =>
+      (reading?.getBoundingClientRect().top ?? 0) - live.viewport().getBoundingClientRect().top;
+    const before = place();
+
+    const release = live.holdLine();
+    live.update({ front: false });
+    above?.setAttribute("data-height", "520");
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
+    expect(place()).toBe(before);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a line held before the view leaves the front, which the shorter thread can no longer show at its place, brings the reader back to the live end, which they then follow", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 240 });
+    await settle();
+    expect(live.atEnd()).toBe(false);
+    const release = live.holdLine();
+    live.update({ front: false });
+    live.layout({ grown: { e: -60, f: -60 } });
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
     expect(live.atEnd()).toBe(true);
   } finally {
     live.stop();

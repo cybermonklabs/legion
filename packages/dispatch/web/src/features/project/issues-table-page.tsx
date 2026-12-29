@@ -10,6 +10,7 @@ import {
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
 import { Chip } from "../../components/Chip";
+import { ColumnsMenu } from "../../components/ColumnsMenu";
 import {
   columnFilterChip,
   columnFilterPicks,
@@ -330,7 +331,7 @@ export function IssueTableToolbar({
       <ControlRow
         chips={chips}
         clear={narrowed ? clearFilters : undefined}
-        columns={{ columns: table.getAllLeafColumns() }}
+        columns={{ columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
         display={{
           label: "View",
           onOpenChange: (open) => setOpenPanel(open ? "view" : undefined),
@@ -392,6 +393,7 @@ export function IssueTableSelection({
   epics,
   busy,
   unansweredEpic,
+  unread,
   startNext,
   moveTo,
   newEpic,
@@ -403,6 +405,7 @@ export function IssueTableSelection({
   epics: readonly IssueSummary[];
   busy: boolean;
   unansweredEpic: string | undefined;
+  unread: string | undefined;
   startNext: (keys: readonly string[], confirmFirst?: boolean) => void;
   moveTo: (keys: readonly string[], epic: string | null) => void;
   newEpic?: (keys: readonly string[]) => void;
@@ -420,12 +423,8 @@ export function IssueTableSelection({
       count={selectedKeys.length}
       countAction={
         allIn && selectedKeys.length < leafCount ? (
-          <StepButton
-            ariaDisabled={busy}
-            onClick={() => table.toggleAllRowsSelected(true)}
-            size="compact"
-          >
-            Select all {leafCount} matching
+          <StepButton onClick={() => table.toggleAllRowsSelected(true)} pending={busy}>
+            {`Select all ${leafCount} matching`}
           </StepButton>
         ) : undefined
       }
@@ -436,13 +435,13 @@ export function IssueTableSelection({
     >
       {}
       <StepButton
-        ariaDisabled={busy || !allIn}
         onClick={() =>
           startNext(selectedKeys, selectedKeys.length > table.getRowModel().rows.length)
         }
-        size="compact"
+        pending={busy || (!allIn && unread === undefined)}
+        refused={unread}
       >
-        Start next{allIn ? null : ` ${ISSUE_ROWS_WAIT}`}
+        {allIn ? "Start next" : `Start next ${ISSUE_ROWS_WAIT}`}
       </StepButton>
       {}
       <span className="flex min-w-0 max-w-full items-center gap-2">
@@ -464,36 +463,36 @@ export function IssueTableSelection({
           value={epic === "" ? undefined : epic}
         />
         <StepButton
-          ariaDisabled={busy || epic === ""}
           onClick={() => {
             const into = epic;
             setEpic("");
             void moveTo(selectedKeys, into);
           }}
-          size="compact"
+          pending={busy}
+          refused={!busy && epic === "" ? "Choose an epic first." : undefined}
         >
           Move
         </StepButton>
       </span>
       <span className="flex flex-wrap items-center gap-2">
-        <StepButton
-          ariaDisabled={busy}
-          onClick={() => void moveTo(selectedKeys, null)}
-          size="compact"
-        >
+        <StepButton onClick={() => void moveTo(selectedKeys, null)} pending={busy}>
           Take out of epic
         </StepButton>
         {newEpic === undefined ? null : (
           <StepButton
-            ariaDisabled={busy || unansweredEpic !== undefined}
             onClick={() => void newEpic(selectedKeys)}
-            size="compact"
+            pending={busy}
+            refused={
+              unansweredEpic === undefined
+                ? undefined
+                : `Dismiss the note about the epic “${unansweredEpic}” first.`
+            }
           >
             New epic from these
           </StepButton>
         )}
       </span>
-      <StepButton ariaDisabled={busy} onClick={() => setSelection({})} size="compact">
+      <StepButton onClick={() => setSelection({})} pending={busy}>
         Clear selection
       </StepButton>
     </SelectionBar>

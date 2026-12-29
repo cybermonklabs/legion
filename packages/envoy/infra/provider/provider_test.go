@@ -239,7 +239,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
-		"staticPublishDeny", "protectedConsumers",
+		"staticPublishDeny", "protectedConsumers", "loginLevel",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -247,7 +247,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for name, in := range hub.InputProperties {
 		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "only kubeconfig and tailnetAuthKey are secret inputs, not %s", name)
 	}
-	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb"} {
+	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "loginLevel"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
@@ -449,6 +449,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	outsideTake := dispatch.InputProperties["requireOutsideTaskArchitectSession"]
+	require.Equal(t, "boolean", outsideTake.Type)
+	require.True(t, outsideTake.Plain)
+	require.False(t, outsideTake.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)

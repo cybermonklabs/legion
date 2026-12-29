@@ -5,174 +5,89 @@ package native
 
 import "regexp"
 
-// MarkWireVersion is the version of every mark record that carries v. Generated from
-// MARK_WIRE_VERSION.
-const MarkWireVersion = 1
-
-// MarkWireTypes is every type of the mark's records, by name, each a table of the shared vectors.
-// Generated from MARK_WIRE_TYPES.
-var MarkWireTypes = []string{"MarkSource", "MarkRecord", "MarkEnd", "EndAnswered", "LaneMessage", "MarkCopy", "MarkHeld", "Held", "IdentityRecord", "FanoutIdentityRecord", "MarksReconciled", "ReconcileGen", "FanoutFence", "WakeKeyValue", "MarksRepairPartition", "MarksRepair", "MoveBackRequest", "MoveBackReply"}
-
-// The cases of an end: (a) and (b), an owner's and an operator's end key, which hold no other;
-// (c), the session's own retirement of the mark's contexts; (m), the move back's retire, neither of
-// which has a key. Generated from MARK_END_CASES, MARK_KEYED_END_CASES and MARK_UNKEYED_END_CASES.
+// The bucket of the marks, and fan-out's own, which holds its answers and the projects among its
+// other keys. Generated from MARKS_BUCKET and FANOUT_BUCKET.
 const (
-	MarkEndCaseA = "a"
-	MarkEndCaseB = "b"
-	MarkEndCaseC = "c"
-	MarkEndCaseM = "m"
+	MarksBucket  = "envoy_session_marks"
+	FanoutBucket = "envoy_fanout"
 )
 
-// markEndCases is every word of MARK_END_CASES, in its order.
-var markEndCases = []string{MarkEndCaseA, MarkEndCaseB, MarkEndCaseC, MarkEndCaseM}
-
-// markKeyedEndCases is every word of MARK_KEYED_END_CASES, in its order.
-var markKeyedEndCases = []string{MarkEndCaseA, MarkEndCaseB}
-
-// markUnkeyedEndCases is every word of MARK_UNKEYED_END_CASES, in its order.
-var markUnkeyedEndCases = []string{MarkEndCaseC, MarkEndCaseM}
-
-// The reasons fan-out refuses a mark. Generated from MARK_REFUSAL_REASONS.
+// The kinds of a key that names an owner and a session. Generated from MARK_SESSION_KEY_KINDS.
 const (
-	MarkRefusalOff              = "off"
-	MarkRefusalNotOwner         = "not_owner"
-	MarkRefusalFull             = "full"
-	MarkRefusalBadPublicationID = "bad_publication_id"
+	MarkKindMark     = "mark"
+	MarkKindMail     = "mail"
+	MarkKindProjects = "projects"
+	MarkKindRoles    = "roles"
 )
 
-// markRefusalReasons is every word of MARK_REFUSAL_REASONS, in its order.
-var markRefusalReasons = []string{MarkRefusalOff, MarkRefusalNotOwner, MarkRefusalFull, MarkRefusalBadPublicationID}
+// markSessionKeyKinds is every kind, in MARK_SESSION_KEY_KINDS's order.
+var markSessionKeyKinds = []string{MarkKindMark, MarkKindMail, MarkKindProjects, MarkKindRoles}
 
-// The words that begin the Nats-Msg-Id of a message fan-out stores on an owner lane, and the kinds
-// of message among them: a re-store is stored as a marked_mail message, and its id takes the word
-// marked_mail_rewake, since its inputs have the form of a copy wake's. Generated from
-// LANE_MSG_ID_KINDS and LANE_MESSAGE_KINDS.
+// MarkKindComplete is the kind of the key that names an owner alone. Generated from
+// MARK_COMPLETE_KEY_KIND.
+const MarkKindComplete = "complete"
+
+// The states of a mark. Generated from MARK_STATES.
 const (
-	LaneKindMarkAnswer       = "mark_answer"
-	LaneKindEndAnswer        = "end_answer"
-	LaneKindMarkedMail       = "marked_mail"
-	LaneKindMarksRestored    = "marks_restored"
-	LaneKindMarkedMailRewake = "marked_mail_rewake"
+	MarkStateStands = "stands"
+	MarkStateEnded  = "ended"
 )
 
-// laneMsgIDKinds is every word of LANE_MSG_ID_KINDS, in its order.
-var laneMsgIDKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored, LaneKindMarkedMailRewake}
+// markStates is every state, in MARK_STATES's order.
+var markStates = []string{MarkStateStands, MarkStateEnded}
 
-// laneMessageKinds is every word of LANE_MESSAGE_KINDS, in its order.
-var laneMessageKinds = []string{LaneKindMarkAnswer, LaneKindEndAnswer, LaneKindMarkedMail, LaneKindMarksRestored}
-
-// What a reconcile after a new identity of envoy_fanout alone found of the session's record.
-// Generated from MARK_FANOUT_RECORDS.
+// The reasons of an end. Generated from MARK_END_REASONS.
 const (
-	MarkFanoutRecordFound  = "found"
-	MarkFanoutRecordAbsent = "absent"
-	MarkFanoutRecordUnread = "unread"
+	MarkEndResumed  = "resumed"
+	MarkEndGaveUp   = "gave_up"
+	MarkEndDeleted  = "deleted"
+	MarkEndOperator = "operator"
+	MarkEndSession  = "session"
+	MarkEndMoved    = "moved"
 )
 
-// markFanoutRecords is every word of MARK_FANOUT_RECORDS, in its order.
-var markFanoutRecords = []string{MarkFanoutRecordFound, MarkFanoutRecordAbsent, MarkFanoutRecordUnread}
+// markEndReasons is every reason, in MARK_END_REASONS's order.
+var markEndReasons = []string{MarkEndResumed, MarkEndGaveUp, MarkEndDeleted, MarkEndOperator, MarkEndSession, MarkEndMoved}
 
-// Which store's identity changed for a held session: envoy_session_marks, envoy_fanout or both.
-// Generated from MARK_HELD_CHANGES.
+// The states of an answer. Generated from ANSWER_STATES.
 const (
-	MarkHeldChangeMarks  = "marks"
-	MarkHeldChangeFanout = "fanout"
-	MarkHeldChangeBoth   = "both"
-	MarkHeldChangeNone   = "none"
+	AnswerStateNone    = "none"
+	AnswerStateWaits   = "waits"
+	AnswerStateRefused = "refused"
 )
 
-// markHeldChanges is every word of MARK_HELD_CHANGES, in its order.
-var markHeldChanges = []string{MarkHeldChangeMarks, MarkHeldChangeFanout, MarkHeldChangeBoth, MarkHeldChangeNone}
+// answerStates is every state, in ANSWER_STATES's order.
+var answerStates = []string{AnswerStateNone, AnswerStateWaits, AnswerStateRefused}
 
-// The buckets of the mark and the keys in them: a prefix with a session, an owner or a partition
-// after it, or a literal key; an operator's end key is an owner's with EndOperatorSuffix. Generated
-// from the buckets and keys of src/envoy-native-marks.ts.
+// The reasons of a refusal. Generated from ANSWER_REFUSAL_REASONS.
 const (
-	MarksBucket          = "envoy_session_marks"
-	EndsBucket           = "envoy_session_ends"
-	FanoutBucket         = "envoy_fanout"
-	MarkRecordKeyPrefix  = "mark."
-	MarkCopyKeyPrefix    = "markcopy."
-	MarkHeldKeyPrefix    = "markheld."
-	HeldKeyPrefix        = "held."
-	EndKeyPrefix         = "end."
-	EndOperatorSuffix    = ".op"
-	AnsweredKeyPrefix    = "answered."
-	MarksRepairKeyPrefix = "marks-repair."
-	MarksRepairKey       = "marks-repair"
-	MarksIdentityKey     = "marks-identity"
-	FanoutIdentityKey    = "fanout-identity"
-	EndsIdentityKey      = "ends-identity"
-	ReconcileGenKey      = "reconcile-gen"
-	FanoutFenceKey       = "fanout-fence"
-	WakeKeyKey           = "wake-key"
-	MarksReconciledKey   = "marks-reconciled"
+	AnswerRefusalNotOwner = "not_owner"
 )
 
-// The buckets a restore wake names. Generated from MARK_RESTORED_BUCKETS.
-// markRestoredBuckets is every word of MARK_RESTORED_BUCKETS, in its order.
-var markRestoredBuckets = []string{"envoy_session_marks", "envoy_session_ends", "envoy_fanout"}
+// answerRefusalReasons is every reason, in ANSWER_REFUSAL_REASONS's order.
+var answerRefusalReasons = []string{AnswerRefusalNotOwner}
 
-// The move back's operations and the results of retire. Generated from MOVE_BACK_OPS and
-// MOVE_BACK_RETIRE_RESULTS.
+// MarkEndedTTLSeconds is how long an end stays in the store. Generated from MARK_ENDED_TTL_SECONDS.
+const MarkEndedTTLSeconds = 259200
+
+// The bounds of the fields: an owner token's bytes, the UTF-8 bytes of a machine's label and of a
+// title, and the most project keys. Generated from MARK_OWNER_MAX_BYTES, MARK_HOST_MAX_BYTES,
+// MARK_TITLE_MAX_BYTES and MARK_PROJECTS_MAX.
 const (
-	MoveBackOpRetire = "retire"
+	MarkOwnerMaxBytes = 64
+	MarkHostMaxBytes  = 64
+	MarkTitleMaxBytes = 256
+	MarkProjectsMax   = 64
 )
 
-// moveBackOps is every word of MOVE_BACK_OPS, in its order.
-var moveBackOps = []string{MoveBackOpRetire}
-
+// The encoded size of each value with every field at its bound. Generated from MARK_MAX_BYTES,
+// COMPLETE_MAX_BYTES, ANSWER_MAX_BYTES and PROJECTS_MAX_BYTES.
 const (
-	MoveBackRetireDone    = "done"
-	MoveBackRetireNotDone = "not_done"
+	MarkMaxBytes     = 776
+	CompleteMaxBytes = 76
+	AnswerMaxBytes   = 134
+	ProjectsMaxBytes = 886
 )
 
-// moveBackRetireResults is every word of MOVE_BACK_RETIRE_RESULTS, in its order.
-var moveBackRetireResults = []string{MoveBackRetireDone, MoveBackRetireNotDone}
-
-// The bounds of the mark's fields: an owner token's, an actor's and a run id's bytes, the display
-// fields' and an error's UTF-8 bytes, the most project keys and earlier ends, and the random bytes
-// of wake-key. Generated from the bounds of src/envoy-native-marks.ts.
-const (
-	MarkOwnerMaxBytes     = 64
-	MarkActorMaxBytes     = 128
-	MarkHostMaxBytes      = 64
-	MarkTitleMaxBytes     = 256
-	MarkProjectsMax       = 64
-	MarkPriorEndsMax      = 8
-	MoveBackRunIDMaxBytes = 128
-	MoveBackErrorMaxBytes = 256
-	WakeKeyBytes          = 32
-)
-
-// An owner token, an actor UID and a run id, each 1 to its bound's bytes of its characters.
-// Generated from MARK_OWNER_PATTERN, MARK_ACTOR_PATTERN and MOVE_BACK_RUN_ID_PATTERN.
-var (
-	markOwnerPattern     = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-	markActorPattern     = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-	moveBackRunIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-)
-
-// The encoded size of each type's largest committed vector, every text at its longest encoding.
-// MarkCopyMaxBytes, V, is MarkRecordMaxBytes, 96 bytes of the copy's own, a prior at a tombstone's
-// size and pending at its bound. Generated from the *_MAX_BYTES of src/envoy-native-marks.ts.
-const (
-	MarkSourceMaxBytes           = 2212
-	MarkRecordMaxBytes           = 6265
-	MarkCopyMaxBytes             = 7442
-	MarkEndMaxBytes              = 216
-	EndAnsweredMaxBytes          = 165
-	LaneMessageMaxBytes          = 124177
-	MarkHeldMaxBytes             = 412
-	HeldMaxBytes                 = 0
-	IdentityRecordMaxBytes       = 80
-	FanoutIdentityRecordMaxBytes = 165
-	MarksReconciledMaxBytes      = 202
-	ReconcileGenMaxBytes         = 45
-	FanoutFenceMaxBytes          = 72
-	WakeKeyValueMaxBytes         = 33
-	MarksRepairPartitionMaxBytes = 191
-	MarksRepairMaxBytes          = 188
-	MoveBackRequestMaxBytes      = 2069
-	MoveBackReplyMaxBytes        = 1548
-)
+// markOwnerPattern is an owner token. Generated from MARK_OWNER_PATTERN.
+var markOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)

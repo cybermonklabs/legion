@@ -19,10 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const earlierPageBuild = "/assets/index-earlier.js"
-
-const currentPageBuild = "/assets/index-current.js"
-
 func newPageRequest(t *testing.T, method, target string, body any, build string, capable bool) *http.Request {
 	t.Helper()
 	request := newDispatchRequest(t, method, target, body, "alice")
