@@ -2078,8 +2078,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			err = w.launchSelectedTask(ctx, snapshot, slots[action.Task])
 		case taskgraph.Release:
 			err = w.releaseSelectedTask(ctx, snapshot, slots[action.Task])
-		case taskgraph.RequestClose:
-			err = w.requestSettledTaskClose(ctx, snapshot)
 		}
 		if err != nil {
 			failures = append(failures, err)
