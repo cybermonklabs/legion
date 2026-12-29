@@ -119,25 +119,28 @@ async function runOnce(label: string): Promise<{ text: string; exitCode: number 
     } catch {}
   }
 
-  console.log(
-    `[${label}] exit=${exitCode} init=${initOk} tool_response_length=${toolCallText.length}`
-  );
+  if (!initOk) {
+    throw new Error(`[${label}] MCP init response missing or invalid`);
+  }
+  if (toolCallText.length === 0) {
+    throw new Error(`[${label}] tool call returned no response`);
+  }
   if (toolCallText.includes("not installed")) {
     throw new Error(`[${label}] got "not installed" -- host-abi lookup failed`);
   }
-  if (toolCallText.length > 0) {
-    console.log(`[${label}] response preview: ${toolCallText.substring(0, 120)}`);
-  }
+  console.log(`[${label}] response preview: ${toolCallText.substring(0, 120)}`);
 
   return { text: toolCallText, exitCode };
 }
 
 console.log("=== Run 1: initial call + SIGTERM ===");
-const _run1 = await runOnce("run1");
+const run1 = await runOnce("run1");
+if (run1.text.length === 0) throw new Error("run1: empty tool response");
 
 console.log("");
 console.log("=== Run 2: restart + replay ===");
-const _run2 = await runOnce("run2");
+const run2 = await runOnce("run2");
+if (run2.text.length === 0) throw new Error("run2: empty tool response");
 
 abiServer.unregister(threadId);
 await abiServer.stop();
