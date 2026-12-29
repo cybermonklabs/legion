@@ -607,7 +607,7 @@ func (r *restartRig) prunesAlone(t *testing.T) {
 	}
 	r.passes(t, interval, 1, 2)
 	if got := len(r.recreatedRecords()) - owes; got != 1 {
-		t.Errorf("the listener without its lease wrote %d consumer_recreated records two to three intervals after the session's end, want the one it owed", got)
+		t.Errorf("the prune wrote %d consumer_recreated records two to three intervals after the session's end, want the one it owed", got)
 	}
 }
 

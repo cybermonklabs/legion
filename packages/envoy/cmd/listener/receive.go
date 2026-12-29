@@ -385,7 +385,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 			r.logger.Info("durable still push-bound by an earlier lease holder; receiving beside it", slog.String("consumer", r.consumer))
 		}
 		r.setState(receivePreparing)
-		if info, err = r.prepare(termCtx, durableRead, acquisition); err != nil {
+		if info, err = r.prepare(termCtx, durableRead, nil); err != nil {
 			return false, r.abandon(err, status)
 		}
 		if info.PushBound {
