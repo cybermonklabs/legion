@@ -1111,3 +1111,59 @@ func TestEachReadKeepsProductionsOwnCalls(t *testing.T) {
 		}
 	}
 }
+
+func TestCPUPerWorkTargetsReachTheProfileRunAndCheck(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	snapshots, _, _ := neighbourTestSnapshots(t, nil)
+	p, path, err := runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", snapshots,
+		"-cpu-per-work", "*=1.5", "-cpu-per-work", "legion_infra=1.55", "-cpu-per-work", "legion_vlx=2.58")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		database string
+		minute   int
+		want     float64
+	}{
+		{"broker", 0, 0.25},
+		{"legion_infra", 0, 31.0 / 60},
+		{"legion_infra", 7, 31.0 / 60},
+		{"legion_linux_k8s", 0, 0.25},
+	} {
+		d := profileDatabase(t, p, c.database)
+		run := neighbourDatabaseRunOf(d, p.Instance)
+		if got := run.CPUTarget[c.minute]; math.Abs(got-c.want) > 1e-6 {
+			t.Errorf("%s minute %d target = %g, want %g", c.database, c.minute, got, c.want)
+		}
+	}
+	all, by, _, _ := neighbourCPUTargets(p)
+	groups, _ := neighbourGroupsTotal(p.Groups)
+	for m := range all {
+		if !nearRel(all[m], groups[m]) || !nearRel(by["broker"][m], 0.25) {
+			t.Fatalf("setting targets %v do not match group targets %v", all, groups)
+		}
+	}
+	args := []string{"-series", dir, "-hour", storedTestHour.Format(time.RFC3339), "-catalog-snapshots", snapshots,
+		"-seed-sizes", neighbourTestFile(t, "seed.csv", neighbourTestSeedSizesCSV), "-check", path}
+	if err := runNeighbourProfile(args); err != nil {
+		t.Fatalf("check must recover the recorded CPU coefficients: %v", err)
+	}
+	args = append(args, "-cpu-per-work", "*=1.5", "-cpu-per-work", "legion_infra=1.6", "-cpu-per-work", "legion_vlx=2.58")
+	if err := runNeighbourProfile(args); err == nil {
+		t.Fatal("check accepted different CPU coefficients")
+	}
+}
+
+func TestCPUPerWorkRefusesInvalidOrIncompleteCoefficients(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	for _, value := range []string{"*=0", "*=-1", "*=NaN", "*=+Inf", "=1.5", "legion_infra=1.55", "missing=1.5"} {
+		t.Run(value, func(t *testing.T) {
+			if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-cpu-per-work", value); err == nil {
+				t.Fatalf("accepted -cpu-per-work %s", value)
+			}
+		})
+	}
+	if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-cpu-per-work", "*=1.5", "-cpu-per-work", "missing=1.6"); err == nil {
+		t.Fatal("accepted a coefficient for a database outside the profile")
+	}
+}
