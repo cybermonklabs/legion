@@ -1,4 +1,3 @@
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promptFor, verdictFor } from "../kinds/github/judgement.ts";
 import { GitHubAuthorityChanged, githubVerdictValidator } from "../kinds/github/register.ts";
@@ -9,7 +8,9 @@ import { stringField } from "./json.ts";
 import {
   prepareJudgeInputs,
   readInitialJudgeReads,
+  readJudgeLog,
   readLoggedJudgeArgument,
+  verdictDecisionLimits,
 } from "./judge-files.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
 import { type JudgeModelSession, judgeModel } from "./judge-model.ts";
@@ -91,6 +92,7 @@ async function runJudge(job: JudgeJob) {
     if (timeout() <= 0) throw new Error("Judgement exceeded its 20-minute time limit");
     model = judgeModel({ directory, session, model: config.model, timeoutMs: timeout() });
     const activeModel = model;
+    const logStart = (await readJudgeLog(logPath)).length;
     const fixed = first
       ? {
           verdict: first.verdict_before as JudgeVerdict,
@@ -100,11 +102,8 @@ async function runJudge(job: JudgeJob) {
       : undefined;
     const result = await judgeInStages({
       initial: async () => {
-        const previous = (await Bun.file(logPath).exists())
-          ? (await readFile(logPath, "utf8")).length
-          : 0;
         const output = await activeModel.prompt(prompt);
-        initialReads = await readInitialJudgeReads(logPath, previous);
+        initialReads = await readInitialJudgeReads(logPath, logStart);
         return verdictFor(work.kind, facts, output, config.always_ask);
       },
       initialReads: () => initialReads,
@@ -175,6 +174,7 @@ async function runJudge(job: JudgeJob) {
         ...fields,
         ...prior,
         ...verdict,
+        ...(await verdictDecisionLimits(logPath, logStart, initialReads)),
         type: "verdict",
         state: "final",
         mode,

@@ -37,10 +37,14 @@ export function dispatchItemRoot(item: Pick<DispatchAskTarget, "issue" | "projec
       };
 }
 
-export async function dispatchGet(path: string, cut?: string): Promise<unknown> {
+export async function dispatchGet(
+  path: string,
+  cut?: string,
+  timeoutMs = TIMEOUT_MS
+): Promise<unknown> {
   const suffix = cut ? `${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}` : "";
   const response = await captureCommand(["dispatch", "api", "--path", `${path}${suffix}`], {
-    timeoutMs: TIMEOUT_MS,
+    timeoutMs: Math.min(timeoutMs, TIMEOUT_MS),
   });
   if (response.code !== 0) throw new Error(`Could not read ${path} with Dispatch`);
   return JSON.parse(response.stdout);

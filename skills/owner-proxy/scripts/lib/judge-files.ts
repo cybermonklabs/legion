@@ -5,6 +5,7 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { field } from "./json.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
+import { loggedDecisionLimits } from "./judge-linked-reads.ts";
 import {
   type DispatchItem,
   describeDispatchItem,
@@ -133,6 +134,17 @@ export async function prepareJudgeInputs(
     writeJudgeInstructions(directory, config, job.work.project, records, item.evidence_at),
   ]);
   return { item, facts, instructionsRevision };
+}
+
+export async function readJudgeLog(logPath: string): Promise<string> {
+  const file = Bun.file(logPath);
+  return (await file.exists()) ? file.text() : "";
+}
+
+export async function verdictDecisionLimits(logPath: string, offset: number, firstReads: string) {
+  const recent = (await readJudgeLog(logPath)).slice(offset);
+  const limits = loggedDecisionLimits(`${firstReads}\n${recent}`);
+  return limits.length ? { decision_limits: limits } : {};
 }
 
 export async function readInitialJudgeReads(logPath: string, offset: number): Promise<string> {

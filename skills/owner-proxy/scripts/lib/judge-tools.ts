@@ -2,6 +2,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { decisionContext } from "./judge-context.ts";
 import type { JudgedItem } from "./judge-files.ts";
+import { JUDGE_MODEL_TERM_MARGIN_MS } from "./judge-model.ts";
 import type { JudgeFacts } from "./judge-packet.ts";
 
 interface ReaderInput {
@@ -93,8 +94,10 @@ export default function judgeTools(host: JudgeHost): void {
     async () => {
       const { item, owner, checkout, model, deadline }: ReaderInput =
         file("decision-request.json")();
-      const timeoutMs = deadline - Date.now() - 1_000;
-      if (timeoutMs <= 0) throw new Error("The judge has no time left for decision support");
+      const timeoutMs = Math.floor((deadline - Date.now() - JUDGE_MODEL_TERM_MARGIN_MS) / 2);
+      if (timeoutMs <= JUDGE_MODEL_TERM_MARGIN_MS) {
+        return { records: [], limits: ["The decision support budget expired"] };
+      }
       const facts: JudgeFacts = file("facts.json")();
       return decisionContext(item, facts, owner, checkout, { directory: root, model, timeoutMs });
     },

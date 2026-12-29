@@ -15,6 +15,8 @@ const HOLD_CATEGORIES = new Set([
   "waiting-legion-root",
 ]);
 
+export const JUDGE_MODEL_TERM_MARGIN_MS = 1_000;
+
 export const FIRST_PROMPT = `Judge this item using the owner's proxy skill. Call owner_proxy_facts, dispatch_decision_support, then owner_proxy_instructions. Follow each tool result's artifact:// continuation with read until you have the full result. Return JSON with verdict (act, hold, or cannot_judge) and evidence (objects with link and quote). For act include action, act_text and selected option labels for a question with choices. Use approve or request_changes for approvals, and answer for questions. For hold include hold_reason, the exact always_ask entry or one of ${[...HOLD_CATEGORIES].join(", ")}. For cannot_judge include cannot_judge_reason naming the unreadable fact.`;
 
 export function parseVerdict(value: unknown, alwaysAsk: readonly string[]): JudgeVerdict {
@@ -120,7 +122,7 @@ export function judgeModel(options: SessionOptions): JudgeModelSession {
       [
         "timeout",
         "--kill-after=1s",
-        `${Math.max(0.001, timeoutMs / 1_000 - 1)}s`,
+        `${Math.max(0.001, (timeoutMs - JUDGE_MODEL_TERM_MARGIN_MS) / 1_000)}s`,
         process.env.OWNER_PROXY_OMP ?? "omp",
         "--model",
         model,

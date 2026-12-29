@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { packetArchitecture } from "../kinds/github/architecture.ts";
 import { captureCommand } from "./commands.ts";
 import { field, stringField } from "./json.ts";
-import { readDecisionDispatch } from "./judge-linked-reads.ts";
+import { readDecisionHistory } from "./judge-linked-reads.ts";
 
 export interface DecisionEvidence {
   kind: "answer" | "review" | "principle";
@@ -173,7 +173,7 @@ export default function readerTools(host: ReaderHost): void {
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
-      return readDecisionDispatch(decisionReadPath(path, cut), owner);
+      return readDecisionHistory(decisionReadPath(path, cut), owner, directory);
     }
   );
   register(

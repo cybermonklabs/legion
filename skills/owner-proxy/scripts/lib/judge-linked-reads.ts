@@ -1,5 +1,51 @@
+import { appendFile } from "node:fs/promises";
+import { join } from "node:path";
 import { dispatchGet } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
+
+const historyLimitsName = "dispatch-history-limits";
+
+export async function decisionHistoryLimits(directory: string): Promise<string[]> {
+  const file = Bun.file(join(directory, historyLimitsName));
+  if (!(await file.exists())) return [];
+  return [...new Set((await file.text()).trimEnd().split("\n"))];
+}
+
+export async function readDecisionHistory(path: string, owner: string, directory: string) {
+  try {
+    return await readDecisionDispatch(path, owner);
+  } catch (error) {
+    await appendFile(
+      join(directory, historyLimitsName),
+      `Dispatch history could not be read: ${path}\n`,
+      {
+        mode: 0o600,
+      }
+    );
+    throw error;
+  }
+}
+
+export function loggedDecisionLimits(log: string): string[] {
+  const limits = new Set<string>();
+  for (const line of log.trimEnd().split("\n")) {
+    if (!line) continue;
+    let read: unknown;
+    try {
+      read = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (field(read, "name") !== "dispatch_decision_support") continue;
+    const value = field(field(read, "value"), "limits");
+    if (Array.isArray(value)) {
+      for (const limit of value) {
+        if (typeof limit === "string" && limit) limits.add(limit);
+      }
+    }
+  }
+  return [...limits];
+}
 
 const metadata: Record<string, true> = {
   id: true,
