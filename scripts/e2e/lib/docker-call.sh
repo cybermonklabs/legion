@@ -98,8 +98,18 @@ docker_call() {
     docker_call_publish "$identity" "$seconds" "$call"
     return "$docker_call_status"
   fi
+  # The caller's handlers, read back from control files: a command substitution forks once for each.
+  if ! { trap -p HUP >"$control/trap.HUP" && trap -p INT >"$control/trap.INT" && trap -p TERM >"$control/trap.TERM"; }; then
+    rm -f -d -- "$control/trap.HUP" "$control/trap.INT" "$control/trap.TERM" "$control"
+    exec {input}<&-
+    docker_call_how=launch docker_call_status=125
+    docker_call_publish "$identity" "$seconds" "$call"
+    return "$docker_call_status"
+  fi
   for sig in HUP INT TERM; do
-    saved=$(trap -p "$sig")
+    saved=
+    IFS= read -r -d '' saved <"$control/trap.$sig" || :
+    saved=${saved%$'\n'}
     dispositions[$sig]=$saved
     case $saved in
       "trap -- '' SIG$sig") printf '%s\n' "$sig" >>"$control/ignored" ;;
@@ -136,7 +146,8 @@ docker_call() {
   # The restored handler may exit the caller. Defer it until the control files are gone.
   local cleanup=$control
   control=
-  rm -f -d -- "$cleanup/result" "$cleanup/result.tmp" "$cleanup/signal" "$cleanup/ignored" "$cleanup"
+  rm -f -d -- "$cleanup/result" "$cleanup/result.tmp" "$cleanup/signal" "$cleanup/ignored" \
+    "$cleanup/trap.HUP" "$cleanup/trap.INT" "$cleanup/trap.TERM" "$cleanup"
   for sig in HUP INT TERM; do
     saved=${dispositions[$sig]}
     if [ -n "$saved" ]; then

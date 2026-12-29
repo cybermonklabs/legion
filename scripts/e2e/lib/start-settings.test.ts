@@ -2589,8 +2589,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       {
         why: "docker_call in docker-call.sh sets each of HUP, INT and TERM that its caller does not ignore to docker_call_signal with that signal's name, a word of its loop's literal list HUP INT TERM. After the call it puts back the handler the caller had: the text trap -p printed for it, with that quoting undone. That text is the caller's own trap string, which this reader reads or refuses at the caller's trap. Neither string names a setting.",
         refused: [
-          'scripts/e2e/lib/docker-call.sh:106: trap "docker_call_signal $sig": a command string that is not literal text, which this reader does not read',
-          'scripts/e2e/lib/docker-call.sh:147: trap "${handler//"\'\\\'\'"/"\'"}": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/docker-call.sh:116: trap "docker_call_signal $sig": a command string that is not literal text, which this reader does not read',
+          'scripts/e2e/lib/docker-call.sh:158: trap "${handler//"\'\\\'\'"/"\'"}": a command string that is not literal text, which this reader does not read',
         ],
       },
       {
@@ -2924,7 +2924,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
-          'scripts/e2e/lib/docker-call.sh:147: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',
+          'scripts/e2e/lib/docker-call.sh:158: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',
           'scripts/e2e/lib/hawk-token.sh:69: "$flock" "$lock": its name may be `source`: $flock holds nothing known here',
         ])
       );
