@@ -416,7 +416,7 @@ func TestAStampAfterAnUnreadHeadMoveDoesNotKeepThePreviousHeadsRead(t *testing.T
 		t.Fatalf("#%d after the move GitHub refused is credited to %q, read %v, complete %v; want %s kept, unread and incomplete",
 			number, issue, read, complete, first)
 	}
-	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/gadgets", number, time.Now()); err != nil {
+	if err := MarkPullRequestHeadChecked(ctx, pool, "acme/gadgets", number, 0, time.Now()); err != nil {
 		t.Fatalf("stamp #%d, which the reconcile read and could not complete: %v", number, err)
 	}
 

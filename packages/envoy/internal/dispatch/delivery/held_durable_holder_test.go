@@ -207,7 +207,10 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 				t.Fatal(err)
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
-			return func(ctx context.Context) error { return DeletePullRequest(ctx, pool, deliveryRepo, 42) }
+			return func(ctx context.Context) error {
+				_, err := DeletePullRequest(ctx, pool, DeliverySettings{}, deliveryRepo, 42, time.Now().Add(time.Hour))
+				return err
+			}
 		}, mergedRows},
 		{"the end of a person's GitHub connection", func(t *testing.T, ctx context.Context, pool *store.Pool) {
 			exec(t, ctx, pool, `insert into github_connections (issuer, subject, state, github_user_id, github_login, access_token, connection_generation)

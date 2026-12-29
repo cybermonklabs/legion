@@ -87,6 +87,7 @@ type pullRequestPayload struct {
 			FullName string `json:"full_name"`
 		} `json:"repo"`
 	} `json:"base"`
+	unreadMarks int64
 }
 
 type commitPayload struct {
@@ -257,6 +258,10 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 }
 
 func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock, logger *slog.Logger, client *githubapp.Client, pool *store.Pool, owner, repo, repoFull string, number int, readBefore bool, reserve func(pagesLeft int) error) (history *verifiedHistory, calls int, err error) {
+	marks, err := unreadMarksMade(ctx, pool)
+	if err != nil {
+		return nil, 0, err
+	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return nil, 0, fmt.Errorf("mint installation token for %s PR #%d: %w", repoFull, number, err)
@@ -265,6 +270,7 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 	if err != nil {
 		return nil, 1, err
 	}
+	payload.unreadMarks = marks
 	if readBefore && (payload.Merged || payload.MergedAt != nil) {
 		ids := heldIdentity(repoFull, repoFull, payload)
 		keys, err := storedCommitKeys(ctx, pool, repoFull, number, payload.Head.SHA, payload.Base.Ref, true, ids)

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -508,7 +509,7 @@ func (r *wholeHistoryRig) mainCredit(t *testing.T, envelope bool) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(r.ctx)
-	if applied, err := upsertHeadRow(r.ctx, tx, head); err != nil || !applied.found {
+	if applied, _, err := upsertHeadRow(r.ctx, tx, head); err != nil || !applied.found {
 		t.Fatalf("seed main's accepted head write: applied %+v, %v", applied, err)
 	}
 	if !envelope {
@@ -1966,16 +1967,18 @@ func TestALinkMadeDuringAHeadsReadOutlivesItsWrite(t *testing.T) {
 	t.Parallel()
 	const at = "2026-11-28T15:00:00Z"
 	for _, row := range []struct {
-		name, body             string
-		link, refused, refresh bool
-		want                   storedHeadState
+		name, body                          string
+		link, refused, refresh, beforeWrite bool
+		want                                storedHeadState
 	}{
 		{name: "a refused envelope", link: true, refused: true,
 			want: storedHeadState{offered: true, base: wholeHistoryBase}},
 		{name: "a refused envelope whose body mentions an issue", body: "Follows GDGT-647", refused: true,
 			want: storedHeadState{read: true, base: wholeHistoryBase}},
 		{name: "a whole envelope", link: true,
-			want: storedHeadState{read: true, base: wholeHistoryBase, issue: "GDGT-647", origin: creditWhole}},
+			want: storedHeadState{offered: true, base: wholeHistoryBase}},
+		{name: "a whole envelope overtaken before its write", beforeWrite: true,
+			want: storedHeadState{offered: true, base: wholeHistoryBase}},
 		{name: "a refused refresh", link: true, refused: true, refresh: true,
 			want: storedHeadState{offered: true, base: wholeHistoryBase}},
 	} {
@@ -1995,7 +1998,33 @@ func TestALinkMadeDuringAHeadsReadOutlivesItsWrite(t *testing.T) {
 				}
 				return false
 			}
-			if row.refresh {
+			if row.beforeWrite {
+				pause := &pauseAfterQuery{sql: attributionCandidatesQuery, paused: make(chan struct{}), release: make(chan struct{})}
+				pause.skip.Store(1)
+				traced := storetest.Traced(t, r.pool, pause, nil)
+				intake := newIntake(tuningFor(t), nil, traced, deliveryTestLeases(t, r.pool), r.client, events.NewBroker(), nil, NewAttributor())
+				r.h.setUpdated(at)
+				payload := r.h.envelope(t, "labeled")
+				answered := make(chan error, 1)
+				go func() {
+					_, err := intake.handlePullRequestEnvelope(withDeliveryID(r.ctx, "event"), &r.settings, payload)
+					answered <- err
+				}()
+				select {
+				case <-pause.paused:
+				case err := <-answered:
+					t.Fatalf("the event ended before its attribution paused: %v", err)
+				}
+				_, linkErr := r.pool.Exec(r.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, r.issues.bystander, r.h.url())
+				close(pause.release)
+				eventErr := <-answered
+				if linkErr != nil {
+					t.Fatalf("link %s to #%d: %v", r.issues.bystander, r.h.number, linkErr)
+				}
+				if eventErr != nil {
+					t.Fatalf("handle #%d's label: %v", r.h.number, eventErr)
+				}
+			} else if row.refresh {
 				r.h.setUpdated(at)
 				r.refresh(t)
 			} else {
@@ -2625,4 +2654,238 @@ func TestABackfillCandidateFailureDefersTheSamePassReplay(t *testing.T) {
 		t.Errorf("the healthy later pass used %d comparison pages in total, want exactly one new walk", got)
 	}
 	r.wantBothRows(t, "after the healthy later pass", r.issues.own)
+}
+
+func TestAWholeHistoryReadAfterAMarkCompletesTheHead(t *testing.T) {
+	t.Parallel()
+	for _, step := range []string{"backfill", "partial completion", "merge completion"} {
+		for _, during := range []bool{false, true} {
+			name := step
+			if during {
+				name += " with a mark during its GET"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				r := newWholeHistoryRig(t, 22616, true)
+				r.wantCutListStamp(t)
+				storeListedDelivery(t, r, &r.issues.bystander)
+				if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+					t.Fatal(err)
+				}
+				var marked atomic.Bool
+				if during {
+					r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+						if what == "pull" && marked.CompareAndSwap(false, true) {
+							if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+								t.Errorf("mark the head during its GitHub GET: %v", err)
+							}
+						}
+						return false
+					}
+				} else if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+					t.Fatal(err)
+				}
+				switch step {
+				case "backfill":
+					r.legacyBackfill(t)
+				case "partial completion":
+					r.legacyExec(t, `update delivery_pull_requests set partial = true where repo = $1 and number = $2`)
+					rows, err := historyDeliveryRows(r.ctx, r.pool, gadgetsRepo, r.h.number)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := r.legacyReconcile().completePartialPullRequests(r.ctx, rows); err != nil {
+						t.Fatal(err)
+					}
+				case "merge completion":
+					wrote, err := NewAttributor().storeMergedDelivery(r.ctx, noPageWaits{}, silentLog, r.pool, events.NewBroker(),
+						r.client, r.settings, r.h.envelope(t, "closed"), r.h.number, nil)
+					if err != nil || !wrote {
+						t.Fatalf("complete the marked merge: wrote %t, %v; want true, nil", wrote, err)
+					}
+				}
+				settled := storedHeadState{read: true, base: wholeHistoryBase, issue: r.issues.own, origin: creditWhole}
+				if during {
+					if !marked.Load() {
+						t.Fatal("the delivery read did not reach the pull request GET")
+					}
+					due := settled
+					due.read, due.offered = false, true
+					r.wantHeadState(t, "after the whole-history read", due)
+					if !headReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number).complete {
+						t.Error("the whole-history read left the head incomplete")
+					}
+					if delivery := deliveryReadOf(t, r.ctx, r.pool, gadgetsRepo, r.h.number); delivery.issue != r.issues.own {
+						t.Errorf("the whole-history read credited the delivery to %q, want %s", delivery.issue, r.issues.own)
+					}
+				} else {
+					r.wantBothRows(t, "after the whole-history read", r.issues.own)
+					r.wantHeadState(t, "after the whole-history read", settled)
+				}
+				if !r.legacyProved(t) {
+					t.Error("the whole-history read left the delivery unproved")
+				}
+				if partial := count(t, r.ctx, r.pool, `select count(*) from delivery_pull_requests
+					where repo = $1 and number = $2 and partial`, gadgetsRepo, r.h.number); partial != 0 {
+					t.Error("the completed delivery remains partial")
+				}
+				if during {
+					r.refresh(t)
+					r.wantBothRows(t, "after the healthy refresh", r.issues.own)
+					r.wantHeadState(t, "after the healthy refresh", settled)
+				}
+			})
+		}
+	}
+}
+
+func TestALegacyEnvelopeRecoveryAfterAMarkCompletesTheHead(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22617, true)
+	r.mainCredit(t, false)
+	storeListedDelivery(t, r, &r.issues.bystander)
+	if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+		t.Fatal(err)
+	}
+	r.labeled(t, "recover-marked-legacy", "2026-11-28T14:00:00Z")
+	r.wantBothRows(t, "after the legacy envelope recovery", r.issues.own)
+	r.wantHeadState(t, "after the legacy envelope recovery",
+		storedHeadState{read: true, base: wholeHistoryBase, issue: r.issues.own, origin: creditWhole})
+}
+
+func TestAMarkDuringARefusedDeliveryGETKeepsTheHeadDue(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name           string
+		unread, before bool
+	}{
+		{name: "already unread false"},
+		{name: "already unread true", unread: true},
+		{name: "marked before the GET", unread: true, before: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWholeHistoryRig(t, 22618, true)
+			seedHistoryHead(t, r, row.unread)
+			storeListedDelivery(t, r, nil)
+			if err := ForgetAttributionInputs(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
+				t.Fatal(err)
+			}
+			r.refuseTheWholeHistory()
+			var marked atomic.Bool
+			if row.before {
+				if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, _ int) bool {
+					if what == "pull" && marked.CompareAndSwap(false, true) {
+						if err := NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{r.h.url()}); err != nil {
+							t.Errorf("mark the head during its GitHub GET: %v", err)
+						}
+					}
+					return false
+				}
+			}
+			if got := r.legacyBackfill(t); row.before && got != (historyCallCounts{pull: 1, list: 3, compare: 1}) {
+				t.Errorf("the backfill made %+v calls, want one metadata read and one refused comparison", got)
+			}
+			if !row.before && !marked.Load() {
+				t.Fatal("the delivery read did not reach the pull request GET")
+			}
+			r.wantHeadState(t, "after the refused read", storedHeadState{read: row.before, offered: !row.before})
+			if !r.legacyBackedOff(t) {
+				t.Error("the refused delivery does not back off")
+			}
+			if got := r.legacyBackfill(t); got != (historyCallCounts{}) {
+				t.Errorf("the backed-off delivery made %+v calls, want none", got)
+			}
+			r.h.fail, r.h.commits, r.h.total = nil, nil, nil
+			r.refresh(t)
+			r.wantBothRows(t, "after the healthy refresh", r.issues.own)
+			r.wantHeadState(t, "after the healthy refresh",
+				storedHeadState{read: true, base: wholeHistoryBase, issue: r.issues.own, origin: creditWhole})
+		})
+	}
+}
+
+func TestAPartialCompletionThatCannotReadTheMarksStaysPartialAlone(t *testing.T) {
+	t.Parallel()
+	r := newWholeHistoryRig(t, 22619, true)
+	r.wantCutListStamp(t)
+	storeListedDelivery(t, r, &r.issues.bystander)
+	r.legacyExec(t, `update delivery_pull_requests set partial = true where repo = $1 and number = $2`)
+	healthy := &servedHistory{
+		repo: deliveryRepo, number: 22620, merged: true, base: wholeHistoryBase, title: "feat: a healthy completion",
+		history: historyOfLength(22620, 1, func(int) string { return "feat: a widget" }),
+	}
+	serveHistory(t, r.fake, healthy)
+	merged := firstSourceMerged
+	if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+		Repo: healthy.repo, Number: healthy.number, Title: healthy.title, URL: healthy.url(), Author: "octocat",
+		CreatedAt: &merged, MergedAt: &merged, Partial: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	partials, err := ListPartialPullRequests(r.ctx, r.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(partials) != 2 || partials[0].Repo != r.h.repo || partials[0].Number != r.h.number ||
+		partials[1].Repo != healthy.repo || partials[1].Number != healthy.number {
+		t.Fatalf("the partial rows are %+v, want the failing pull followed by the healthy pull", partials)
+	}
+	reconcile := r.legacyReconcile()
+	before := r.calls.counts()
+	err = boundedFanOut(r.ctx, 1, rowsByPullRequest(partials), func(ctx context.Context, rows []DeliveryPullRequest) error {
+		if rows[0].Repo == r.h.repo && rows[0].Number == r.h.number {
+			if _, err := r.pool.Exec(r.ctx, `alter sequence pull_request_unread_marks rename to pull_request_unread_marks_away`); err != nil {
+				t.Errorf("take the unread marks' sequence away: %v", err)
+				return err
+			}
+			defer func() {
+				if _, err := r.pool.Exec(r.ctx, `alter sequence pull_request_unread_marks_away rename to pull_request_unread_marks`); err != nil {
+					t.Errorf("give the unread marks' sequence back: %v", err)
+				}
+			}()
+		}
+		return reconcile.completePartialPullRequests(ctx, rows)
+	})
+	if err != nil {
+		t.Errorf("the unread-mark failure canceled the completion pass: %v", err)
+	}
+	if got := r.calls.counts(); got != before {
+		t.Errorf("the failed completion changed its GitHub calls from %+v to %+v, want none", before, got)
+	}
+	partials, err = ListPartialPullRequests(r.ctx, r.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(partials) != 1 || partials[0].Repo != r.h.repo || partials[0].Number != r.h.number {
+		t.Errorf("the next pass offers %+v, want only the pull whose unread-mark read failed", partials)
+	}
+	healthyRows, err := historyDeliveryRows(r.ctx, r.pool, healthy.repo, healthy.number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(healthyRows) != 1 || healthyRows[0].Partial {
+		t.Errorf("the healthy pull's rows are %+v, want its completed delivery", healthyRows)
+	}
+	failedRows, err := historyDeliveryRows(r.ctx, r.pool, r.h.repo, r.h.number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failedRows) != 1 || !failedRows[0].Partial {
+		t.Fatalf("the failed pull's rows are %+v, want its partial delivery", failedRows)
+	}
+	if err := reconcile.completePartialPullRequests(r.ctx, failedRows); err != nil {
+		t.Fatal(err)
+	}
+	if partials, err := ListPartialPullRequests(r.ctx, r.pool); err != nil || len(partials) != 0 {
+		t.Errorf("after recovery the next pass offers %+v, %v; want no partial rows", partials, err)
+	}
+	r.wantBothRows(t, "after the healthy recovery", r.issues.own)
+	if !r.legacyProved(t) {
+		t.Error("the healthy recovery left the delivery unproved")
+	}
 }

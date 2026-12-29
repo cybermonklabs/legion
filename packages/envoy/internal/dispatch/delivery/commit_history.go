@@ -71,9 +71,10 @@ var errHistoryUnidentified = errors.New("GitHub's answer names another pull requ
 var errHistoryUnread = errors.New("the pull request's whole history could not be read")
 
 type historyReadFailure struct {
-	cause   error
-	prior   headCredit
-	payload pullRequestPayload
+	cause       error
+	prior       headCredit
+	payload     pullRequestPayload
+	unreadMarks int64
 }
 
 func (failure *historyReadFailure) Error() string { return failure.cause.Error() }
@@ -269,18 +270,19 @@ const (
 )
 
 type verifiedHistory struct {
-	repo       string
-	number     int
-	at         commitHead
-	ids        pullIdentity
-	keys       commitKeys
-	messages   []string
-	payload    *pullRequestPayload
-	prior      headCredit
-	source     historySource
-	long       bool
-	recover    bool
-	deliveries []DeliveryPullRequest
+	repo        string
+	number      int
+	at          commitHead
+	ids         pullIdentity
+	keys        commitKeys
+	messages    []string
+	payload     *pullRequestPayload
+	prior       headCredit
+	source      historySource
+	long        bool
+	recover     bool
+	deliveries  []DeliveryPullRequest
+	unreadMarks int64
 }
 
 func newVerifiedHistory(repo string, number int, at commitHead, ids pullIdentity, payload *pullRequestPayload,
@@ -303,6 +305,9 @@ func newIdentifiedHistory(repo string, number int, at commitHead, ids pullIdenti
 	}
 	read := &verifiedHistory{repo: repo, number: number, at: at, ids: ids, payload: payload,
 		messages: messages, source: source, prior: prior, deliveries: deliveries}
+	if payload != nil {
+		read.unreadMarks = payload.unreadMarks
+	}
 	if keys != nil {
 		read.keys = *keys
 	} else {
@@ -454,7 +459,7 @@ func readPullRequestHistory(ctx context.Context, waits pageClock, logger *slog.L
 	return messages, list.Pages + historyCalls, err
 }
 
-func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, db store.Queryer, client *githubapp.Client, token func() (string, error), heldTo, keysRepo, owner, repo string, number int, at commitHead, ids pullIdentity, prior headCredit, list githubapp.CommitList, payload *pullRequestPayload) (read *verifiedHistory, err error) {
+func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, db store.Queryer, client *githubapp.Client, token func() (string, error), heldTo, keysRepo, owner, repo string, number int, at commitHead, ids pullIdentity, prior headCredit, list githubapp.CommitList, payload *pullRequestPayload, unreadMarks int64) (read *verifiedHistory, err error) {
 	historyCalls := 0
 	defer func() { logHistoryRead(logger, owner+"/"+repo, number, list.Pages, historyCalls, err) }()
 	if payload == nil {
@@ -468,6 +473,7 @@ func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, 
 			return nil, err
 		}
 		payload = &fetched
+		payload.unreadMarks = unreadMarks
 	}
 	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, owner+"/"+repo) {
 		identified, err := identifiesPullRequest(ctx, db, heldTo, keysRepo, number, *payload)
@@ -563,6 +569,9 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 	if memo.read.matches(repo, number, payload) && memo.read.source != historyCached {
 		read, err := newIdentifiedHistory(repo, number, payloadCommitHead(payload), heldIdentity(repo, repo, payload),
 			&payload, memo.read.messages, &memo.read.keys, memo.read.source, prior, deliveries)
+		if err == nil {
+			read.unreadMarks = memo.read.unreadMarks
+		}
 		return read, 0, err
 	}
 	owner, name, err := refs.SplitGitHubRepo(repo)
@@ -572,7 +581,7 @@ func (a *Attributor) prepareHistory(ctx context.Context, waits pageClock, logger
 	messages, calls, err := readPullRequestHistory(ctx, waits, logger, client,
 		func() (string, error) { return client.RepositoryToken(ctx, owner, name) }, owner, name, number, historyOf(payload), reserve)
 	if err != nil {
-		err = &historyReadFailure{cause: errors.Join(errHistoryUnread, err), prior: prior, payload: payload}
+		err = &historyReadFailure{cause: errors.Join(errHistoryUnread, err), prior: prior, payload: payload, unreadMarks: payload.unreadMarks}
 		noteWholeReadFailed(ctx, repo, number, err)
 		return nil, calls, err
 	}

@@ -24,6 +24,10 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	if err != nil {
 		return PullRequestHead{}, err
 	}
+	marks, err := unreadMarksMade(ctx, pool)
+	if err != nil {
+		return PullRequestHead{}, err
+	}
 	token, err := client.RepositoryToken(ctx, owner, repo)
 	if err != nil {
 		return PullRequestHead{}, err
@@ -32,6 +36,7 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	if err != nil {
 		return PullRequestHead{}, err
 	}
+	payload.unreadMarks = marks
 	if payload.Number != number || !strings.EqualFold(payload.Base.Repo.FullName, repository) ||
 		payload.UpdatedAt == nil || payload.Head.Ref == "" || !commitid.Valid(payload.Head.SHA) ||
 		payload.User.Login == "" || payload.Base.Ref == "" || (payload.State != "open" && payload.State != "closed") {
@@ -46,6 +51,7 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 		return PullRequestHead{}, err
 	}
 	head := headRow(repository, "", payload, attributed, &now)
+	head.unreadMarks = marks
 	if attributed.commitReadUnanswered {
 		head.CheckedAt = nil
 	}

@@ -765,8 +765,8 @@ func TestPartialHistoryCompletionDoesNotReplaceAChangedOrDeletedRow(t *testing.T
 			r.h.fail = func(_ http.ResponseWriter, _ *http.Request, what string, page int) bool {
 				if what == "compare" && page == 2 && changed.CompareAndSwap(false, true) {
 					if deleted {
-						if err := DeletePullRequest(r.ctx, r.pool, gadgetsRepo, r.h.number); err != nil {
-							t.Error(err)
+						if left, err := DeletePullRequest(r.ctx, r.pool, r.settings, gadgetsRepo, r.h.number, time.Now().Add(time.Hour)); err != nil || left {
+							t.Errorf("delete the row during completion: left %t, %v", left, err)
 						}
 					} else if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
 						Repo: gadgetsRepo, Number: r.h.number, Title: "newer complete row", URL: r.h.url(), Author: "octocat",

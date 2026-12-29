@@ -1537,13 +1537,13 @@ func TestAnIncompleteObservationKeepsOnlyAProvenPullIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			head := PullRequestHead{Repo: "acme/widgets", Number: 71 + i, HeadSHA: "same-head",
 				HeadRef: "topic", BaseRef: "main", State: "open", PullRepositoryID: 31, PullRequestID: 7171}
-			if _, err := upsertHeadRow(ctx, pool, head); err != nil {
+			if _, _, err := upsertHeadRow(ctx, pool, head); err != nil {
 				t.Fatal(err)
 			}
 			requirePullProviderIDs(t, ctx, pool, head.Repo, head.Number, 31, 7171)
 			head.State = "merged"
 			head.PullRepositoryID, head.PullRequestID = tc.repository, tc.pull
-			applied, err := upsertHeadRow(ctx, pool, head)
+			applied, _, err := upsertHeadRow(ctx, pool, head)
 			if err != nil || !applied.found {
 				t.Fatalf("write the incomplete merge = %v, %v, want applied", applied, err)
 			}

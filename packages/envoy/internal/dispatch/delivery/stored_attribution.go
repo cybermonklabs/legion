@@ -569,7 +569,7 @@ func (a *Attributor) applyVerifiedHistory(ctx context.Context, pool *store.Pool,
 			_, due := read.legacyRecovery(held, false)
 			moved := held.state == "merged" && (held.head != read.at.sha || held.base != read.at.base)
 			if held.ids.repositoryID <= 0 || held.ids.pullID <= 0 || !samePullIdentity(held.ids, read.ids) || moved || due {
-				if _, err := tx.Exec(ctx, leaveHeadsUnread, []string{held.repo}, []int64{int64(read.number)}); err != nil {
+				if _, err := tx.Exec(ctx, leaveHeadUnread, held.repo, read.number); err != nil {
 					return headWritten{}, err
 				}
 				return headWritten{repo: held.repo, due: true}, errHistoryHeadDue
@@ -633,6 +633,7 @@ func (a *Attributor) applyHistoryHead(ctx context.Context, tx pgx.Tx, broker *ev
 		head := headRow(held.repo, "", *read.payload, attributed, &now)
 		head.commitKeys = &headCommitKeys{head: read.at.sha, base: read.at.base, commitKeys: read.keys}
 		head.wholeHistory = true
+		head.unreadMarks = read.unreadMarks
 		head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: headRepo}
 		written, err = upsertPullRequestHeadInTx(withoutDeliveryID(ctx), tx, broker, head)
 		if err != nil {

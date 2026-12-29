@@ -826,6 +826,8 @@ func TestTheMoveLeavesARowOfASiblingFork(t *testing.T) {
 	}
 }
 
+// A link can mark a row while its read fails. The failed read's stamp must not end that mark: the
+// next pass reads the row, an hour before its timer would.
 func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -835,13 +837,22 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	storeParentRow(t, ctx, pool, 31, headOf(31), issue, now.Add(-2*time.Hour))
 	storeParentRow(t, ctx, pool, 32, headOf(32), issue, now.Add(-2*time.Hour))
 	storeParentRow(t, ctx, pool, 33, headOf(33), issue, now.Add(-90*time.Minute))
+	storeParentRow(t, ctx, pool, 34, headOf(34), issue, now.Add(-2*time.Hour))
 	fake := newFakeGitHub(t)
 	reads := &parentReads{}
+	var linked sync.Once
 	fake.handle("GET /repos/upstream/widgets/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		reads.add(fmt.Sprintf("%s#%d", parentRepo, number), installationIDFromToken(r))
 		switch number {
-		case 31:
+		case 31, 34:
+			if number == 34 {
+				linked.Do(func() {
+					if err := NewAttributor().LeaveLinkedHeadsUnread(ctx, pool, []string{"https://github.com/" + parentRepo + "/pull/34"}); err != nil {
+						t.Errorf("mark #34 during its read: %v", err)
+					}
+				})
+			}
 			w.WriteHeader(http.StatusInternalServerError)
 			fmt.Fprint(w, `{"message":"Server Error"}`)
 		case 32:
@@ -855,9 +866,9 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 		fmt.Fprint(w, `{"message":"Service Unavailable"}`)
 	})
 	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
-	readCounts := func() [3]int {
-		var counts [3]int
-		for index, number := range []int{31, 32, 33} {
+	readCounts := func() [4]int {
+		var counts [4]int
+		for index, number := range []int{31, 32, 33, 34} {
 			counts[index] = len(reads.of(fmt.Sprintf("%s#%d", parentRepo, number)))
 		}
 		return counts
@@ -866,17 +877,17 @@ func TestAParentRowWhoseReadFailsIsReadAgainInAnHour(t *testing.T) {
 	for _, pass := range []struct {
 		name  string
 		at    time.Time
-		reads [3]int
+		reads [4]int
 	}{
-		{"the first pass", now, [3]int{1, 1, 1}},
-		{"a pass 5 minutes on", now.Add(5 * time.Minute), [3]int{1, 1, 1}},
-		{"a pass 61 minutes on", now.Add(61 * time.Minute), [3]int{2, 2, 2}},
+		{"the first pass", now, [4]int{1, 1, 1, 1}},
+		{"a pass 5 minutes on", now.Add(5 * time.Minute), [4]int{1, 1, 1, 2}},
+		{"a pass 61 minutes on", now.Add(61 * time.Minute), [4]int{2, 2, 2, 2}},
 	} {
 		if err := reconcile.ReadParentPullRequests(ctx, pass.at); err != nil {
 			t.Fatalf("%s: read the parent pull requests: %v", pass.name, err)
 		}
 		if got := readCounts(); got != pass.reads {
-			t.Fatalf("after %s #31, #32 and #33 were read %v times, want %v", pass.name, got, pass.reads)
+			t.Fatalf("after %s #31, #32, #33 and #34 were read %v times, want %v", pass.name, got, pass.reads)
 		}
 		if pass.at != now {
 			continue
