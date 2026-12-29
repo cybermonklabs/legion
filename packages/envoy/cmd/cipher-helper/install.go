@@ -122,6 +122,9 @@ func install(args []string, getenv func(string) string, exe string, stdout io.Wr
 	if *url == "" {
 		return errors.New("install needs the broker's URL: pass --url URL or set AGENT_SECRETS_URL")
 	}
+	if cipherclient.ProxiedLocalhost(*url) {
+		return fmt.Errorf("%s %w", urlSetting, cipherclient.ErrProxiedLocalhost)
+	}
 	if strings.ContainsAny(*url, needsEscaping) {
 		return fmt.Errorf("the broker URL holds %s (%s names %s)", unitEscapingRule, urlSetting, redact.URL(*url))
 	}
