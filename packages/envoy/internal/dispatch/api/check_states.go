@@ -671,15 +671,6 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 		}
 	}
 
-	// A CI-absent result main stored under the repository whose CI record a check read at a subject,
-	// a parent's (preRollCIAbsenceRepo), stands there as one written now does.
-	for index, subject := range subjects {
-		for i := range checks {
-			if read, held := reads[index].cis[checks[i].BlockID]; held {
-				carryCIAbsence(&checks[i], preRollCIAbsenceRepo(subject.repo, read.record), subject.repo, subject.head)
-			}
-		}
-	}
 	open := placement.place(checks, nil)
 	for index, subject := range subjects {
 		placed := open
@@ -919,27 +910,6 @@ func (p checkStatesPlacement) at(result displaymodel.CheckResult, repo, head str
 	return result.CommitSHA == head && (p.ownRepo == "" || p.resultRepo(result) == repo)
 }
 
-// linkedParentRecorded is whether result is recorded, under the issue's link, at the head of a
-// parent's pull request the issue links whose head is another repository's commit
-// (linkedParentHeadRecorded): main named that head by the parent and published the result there, so
-// the head's state takes it under a ci_repo that names the link, or under none.
-func (p checkStatesPlacement) linkedParentRecorded(result displaymodel.CheckResult) bool {
-	return slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool { return linkedParentHeadRecorded(head, result) })
-}
-
-// linkedParentFormerRecorded is whether result is recorded, under the issue's link, at former, a
-// former head of a parent's pull request the issue links whose head is another repository's commit
-// (linkedParentRecordedAt). The lifetime lookup (checkStateSubjects) keeps that pull request's row
-// repository and number on former; main named the former head by the parent and published the
-// result there (review of 49e9b5cf, finding 4).
-func (p checkStatesPlacement) linkedParentFormerRecorded(result displaymodel.CheckResult, former *checkStateSubject) bool {
-	return slices.ContainsFunc(former.pullRequests, func(pr checkStatePullRequest) bool {
-		return pr.isFormer && slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool {
-			return head.Number == pr.number && strings.EqualFold(head.Repo, pr.rowRepo) && linkedParentRecordedAt(head, former.head, result)
-		})
-	})
-}
-
 func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *checkStateSubject) map[string]displaymodel.CheckBlock {
 	placed := make(map[string]displaymodel.CheckBlock, len(checks))
 	for _, check := range checks {
@@ -953,22 +923,20 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		for index := range results {
 			result := &results[index]
 			stands := model.CommitOtherCommit
-			inScope, fallback := true, false
+			inScope := true
 			if scope != "" {
 				resultRepo, _ := checkapply.RepoScope(p.resultRepo(*result))
-				fallback = result.CIAbsent && p.fallbackInScope(*result, scope, resultRepo, former)
-				inScope = scope == resultRepo || fallback
+				inScope = scope == resultRepo
 			}
 			switch {
 			case !inScope:
 			case former != nil:
-				if (scope == "" || scope == former.repo || fallback) && p.at(*result, former.repo, former.head) ||
-					p.linkedParentFormerRecorded(*result, former) {
+				if (scope == "" || scope == former.repo) && p.at(*result, former.repo, former.head) {
 					stands = model.CommitAtBasis
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
-				return (scope == "" || scope == basis.repo || fallback) && p.at(*result, basis.repo, basis.head)
-			}), p.linkedParentRecorded(*result):
+				return (scope == "" || scope == basis.repo) && p.at(*result, basis.repo, basis.head)
+			}):
 				stands = model.CommitAtBasis
 			}
 			result.CommitStands = &model.ResultCommitStands{Answer: stands}
@@ -977,24 +945,6 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		placed[check.BlockID] = check
 	}
 	return placed
-}
-
-// fallbackInScope is whether result, a CI-absent result whose repository is resultRepo, stands under
-// scope, a ci_repo that names another repository: where resultRepo is the commit repository of a
-// head, at the result's commit, of a pull request keyed under scope, a parent's, whose CI record the
-// check reads there and in which Dispatch verified the job's absence (resultCISubject). Placed at
-// former, a former subject, it is whether former is that head.
-func (p checkStatesPlacement) fallbackInScope(result displaymodel.CheckResult, scope, resultRepo string, former *checkStateSubject) bool {
-	if resultRepo == scope {
-		return false
-	}
-	if former != nil {
-		return former.head == result.CommitSHA && strings.EqualFold(former.repo, resultRepo) && ciScopedRowRepo(*former, scope) != ""
-	}
-	return slices.ContainsFunc(p.heads, func(head delivery.AttributedHead) bool {
-		return head.HeadSHA == result.CommitSHA && strings.EqualFold(head.Repo, scope) &&
-			strings.EqualFold(head.CommitRepo(), resultRepo) && !strings.EqualFold(head.CommitRepo(), scope)
-	})
 }
 
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {

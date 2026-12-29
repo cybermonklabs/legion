@@ -1791,16 +1791,14 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // attributed to issueKey is a basis of issueKey's checks whatever its completeness, so it is no
 // such row.
 //
-// A parent's pull request whose head is repoFull's commit (namesStoredAt) never counts for stored,
-// not even for the issue it credits: it says nothing of repoFull's own pull requests at that
-// commit. One whose events never reached Dispatch is found only by the read of repoFull's commit,
-// which GitHub answers with it beside the parent's, and no read of that commit need have written
-// the parent's row, which the parent's own events, the parent pull requests step and a read through
-// another commit write too. Where the parent's row is a basis of a check, the results read stands a
-// result at its commit on that basis and asks nothing here (comparisonReader.resultBasisAt before
-// each read through); where it is none, credited to another issue or to none or on a branch the
-// check does not name, the read reads that commit as it reads one no row heads, and a read of it
-// already answered holds the next off on its own (commit_pull_reads and CommitPullReads,
+// A parent's pull request whose head is repoFull's commit (namesStoredAt) counts for stored only
+// where it is attributed to issueKey, a basis of issueKey's checks. Credited to another issue or to
+// none, it says nothing of repoFull's own pull requests at that commit: one whose events never
+// reached Dispatch is found only by the read of repoFull's commit, which GitHub answers with it
+// beside the parent's, and no read of that commit need have written the parent's row, which the
+// parent's own events, the parent pull requests step and a read through another commit write too.
+// So the results read reads that commit as it reads one no row heads, and a read of it already
+// answered holds the next off on its own (commit_pull_reads and CommitPullReads,
 // api/results_comparison.go's answeredElsewhereHolds and discover). Such a row still counts for
 // unattributed: one whose attribution is incomplete may be issueKey's.
 //
@@ -1847,7 +1845,7 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 }
 
 const headStoredAtQuery = `
-	select count(*) filter (where lower(repo) = lower($1)) > 0,
+	select count(*) filter (where lower(repo) = lower($1) or issue_key = $3::text) > 0,
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
 	from pull_request_heads
 	where ` + namesStoredAt + ` and head_sha = $2 and state in ('open', 'merged')`

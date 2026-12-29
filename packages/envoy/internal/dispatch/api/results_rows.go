@@ -186,23 +186,18 @@ type ciSupersessionAsk struct {
 	check *displaymodel.CheckBlock
 }
 
-// asked is each key a CI-absent result of a check of r at one of its heads is stored under: the
-// head's commit repository, and the parent's whose CI record the check reads there where main
-// stored it under the parent (ciAbsenceRepos).
 func (r *ciSupersessionReads) asked() []ciSupersessionAsk {
 	var asks []ciSupersessionAsk
 	seen := make(map[ciSupersessionKey]bool)
 	for _, p := range r.proved {
-		for index, head := range p.heads {
+		for _, head := range p.heads {
 			if !hasCIAbsenceAt(p.check, head.CommitRepo(), head.HeadSHA) {
 				continue
 			}
-			for _, repo := range ciAbsenceRepos(head.CommitRepo(), p.records[index].CommitRepo()) {
-				key := ciSupersessionKey{p.check.ArtifactID, p.check.BlockID, repo, head.HeadSHA}
-				if !seen[key] {
-					seen[key] = true
-					asks = append(asks, ciSupersessionAsk{key: key, check: p.check})
-				}
+			key := ciSupersessionKey{p.check.ArtifactID, p.check.BlockID, strings.ToLower(head.CommitRepo()), head.HeadSHA}
+			if !seen[key] {
+				seen[key] = true
+				asks = append(asks, ciSupersessionAsk{key: key, check: p.check})
 			}
 		}
 	}
