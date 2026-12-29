@@ -25,7 +25,6 @@ import {
   sameBinding,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
-import { hostRecordsProof } from "./host-records-proof"
 
 export interface HostFileRecordsOptions {
   readonly file: string
@@ -208,7 +207,6 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   let recordSeen = false
   let confirmedPrefix: DurableReceipt | undefined
   let lane: Promise<unknown> = Promise.resolve()
-  const lookupIdentities = new Map<string, HandledIdentity>()
   const storage = <T>(operation: () => Promise<T>): Promise<T> => {
     const result = lane.then(operation)
     lane = result.catch(() => undefined)
@@ -471,15 +469,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
   }
 
   async function append(records: readonly HostRecord[], recover: boolean): Promise<HostWrite> {
-    const payload = records.find((record) => "identity" in record.payload)?.payload
-    const point = {
-      binding,
-      recordIds: records.map((record) => record.id),
-      ...(payload !== undefined && "identity" in payload ? { identity: payload.identity } : {}),
-    }
-    const controlled = await hostRecordsProof("append", point)
-    if (controlled !== undefined) return controlled
-    const committed = await storage(async (): Promise<HostWrite> => {
+    return await storage(async (): Promise<HostWrite> => {
       const written = await locked(async (lock): Promise<HostRead<FileDraft>> => {
         const current = await initialize(lock, recover ? records : undefined)
         if (current.kind !== "found" || recover) return current
@@ -538,9 +528,6 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
           ? published
           : unavailable(new Error("Host records were not confirmed"))
     })
-    return committed.kind === "committed"
-      ? ((await hostRecordsProof("after-append", point)) ?? committed)
-      : committed
   }
 
   async function confirmRows(
@@ -551,22 +538,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       return unavailable(new Error("Row confirmation belongs to another binding"))
     if (rows.length === 0) return { kind: "found", value: [] }
     try {
-      const points = rows.map((row) => {
-        const identity = lookupIdentities.get(JSON.stringify(row))
-        return { binding, row, ...(identity === undefined ? {} : { identity }) }
-      })
-      for (const point of points) {
-        const controlled = await hostRecordsProof("confirmRow", point)
-        if (controlled !== undefined) return controlled
-      }
-      const confirmed = await options.confirmRows(address, rows)
-      if (confirmed.kind !== "found") return confirmed
-      for (const point of points) {
-        const after = await hostRecordsProof("after-confirmRow", point)
-        if (after !== undefined) return after
-        lookupIdentities.delete(JSON.stringify(point.row))
-      }
-      return confirmed
+      return await options.confirmRows(address, rows)
     } catch (error) {
       return unavailable(error)
     }
@@ -580,14 +552,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
     if (!sameBinding(binding, address) || identity.sessionId !== binding.sessionId)
       return unavailable(new Error("Row lookup belongs to another binding"))
     try {
-      const controlled = await hostRecordsProof("findRow", { binding, identity })
-      if (controlled !== undefined) return controlled
-      const found = await options.findRow(address, identity, asOf)
-      if (found.kind === "found" && process.env["LEGION_HOST_RECORDS_PROOF_DIR"]) {
-        const { words: _words, sender: _sender, ...sanitized } = identity
-        lookupIdentities.set(JSON.stringify(found.value), sanitized)
-      }
-      return found
+      return await options.findRow(address, identity, asOf)
     } catch (error) {
       return unavailable(error)
     }
@@ -599,7 +564,7 @@ export function createHostFileRecords(options: HostFileRecordsOptions): HostFile
       if (!sameBinding(binding, address))
         return unavailable(new Error("Host records belong to another binding"))
       try {
-        return (await hostRecordsProof("read", { binding })) ?? (await readView())
+        return await readView()
       } catch (error) {
         return unavailable(error)
       }

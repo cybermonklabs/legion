@@ -40,6 +40,7 @@ import { codexRoleBindingPath } from "../src/legion/codex-role-binding"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { runStops, type Stop } from "./cleanup-sequence"
 import { holdFiles, queueAppServer, queuedCalls, takeCall } from "./codex-queue-standin"
+import { codexRecordOutage } from "./codex-record-outage"
 import {
   ISSUE_MESSAGE_TOPIC,
   issueMessageFrame,
@@ -316,33 +317,10 @@ interface HeldRequest {
   readonly answer: () => Promise<void>
 }
 
-export interface RecordFaults {
-  readonly env: Readonly<Record<string, string>>
-  readonly refuseAppends: () => void
-  readonly restore: () => void
-  readonly appendTries: () => number
-}
-
 export interface CodexFixtureRegistration {
   readonly instance: string
   readonly topics: readonly string[]
   readonly delivery: DeliveryRequest
-}
-
-export function recordFaults(directory: string): RecordFaults {
-  mkdirSync(directory, { recursive: true })
-  const control = join(directory, "control.json")
-  return {
-    env: { LEGION_HOST_RECORDS_PROOF_DIR: directory },
-    refuseAppends: () =>
-      writeFileSync(control, JSON.stringify({ operation: "append", action: "unavailable" })),
-    restore: () => rmSync(control),
-    appendTries: (): number => {
-      const events = join(directory, "events.jsonl")
-      if (!existsSync(events)) return 0
-      return readFileSync(events, "utf8").split('"operation":"append"').length - 1
-    },
-  }
 }
 
 export function codexConversations() {
@@ -686,20 +664,19 @@ exit "$(cat "$call/exit")"
       frame: RelayedFrame,
       step: DispatchStep,
       at: KillAt,
-      faults: RecordFaults,
     ): Promise<void> => {
+      const outage = codexRecordOutage(codexHostRecordsFile(state, session()))
       const arrival = holdStep(step)
       send(frame)
       const request = await arrival
       if (at === "with its answer lost") await request.store()
       if (at === "before the record") {
-        faults.refuseAppends()
-        const before = faults.appendTries()
+        outage.begin()
         await request.answer()
-        await waitUntil("the record to be refused", () => faults.appendTries() > before)
+        await waitUntil("the record to be refused", waitsForRecords)
       }
       await kill()
-      if (at === "before the record") faults.restore()
+      if (at === "before the record") outage.end()
     }
 
     const fates = async <Name extends string>(
@@ -859,6 +836,7 @@ exit "$(cat "$call/exit")"
       end,
       subscribed,
       takesNoMail,
+      recordOutage: () => codexRecordOutage(codexHostRecordsFile(state, session())),
       waitsForRecords,
       send,
       nextRun,

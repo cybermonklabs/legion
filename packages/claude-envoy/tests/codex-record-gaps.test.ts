@@ -1,12 +1,6 @@
 import { expect, test } from "bun:test"
-import { join } from "node:path"
-import {
-  codexConversations,
-  hookContextRow,
-  inputRows,
-  recordFaults,
-  turnStarted,
-} from "./codex-record-fixture"
+import { span } from "@legion/test-fixtures/wait"
+import { codexConversations, hookContextRow, inputRows, turnStarted } from "./codex-record-fixture"
 
 const open = codexConversations()
 const THREAD = "01a2b5d3-56bd-7681-b489-339810d0ce49"
@@ -105,18 +99,18 @@ test("a repeated Codex gap is confirmed again after restart without a notice, an
 test("a shown Codex gap stays unconfirmed through an append outage and is confirmed when its record can be written", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  const faults = recordFaults(join(run.root, "faults"))
-  await run.start(journal, { env: faults.env })
+  await run.start(journal)
   run.reportGap(FIRST)
   const notice = await run.nextRun()
-  faults.refuseAppends()
-  const attempts = faults.appendTries()
+  const outage = run.recordOutage()
+  outage.begin()
   notice.end()
   journal.append(...inputRows(notice.message, notice.clientId))
-  await run.until("four failed append attempts", () => faults.appendTries() - attempts >= 4)
+  await run.until("the record to be refused", run.waitsForRecords)
+  await span(1_500, "a confirmation that must not come leaves no later fact to wait for")
   expect(run.confirmedGaps).toEqual([])
   expect(run.queuedRuns()).toBe(1)
-  faults.restore()
+  outage.end()
   await run.until("the recorded gap confirmed after repair", () => run.confirmedGaps.length > 0)
   expect(run.confirmedGaps).toEqual([FIRST])
   expect(run.queuedRuns()).toBe(1)

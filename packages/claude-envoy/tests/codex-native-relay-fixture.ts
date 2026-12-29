@@ -47,6 +47,7 @@ import {
 import { codexInboxDirectory, takeInbox, takenBy } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import {
   codexPhaseNewsDirectory,
   prepareCodexHookNews,
@@ -56,6 +57,7 @@ import {
   readPreparedCodexHandoffs,
   releaseCodexHookTake,
 } from "../src/legion/codex-phase-news"
+import { codexRecordOutage } from "./codex-record-outage"
 import { recordedTakes } from "./codex-recorded-takes"
 import { neverEnds } from "./codex-role-fixture"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -330,8 +332,6 @@ async function checkManagedLifecycle(
   const home = join(root, "home")
   const workspace = join(root, "checkout")
   const state = join(root, "state")
-  const proof = join(root, "host-records-proof")
-  await mkdir(proof, { mode: 0o700 })
   await Promise.all([home, workspace, state].map((dir) => mkdir(dir, { mode: 0o700 })))
   await mkdir(join(home, ".legion-phase-news"), { mode: 0o700 })
   const brokerToken = fixtureSecret("envoy")
@@ -781,7 +781,6 @@ async function checkManagedLifecycle(
       HOME: home,
       CODEX_HOME: home,
       PLUGIN_DATA: state,
-      LEGION_HOST_RECORDS_PROOF_DIR: proof,
       XDG_RUNTIME_DIR: root,
       LEGION_BOOT_TOKEN_FILE: bootFile,
       LEGION_CODEX_THREAD_FILE: marker,
@@ -893,7 +892,10 @@ async function checkManagedLifecycle(
     }
   }
 
-  async function startEnvoy(preload?: string, starting?: () => Promise<void>) {
+  async function startEnvoy(
+    preload?: string,
+    starting?: (stderr: () => string) => Promise<void>,
+  ) {
     const since = registrations
     const priorConnects = hub.connects.length
     const parent = Bun.spawn(
@@ -947,7 +949,7 @@ async function checkManagedLifecycle(
       transcript_path: transcript,
       source: "startup",
     })
-    await starting?.()
+    await starting?.(stderr.text)
     await until("the real Envoy process to subscribe and register the pinned thread", () => {
       if (parent.exitCode !== null) throw new Error(stderr.text())
       return registrations > since && hub.openSubscribers(deliverSubject(threadId)).length === 1
@@ -2031,18 +2033,15 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       )
       return path
     }
-    const recordsOpenLate = async () => {
-      const events = join(proof, "events.jsonl")
-      const seen = (await readFile(events, "utf8")).length
-      const control = join(proof, "control.json")
-      await writeFile(control, JSON.stringify({ operation: "read", action: "hold" }))
+    const recordOutage = codexRecordOutage(codexHostRecordsFile(state, threadId))
+    const recordsOpenLate = async (stderr: () => string) => {
       const submitted = await readFile(adds, "utf8")
-      await until("the new server to ask for its records", async () =>
-        (await readFile(events, "utf8")).slice(seen).includes('"operation":"read"'),
+      await until("the new server to wait for its records", () =>
+        stderr().includes("waits for this session's records"),
       )
       await span(1_000, "a submission that must not come leaves no later fact to wait for")
       expect(await readFile(adds, "utf8")).toBe(submitted)
-      await unlink(control)
+      recordOutage.end()
     }
     const initialProbe = lostReply
       ? await queueProbe("reply")
@@ -2598,6 +2597,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
         releaseCapacityTurn.resolve()
         await completed(capacityTurn)
       }
+      if (capacity) recordOutage.begin()
       envoy = await startEnvoy(await queueProbe(), capacity ? recordsOpenLate : undefined)
       sendOrdinary()
     }

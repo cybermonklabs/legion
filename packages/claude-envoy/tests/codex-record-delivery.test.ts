@@ -23,7 +23,6 @@ import {
   NO_ANSWER,
   REFUSED,
   type RelayedFrame,
-  recordFaults,
   toolResultRow,
   turnEnded,
   turnInterrupted,
@@ -45,6 +44,7 @@ const THIRD_SEND = "019c0000-0000-7000-8000-000000000003"
 
 const QUIET_MS = 1_000
 const LOOKS_MS = 4_000
+const REFUSED_SAVES_MS = 1_500
 const NO_ANSWER_COMES = "an answer that must not come leaves no later fact to wait for"
 
 test("a card is answered once its row is in the rollout, not when codex queue returns", async () => {
@@ -433,11 +433,10 @@ test.each([
   async (step, at, managed) => {
     const run = open(THREAD, { managed })
     const journal = run.rollout({ made: 1 })
-    const faults = recordFaults(join(run.root, "faults"))
     const env = managed ? run.managedRole(journal) : {}
-    await run.start(journal, { env: { ...env, ...faults.env } })
+    await run.start(journal, { env })
     const asked = run.person(FIRST_SEND, "/compact")
-    await run.killAt(asked, step, at, faults)
+    await run.killAt(asked, step, at)
 
     await run.start(journal, { env })
     run.dispatch.silent = true
@@ -462,7 +461,7 @@ test("a command whose take never reached Dispatch shows as a card with its whole
   const journal = run.rollout({ made: 1 })
   await run.start(journal)
   const asked = run.person(FIRST_SEND, `/compact ${"word ".repeat(1_000)}and keep the plan`)
-  await run.killAt(asked, "accept", "before it", recordFaults(join(run.root, "faults")))
+  await run.killAt(asked, "accept", "before it")
 
   await run.start(journal)
   run.dispatch.silent = true
@@ -582,12 +581,11 @@ test.each([
   async (_, at, post) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
-    const faults = recordFaults(join(run.root, "faults"))
-    await run.start(journal, { env: faults.env })
+    await run.start(journal)
     const asked = run.person(FIRST_SEND, "Ship it.", { post })
     run.dispatch.refusesWithdrawn = true
     run.dispatch.takesStop([FIRST_SEND])
-    await run.killAt(asked, "accept", at, faults)
+    await run.killAt(asked, "accept", at)
 
     await run.start(journal)
     run.dispatch.silent = true
@@ -607,10 +605,9 @@ test.each([
   async (_, refusal, post) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
-    const faults = recordFaults(join(run.root, "faults"))
     await run.start(journal)
     const asked = { ...run.person(FIRST_SEND, "Ship it.", { post }), seq: 1 }
-    await run.killAt(asked, "accept", "with its answer lost", faults)
+    await run.killAt(asked, "accept", "with its answer lost")
 
     await run.start(journal)
     run.dispatch.refusesReads = refusal
@@ -815,21 +812,18 @@ test("a message too long for one argument is known by the input Codex got", asyn
 test("a shown card whose record cannot be written stays open, and is answered without a second showing", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
-  const faults = recordFaults(join(run.root, "faults"))
-  await run.start(journal, { env: faults.env })
+  await run.start(journal)
   const sent = run.send(run.mail("evt-outage", "the build is green"))
   const queued = await run.nextRun()
-  faults.refuseAppends()
+  const outage = run.recordOutage()
+  outage.begin()
   queued.end()
   journal.append(...inputRows(queued.message, queued.clientId))
-  const before = faults.appendTries()
-  await run.until(
-    "an answer, or more tries than a failed delivery gets",
-    () => sent.answers().includes("done") || faults.appendTries() - before > 3,
-  )
+  await run.until("the record to be refused", run.waitsForRecords)
+  await span(REFUSED_SAVES_MS, NO_ANSWER_COMES)
   expect(sent.answers()).toEqual(["received"])
 
-  faults.restore()
+  outage.end()
   await run.until("the card's answer once its record is written", () =>
     sent.answers().includes("done"),
   )
