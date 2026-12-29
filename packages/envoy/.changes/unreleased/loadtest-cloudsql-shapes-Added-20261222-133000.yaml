@@ -84,6 +84,10 @@ body: |-
   index: it posts the copy with that read and holds its runs until `-resume -search-index-fix`, a
   run late for that fix counting toward no stop and no hold, and `derive` and `shape` given its
   `--prepare-record` refuse it without the fix.
+  A server given the host that made the copy's vectors starts only where its pod resolves that host
+  to the run's stand-in. A copy whose vectors carry more than one identity is refused with the
+  count of each, and a run whose servers dropped one of its vectors, or that ends with a vector of
+  another identity, is void with the count (`void.embed.vectors_dropped`).
   `loadgen pg-statements` counts `search_items_queue` once a second, one count at a time, and the
   judge posts each second's count, the largest, the missed seconds and the count statement's calls
   and time beside the CPU lines, ungated and subtracting nothing.
