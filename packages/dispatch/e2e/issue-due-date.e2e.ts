@@ -6,10 +6,12 @@
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { createIssue, createProject, getIssue } from "./api";
+import { PRESS_SQUARE } from "./design-audits";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails, openMenu, phase } from "./issue-page";
 import { addControl, detailsRow } from "./issue-page-h";
-import { expect, type Page, type Response, test } from "./test";
+import { withIssuePage } from "./issue-page-option";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
@@ -240,6 +242,63 @@ test("the new issue page says DUE_DATE_INPUT in its own words and keeps its day"
     expect((await getIssue(key)).due_date).toBe(DAY);
   });
 });
+
+async function missedPresses(control: Locator, side: number): Promise<string[]> {
+  await control.scrollIntoViewIfNeeded();
+  return control.evaluate((node, side) => {
+    const box = node.getBoundingClientRect();
+    const across = Math.max(box.width, side) / 2 - 1;
+    const down = Math.max(box.height, side) / 2 - 1;
+    const corner = Number.parseFloat(getComputedStyle(node).borderTopLeftRadius) || 0;
+    const missed: string[] = [];
+    for (let dy = -down; dy <= down; dy += 1) {
+      for (const dx of Math.abs(dy) > down - corner ? [0] : [-across, 0, across]) {
+        const hit = document.elementFromPoint(
+          box.left + box.width / 2 + dx,
+          box.top + box.height / 2 + dy
+        );
+        if (!node.contains(hit)) missed.push(`${dx},${dy}`);
+      }
+    }
+    return missed;
+  }, side);
+}
+
+for (const version of ["new", "default"] as const) {
+  // SLOW(>=2s): a second browser context with a touch screen loads the issue page from cold.
+  test(`on a touch screen 1366 px wide, the × beside the due date of the ${version} issue page takes every press in 44 by 44 px, and none of the date box's`, async ({
+    browser,
+  }) => {
+    const key = await seedIssue(DAY)();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width: 1366 },
+    });
+    try {
+      if (version === "new") await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      const row =
+        version === "new"
+          ? detailsRow(page, PROPERTY_LABELS.due_date)
+          : issueDetailsRow(page, "due-date");
+      if (version === "new") {
+        await gotoIssue(page, `/issues/${key}/conversation`);
+        await openDetails(page);
+        await row.getByRole("button", { exact: true, name: `${DAY}, Due date of ${key}` }).tap();
+      } else {
+        await page.goto(`/issues/${key}`);
+        await openIssueDetails(page);
+      }
+      const box = row.getByLabel(`Due date of ${key}`, { exact: true });
+      const clear = row.getByRole("button", { exact: true, name: `Clear the due date of ${key}` });
+      await expect(box).toHaveValue(DAY);
+      expect(await missedPresses(clear, PRESS_SQUARE), "presses the × does not take").toEqual([]);
+      expect(await missedPresses(box, 0), "presses the date box loses to the ×").toEqual([]);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 // SLOW(>=2s): the menu is opened twice, around a write answered by the server and read back.
 test("Add on the new issue page lists Due date and opens its box", async ({ browser }) => {

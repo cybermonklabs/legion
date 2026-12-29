@@ -1,6 +1,7 @@
 import { Field, Input, PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
+import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -27,14 +28,16 @@ interface DueDateLayout {
 
 const DUE_DATE_LAYOUTS: Readonly<Record<DueDateLayoutMode, DueDateLayout>> = {
   today: {
-    clear: "inline-flex w-8 shrink-0 self-stretch",
+    clear:
+      "inline-flex w-8 shrink-0 self-stretch xl:any-pointer-coarse:-my-2 xl:any-pointer-coarse:w-11",
     line: "w-full min-w-0 flex-wrap",
     place: "inline-flex w-full min-w-0 max-w-md",
   },
   "page-details": {
-    clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
+    clear:
+      "inline-flex min-h-11 min-w-11 md:not-any-pointer-coarse:min-h-7 md:not-any-pointer-coarse:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
-    place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1",
+    place: "flex w-full min-w-0 max-w-full flex-wrap gap-y-1 xl:any-pointer-coarse:gap-y-2",
   },
 };
 
@@ -205,6 +208,7 @@ export function DueDateControl({
                     ref={box}
                     type="date"
                     value={draft ?? dueDate ?? ""}
+                    {...{ [CONTROL_NAME_ATTRIBUTE]: dueDateControlName(issueKey) }}
                   />
                 </Field>
               </PaletteScope>

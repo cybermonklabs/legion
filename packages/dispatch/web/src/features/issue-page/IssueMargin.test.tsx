@@ -3800,6 +3800,35 @@ test("Add lists Due date on an issue without one and presses None, which opens t
   }
 });
 
+test("Add stays on the page while the date box is open, and lists Due date", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  getIssue.mockResolvedValue({
+    ...advancesOnly,
+    advances: [{ id: "PRI-7", inherited: false }],
+    due_date: null,
+  });
+  const { unmount } = renderDetails();
+
+  try {
+    await user.click(await screen.findByRole("button", { name: dueDateTextName(null) }));
+    expect(await screen.findByLabelText(dueDateControlName("CORE-1"))).toHaveFocus();
+    await settleFocus();
+    const add = addMenuControl();
+    if (add === null) throw new Error("the open date box took Add off the page");
+    await user.click(add);
+    expect(
+      screen.getAllByRole("menuitem").map((entry) => entry.textContent),
+      "Add pressed beside the open date box lists other than Due date"
+    ).toEqual([PROPERTY_LABELS.due_date]);
+  } finally {
+    unmount();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 test("a due date Dispatch refuses with DUE_DATE_INPUT is said in the page's words, without Retry", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
