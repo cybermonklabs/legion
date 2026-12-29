@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
@@ -46,7 +45,7 @@ func TestEditArtifactRollbackNeverReachesTheRoom(t *testing.T) {
 	waitForDocumentUpdate(t, f.persistence)
 	peer.barrier(t)
 	joinSettlement := f.startArmedSettlement(t)
-	f.waitForLockWaiter(t)
+	f.waitForWriterInMemory(t)
 	f.docs.ScheduleSettlement(f.issue.PrimaryArtifactID)
 	closeTestGate(f.failure.releaseBeforeApply)
 	waitForPostApply(t, f.failure)
@@ -535,16 +534,10 @@ func (f *heldWriteFixture) durableText(t *testing.T) string {
 	return renderDocument(t, document)
 }
 
-func (f *heldWriteFixture) waitForLockWaiter(t *testing.T) {
+func (f *heldWriteFixture) waitForWriterInMemory(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "a request queued behind the held transaction (the sessions of this database last read waiting on a lock)", func() (int, bool) {
-		var waiting int
-		if err := f.probe.QueryRow(context.Background(), `
-			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+`
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("inspect database locks: %v", err)
-		}
+	testwait.Until(t, "a write to wait in memory for the held edit's turn (the writers in memory last read)", func() (int, bool) {
+		waiting := f.database.Pool.WritersInMemoryForTest()
 		return waiting, waiting > 0
 	})
 }
