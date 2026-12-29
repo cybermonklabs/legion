@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -358,5 +360,70 @@ func TestNewIssueRankTakesTheRankItGoesAfterWhereNoKeyFits(t *testing.T) {
 				t.Fatalf("the one order after two children of PP-1: %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// A create whose transaction began before an issue of the rank it would take was made would stand
+// before that issue, as the board orders issues of one rank by creation; it answers ErrMadeLater.
+func TestNewIssueRankRefusesTheRankOfAnIssueMadeAfterTheCreateBegan(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedBoard(t, database, [3]any{"PP-1", keyRank, 1}, [3]any{"PP-2", rowTen, 2})
+	create, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = create.Rollback(ctx) }()
+	if got, err := NewIssueRank(ctx, create, "PP", "PP-1"); err != nil || got != keyRank {
+		t.Fatalf("a child of PP-1 before any issue of its rank is made: rank %q, %v; want %q", got, err, keyRank)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into issues (key, project_key, number, title, created_by, rank, parent_key)
+		values ('PP-3', 'PP', 3, 'PP-3', '{"kind":"user","id":"alice"}', $1, 'PP-1')`, keyRank); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := NewIssueRank(ctx, create, "PP", "PP-1"); !errors.Is(err, ErrMadeLater) {
+		t.Fatalf("a child of PP-1 after PP-3 of its rank %q was made in another transaction: rank %q, %v; want ErrMadeLater", keyRank, got, err)
+	}
+}
+
+// Writes of a board rank hold the renumber key shared (LockRankWrite) and run at once; a move that
+// renumbers tries it alone (TryRenumber) and answers a *Contended while one of them runs.
+func TestAMoveThatRenumbersMeetsEachRankWriteThatRuns(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	begin := func() pgx.Tx {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	writes := []pgx.Tx{begin(), begin()}
+	for i, write := range writes {
+		if err := LockRankWrite(ctx, write); err != nil {
+			t.Fatalf("rank write %d: %v", i+1, err)
+		}
+	}
+	renumber := begin()
+	var contended *Contended
+	if err := TryRenumber(ctx, renumber); !errors.As(err, &contended) {
+		t.Fatalf("a renumber while two rank writes run: %v, want a *Contended", err)
+	}
+	for _, write := range writes {
+		if err := write.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := WaitKey(ctx, database.Pool, contended); err != nil {
+		t.Fatalf("wait for the renumber key %d once the rank writes ended: %v", contended.Key, err)
+	}
+	if err := TryRenumber(ctx, renumber); err != nil {
+		t.Fatalf("a renumber once the rank writes ended: %v, want the key", err)
+	}
+	if err := TryRenumber(ctx, begin()); !errors.As(err, &contended) {
+		t.Fatalf("a second renumber while one runs: %v, want a *Contended", err)
 	}
 }

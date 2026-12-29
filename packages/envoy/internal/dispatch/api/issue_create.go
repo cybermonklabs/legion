@@ -267,8 +267,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	for _, project := range rankProjects {
 		projectOwners = append(projectOwners, store.ProjectOwner(project))
 	}
-	// Board moves take this lock before the project owners whose order they publish.
+	// Board moves take this lock before the project owners whose order they publish. The renumber
+	// key, held shared, keeps a move that gives other issues new ranks from reading its room while
+	// this create takes a rank in it.
 	if err := boardrank.Lock(r.Context(), tx, input.Project); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := boardrank.LockRankWrite(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -437,7 +443,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 	issueRank, err := boardrank.NewIssueRank(r.Context(), tx, input.Project, boardParent)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, refuseBoardRank(err))
 		return
 	}
 	// The issue's node and its spec's node go in before the two rows, in one write that takes

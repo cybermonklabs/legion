@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestRankAcrossProjects(t *testing.T) {
@@ -46,6 +48,13 @@ func TestRankAcrossProjects(t *testing.T) {
 		testCrossRankEqualVersusDependencyWrite(t, "priority")
 	})
 	run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
+	run("a create of another project waits for a renumbering move", func(t *testing.T) {
+		testCrossRankRenumberVersusRankWrite(t, "create")
+	})
+	run("a move of another project to its last place waits for a renumbering move", func(t *testing.T) {
+		testCrossRankRenumberVersusRankWrite(t, "append")
+	})
+	run("a create that would share the rank of an issue made after it began", testCrossRankCreateBeforeALaterIssueOfItsRank)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {
@@ -280,6 +289,14 @@ func testCrossRankHiddenRun(t *testing.T) {
 }
 
 func testCrossRankEarlierProcess(t *testing.T) {
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("rank lock order registered %t", registered), func(t *testing.T) {
+			testCrossRankEarlierProcessRegistered(t, registered)
+		})
+	}
+}
+
+func testCrossRankEarlierProcessRegistered(t *testing.T, registered bool) {
 	r := newCrossRankRig(t, nil)
 	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
 	low, high, other := r.issue("TT", "A", 4), r.issue("TT", "G", 5), r.issue("QQ", "y", 6)
@@ -288,6 +305,10 @@ func testCrossRankEarlierProcess(t *testing.T) {
 		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
 		values (gen_random_uuid(), 'earlier-build', '', '{}', $1, now() + interval '1 hour') returning instance::text`, store.OwnerLockProtocol).Scan(&earlier); err != nil {
 		t.Fatal(err)
+	}
+	if registered {
+		seedExec(t, r.db, "the earlier process's rank lock order", `insert into server_process_rank_lock_order (instance, rank_lock_order) values ($1::uuid, $2)`,
+			earlier, processes.RankLockOrder-1)
 	}
 	untouched := r.written()
 	refused := dispatchRequest(t, r.h, http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b), "alice")
@@ -361,5 +382,106 @@ func testCrossRankOwnPrivateProject(t *testing.T) {
 		if code, _ := refusalOf(t, missing); missing.Code != http.StatusBadRequest || code != "RANK_INPUT" || unseen.Body.String() != missing.Body.String() {
 			t.Fatalf("%s: another private project's issue %d %s, a missing key %d %s", version, unseen.Code, unseen.Body, missing.Code, missing.Body)
 		}
+	}
+}
+
+func testCrossRankRenumberVersusRankWrite(t *testing.T, write string) {
+	reads := 0
+	trace := newCrossRankTrace(func(s crossRankStatement) bool {
+		if s.Request == "renumber" && strings.Contains(s.SQL, "where key <> $1 and rank > $2::text") {
+			reads++
+			return reads == 2
+		}
+		return false
+	})
+	defer trace.Release()
+	r := newCrossRankRig(t, trace)
+	a, b := r.issue("AA", "M", 1), r.issue("BB", "M", 2)
+	r.issue("AA", "N", 3)
+	moved := r.issue("PP", "z", 4)
+	parent, last := r.issue("ZZ", "L", 5), r.issue("ZZ", "z", 6)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	move := r.send(ctx, "renumber", http.MethodPatch, "/api/v1/issues/"+moved, crossRankPlace(a, b))
+	testwait.Receive(t, "the renumbering move's last read of the board", trace.arrived)
+	method, target, body, status := http.MethodPatch, "/api/v1/issues/"+last, map[string]any{"rank": map[string]string{}}, http.StatusOK
+	if write == "create" {
+		method, target, body, status = http.MethodPost, "/api/v1/issues",
+			map[string]any{"project": "ZZ", "title": "Child of " + parent, "parent": parent, "force": true}, http.StatusCreated
+	}
+	answer := r.send(ctx, write, method, target, body)
+	testwait.Until(t, "the "+write+" to wait behind the renumbering move", func() (bool, bool) {
+		select {
+		case early := <-answer:
+			t.Fatalf("the %s answered %d %s while the renumbering move held its keys", write, early.Code, early.Body)
+		default:
+		}
+		writer, renumber := trace.txBackend(write), trace.txBackend("renumber")
+		if writer == 0 || renumber == 0 {
+			return false, false
+		}
+		var behind bool
+		if err := r.db.Pool.QueryRow(context.Background(), `select $1::integer = any(pg_blocking_pids($2::integer))`, renumber, writer).Scan(&behind); err != nil {
+			t.Fatal(err)
+		}
+		return behind, behind
+	})
+	before := r.snapshot()
+	trace.Release()
+	requireCrossRank(t, "renumber", move, http.StatusOK)
+	written := decodeBody[model.Issue](t, requireCrossRank(t, write, answer, status))
+	r.between(moved, a, b, false)
+	now := crossRankKeys(r.snapshot().cards)
+	if stationary, want := crossRankKeys(r.snapshot().cards, moved, written.Key), crossRankKeys(before.cards, moved, written.Key); !slices.Equal(stationary, want) {
+		t.Fatalf("the issues neither write moved stand %v, want %v as before them", stationary, want)
+	}
+	if slices.Index(now, parent) > slices.Index(now, written.Key) {
+		t.Fatalf("%s stands before %s, the last issue of its project before it: %v", written.Key, parent, now)
+	}
+}
+
+func testCrossRankCreateBeforeALaterIssueOfItsRank(t *testing.T) {
+	trace := newCrossRankTrace(func(s crossRankStatement) bool {
+		return s.Request == "child" && strings.Contains(s.SQL, "hashtext('dispatch-issue-dependencies'), hashtext($1)")
+	})
+	defer trace.Release()
+	r := newCrossRankRig(t, trace)
+	const one = "0000000000000000001"
+	anchor := r.issue("TEST", one, 1)
+	r.issue("TEST", one+"00", 2)
+	ctx, cancel := crossRankContext(t)
+	defer cancel()
+	child := map[string]any{"project": "TEST", "title": "Child of TEST-3", "parent": "TEST-3", "force": true}
+	first := r.send(ctx, "child", http.MethodPost, "/api/v1/issues", child)
+	testwait.Receive(t, "the child's create, before it reads its parent", trace.arrived)
+	made := dispatchRequest(t, r.h, http.MethodPost, "/api/v1/issues", map[string]any{"project": "TEST", "title": "Made after the child's create began", "force": true}, "alice")
+	if made.Code != http.StatusCreated {
+		t.Fatalf("create the parent: %d %s", made.Code, made.Body)
+	}
+	if parent := decodeBody[model.Issue](t, made); parent.Key != "TEST-3" {
+		t.Fatalf("the parent is %s, want TEST-3", parent.Key)
+	}
+	if moved := dispatchRequest(t, r.h, http.MethodPatch, "/api/v1/issues/TEST-3", map[string]any{"rank": map[string]string{"after": anchor}}, "alice"); moved.Code != http.StatusOK {
+		t.Fatalf("move TEST-3 after %s: %d %s", anchor, moved.Code, moved.Body)
+	}
+	trace.Release()
+	refused := requireCrossRank(t, "child", first, http.StatusConflict)
+	if code, _ := refusalOf(t, refused); code != "RANK_CONTENDED" {
+		t.Fatalf("the child's create: %d %s, want 409 RANK_CONTENDED", refused.Code, refused.Body)
+	}
+	var children int
+	if err := r.db.Pool.QueryRow(context.Background(), `select count(*) from issues where parent_key = 'TEST-3'`).Scan(&children); err != nil {
+		t.Fatal(err)
+	}
+	if children != 0 {
+		t.Fatalf("the refused create wrote %d children of TEST-3", children)
+	}
+	retried := dispatchRequest(t, r.h, http.MethodPost, "/api/v1/issues", child, "alice")
+	if retried.Code != http.StatusCreated {
+		t.Fatalf("retry the child's create: %d %s", retried.Code, retried.Body)
+	}
+	key := decodeBody[model.Issue](t, retried).Key
+	if order := crossRankKeys(r.snapshot().cards); slices.Index(order, key) < slices.Index(order, "TEST-3") {
+		t.Fatalf("the retried child %s stands before its parent TEST-3: %v", key, order)
 	}
 }

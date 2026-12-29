@@ -88,6 +88,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.ExternalOfAnotherProject, Code: apicode.ExternalProjectMismatch},
 			apicode.Refusal{Condition: apicode.TitleNearCopy, Code: apicode.PossibleDuplicate},
 			apicode.Refusal{Condition: apicode.IssueProjectOutOfReach, Code: apicode.NotFound},
+			apicode.Refusal{Condition: apicode.RankPlacementContended, Code: apicode.RankContended},
 		)...),
 	}
 })

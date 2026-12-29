@@ -29,9 +29,9 @@
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
-// records whether it takes the owner locks of an issue write before it tries the board rank keys
-// (RankLockOrder, migration 20261217112819), which a board move that gives other issues new ranks
-// reads before it takes any lock (EarlierRankLockOrder); and server_process_version_forms records the
+// records the order and the keys of the board rank locks it takes (RankLockOrder, migration
+// 20261217112819), which a board move that gives other issues new ranks reads before it takes any
+// lock (EarlierRankLockOrder); and server_process_version_forms records the
 // highest version form the process reads (VersionForms, migration 20261222010750). admit writes
 // each in the statement that writes the process's server_processes row, and deregister and prune
 // delete each in the statement that deletes it.
@@ -232,26 +232,29 @@ func earlierInFleet(ctx context.Context, db store.Queryer, query, what string) (
 
 // RankLockOrder is the rank lock order this build registers in server_process_rank_lock_order
 // (migration 20261217112819; admit): 1, a move that gives other issues new ranks takes the owner
-// locks first and then only tries the board rank keys. A process with no registration row, or a row at
-// 0, is of an earlier build, which takes its project's rank lock before the owner locks.
-const RankLockOrder = 1
+// locks first and then only tries the board rank keys; 2, it also tries the renumber key alone,
+// which every other write of a board rank (an issue create, a move that gives no other issue a new
+// rank, a restored rank) holds shared (boardrank.LockRankWrite). A process with no registration row,
+// or a row below RankLockOrder, is of an earlier build: at 0 it takes its project's rank lock before
+// the owner locks, and at 1 its creates take ranks among the ranks such a move rewrites.
+const RankLockOrder = 2
 
 const selectEarlierRankLockOrder = `
 	select exists (
 		select from server_processes
 		where heartbeat_at > now() - make_interval(secs => $1)
-			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) = 0)`
+			and coalesce((select r.rank_lock_order from server_process_rank_lock_order r where r.instance = server_processes.instance), 0) < $2)`
 
 // EarlierRankLockOrder reports whether a live process of a build before RankLockOrder serves: a
-// server_processes row with no rank registration, or one at 0, whose heartbeat is within
+// server_processes row with no rank registration, or one below RankLockOrder, whose heartbeat is within
 // LiveWindow of the database's now(), as Live counts a process. A row whose heartbeat has lapsed
 // does not count, so the refusal it drives (boardrank.ProbeOlderRelease) ends with the roll rather
 // than with the prune. It is a rollout refusal and no lock-safety rule: an earlier process can
 // register after the read, or serve on with a lapsed heartbeat.
 func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	var earlier bool
-	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
-		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
+	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds(), RankLockOrder).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process records an earlier rank lock order: %w", err)
 	}
 	return earlier, nil
 }

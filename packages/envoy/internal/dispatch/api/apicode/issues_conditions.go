@@ -121,8 +121,9 @@ var (
 	RankInvalid = Condition{"rank invalid"}
 	// RankPlacementContended is a board move refused with nothing applied: one that gives other
 	// issues new ranks (between equal neighbours, or where too few ranks fit) while a process of an
-	// earlier release serves, or any move whose placement changed three times under it
-	// (apicode.RankContended).
+	// earlier release serves, or any move whose placement changed three times under it; or an issue
+	// create refused with nothing applied, whose rank would be that of an issue made after the
+	// create began (apicode.RankContended).
 	RankPlacementContended = Condition{"rank placement contended"}
 	IssueRouteInvalid      = Condition{"issue route invalid"}
 	AdvancesFilterInvalid  = Condition{"advances filter invalid"}
