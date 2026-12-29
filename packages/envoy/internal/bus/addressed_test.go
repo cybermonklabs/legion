@@ -81,7 +81,8 @@ func TestAnAddressedReaderAnswersNoMessageButTheServersRequests(t *testing.T) {
 		{"", "", owns[0]},
 		{"FlowControl Request", "", owns[0]},
 		{"Idle Heartbeat", "", "$JS.FC." + bus.Stream + "." + consumer + ".two words"},
-		{"Idle Heartbeat", "", "$JS.FC." + strings.Repeat("d", 8<<10) + ".hash." + bus.Stream + "." + consumer + ".token"},
+		{"Idle Heartbeat", "", "$JS.FC.KV_envoy_webhook_redelivery.accounthash." + bus.Stream + "." + consumer + ".token"},
+		{"Idle Heartbeat", "", "$JS.FC." + bus.Stream + "." + consumer + "." + strings.Repeat("t", 8<<10)},
 	} {
 		require.NoError(t, admin.PublishMsg(&nats.Msg{Subject: config.DeliverSubject, Reply: row.reply, Header: nats.Header{"Status": {"100"}, "Description": {row.description}, "Nats-Consumer-Stalled": {row.stalled}}}))
 	}
@@ -101,7 +102,11 @@ func TestAnAddressedReaderAnswersNoMessageButTheServersRequests(t *testing.T) {
 	require.Equal(t, "next", string(next.Data), "the first message that the handler got")
 	require.NoError(t, client.Connection().FlushWithContext(testnats.Context(t)))
 	require.NoError(t, admin.FlushWithContext(testnats.Context(t)))
-	require.Empty(t, observed, "what the reader published for messages that the server did not send for itself")
+	var published []string
+	for len(observed) > 0 {
+		published = append(published, (<-observed).Subject)
+	}
+	require.Empty(t, published, "what the reader published for messages that the server did not send for itself")
 	info, err := client.JS().ConsumerInfo(bus.Stream, another)
 	require.NoError(t, err)
 	require.Equal(t, 1, info.NumAckPending, "the other consumer's message stays unconfirmed")
