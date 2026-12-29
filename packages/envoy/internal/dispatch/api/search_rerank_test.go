@@ -492,7 +492,7 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 		status                      int
 		order                       []int
 	}{
-		{"a refusal", echo, searchOutcomeFailed, "HTTP 401 Unauthorized", http.StatusUnauthorized, nil},
+		{"a refusal", echo, searchOutcomeFailed, `azure rerank: HTTP 401"`, http.StatusUnauthorized, nil},
 		{"an answer of another shape", echo, searchOutcomeFailed, "azure decode response", http.StatusOK, nil},
 		{"no answer in time", "", searchOutcomeTimedOut, "context deadline exceeded", 0, nil},
 		{"an order that is not the page's", "", searchOutcomeFailed, "not an order of the page", 0, []int{0, 0}},
@@ -505,6 +505,16 @@ func TestAFailedRerankLogsItsReasonAndNoText(t *testing.T) {
 				heard.WriteString(r.Header.Get("Authorization"))
 				if tc.status == 0 {
 					<-r.Context().Done()
+					return
+				}
+				if tc.status == http.StatusUnauthorized {
+					conn, _, err := http.NewResponseController(w).Hijack()
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					_, _ = fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Length: %d\r\n\r\n%s", tc.status, tc.body, len(tc.body), tc.body)
 					return
 				}
 				w.WriteHeader(tc.status)

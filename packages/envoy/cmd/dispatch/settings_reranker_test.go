@@ -1,13 +1,60 @@
 package main
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var _ = declareSettingReaderCases(map[string]func(*testing.T){
 	"DISPATCH_RERANKER": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "500ms", "DISPATCH_TEST_HOOKS": "1"}, "DISPATCH_RERANKER must be azure or unset")
+		refusedWith(t, map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "500ms"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_RERANKER=reverse")
+		t.Run("router", func(t *testing.T) {
+			database := storetest.Open(t)
+			for _, statement := range []string{
+				`insert into projects (key, name, default_assignee) values ('SAIL', 'Sailing', 'alice')`,
+				`insert into issues (key, project_key, number, title, created_by, rank) values ('SAIL-1', 'SAIL', 1, 'Mariner charts', '{"kind":"user","id":"alice"}', 'U')`,
+				`insert into comments (issue_key, author, body)
+				select 'SAIL-1', '{"kind":"user","id":"alice"}', 'The mariner''s watch, part ' || n from generate_series(1, 3) n`,
+			} {
+				if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := database.DrainSearchItemsQueue(t.Context(), dispatchversions.HeadForm); err != nil {
+				t.Fatal(err)
+			}
+			hits := func(rows map[string]string) []string {
+				t.Helper()
+				response := httptest.NewRecorder()
+				routerFor(t, resolveWith(t, rows), routes.AppContextOptions{Store: database}).ServeHTTP(response,
+					signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/search/results?q=mariner", nil), "alice"))
+				var answer struct{ Results []struct{ ID string } }
+				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK {
+					t.Fatalf("the search answered %d %s: %v", response.Code, response.Body.String(), err)
+				}
+				ids := make([]string, len(answer.Results))
+				for i, result := range answer.Results {
+					ids[i] = result.ID
+				}
+				return ids
+			}
+			want := hits(nil)
+			if len(want) != 4 || want[0] != "SAIL-1" {
+				t.Fatalf("with no reranker the search answered %v, want SAIL-1 above its three comments", want)
+			}
+			slices.Reverse(want[1:])
+			if got := hits(map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "1m", "DISPATCH_TEST_HOOKS": "1"}); !slices.Equal(got, want) {
+				t.Errorf("DISPATCH_RERANKER=reverse answered %v, want SAIL-1 first and the rest reversed, %v", got, want)
+			}
+		})
 	},
 	"DISPATCH_AZURE_RERANK_ENDPOINT": func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_RERANKER": "azure", "DISPATCH_AZURE_RERANK_ENDPOINT": "http://example.com"}, "DISPATCH_AZURE_RERANK_ENDPOINT")
@@ -37,4 +84,15 @@ func TestRerankerSettingsAndCredentials(t *testing.T) {
 	if got := resolveWith(t, rows).Reranker; got.Client == nil || got.Timeout != 500*time.Millisecond {
 		t.Fatal("complete Azure reranker must select a client with its configured bound")
 	}
+	reverse := map[string]string{"DISPATCH_RERANKER": "reverse", "DISPATCH_RERANK_TIMEOUT": "500ms"}
+	refusedWith(t, reverse, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_RERANKER=reverse")
+	reverse["DISPATCH_TEST_HOOKS"] = "1"
+	if got := resolveWith(t, reverse).Reranker; got.Client == nil || got.Client.Identity() != "reverse" || got.Timeout != 500*time.Millisecond {
+		t.Errorf("DISPATCH_RERANKER=reverse with DISPATCH_TEST_HOOKS=1 selects %+v, want the reverse kind with its configured bound", got)
+	}
+	reverse["DISPATCH_AZURE_RERANK_ENDPOINT"] = "https://example.com"
+	refusedWith(t, reverse, "DISPATCH_AZURE_RERANK_ENDPOINT")
+	delete(reverse, "DISPATCH_AZURE_RERANK_ENDPOINT")
+	delete(reverse, "DISPATCH_RERANK_TIMEOUT")
+	refusedWith(t, reverse, "DISPATCH_RERANK_TIMEOUT must be a positive Go duration")
 }

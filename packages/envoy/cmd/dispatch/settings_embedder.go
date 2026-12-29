@@ -4,7 +4,7 @@ var _ = declareSettingGroup(settingGroup{
 	Order: 100,
 	Settings: []setting{
 		{Name: "DISPATCH_EMBEDDER", Default: "`bedrock`", Required: "no",
-			Description: "Where meaning search reaches Cohere Embed v4: `bedrock` (AWS Bedrock, on the AWS SDK's own region and credentials; with no region, search is keyword-only) or `azure` (Azure AI Foundry, configured by the `DISPATCH_AZURE_EMBED_*` settings, each of which `bedrock` refuses, and by the shared Azure sign-in, which an `azure` model group reads too)." +
+			Description: "Where meaning search reaches Cohere Embed v4: `bedrock` (AWS Bedrock, on the AWS SDK's own region and credentials; with no region, search is keyword-only) or `azure` (Azure AI Foundry, configured by the `DISPATCH_AZURE_EMBED_*` settings, each of which `bedrock` refuses, and by the shared Azure sign-in, which an `azure` reranker and an `azure` model group read too)." +
 				" Different processes can use different embedder settings during a release. Only processes configured " +
 				"for the active embedder identity run the embedding queue. If the model service or Entra does not " +
 				"answer, Dispatch still starts. Search returns keyword results and marks the fallback. The embedding " +

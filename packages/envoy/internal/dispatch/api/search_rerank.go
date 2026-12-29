@@ -39,12 +39,18 @@ func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) 
 	p.inputs = append(p.inputs, rerank.Input{Kind: kind, OwnerKey: key, OwnerTitle: title, DocumentName: document, Text: indexed})
 }
 
+func skipSearchRerank(ctx context.Context) {
+	searchTraceOf(ctx).start(searchStepRerank).end("skipped")
+}
+
 func (r SearchReranking) finishPage(ctx context.Context, params searchParameters, page *searchPage) error {
 	if len(page.inputs) == 0 {
+		skipSearchRerank(ctx)
 		return nil
 	}
 	started := time.Now()
-	step := searchTraceOf(ctx).start(searchStepRerank)
+	trace := searchTraceOf(ctx)
+	step := trace.start(searchStepRerank)
 	bound, cancel := context.WithTimeout(ctx, r.Timeout)
 	defer cancel()
 	positions, err := r.Client.Rerank(bound, params.text, page.inputs)
@@ -70,7 +76,7 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	}
 	if err != nil {
 		page.RerankFallback = outcome
-		slog.Warn(searchRerankUnavailableLine, "outcome", outcome, "error", err)
+		slog.Warn(searchRerankUnavailableLine, "search_id", trace.recordID(), "outcome", outcome, "error", err)
 	}
 	start := min(params.offset, len(page.Results))
 	end := min(params.offset+params.limit, len(page.Results))

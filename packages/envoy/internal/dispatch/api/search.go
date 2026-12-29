@@ -1666,6 +1666,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 			parameters.engine = &engine
 		}
 	}
+	reranking := s.deps.SearchReranking
+	parameters.rerank = reranking.Client != nil && !parameters.keywordsOnly && parameters.versions == nil && parameters.offset < searchRerankDepth
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.text)
 	step.end(searchOutcomeOK)
@@ -1688,11 +1690,12 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 		if nodes == 0 {
 			parameters.noteShape(ctx, searchShapeNone)
+			if parameters.rerank {
+				skipSearchRerank(ctx)
+			}
 			return displaymodel.SearchResponse{Results: []displaymodel.SearchResult{}, Limit: parameters.limit, Offset: parameters.offset}, nil
 		}
 	}
-	reranking := s.deps.SearchReranking
-	parameters.rerank = reranking.Client != nil && !parameters.keywordsOnly && parameters.versions == nil && parameters.offset < searchRerankDepth
 	var releaseMeaning func()
 	run := s.runKeywordOnlyDegraded
 	busy := false

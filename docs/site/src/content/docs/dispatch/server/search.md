@@ -248,6 +248,7 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, reranker or reranker timeout.
 Turning the reranker on or off changes it too.
+A search that could be reranked but has no hits makes no model call, and records its `rerank` step as `skipped`.
 In a record that a build from before the BM25 ranking stored, `broadened` marks a second search over the question's rarest words, whose steps are `rarest_words` and `broadened_statement`.
 The `fallback_reason` `embed_timeout` also marks a search that ended its embedding to keep `searchEmbedWaitReserve` for the page statement.
 `embed_cancelled` is the search's own end, as when a person types on or an answer run's deadline passes.

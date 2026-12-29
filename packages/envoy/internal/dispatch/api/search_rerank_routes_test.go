@@ -95,8 +95,12 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 			}
 			return nil, errors.New("unavailable")
 		})}
+		logged := captureLog(t)
 		response := read()
 		id := searchIDOf(t, target, response)
+		if warned := logged.Lines("dispatch search: reranking"); strings.Count(warned, "level=WARN") != 1 || !strings.Contains(warned, " search_id="+id+" ") {
+			t.Errorf("%s: logged %q, want one warning that names its search, %s", outcome, warned, id)
+		}
 		if !bounded || deadline.Sub(entered) > bound {
 			t.Errorf("%s: the reranker's call ends %s after it began (bounded %t), want at most %s", outcome, deadline.Sub(entered), bounded, bound)
 		}
@@ -123,6 +127,52 @@ func TestSearchRerankerFailureKeepsFusedOrderAndRecordsItsTime(t *testing.T) {
 			outcome == "timed_out" && (record.Steps[i].US < bound.Microseconds() || previous.TookMS < bound.Milliseconds()) {
 			t.Errorf("%s: the timed step is missing from the search: %+v, took_ms=%d", outcome, record, previous.TookMS)
 		}
+	}
+}
+
+func TestAFullSearchWithNoHitsRecordsASkippedRerank(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, query string
+		want        []string
+	}{
+		{"no item holds the word", "q=mariner", []string{"skipped"}},
+		{"no word to search by", "q=the", []string{"skipped"}},
+		{"keywords only", "q=mariner&keywords_only=true", nil},
+		{"no reranker", "q=mariner", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+			if tc.name != "no reranker" {
+				served.deps.SearchReranking = SearchReranking{Timeout: time.Minute, Client: rerankForTest(func(context.Context, string, []rerank.Input) ([]int, error) {
+					t.Error("a search with no hits called the reranker")
+					return nil, nil
+				})}
+			}
+			target := "/api/v1/search/results?" + tc.query
+			response := serveSearch(handler, searchAs(target, "alice", ""))
+			id := searchIDOf(t, target, response)
+			if answer := decodeBody[displaymodel.SearchResponse](t, response); len(answer.Results) != 0 || answer.RerankFallback != "" {
+				t.Fatalf("the search answered %+v, want no hits and no fallback", answer)
+			}
+			served.detached.Wait()
+			record := oneSearchRecord(t, database, "id = $1::uuid", id)
+			var outcomes []string
+			for _, step := range record.Steps {
+				if step.Name != "rerank" {
+					continue
+				}
+				outcomes = append(outcomes, step.Outcome)
+				if step.US >= time.Millisecond.Microseconds() {
+					t.Errorf("the skipped rerank took %d us, want 0 ms", step.US)
+				}
+			}
+			if !slices.Equal(outcomes, tc.want) {
+				t.Errorf("the record's rerank steps are %v, want %v: %+v", outcomes, tc.want, record.Steps)
+			}
+			requireStepsWithinTotal(t, tc.name, record)
+		})
 	}
 }
 

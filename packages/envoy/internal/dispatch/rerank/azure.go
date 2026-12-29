@@ -131,7 +131,7 @@ func (c *AzureClient) Rerank(ctx context.Context, query string, inputs []Input) 
 		response.Body.Close()
 	}()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return nil, fmt.Errorf("rerank: azure rerank: HTTP %s", response.Status)
+		return nil, fmt.Errorf("rerank: azure rerank: HTTP %d", response.StatusCode)
 	}
 	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
 	var decoded azureRerankResponse
