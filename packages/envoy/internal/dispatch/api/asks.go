@@ -32,7 +32,7 @@ import (
 )
 
 const maxAskOptions = 8
-const maxAskInputUnits = 1000
+const maxAskInputUnits = asks.InputUnits
 
 const (
 	askHintLimit         = 8

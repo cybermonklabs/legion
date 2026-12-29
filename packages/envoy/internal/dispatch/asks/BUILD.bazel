@@ -4,6 +4,7 @@ go_library(
     name = "asks",
     srcs = [
         "followers.go",
+        "input.go",
         "invalid.go",
         "node_answer.go",
         "settle.go",
