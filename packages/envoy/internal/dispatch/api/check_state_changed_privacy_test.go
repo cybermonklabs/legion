@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -376,6 +377,66 @@ func TestCheckStatesNameOnlyThePullRequestsTheirReaderSees(t *testing.T) {
 			live := dial(t, reader.login, nil)
 			check(t, reader.login, live, f.appendCheckStates(t), reader.pulls)
 		})
+	}
+}
+
+func TestAnEventAboutAHiddenPullRequestKeepsItsPlaceAndLosesItsPayload(t *testing.T) {
+	t.Parallel()
+	f := newCheckStateFixture(t, nil)
+	f.makePrivate(t, "CHKHIDE")
+	server := httptest.NewServer(f.handler)
+	testcleanup.Add(t, server.Close)
+	pulls := []int{checkStateOwnPull, checkStateHiddenClaimedPull}
+	members := map[string][]string{
+		"pull_request.finalized":                 {"repository", "number", "head", "merge", "state", "base", "protected"},
+		"workflow.task.github_readiness.changed": {"repository", "number", "head"},
+	}
+	for _, kind := range pullRequestEvents {
+		var payloads []any
+		for _, number := range pulls {
+			whole := map[string]any{
+				"repository": checkStateRepo, "number": number, "head": fmt.Sprintf("%040d", number), "merge": strings.Repeat("b", 40),
+				"state": "merged", "base": "main", "protected": true,
+			}
+			payload := map[string]any{}
+			for _, member := range members[kind] {
+				payload[member] = whole[member]
+			}
+			payloads = append(payloads, payload)
+		}
+		for _, reader := range []struct {
+			name, login string
+			hides       bool
+		}{
+			{"reader of both projects", accessOwner, false},
+			{"full member outside the private project", accessFull, true},
+			{"limited member", accessRestricted, true},
+		} {
+			t.Run(kind+", "+reader.name, func(t *testing.T) {
+				live := f.dialEvents(t, server, reader.login, nil)
+				appended := f.appendOnVisible(t, kind, model.CheckStatesActor, payloads...)
+				for where, got := range f.servedEvents(t, server, reader.login, live, appended) {
+					for index, event := range appended {
+						at := slices.IndexFunc(got, func(served feedEvent) bool { return served.ID == event.id })
+						if at < 0 || got[at].Type != kind || deref(got[at].IssueKey) != f.visible {
+							t.Errorf("%s leaves out the event about pull request %d, its type or its issue", where, pulls[index])
+							continue
+						}
+						want := event.payload
+						if reader.hides && pulls[index] == checkStateHiddenClaimedPull {
+							want = json.RawMessage(`{}`)
+						}
+						var servedPayload, wantPayload map[string]any
+						if err := errors.Join(json.Unmarshal(got[at].Payload, &servedPayload), json.Unmarshal(want, &wantPayload)); err != nil {
+							t.Fatal(err)
+						}
+						if !reflect.DeepEqual(servedPayload, wantPayload) {
+							t.Errorf("%s serves the event about pull request %d with %s, want %s", where, pulls[index], got[at].Payload, want)
+						}
+					}
+				}
+			})
+		}
 	}
 }
 

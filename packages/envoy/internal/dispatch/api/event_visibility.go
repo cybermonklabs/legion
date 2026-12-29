@@ -255,10 +255,14 @@ func (s *server) eventPayloadFor(ctx context.Context, receiver model.Viewer, eve
 	return projected, !bytes.Equal(projected, stored), nil
 }
 
+// pullRequestEvents are about one pull request, and their whole payload describes it.
+var pullRequestEvents = []string{"pull_request.finalized", "workflow.task.github_readiness.changed"}
+
 // eventPullRequests are the pull requests that the event's payload names by number, where its projection asks
 // eventReader.pullRequests whether the reader sees them.
 func eventPullRequests(event model.Event) ([]delivery.PullRequestKey, error) {
-	if event.Type != model.CheckStateChangedEventType && event.Type != model.StepRecordedEventType {
+	aboutOne := slices.Contains(pullRequestEvents, event.Type)
+	if event.Type != model.CheckStateChangedEventType && event.Type != model.StepRecordedEventType && !aboutOne {
 		return nil, nil
 	}
 	raw, _ := event.Payload.(json.RawMessage)
@@ -267,17 +271,22 @@ func eventPullRequests(event model.Event) ([]delivery.PullRequestKey, error) {
 	}
 	var named struct {
 		Repo         string `json:"repo"`
+		Repository   string `json:"repository"`
+		Number       int    `json:"number"`
 		PullRequest  int    `json:"pull_request"`
 		PullRequests []int  `json:"pull_requests"`
 	}
 	if err := json.Unmarshal(raw, &named); err != nil {
 		return nil, err
 	}
-	numbers := named.PullRequests
-	if event.Type == model.StepRecordedEventType {
+	repo, numbers := named.Repo, named.PullRequests
+	switch {
+	case event.Type == model.StepRecordedEventType:
 		numbers = []int{named.PullRequest}
+	case aboutOne:
+		repo, numbers = named.Repository, []int{named.Number}
 	}
-	repo := strings.ToLower(named.Repo)
+	repo = strings.ToLower(repo)
 	pulls := make([]delivery.PullRequestKey, len(numbers))
 	for index, number := range numbers {
 		pulls[index] = delivery.PullRequestKey{Repo: repo, Number: number}
@@ -445,6 +454,14 @@ func askOfEvent(event model.Event) (string, error) {
 }
 
 func projectEventFields(event *model.Event, payload json.RawMessage, reader eventReader) (json.RawMessage, error) {
+	if slices.Contains(pullRequestEvents, event.Type) {
+		pulls, err := eventPullRequests(*event)
+		if err != nil || len(pulls) == 1 && reader.pullRequests[pulls[0]] {
+			return nil, err
+		}
+		// The event itself stays: it tells the daemon of the issue's project to read the workflow again.
+		return json.RawMessage(`{}`), nil
+	}
 	projection := contracts.ProjectableDispatchEvent(event.Type)
 	controller := event.Type == projectControllerChanged
 	checkState := event.Type == model.CheckStateChangedEventType
