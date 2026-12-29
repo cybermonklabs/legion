@@ -187,9 +187,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 	}
 
 	for _, guarded := range []struct {
-		name    string
-		blocks  []*pmdoc.Node
-		repair  int
+		name   string
+		blocks []*pmdoc.Node
+		repair int
 	}{
 		{"a link definition in a front-matter node, with a call after it", []*pmdoc.Node{
 			opening("Opening paragraph."), front("---\n[x]: https://example.com\n---"), opening("A paragraph calls [x]."), alpha(), bravo(),
@@ -198,10 +198,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 	} {
 		guarded.blocks[guarded.repair].Attrs.BlockID = pmdoc.Some("verbatim-block")
 		rows = append(rows, editCostGuardedRow{
-			name:    guarded.name,
-			tree:    &pmdoc.Node{Type: "doc", Children: guarded.blocks},
-			ops:     []model.EditOp{{Op: "delete", Block: "verbatim-block"}},
-
+			name: guarded.name,
+			tree: &pmdoc.Node{Type: "doc", Children: guarded.blocks},
+			ops:  []model.EditOp{{Op: "delete", Block: "verbatim-block"}},
 		})
 	}
 
@@ -230,10 +229,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 		}}},
 	} {
 		rows = append(rows, editCostGuardedRow{
-			name:    "narrowed: " + readsBack.name,
-			tree:    &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{readsBack.block, alpha(), bravo()}},
-			ops:     replaceAlpha,
-
+			name: "narrowed: " + readsBack.name,
+			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{readsBack.block, alpha(), bravo()}},
+			ops:  replaceAlpha,
 		})
 	}
 	for _, start := range []struct{ kind, open string }{
@@ -242,10 +240,9 @@ func editCostGuardedRows() []editCostGuardedRow {
 	} {
 		opener := &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{html(start.open), {Type: "text", Text: " opening paragraph."}}}
 		rows = append(rows, editCostGuardedRow{
-			name:  fmt.Sprintf("narrowed: an html block start %s (%s) at a line's start", start.open, start.kind),
-			tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{opener, alpha(), bravo()}},
-			ops:   replaceAlpha,
-
+			name: fmt.Sprintf("narrowed: an html block start %s (%s) at a line's start", start.open, start.kind),
+			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{opener, alpha(), bravo()}},
+			ops:  replaceAlpha,
 		})
 	}
 	folded := func(longSFirst bool) *pmdoc.Node {
@@ -268,19 +265,17 @@ func editCostGuardedRows() []editCostGuardedRow {
 		{"folded labels: the same definitions with the long s first", true},
 	} {
 		rows = append(rows, editCostGuardedRow{
-			name:  labels.name,
-			tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{folded(labels.longSFirst), alpha(), bravo()}},
-			ops:   replaceAlpha,
-
+			name: labels.name,
+			tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{folded(labels.longSFirst), alpha(), bravo()}},
+			ops:  replaceAlpha,
 		})
 	}
 
 	literalPadding := "|" + strings.Repeat(" h |", 1001) + "\n|" + strings.Repeat(" - |", 1001) + "\n" + strings.Repeat("| b |\n", 101)
 	rows = append(rows, editCostGuardedRow{
-		name:  "literal HTML tables past the read-back padding budget",
-		tree:  &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{alpha(), midLine(html("\n\n" + literalPadding)), bravo()}},
-		ops:   []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds the words the edit rewrites.", With: "- First item.\n- Second item."}},
-
+		name: "literal HTML tables past the read-back padding budget",
+		tree: &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{alpha(), midLine(html("\n\n" + literalPadding)), bravo()}},
+		ops:  []model.EditOp{{Op: "replace", Find: "Alpha paragraph holds the words the edit rewrites.", With: "- First item.\n- Second item."}},
 	})
 
 	for _, table := range []struct {
@@ -364,7 +359,7 @@ func editCostContentRows() []editCostContentRow {
 		},
 		{
 
-			name:  "deleted content",
+			name: "deleted content",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.Insert(txn, 0, "gone ", nil)
 				text.Delete(txn, 0, 5)
@@ -372,7 +367,7 @@ func editCostContentRows() []editCostContentRow {
 		},
 		{
 
-			name:  "a format marker",
+			name: "a format marker",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 
 				text.Format(txn, 0, 5, crdt.Attributes{"strong": crdt.Attributes{"marker": "**"}})
@@ -380,39 +375,35 @@ func editCostContentRows() []editCostContentRow {
 		},
 		{
 
-			name:  "a string embed",
+			name: "a string embed",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.InsertEmbed(txn, 0, "an embedded string", nil)
 			},
-
 		},
 		{
 
-			name:  "a map embed",
+			name: "a map embed",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.InsertEmbed(txn, 0, map[string]any{"kind": "image"}, nil)
 			},
-
 		},
 		{
 
-			name:  "binary content",
+			name: "binary content",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.InsertEmbed(txn, 0, []byte{0x01, 0x02, 0x03}, nil)
 			},
-
 		},
 		{
 
-			name:  "a list of values",
+			name: "a list of values",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.InsertEmbed(txn, 0, []any{"one", 2.0}, nil)
 			},
-
 		},
 		{
 
-			name:  "a shared type",
+			name: "a shared type",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.InsertEmbed(txn, 0, crdt.NewMapPrelim(), nil)
 			},
@@ -420,7 +411,7 @@ func editCostContentRows() []editCostContentRow {
 		},
 		{
 
-			name:  "a subdocument",
+			name: "a subdocument",
 			craft: func(txn *crdt.Transaction, text *crdt.YXmlText) {
 				text.InsertEmbed(txn, 0, crdt.New(), nil)
 			},
@@ -430,7 +421,6 @@ func editCostContentRows() []editCostContentRow {
 
 			name:     "a move",
 			craftDoc: editCostCraftContentMove,
-
 		},
 	}
 }
