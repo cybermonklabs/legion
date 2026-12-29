@@ -94,7 +94,7 @@ func (h *ciTrimHead) suiteCompleted(suite uint64, conclusion string, at time.Tim
 	h.t.Helper()
 	observation := ciSuiteCompleted(ciTrimOwner, ciTrimRepo, ciTrimNumber, ciTrimSHA, suite, conclusion, at.Format(time.RFC3339))
 	observation.SuiteLatestRuns = latest
-	if err := h.rig.store.RecordSuite(testnats.Context(h.t), observation); err != nil {
+	if _, err := h.rig.store.RecordSuite(testnats.Context(h.t), observation); err != nil {
 		h.t.Fatalf("fold check suite %d: %v", suite, err)
 	}
 }
