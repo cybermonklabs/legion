@@ -3,6 +3,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
 # gazelle:build_tags sandbox_retained_role_init
+# gazelle:build_tags sandbox_runtime_suite
 
 go_library(
     name = "sandbox",
@@ -266,6 +267,7 @@ go_test(
         "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
+        "suite_test.go",
         "suspend_unconnected_test.go",
         "task_launch_recovery_test.go",
         "testpg_disk_test.go",
@@ -341,6 +343,7 @@ go_test(
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
@@ -475,6 +478,23 @@ go_tagged_test(
         "requires-userns",
         "x86_64",
     ],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "sandbox_runtime_suite",
+    tags = ["x86_64"],
     tools = [
         "git",
         "jj",

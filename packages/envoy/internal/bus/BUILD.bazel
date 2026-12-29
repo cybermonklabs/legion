@@ -1,4 +1,7 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# keep
+ALONE = ["TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved"]
 
 # gazelle:build_tags envoy_twobuild
 # gazelle:build_tags odatrace
@@ -7,6 +10,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "bus",
     srcs = [
+        "acknowledged_sends.go",
         "adoption.go",
         "async.go",
         "bucket_grant.go",
@@ -49,11 +53,13 @@ go_library(
         "kv_stored_keys.go",
         "kv_watcher.go",
         "lane_rule.go",
+        "line_fit.go",
         "listener_ci_repairs.go",
         "marker_gate.go",
         "nats.go",
         "no_stream.go",
         "operator_made.go",
+        "orbit_v0_4_0.go",
         "origin_fit.go",
         "payload_size.go",
         "private_projects_writer.go",
@@ -63,6 +69,8 @@ go_library(
         "recovery.go",
         "refusal_reads.go",
         "relay_frame.go",
+        "reply_path.go",
+        "reply_path_reads.go",
         "request_lost.go",
         "requests_under.go",
         "retention_durable.go",
@@ -82,6 +90,7 @@ go_library(
         "stored.go",
         "stored_header_block.go",
         "stream.go",
+        "stream_batched.go",
         "stream_exists.go",
         "stream_extra_twobuild.go",
         "stream_state.go",
@@ -90,6 +99,8 @@ go_library(
         "subscribe_accepted.go",
         "takeover.go",
         "testhooks.go",
+        "window_answers.go",
+        "window_batch.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -113,6 +124,7 @@ go_library(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nuid//:nuid",
+        "@com_github_synadia_io_orbit_go_jetstreamext//:jetstreamext",
         "@org_golang_x_crypto//chacha20poly1305",
         "@org_golang_x_net//proxy",
     ],
@@ -123,6 +135,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "account_state_test.go",
+        "acknowledged_sends_test.go",
         "add_consumer_line_test.go",
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
@@ -300,6 +313,10 @@ go_test(
         "registration_lost_test.go",
         "release_test.go",
         "remote_nats_test.go",
+        "reply_caps_test.go",
+        "reply_path_dispatch_grant_test.go",
+        "reply_path_live_test.go",
+        "reply_path_state_test.go",
         "request_cancel_lock_test.go",
         "request_denied_window_test.go",
         "request_lost_disconnect_line_test.go",
@@ -373,6 +390,7 @@ go_test(
         "stored_test.go",
         "stored_unreadable_count_test.go",
         "stored_unreadable_test.go",
+        "stream_batched_test.go",
         "stream_cap_reconnect_test.go",
         "stream_config_test.go",
         "stream_ensure_lost_test.go",
@@ -400,11 +418,21 @@ go_test(
         "takeover_records_test.go",
         "takeover_resend_test.go",
         "update_stream_loss_test.go",
+        "window_answers_test.go",
+        "window_batch_close_internal_test.go",
+        "window_batch_internal_test.go",
+        "window_batch_test.go",
+        "window_fence_test.go",
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",
+        "window_send_bench_test.go",
         "write_deadline_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ALONE),
+    ],  # keep
     data = glob([
         "testdata/acks/*.json",
         "testdata/consumer-list/*.json",
@@ -466,8 +494,21 @@ go_test(
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
+        "@com_github_synadia_io_orbit_go_jetstreamext//:jetstreamext",
         "@org_golang_x_crypto//chacha20poly1305",
     ],
+)
+
+# keep
+go_test_part(
+    name = "bus_takeover_conflict_test",
+    size = "small",
+    of = "bus_test",
+    args = [
+        "-test.run",
+        anchored(ALONE),
+    ],
+    shared = True,
 )
 
 # keep

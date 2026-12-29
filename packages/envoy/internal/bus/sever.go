@@ -13,11 +13,14 @@ import (
 	"weak"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/natsconn"
 )
 
 var errSevered = errors.New("bus: the connection was severed")
 
 type severableDialer struct {
+	*natsconn.ClientDialer
 	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 	severing context.Context
 	cancel   context.CancelFunc
@@ -32,12 +35,14 @@ type severableDialer struct {
 
 func newSeverableDialer(dial func(ctx context.Context, network, address string) (net.Conn, error)) *severableDialer {
 	severing, cancel := context.WithCancel(context.Background())
-	return &severableDialer{dial: dial, severing: severing, cancel: cancel}
+	d := &severableDialer{dial: dial, severing: severing, cancel: cancel}
+	d.ClientDialer = natsconn.NewClientDialer(d.connect)
+	return d
 }
 
 type socketSlot struct{}
 
-func (d *severableDialer) Dial(network, address string) (net.Conn, error) {
+func (d *severableDialer) connect(_ context.Context, network, address string) (net.Conn, error) {
 	var socket net.Conn
 	conn, err := d.dial(context.WithValue(d.severing, socketSlot{}, &socket), network, address)
 	if err != nil {
