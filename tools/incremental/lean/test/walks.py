@@ -4,15 +4,16 @@
     walks.py --work DIR --toolchain DIR [--lake SETTING...] [--program NAME=COMMAND...] [--control NAME=COMMAND...]
         [--walks N] [--steps N] [--from N] [--lanes N] [--jobs N] [--wrap COMMAND] [CASE...]
 
-A walk begins with the project of three cases, of those that are named or of all, built. In each step it makes one change more to the sources as they were at first,
-or takes one of its changes back, so that at most `HELD` hold at once, and builds. So a program has results of many states to
-choose from, some of which failed. A change is one that `losses.drops` makes, or two imports change places, a command moves to
-another module, a number is another one, a definition is made private or protected, an import has another form, or a module imports
-one more of another case. Many of these fail, and then the same modules have to fail as from nothing.
+A walk begins with the project of three cases, of those that are named or of all, built. In each step it makes one change more to
+the sources as they were at first, or takes one of its changes back, so that at most `HELD` hold at once, and builds. So a program
+has results of many states to choose from, some of which failed. A change is one that `losses.drops` makes, or two imports change
+places, a command moves to another module, a number is another one, a definition is made private or protected, an import has
+another form, or a module imports one more of another case. Many of these fail, and then the same modules have to fail as from
+nothing.
 
-The programs are those of `run_edits.py`. A walk is the same whenever it is made again with its number and the same cases. After a step that left
-something wrong the sources before and after it are in DIR/wrong, and the walk goes on from a build from nothing. It fails if that
-happens to a program that is no control, if a control does not do it, or if no module was kept.
+The programs are those of `run_edits.py`. A walk is the same whenever it is made again with its number and the same cases. After a
+step that left something wrong the sources before and after it are in DIR/wrong, and the walk goes on from a build from nothing.
+It fails if that happens to a program that is no control, if a control does not do it, or if no module was kept.
 """
 
 import argparse

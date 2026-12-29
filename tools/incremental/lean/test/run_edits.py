@@ -53,7 +53,7 @@ PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig"
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.«»-]+)(.*)")
 ERROR = re.compile(r"(?:\./)?((?:Garden|Losses)\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
-NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean")
+NO_MODULE = re.compile(r"there is no file ((?:Garden|Losses|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Losses|Lean/)\S*)\.lean|unknown module prefix or module: ((?:Garden|Losses)[\w.]*)")
 FAILED = re.compile(r"(?:✖ \[\d+/\d+\] \w+|failed) ((?:Garden|Losses)[\w.«»-]*)")
 ENDED = re.compile(r"Lean exited with code \d+")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
@@ -201,6 +201,15 @@ def verdict(ours, our_errors, theirs, their_errors, our_modules=None):
 # Lean asks about the header of a module as a whole, with its imports and the names of all that it declares. So a module that
 # prints the imports of another compiles for a new name there too. Lake keeps it if only the code of the other is loaded.
 NEEDLESS = {edit: {"Garden.Veil.Imports"} for edit in ("private-name", "private-seen", "private-other")}
+# Two modules that declare one name count as something else for the engine when they change places.
+NEEDLESS["places-changed-twin"] = {"Losses.PlacesChangedTwin.Beside"}
+# What a module that begins with `module` sees of an import hangs on what is public there. The engine has no key for that yet, so
+# all that the import gives is one key, and such a module compiles whenever it changes. Lake looks at each name there too.
+HEADED = re.compile(r"\s*(?:/-.*?-/\s*|--[^\n]*\n\s*)*module\b", re.DOTALL)
+WHOLE = re.compile(r'"qcontrib"\]\} was \S+ and is \S+ and gives something else$')
+# what the engine's Lean program refuses to build, and says so
+REFUSED = {"run-precompiled": "its library is compiled to native code that Lean loads"}
+TOGETHER = " (together)"
 
 
 INDEX = pathlib.Path("usage/v1/tci")
@@ -216,16 +225,18 @@ def errors(done):
     if done.returncode == 2:
         return ["it stopped: " + done.stderr[-300:]]
     said = done.stdout + done.stderr
-    lines = [line.partition("; it ran, because ")[0] for line in said.splitlines() if line.startswith(("error: ", "failed "))]
-    each = [part for line in lines for part in re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line)]
-    crashed, module, placed = set(), None, False
+    each, crashed, module, placed, ours = [], set(), None, False, False
     for line in said.splitlines():
+        # the engine's line of a module goes on wherever a message has lines of its own
+        ours = line.startswith("failed ") or (ours and not UNIT.match(line))
+        if ours or line.startswith("error: "):
+            each += re.split(r"; (?=(?:\./)?(?:Garden|Losses)\S*\.lean:\d)", line.partition("; it ran, because ")[0])
         if found := FAILED.match(line):
             module, placed = found[1], False
         placed |= bool(ERROR.search(line))
         if module and not placed and (found := ENDED.search(line)):
             crashed.add(f"{module.replace('.', '/')}.lean:0:0: {found[0]}")
-    absent = {f"there is no {(found[1] or found[2]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
+    absent = {f"there is no {(found[1] or found[2] or found[3]).replace('/', '.')}" for found in NO_MODULE.finditer(said)}
     return sorted({found[1].strip() for part in each if (found := ERROR.search(part))} | crashed | absent)
 
 
@@ -406,7 +417,7 @@ def projects(options):
         # what a case changes in the project's own file would hold for all
         same = [case for case in cases if not case.lakefile]
         if same:
-            yield Project("together", lambda root: losses.write_project(same, root), [[loss_edit(case) for case in same]])
+            yield Project("together", lambda root: losses.write_project(same, root), [[dataclasses.replace(edit, name=edit.name + TOGETHER) for edit in map(loss_edit, same)]])
     alone = lambda case: lambda root: losses.write_project([case], root)
     if "losses" in options.of:
         for case in cases:
@@ -484,6 +495,9 @@ def judge(edit, base, ours, fresh, sound, changed):
     for reason in (sound, ours.stopped(), fresh.stopped()):
         if reason:
             row["not judged"].append(reason)
+    refused = REFUSED.get(edit.name.removesuffix(TOGETHER))
+    if refused and ours.has == set() and "failed " in ours.said and refused in ours.said:
+        return row | {"refused": refused, "differs": {}, "kept wrongly": [], "needless": [], "not judged": []}
     if not row["compared"]:
         row["not judged"].append("nothing was compared")
     for module in sorted(differs):
@@ -554,8 +568,9 @@ class Lane:
             project.write(tree)
             edit_tree(group, tree, sources(tree))
 
-        fresh, between_wrong = self.from_nothing(make), set()
+        fresh, between_wrong = self.from_nothing(make), collections.defaultdict(dict)
         now = {path.relative_to(self.nothing.tree): text for path, text in sources(self.nothing.tree).items()}
+        after = {str(path.with_suffix("")).replace("/", "."): text for path, text in now.items() if path.suffix == ".lean"}
         ours = {}
         for program in self.programs:
             program.again()
@@ -565,17 +580,18 @@ class Lane:
                 edit_tree(group, program.tree)
                 between = program.build()
                 failed = {module for module, parts in between.parts.items() if "errors" in parts}
-                said = {module for edit in group for module in edit.first_fails or ()}
-                if between.stopped() or (failed != said and any(edit.first_fails is not None for edit in group)):
-                    between_wrong.add(program.name)
-                    sound = sound | {program.name: f"in the build between, {sorted(failed)} failed and not {sorted(said)}: {between.said[-1500:]}"}
+                for edit in group:
+                    mine = set(filter(edit.mine, failed))
+                    if between.stopped() or (edit.first_fails is not None and mine != edit.first_fails):
+                        between_wrong[edit.name][program.name] = f"in the build between, {sorted(mine)} failed and not {sorted(edit.first_fails or ())}: {between.said[-1500:]}"
             edit_tree(group, program.tree, originals)
             ours[program.name] = program.build()
         changed = {str(path.with_suffix("")).replace("/", ".") for path in old.keys() | now.keys() if path.suffix == ".lean" and old.get(path) != now.get(path)}
         for edit in group:
             mine = set(filter(edit.mine, changed))
             row = about(edit, base, fresh, mine)
-            row["by"] = {name: judge(edit, base, build, fresh, sound[name], mine) | {"wrong between": name in between_wrong} for name, build in ours.items()}
+            row["by"] = {name: judge(edit, base, build, fresh, between_wrong[edit.name].get(name, sound[name]), mine) | {"wrong between": name in between_wrong[edit.name]} for name, build in ours.items()}
+            row["headed"] = sorted(module for module, text in after.items() if edit.mine(module) and HEADED.match(text))
             if edit.library == "Garden":
                 row["from nothing"] = fresh.raw
             yield row
@@ -603,6 +619,8 @@ def table(rows, options):
 
 
 def outcome(one):
+    if one.get("refused"):
+        return f"refused: {one['refused']}"
     if one["not judged"]:
         return "NOT JUDGED"
     if one["kept wrongly"]:
@@ -655,8 +673,16 @@ def summary(rows, options):
         print(f"    kept wrongly: {wrong}\n    compiled to something else: {other}\n    compiled needlessly: {needless}")
         good &= not (unknown or wrong or other) and bool(mine)
         if name not in LAKE and lakes:
-            more = {row["edit"]: set(row["by"][name]["ran"]) - row["by"][lakes[0]]["ran"].keys() - set(row["by"][lakes[0]]["kept wrongly"]) for row in judged}
-            more = {edit: sorted(left) for edit, modules in more.items() if (left := modules - NEEDLESS.get(edit, set()))}
+            more, whole = {}, {}
+            for row in judged:
+                ran, theirs = row["by"][name]["ran"], row["by"][lakes[0]]
+                # Lake stops at a header that it can't follow, before it compiles the module
+                extra = {module for module, why in ran.items() if not why.startswith("failed")} - theirs["ran"].keys() - set(theirs["kept wrongly"])
+                all_of = {module for module in extra & set(row["headed"]) if WHOLE.search(ran[module])}
+                whole |= {row["edit"]: sorted(all_of)} if all_of else {}
+                if left := extra - all_of - NEEDLESS.get(row["edit"].removesuffix(TOGETHER), set()):
+                    more[row["edit"]] = {module: ran[module][:300] for module in sorted(left)}
+            print(f"    compiled and kept by {lakes[0]}, since they begin with `module`: {sum(map(len, whole.values()))} modules after {len(whole)} edits: {whole}")
             print(f"    compiled and kept by {lakes[0]}, and not known to be: {more}")
             good &= not more
     if controls:
