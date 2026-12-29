@@ -802,6 +802,7 @@ counts.
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
 It serves counters, gauges and histograms in the Prometheus text format.
+[Server metrics](/legion/dispatch/server/metrics/) says how to combine a series across processes and when a series has no sample.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried,
