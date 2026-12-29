@@ -621,7 +621,7 @@ describe("the activity pane", () => {
     cleanup();
     renderPage(view, SESSION);
     expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
-      "Waiting for the session to report its work."
+      "Nothing to show until the session reports its work."
     );
   });
 

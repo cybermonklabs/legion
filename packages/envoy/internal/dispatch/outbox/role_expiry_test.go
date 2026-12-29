@@ -400,6 +400,11 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
+	if _, err := rig.database.Pool.Exec(ctx, `
+		update events set type = 'comment.created', payload = payload || '{"id": "not-a-uuid"}' where id = $1
+	`, event.ID); err != nil {
+		t.Fatalf("make event %d a comment's whose id is no uuid: %v", event.ID, err)
+	}
 
 	planted, err := rig.client.JS().Publish(envoybustest.KeptRoleSubject(other), lane[0].Data)
 	if err != nil {

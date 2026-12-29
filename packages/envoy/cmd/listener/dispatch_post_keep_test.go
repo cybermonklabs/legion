@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -541,30 +542,30 @@ func TestADeliverysNoticeClaimIsTakenOverForTheReasonItWasMade(t *testing.T) {
 		holder    string
 		cursor    bus.KeptRoleCursor
 		at        time.Duration
-		reason    deadLetterReason
+		reason    rolenotice.Reason
 		forwarded bool
 		reported  bool
 		claim     string
 	}{
-		{"a copy no walk claimed, read after its hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, deadLetterExpired, false, true, "expired"},
-		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, deadLetterExpired, true, true, "expired_unconfirmed"},
-		{"a delivery mode claim taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode"}, 3 * time.Hour, deadLetterDeliveryMode, false, false, "delivery_mode"},
-		{"a delivery mode claim of a forwarded copy taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode_unconfirmed"}, 3 * time.Hour, deadLetterDeliveryMode, true, false, "delivery_mode_unconfirmed"},
-		{"a copy no walk claimed, read inside its hour for a holder that does not take its delivery mode", refuser, bus.KeptRoleCursor{Kept: 6}, 30 * time.Minute, deadLetterDeliveryMode, false, true, "delivery_mode"},
-		{"a forward's claim taken over inside the hour for a holder that does not take its delivery mode", refuser, forward, 30 * time.Minute, deadLetterDeliveryMode, true, true, "delivery_mode_unconfirmed"},
+		{"a copy no walk claimed, read after its hour", "", bus.KeptRoleCursor{Kept: 6}, time.Hour + time.Minute, rolenotice.Expired, false, true, "expired"},
+		{"a forward's claim taken over after the hour", "", forward, time.Hour + time.Minute, rolenotice.Expired, true, true, "expired_unconfirmed"},
+		{"a delivery mode claim taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode"}, 3 * time.Hour, rolenotice.DeliveryMode, false, false, "delivery_mode"},
+		{"a delivery mode claim of a forwarded copy taken over after the hour", "", bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: "delivery_mode_unconfirmed"}, 3 * time.Hour, rolenotice.DeliveryMode, true, false, "delivery_mode_unconfirmed"},
+		{"a copy no walk claimed, read inside its hour for a holder that does not take its delivery mode", refuser, bus.KeptRoleCursor{Kept: 6}, 30 * time.Minute, rolenotice.DeliveryMode, false, true, "delivery_mode"},
+		{"a forward's claim taken over inside the hour for a holder that does not take its delivery mode", refuser, forward, 30 * time.Minute, rolenotice.DeliveryMode, true, true, "delivery_mode_unconfirmed"},
 	} {
 		first := judged(tc.holder, tc.cursor, tc.at)
-		if first.step != keptCopyExpiryNotice || first.drop.reason != tc.reason || first.drop.forwarded != tc.forwarded || (first.report != nil) != tc.reported {
+		if first.step != keptCopyExpiryNotice || first.drop.Reason != tc.reason || first.drop.Forwarded != tc.forwarded || (first.report != nil) != tc.reported {
 			t.Fatalf("%s: judged %+v, want a notice for %s with forwarded %t and a report: %t", tc.name, first, tc.reason, tc.forwarded, tc.reported)
 		}
-		claimed := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: first.drop.claimReason()}
+		claimed := bus.KeptRoleCursor{Kept: 6, Claiming: 7, DeadLetter: claimReason(first.drop)}
 		if claimed.DeadLetter != tc.claim {
 			t.Fatalf("%s: the notice's claim names %q, want %q", tc.name, claimed.DeadLetter, tc.claim)
 		}
 		for _, at := range []time.Duration{59 * time.Minute, 3 * time.Hour} {
 			again := judged("", claimed, at)
-			if again.step != keptCopyExpiryNotice || again.drop.reason != tc.reason || again.drop.forwarded != tc.forwarded ||
-				again.drop.claimReason() != tc.claim || (again.report != nil) != (tc.reason == deadLetterExpired) {
+			if again.step != keptCopyExpiryNotice || again.drop.Reason != tc.reason || again.drop.Forwarded != tc.forwarded ||
+				claimReason(again.drop) != tc.claim || (again.report != nil) != (tc.reason == rolenotice.Expired) {
 				t.Fatalf("%s: its claim taken over by a clock %s after the keep is judged %+v, want a notice for %s with forwarded %t under the claim %q, reported only for an expired copy",
 					tc.name, at, again, tc.reason, tc.forwarded, tc.claim)
 			}
@@ -684,8 +685,9 @@ func TestAReleasedForwardClaimStillSaysItsForwardMayHaveReachedAHolder(t *testin
 					if tc.forwarded {
 						says = "The message may have reached that session."
 					}
-					if len(letters) != 1 || len(notices) != 0 || !strings.Contains(letters[0], says) || !strings.Contains(letters[0], deadLetterNewKey) {
-						t.Fatalf("the walk after the copy's hour sent the letters %q and the notices %+v, want one letter that says %q and %q", letters, notices, says, deadLetterNewKey)
+					newKey := "To send the message again, send it as a new message with a new key."
+					if len(letters) != 1 || len(notices) != 0 || !strings.Contains(letters[0], says) || !strings.Contains(letters[0], newKey) {
+						t.Fatalf("the walk after the copy's hour sent the letters %q and the notices %+v, want one letter that says %q and %q", letters, notices, says, newKey)
 					}
 					return
 				}
@@ -1010,19 +1012,19 @@ func TestEachExpiryNoticeNamesWhyItsCopyEnded(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name        string
-		drop        keptRoleDrop
+		drop        rolenotice.Drop
 		cause, mode string
 	}{
-		{"the copy's hour ended", keptRoleDrop{reason: deadLetterExpired}, listenerwire.KeptExpiryCauseExpired, ""},
-		{"the holder does not advertise the copy's mode", keptRoleDrop{reason: deadLetterDeliveryMode, holder: "ses_h", mode: "steer"},
+		{"the copy's hour ended", rolenotice.Drop{Reason: rolenotice.Expired}, listenerwire.KeptExpiryCauseExpired, ""},
+		{"the holder does not advertise the copy's mode", rolenotice.Drop{Reason: rolenotice.DeliveryMode, Holder: "ses_h", Mode: "steer"},
 			listenerwire.KeptExpiryCauseDeliveryMode, "steer"},
-		{"a walk took over the claim of a delivery mode drop", keptRoleDrop{reason: deadLetterDeliveryMode}, listenerwire.KeptExpiryCauseDeliveryMode, ""},
-		{"the hub holds a message for another role under the copy's id", keptRoleDrop{reason: deadLetterKeyConflict, forwarded: true},
+		{"a walk took over the claim of a delivery mode drop", rolenotice.Drop{Reason: rolenotice.DeliveryMode}, listenerwire.KeptExpiryCauseDeliveryMode, ""},
+		{"the hub holds a message for another role under the copy's id", rolenotice.Drop{Reason: rolenotice.KeyConflict, Forwarded: true},
 			listenerwire.KeptExpiryCauseKeyConflict, ""},
 	} {
 		notice := keptCopyExpiry("cause-role", stored, item, stored.Time.Add(time.Minute), tc.drop)
-		if notice.Cause != tc.cause || notice.Mode != tc.mode || notice.ForwardUnconfirmed != tc.drop.forwarded {
-			t.Errorf("%s: the notice is %+v, want cause %q, mode %q and forward_unconfirmed %t", tc.name, notice, tc.cause, tc.mode, tc.drop.forwarded)
+		if notice.Cause != tc.cause || notice.Mode != tc.mode || notice.ForwardUnconfirmed != tc.drop.Forwarded {
+			t.Errorf("%s: the notice is %+v, want cause %q, mode %q and forward_unconfirmed %t", tc.name, notice, tc.cause, tc.mode, tc.drop.Forwarded)
 		}
 		encoded, err := json.Marshal(notice)
 		if err != nil {
