@@ -24,5 +24,6 @@ vacuum analyze public.document_search;
 analyze public.artifacts;
 analyze public.artifact_versions;
 select case when a.project_key = 'PADDOC' then 'added' else 'own' end, count(*), 'bytes of text', round(avg(octet_length(v.markdown))), percentile_disc(array[0.5, 0.9, 0.99]) within group (order by octet_length(v.markdown)),
-    'bytes of vector', round(avg(pg_column_size(d.search))), percentile_disc(array[0.5, 0.9, 0.99]) within group (order by pg_column_size(d.search)), 'words', round(avg(length(d.search)))
+    'bytes of vector', round(avg(pg_column_size(d.search))), percentile_disc(array[0.5, 0.9, 0.99]) within group (order by pg_column_size(d.search)), 'words', round(avg(length(d.search))),
+    'before any planted word: bytes of vector', round(avg(pg_column_size(v.search))), 'words', round(avg(length(v.search)))
   from public.document_search d join public.artifacts a on a.id = d.artifact_id left join public.artifact_versions v on v.artifact_id = d.artifact_id and v.number = d.number group by 1 order by 1;

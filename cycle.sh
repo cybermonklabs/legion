@@ -30,7 +30,8 @@ p=sys.argv[1]; s=open(p).read()
 if re.search(r'\bstrings\.', s) and '\t"strings"\n' not in s: open(p,'w').write(s.replace('\t"strconv"\n', '\t"strconv"\n\t"strings"\n', 1)); print('NAMED final: the import of strings is put back in search_as_of.go, which the merge of the two drops')
 P
   fi
-  if [ $side = exact ]; then python3 - /work/tmp/exact/$A/search_as_of.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
+  if [ $side = par ] && grep -rq 'func FillSearchVectors' /work/tmp/par/$A/; then cp $L/probe-par/*_test.go /work/tmp/par/$A/ || return 1; fi
+  if [ $side = exact ] || [ $side = exactn ]; then python3 - /work/tmp/$side/$A/search_as_of.go <<'P' || { echo "PROVES NOTHING: the oracle's change does not fit"; return 1; }
 import sys
 p=sys.argv[1]; s=open(p).read(); a='x.embedding <=> $9::vector'; assert s.count(a)==2, s.count(a); open(p,'w').write(s.replace(a, '('+a+') + 0'))
 P
@@ -41,18 +42,18 @@ migrate() { local tree=$1 dir=packages/envoy/internal/dispatch/store/migrations 
     grep -qx "$f" $S/applied 2>/dev/null && continue; q z_kept_$N -f /work/tmp/$tree/$dir/$f > /dev/null && echo "$f" >> $S/applied && echo "NAMED migration $f of $tree is applied" || { echo "PROVES NOTHING: migration $f"; return 1; }; done; }
 current() { [ -z "$PINS" ] || return 0; local now=$(tip $BRANCH); [ ${#now} != 40 ] || [ "$now" = "$H" ] || { echo "NAMED MOVED: $BRANCH stands at $now, so the round of $H ends"; exit 0; }; }
 stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(mark $s) ] && return 0; current; echo "NAMED STAGE $s of $T starts $(date -u +%T)"; local was=$rc; rc=0; do_$s; local c=$?
-  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = equal ] || [ $s = truth ] || [ $s = load ] && exit 0; rc=1; return 1; }
+  [ $c = 0 ] && [ $rc = 0 ] || { down 2>/dev/null; echo "PROVES NOTHING: stage $s of $T ended $c, rc $rc $(date -u +%T)"; touch $(mark $s); [ $s = trees ] || [ $s = equal ] || [ $s = truth ] || [ $s = vectors ] || [ $s = load ] && exit 0; rc=1; return 1; }
   touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
 R=Z_REPLAY=$RP
 do_trees() { true; }
 ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
   local landed=$(git log --first-parent --format='%H %s' $M..$mt 2>/dev/null | grep -F '(#15601)' | tail -1 | cut -c1-40); if [ -n "$landed" ] && git merge-base --is-ancestor $landed $B; then B=$(git rev-parse $landed^); echo "NAMED REFERENCE: #15601 is on main as $landed, so answers are compared with the last main before it"; fi
   plans; echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
-  ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
+  ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); pp=$(cat $L/probe-par/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
   [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; migrate rank || return 1
-  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph" ] || { tree par $P && echo "$P $B $ph" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
+  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph $pp" ] || { tree par $P && echo "$P $B $ph $pp" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
   if [ -n "$PINS" ]; then [ $(wc -w <<< "$PINS") = 3 ] && [ -n "$P" ] || { echo 'PROVES NOTHING: two pinned heads are not built'; return 1; }; echo "NAMED HEADS $H and $P: $(git diff --stat $H $P -- . ':!*_test.go' | tail -1)"; git diff --name-status $H $P | sed 's/^/NAMED HEADS DIFFER /' | head -60
-    diff -rq /work/tmp/rank/$A /work/tmp/par/$A | grep -E 'z_tester_|zz_|as_of_meaning_cost' && { echo 'PROVES NOTHING: the rig is not the same in the two heads'; return 1; }; echo "NAMED HEADS: the tester's rig is the same in both"; fi
+    diff -rq /work/tmp/rank/$A /work/tmp/par/$A | grep -E 'z_tester_|zz_|as_of_meaning_cost' | grep -v 'z_tester_fill_test.go' && { echo 'PROVES NOTHING: the rig is not the same in the two heads'; return 1; }; echo "NAMED HEADS: the tester's rig is the same in both"; fi
   q z_kept_$N -F $'\t' -c 'select name, setting, coalesce(unit, chr(32)) from pg_settings' > $O/settings-here.tsv; python3 $L/settings.py $L/production-settings.tsv $O/settings-here.tsv || [ $N != Rp ] || { echo 'PROVES NOTHING: a setting of this server is not production'"'"'s'; return 1; }
   q z_kept_$N -c "select 'NAMED SETTINGS $N: ' || string_agg(name || '=' || setting, ' ' order by name) from pg_settings where source <> 'default' or name like '%parallel%' or name in ('max_worker_processes', 'work_mem', 'effective_cache_size', 'jit', 'effective_io_concurrency')" | cut -c1-1800
   q z_kept_$N -c "select 'NAMED DATABASE $N: ' || (select count(*) from public.events) || ' events, ' || (select count(*) from public.embeddings) || ' windows, ' || pg_size_pretty(pg_database_size(current_database())) || ', PostgreSQL ' || current_setting('server_version') || ', shared_buffers ' || current_setting('shared_buffers') || ', random_page_cost ' || current_setting('random_page_cost') || ', workers per gather ' || current_setting('max_parallel_workers_per_gather')"; }
@@ -70,7 +71,7 @@ do_det() { [ $N = Rs ] || return 1; local d=z_kept_R2; q postgres -c "drop datab
   python3 $L/sametables.py <(grep ' built ' $O/tables-det-1.txt) <(grep ' built ' $O/tables-det-2.txt) 2>&1 | say $T-det; q postgres -c "drop database if exists $d with (force)" > /dev/null; true; }  # two builds of one seed, hours apart: a column that differs holds the clock
 do_equal() { marked z_kept_$N $L/old-touched.tsv && psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $O/tables-$N-built.txt || return 1
   python3 $L/sametables.py <(grep ' built ' $L/old-tables.txt) <(grep ' built ' $O/tables-$N-built.txt) 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # a rebuilt database is the old one, before anything is added to it
-answers() { local c; serve exact exact 18204 || return 1; rm -f $O/$T-equal.jsonl; AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-equal.jsonl exact=18204 > $O/$T-equal.txt 2>&1; c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-equal.txt | say $T-equal; return 1; }
+answers() { local c; serve exact ${1:-exact} 18204 || return 1; rm -f $O/$T-equal.jsonl; AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-equal.jsonl exact=18204 > $O/$T-equal.txt 2>&1; c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-equal.txt | say $T-equal; return 1; }
   python3 $L/equal.py $L/old-pairs.json $O/$T-equal.jsonl 2>&1 | say $T-equal; [ ${PIPESTATUS[0]} = 0 ]; }  # the old database's 368 answers to searches of real words, with the documents in
 alike() { python3 $L/replay.py oracle $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl 2>&1 | sed "s/as main made exact/with $3 as without/" | say $T-$2; [ ${PIPESTATUS[0]} = 0 ] || return 1; emit $O/$T-exact-$1.jsonl $O/$T-exact-$2.jsonl; }
 fill() { REACH_SCALE=$REACH python3 $L/plant4.py fill "$(dsn)" $RP $O/planted-$N-f$F.json $F $L 2>&1 | say $T-fill; return ${PIPESTATUS[0]}; }
@@ -124,6 +125,12 @@ do_lanes() { local k; twice $CAND $CPORT || return 1; for k in 2 4; do lane $k $
 do_slow() { decided $CAND $CPORT $T-$CAND-slow Z_SLOW_MEANING=1000; }
 do_eval() { :; }
 do_five() { local miss=0; decide5 rank 18203 $T-rank || return 1; [ -z "$P" ] || decide5 par 18202 $T-par || return 1; grep -q 'DECIDES' $O/$T-rank-verdict5.txt && grep -q '^VERDICT pass' $O/$T-*-verdict5.txt || miss=1; [ $miss = 0 ] || inner; }  # the head, then the other form, on one database
+do_vectors() { [ -n "$P" ] && [ -e /work/tmp/par/$A/z_tester_fill_test.go ] || { echo "NAMED VECTORS: no head of this round has the table"; return 0; }; local v t0=$SECONDS
+  run $T-fillvectors par TestTesterFillVectors Z_DB=z_kept_$N || { tail -5 $O/$T-fillvectors.log; return 1; }
+  q z_kept_$N -c 'vacuum analyze public.search_vectors' > /dev/null; v=$(q z_kept_$N -F ' ' -c "select public.search_vectors_ready(), (select count(*) from (select kind, id, model, embedded_at, project_key, covers, embedding from public.embeddings where kind in ('issue', 'ask_part', 'message_block') and embedding is not null and model is not null and embedded_at is not null) e full join public.search_vectors v using (kind, id) where (e.model, e.embedded_at, e.project_key, e.covers, e.embedding) is distinct from (v.model, v.embedded_at, v.project_key, v.covers, v.embedding)), (select count(*) from public.search_vectors), pg_size_pretty(pg_total_relation_size('public.search_vectors'))")
+  echo "NAMED VECTORS of $N: ready, rows unlike embeddings, rows, size: $v; $((SECONDS - t0)) s"; [[ $v == 't 0 '* ]]; }  # the second head's table is whole before anything is asked of it
+do_usage() { [ -e /work/tmp/par/$A/z_tester_fill_test.go ] || return 0; serve par par 18202 $R || return 1; python3 $L/tableuse.py $RP 18202 $O/$T-usage.jsonl 2>&1 | say $T-usage; [ ${PIPESTATUS[0]} = 0 ] || rc=1; down; emit $O/$T-usage.jsonl; }
+do_newref() { local n=3fcf61e94dcd1aaf99123ca76712dac0472e03cb; git fetch -q --no-tags $URL $n; B=$n tree exactn $n && answers exactn; }  # the reference build on the main that both heads hold, against the stored answers
 do_truth() { local two= heads=rank:$O/$T-rank-asked.jsonl old=none; asked rank rank-asked || return 1; [ -z "$P" ] || { two=par=18202; heads="$heads par:$O/$T-par-asked.jsonl"; asked par par-asked && serve par par 18202 || return 1; }; [ $N != Rp ] || old=$L/old-pairs.json; serve rank rank 18203 && serve exact exact 18204 || return 1; rm -f $O/$T-truth.jsonl
   AT="early,middle,recent,8 minutes" QUERIES=2 python3 $L/turns3.py same $O/places-$N.json $O/$T-truth.jsonl rank=18203 $two exact=18204 > $O/$T-truth.txt 2>&1; local c=$?; down; [ $c = 0 ] || { tail -3 $O/$T-truth.txt | say $T-truth; return 1; }; emit $O/$T-truth.jsonl
   python3 $L/truth.py $O/$T-truth.jsonl $old $O/$T-exact-filled.jsonl $heads 2>&1 | say $T-truth; [ ${PIPESTATUS[0]} = 0 ]; }  # on the filled database both heads against the reference build: this decides the answers
@@ -140,5 +147,5 @@ do_base() { local t0=$SECONDS f; psql "$(dsn)" -XAtq -F ' ' -f $L/tables.sql > $
   echo "NAMED BASE $N: $(wc -l < $O/tables-$N.txt) tables, $(awk '{s+=$3} END {print s}' $O/tables-$N.txt) rows, hash of all $(sha256sum $O/tables-$N.txt | cut -c1-16), $((SECONDS - t0)) s; the queries of the answers are printed"; }  # what a rebuilt database is compared with; it changes nothing
 ready || { echo "PROVES NOTHING: the round of $T could not start"; for s in $WANT; do touch $(mark $s); done; exit 0; }
 CAND=rank; CPORT=18203; [ -z "$P" ] || { CAND=par; CPORT=18202; }  # the candidate is the parallel form while its branch stands apart
-for s in equal load truth five eight one same matrix lanes slow hand base det lists prev shares; do stage $s; done
+for s in equal load vectors truth five usage eight one same matrix lanes slow hand base det lists prev newref shares; do stage $s; done
 echo "NAMED ROUND $T is over $(date -u +%T)"; exit 0
