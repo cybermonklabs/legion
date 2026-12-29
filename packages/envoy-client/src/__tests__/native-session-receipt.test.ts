@@ -63,13 +63,18 @@ test("RC1: a receipt cannot pass an open copy and handled can lie beyond the pla
   rig.word("m3", "handled");
   expect(rig.last("receipt").request).toMatchObject({
     verb: "receipt",
-    request: { places: new Map(), handled: { message_id: "m3", log_seq: 30n, log_id: "l1" } },
+    request: expect.objectContaining({
+      places: new Map(),
+      handled: expect.objectContaining({ message_id: "m3", log_seq: 30n, log_id: "l1" }),
+    }),
   });
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map() });
   rig.word("m1", "handled");
   expect(rig.last("receipt").request).toMatchObject({
     verb: "receipt",
-    request: { places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]) },
+    request: expect.objectContaining({
+      places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
+    }),
   });
 });
 
@@ -298,10 +303,10 @@ test("RC12: project_removed is automatic, not handled by the host", () => {
   expect(rig.acts).toContainEqual({ kind: "project-removed", messageId: "m1", project: "ACME" });
   expect(rig.last("receipt").request).toMatchObject({
     verb: "receipt",
-    request: {
+    request: expect.objectContaining({
       handled: null,
       places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
-    },
+    }),
   });
 });
 
@@ -349,10 +354,10 @@ test("RC14: an empty visible page is receipted immediately with its own through"
   expect(rig.calls("receipt")).toHaveLength(1);
   expect(rig.last("receipt").request).toMatchObject({
     verb: "receipt",
-    request: {
+    request: expect.objectContaining({
       handled: null,
       places: new Map([[session, { seq: 43n, log_seq: 430n, log_id: "l1" }]]),
-    },
+    }),
   });
 });
 

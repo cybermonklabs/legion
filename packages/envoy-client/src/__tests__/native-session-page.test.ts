@@ -95,7 +95,10 @@ test("RD5: an old put-off resets reading and holds the receipt below the dropped
   expect(currentReceipt(rig).places.get(session)?.seq).toBe(1n);
   expect(messages(rig)).toHaveLength(5);
   rig.advance(5000);
-  expect(rig.last("mail").request).toMatchObject({ verb: "mail", request: { after: new Map() } });
+  expect(rig.last("mail").request).toMatchObject({
+    verb: "mail",
+    request: expect.objectContaining({ after: new Map() }),
+  });
   rig.answer("mail", page([copy(2), copy(3), copy(4), copy(5), copy(6)]));
   expect(messages(rig).slice(5)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
 });
@@ -120,7 +123,9 @@ test("RD5: an old host put-off before the new first page waits then returns by t
   rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4), copy(5)]));
   rig.word("m5", "not-now").word("m4", "not-now").word("m3", "not-now");
   rig.advance(9999);
-  expect(rig.last("mail").request).toMatchObject({ request: { after: new Map() } });
+  expect(rig.last("mail").request).toMatchObject({
+    request: expect.objectContaining({ after: new Map() }),
+  });
 });
 
 test("RD6: a hidden server-unreadable copy returns by its id after reconnect", () => {
@@ -137,7 +142,10 @@ test("RD7: a first read runs with a full row and a dropped page cannot block rer
   rig.word("m1", "not-now").word("m2", "not-now");
   rig.advance(5000);
   expect(rig.calls("mail")).toHaveLength(3);
-  expect(rig.last("mail").request).toMatchObject({ verb: "mail", request: { after: new Map() } });
+  expect(rig.last("mail").request).toMatchObject({
+    verb: "mail",
+    request: expect.objectContaining({ after: new Map() }),
+  });
   rig.answer("mail", page([copy(1), copy(2), copy(3), copy(4)]));
   expect(messages(rig).slice(2)).toEqual(["m1", "m2"]);
 });

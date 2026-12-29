@@ -813,10 +813,12 @@ test("LV2: a lost copy and the one behind it come in order after the wait that t
   const heard = isNext(ready(), live(copy(42)), gate).state;
   const waits = numbered(heard, [], 40, { retry_after_ms: 1000 }).state;
   expect(readWanted(waits, { now: 999, isFree: true })).toBeUndefined();
-  expect(readWanted(waits, { now: 1000, isFree: true })).toMatchObject({
-    after: new Map([["s", 40n]]),
-    reach: 42n,
-  });
+  expect(readWanted(waits, { now: 1000, isFree: true })).toEqual(
+    expect.objectContaining({
+      after: new Map([["s", 40n]]),
+      reach: 42n,
+    })
+  );
   const next = numbered(waits, [copy(41), copy(42)], 42);
   expect(ids(next.copies)).toEqual(["m41", "m42"]);
   expect(readWanted(next.state, { now: 1000, isFree: true })).toBeUndefined();
@@ -828,7 +830,9 @@ test("LV4: four copies that come live over a full row lead to one read once a ca
     state = isNext(state, live(copy(seq)), { ...gate, isFree: false }).state;
     expect(readWanted(state, { now: 0, isFree: false })).toBeUndefined();
   }
-  expect(readWanted(state, free)).toMatchObject({ after: new Map([["s", 40n]]), reach: 44n });
+  expect(readWanted(state, free)).toEqual(
+    expect.objectContaining({ after: new Map([["s", 40n]]), reach: 44n })
+  );
   const next = numbered(state, range(41, 44), 44);
   expect(ids(next.copies)).toEqual(["m41", "m42", "m43", "m44"]);
   expect(readWanted(next.state, free)).toBeUndefined();
@@ -845,10 +849,12 @@ test("LV11: the message behind a live gap waits for the read that brings both", 
   const lost = isNext(ready(), { mailbox_id: "m1", copy: { kind: "gap", seq: 41n } }, gate).state;
   const behind = isNext(lost, live(copy(42)), gate);
   expect(behind.kind).toBe("read");
-  expect(readWanted(behind.state, free)).toMatchObject({
-    after: new Map([["s", 40n]]),
-    reach: 42n,
-  });
+  expect(readWanted(behind.state, free)).toEqual(
+    expect.objectContaining({
+      after: new Map([["s", 40n]]),
+      reach: 42n,
+    })
+  );
   const next = numbered(behind.state, [copy(42)], 42, { gaps: [gap] });
   expect(next.gaps).toEqual([gap]);
   expect(ids(next.copies)).toEqual(["m42"]);

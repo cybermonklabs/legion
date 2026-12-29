@@ -37,7 +37,7 @@ test("LV2: a hole drops live text, names reach, and honors the page wait", () =>
   expect(rig.state.row.entries).toEqual([]);
   expect(rig.last("mail").request).toMatchObject({
     verb: "mail",
-    request: { reach: 42n, after: new Map([[session, 40n]]) },
+    request: expect.objectContaining({ reach: 42n, after: new Map([[session, 40n]]) }),
   });
   rig.answer("mail", page([], 40n, { retry_after_ms: 1000 }));
   const count = rig.calls("mail").length;
