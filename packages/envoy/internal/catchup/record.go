@@ -152,14 +152,17 @@ func (s *Service) recordWaits(why string) {
 }
 
 func (s *Service) countDropped(p *logins) {
-	dropped, err := p.heartbeats.Dropped()
-	if err != nil {
-		return
+	more := 0
+	for _, sub := range p.subscriptions() {
+		dropped, err := sub.Dropped()
+		if err != nil {
+			continue
+		}
+		p.mu.Lock()
+		more += max(0, dropped-p.dropped[sub])
+		p.dropped[sub] = max(p.dropped[sub], dropped)
+		p.mu.Unlock()
 	}
-	s.mu.Lock()
-	more := dropped - p.dropped
-	p.dropped = max(p.dropped, dropped)
-	s.mu.Unlock()
 	if more <= 0 {
 		return
 	}

@@ -221,7 +221,10 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 		"_INBOX.other.reply", "_INBOX_envoy.session.ses_a.context-a.reply", "_INBOX_envoy.session.ses_a.context-a.roles.reply",
 		natsgrant.CatchupStoreInbox + ".reply", catchupImportReply, catchupHeartbeat,
 	}
-	refusedSubscribes := []string{natsgrant.CatchupHeartbeats, "envoy.catchup.v1.read.session.*.*", catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply"}
+	refusedSubscribes := []string{
+		natsgrant.CatchupHeartbeats + " another-queue", "envoy.catchup.v1.read.session.*.*", "envoy.catchup.v1.read.session.*.* " + natsgrant.CatchupQueue,
+		catchupReply, natsgrant.CatchupStoreInbox + ".reply", "_INBOX.other.reply",
+	}
 	for _, row := range []struct {
 		name    string
 		widened natsgrant.Permissions
@@ -252,9 +255,11 @@ func TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore(t *testing.T) {
 			for _, key := range []string{presenceKey, readServiceKey} {
 				require.Equal(t, row.reaches, hub.storesPresence(t, key), "%s is stored", key)
 			}
-			for _, subject := range refusedSubscribes {
+			require.True(t, hub.receives(t, login, natsgrant.CatchupHeartbeats, "", catchupHeartbeat), "the heartbeats with no queue")
+			for _, entry := range refusedSubscribes {
+				subject, queue, _ := strings.Cut(entry, " ")
 				probe := strings.NewReplacer("*.*", "ses_a.context-a").Replace(subject)
-				require.Equal(t, row.reaches, hub.receives(t, login, subject, "", probe), "a plain subscription to %s", subject)
+				require.Equal(t, row.reaches, hub.receives(t, login, subject, queue, probe), "a subscription to %s", entry)
 			}
 		})
 	}

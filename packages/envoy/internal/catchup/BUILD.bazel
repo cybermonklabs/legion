@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "catchup",
     srcs = [
+        "apart.go",
         "attendance.go",
         "heartbeat.go",
         "logins.go",
@@ -37,6 +38,7 @@ go_test(
     name = "catchup_test",
     size = "small",
     srcs = [
+        "apart_live_test.go",
         "attendance_live_test.go",
         "attendance_test.go",
         "export_test.go",
@@ -50,12 +52,15 @@ go_test(
         "rights_live_test.go",
         "settings_test.go",
         "silence_live_test.go",
+        "silent_cut_live_test.go",
     ],
     embed = [":catchup"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
@@ -67,6 +72,7 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
     ],
 )
