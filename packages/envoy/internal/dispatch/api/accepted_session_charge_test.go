@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"mime/multipart"
@@ -50,8 +51,9 @@ import (
 // as on a keyed resolve or reword of an ask, where a resolve by the session that asked, or by a
 // token without the person scope, is charged to the body's session whatever ?session= names; and a
 // token without the person scope that names another session than the path is refused at the caller
-// gate and charged as itself, on the report of an unsubscribe request too, whose gate admits the
-// path's own session and charges it. A session id
+// gate and charged as itself, on the list and the report of unsubscribe requests too, whose gate
+// admits the path's own session, which is charged; a session that a credential proves is charged
+// for that list, and for the list of another session, which it may not read. A session id
 // longer than the line keeps is stored with its key, and charged at both calls, cut as the line
 // cuts it. A keyed role-holder write by the shared token and a keyed
 // controller write by a token without the person scope, each naming a session its gate refuses,
@@ -247,6 +249,34 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		accepted := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusNotFound)
 		accepted.send(t, report(pathSession, "an-accepted-report"), pathSession)
 		accepted.send(t, report(pathSession, "an-accepted-report"), pathSession)
+	})
+
+	const unsubscribeRequests = "/api/v2/agents/%s/unsubscribe-requests"
+
+	t.Run("the list of unsubscribe requests read by a token without the person scope", func(t *testing.T) {
+		rig := newRig(t)
+		handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+		token := mintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
+		target := fmt.Sprintf(unsubscribeRequests, pathSession)
+		accepted := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK)
+		accepted.send(t, jsonRequest(t, http.MethodGet, target, token.Token, nil), pathSession)
+		refused := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusForbidden)
+		refused.send(t, jsonRequest(t, http.MethodGet, target+"?session="+named, token.Token, nil), token.ID)
+	})
+
+	t.Run("the list of unsubscribe requests read by a credential that proves its session", func(t *testing.T) {
+		rig := newRig(t)
+		broker := newBrokerTokenRigOn(t, rig.options)
+		caller := newBrokerCaller(t)
+		const token = "a-dev-box-token-that-lists-its-unsubscribe-requests"
+		broker.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+		list := func(session string) *http.Request {
+			return caller.presenting(t, http.MethodGet, fmt.Sprintf(unsubscribeRequests, session), token, nil)
+		}
+		accepted := measureCharges(broker.handler, rig.logged, rig.charged, "session", http.StatusOK)
+		accepted.send(t, list(brokerTestSession), brokerTestSession)
+		refused := measureCharges(broker.handler, rig.logged, rig.charged, "session", http.StatusForbidden)
+		refused.send(t, list(pathSession), brokerTestSession)
 	})
 
 	for _, route := range []struct {
