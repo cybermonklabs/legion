@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch preserves the needs and issue attributes typed in a plan when its reader cannot see the named issue, so reading and saving the whole plan keeps its dependencies. Details that Dispatch adds about a hidden issue remain concealed.
+time: 2026-12-29T07:05:00Z
+custom:
+    Issue: INFRA-10020
