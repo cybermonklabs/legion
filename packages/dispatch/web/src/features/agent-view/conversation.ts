@@ -29,6 +29,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import {
   type AgentStreamToolCallView,
+  type AgentStreamToolEnd,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
@@ -488,6 +489,7 @@ export type ToolThreadPart = Extract<ThreadPart, { type: "tool-call" }> & {
   readonly title?: string;
   readonly images?: AgentImagesData;
   readonly tool?: ToolFields;
+  readonly ended?: AgentStreamToolEnd;
 };
 
 type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-call" }>;
@@ -701,6 +703,7 @@ function threadParts(
     const result = results[part.toolCallId];
     const resultImages = shownImages(result?.images, result?.imagesOmitted, part.toolCallId);
     const tool = toolFields(part, result);
+    const ended = tool === undefined ? readAgentStreamToolEnd(result?.status) : undefined;
     const call: ToolThreadPart = {
       argsText: part.argsText,
       isError: result?.isError ?? false,
@@ -714,6 +717,7 @@ function threadParts(
       ...(part.title === undefined ? {} : { title: part.title }),
       ...(resultImages === undefined ? {} : { images: resultImages }),
       ...(tool === undefined ? {} : { tool }),
+      ...(ended === undefined ? {} : { ended }),
     };
     return [call];
   });
