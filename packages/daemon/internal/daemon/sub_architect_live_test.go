@@ -557,9 +557,13 @@ func (r *subArchitectLive) startsWithItsArchitect(key string) api.Issue {
 		r.t.Fatalf("the state shows %s in the tree of %s, want %s", key, got.Tree, r.tree)
 	}
 	architect := r.token(key, claim.RoleArchitect)
-	testwait.Eventually(r.t, "the launch of "+string(architect), func() bool { return r.launched(architect) })
-	r.note("read back: GET /legion/v1/state shows %s in %s at generation %d in the tree of %s on admission slot %d with architect %s; the fake runtime was asked to launch %s",
-		key, got.Phase, got.Generation, got.Tree, got.Slot.Index, got.Architect.State, architect)
+	launch := r.launchSince(architect, 0)
+	if launch.Issue != key || launch.Tree != r.tree || launch.Role != claim.RoleArchitect {
+		r.t.Fatalf("the fake runtime was asked to launch %s on issue %s in the tree of %s as %s, want issue %s in the tree of %s as %s",
+			architect, launch.Issue, launch.Tree, launch.Role, key, r.tree, claim.RoleArchitect)
+	}
+	r.note("read back: GET /legion/v1/state shows %s in %s at generation %d in the tree of %s on admission slot %d with architect %s; the fake runtime was asked to launch %s on issue %s in the tree of %s as %s",
+		key, got.Phase, got.Generation, got.Tree, got.Slot.Index, got.Architect.State, architect, launch.Issue, launch.Tree, launch.Role)
 	return got
 }
 

@@ -36,6 +36,7 @@ Each attempt uses the same request deadline, which the driver caps at the proof 
 It checks session files and budgets through the operator claim listing, notice routing through the listener stand-in, and launches through the fake runtime.
 It reads the daemon's record to check a grandchild's parent.
 Each new child that starts holds a slot and its own architect in the `admitted` phase with Dispatch status `in_progress`.
+The fake runtime must launch that architect on the child's own issue, in T's tree, in the architect role.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
