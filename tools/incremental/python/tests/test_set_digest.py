@@ -83,7 +83,9 @@ def test_equal_sets_built_in_other_orders(module: Any) -> None:
     g, h = _in_two_orders(
         [(shared, f"w{number}") for number in numbers], [(shared, number) for number in numbers]
     )
-    _, holder = _in_two_orders([shared], [(shared, number) for number in numbers])
+    # One first value and 60 second ones leave about one hash seed in 60 with no pair, and the
+    # test then ended before its first assertion (PYTHONHASHSEED=92 at 79069b2b865).
+    _, holder = _in_two_orders([shared], [(shared, number) for number in range(400)])
     pairs = {
         "numbers": (set([1, 9]), set([9, 1])),
         "texts": (set([a, b]), set([b, a])),

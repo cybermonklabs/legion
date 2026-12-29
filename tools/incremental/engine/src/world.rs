@@ -7,7 +7,7 @@ use crate::apart::apart;
 use crate::foreseen::{Entry, Foreseen, Reach, listed_with};
 use crate::hidden::{self, Hidden, Key};
 use crate::message::{Answer, Question};
-use crate::place::{Below, Places};
+use crate::place::{Below, Places, lexical};
 use crate::profile::{self, Class, Span};
 use crate::start::{ACCEPTED, accepts, arguments, environment, host, is_open_for_writing, may, variables};
 use crate::stays::Stays;
@@ -22,6 +22,7 @@ use std::io::{self, ErrorKind, Read, Write as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, Once, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -66,6 +67,8 @@ pub struct World {
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
     /// How many questions were asked of which the answer of the same looks was there already.
     answered_again: Cell<usize>,
+    /// How many paths were followed to see whose output they lead to ([`Ways`]).
+    followed: Cell<usize>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
     /// Whether a stamp was taken that was not among those remembered.
@@ -86,8 +89,11 @@ pub struct World {
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
 struct Looks {
-    /// No other looks of this process have this number. What is worked out from them holds as long as it is the same.
+    /// No other looks of this process have this number. What is worked out from them holds as long as it is the same. It is
+    /// another one once an answer went ([`World::gone_since`]).
     number: u64,
+    /// The number that they began with.
+    first: u64,
     /// The moment before all of them: what is decided with them counts from there, so that a later change shows next time.
     at: Moment,
     /// What `lstat` gave, and what `stat` gave, each with the time right before it looked.
@@ -96,6 +102,238 @@ struct Looks {
     links: HashMap<PathBuf, Option<PathBuf>>,
     /// The answers, each with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]).
     answers: HashMap<Question, (Option<Answer>, u64)>,
+    /// The questions whose answers went while the others stayed, each with the number of the looks since then.
+    gone: Vec<(u64, Question)>,
+    /// Where the engine put an output while these looks stayed, each with the number of the looks since then.
+    put: Vec<(u64, PathBuf)>,
+    /// The looks by their paths, once an output was put.
+    by_path: Option<ByPath>,
+}
+
+/// The questions that were answered and the paths that were looked at, by path. It has those in the project and those above
+/// it, as every output is below the project.
+struct ByPath {
+    root: PathBuf,
+    /// By the bytes of the path without `.` and `..`, so that all below a directory lie side by side behind `directory/`.
+    paths: BTreeMap<OsString, Seen>,
+}
+
+/// What was found at one path.
+#[derive(Default)]
+struct Seen {
+    /// The paths that were looked at, as they were written.
+    paths: Vec<PathBuf>,
+    questions: Vec<Question>,
+}
+
+impl ByPath {
+    fn of(root: &Path, looks: &Looks) -> Self {
+        let mut all = Self { root: lexical(root), paths: BTreeMap::new() };
+        looks.there.iter().flat_map(HashMap::keys).chain(looks.links.keys()).for_each(|path| all.add_path(path));
+        looks.answers.keys().for_each(|question| all.add_question(question));
+        all
+    }
+
+    fn at(&mut self, path: &Path) -> Option<&mut Seen> {
+        let path = lexical(&self.root.join(path));
+        let is_near = path.starts_with(&self.root) || self.root.starts_with(&path);
+        is_near.then(|| self.paths.entry(path.into_os_string()).or_default())
+    }
+
+    fn add_path(&mut self, path: &Path) {
+        if let Some(seen) = self.at(path)
+            && !seen.paths.iter().any(|one| one == path)
+        {
+            seen.paths.push(path.to_owned());
+        }
+    }
+
+    fn add_question(&mut self, question: &Question) {
+        if let Some(seen) = path_of(question).and_then(|path| self.at(Path::new(path))) {
+            seen.questions.push(question.clone());
+        }
+    }
+
+    /// Takes out all that was found at this path, above it or below it: what a write there can change.
+    fn take(&mut self, path: &Path) -> Vec<Seen> {
+        let path = lexical(path);
+        let mut below = path.clone().into_os_string();
+        below.push("/");
+        let is_below = |one: &OsString| one.as_bytes().starts_with(below.as_bytes());
+        let below: Vec<OsString> =
+            self.paths.range(below.clone()..).map(|(one, _)| one.clone()).take_while(is_below).collect();
+        let above = path.ancestors().map(|above| above.as_os_str().to_owned());
+        above.chain(below).filter_map(|one| self.paths.remove(&one)).collect()
+    }
+}
+
+/// The path that a question asks about, where it asks about one.
+pub fn path_of(question: &Question) -> Option<&str> {
+    match question {
+        Question::File(path)
+        | Question::Link(path)
+        | Question::Dir(path)
+        | Question::DirWithout(path, _)
+        | Question::OthersIn(path, _)
+        | Question::May(path, _)
+        | Question::Tree(path) => Some(path),
+        // Each kind by its name: a new one that asks about a path and is not here would keep its look after an output was put
+        // back there.
+        Question::Variable(_)
+        | Question::Variables(())
+        | Question::Arguments(())
+        | Question::Host(_)
+        | Question::Accepted(_)
+        | Question::Program(_)
+        | Question::OnPath(_)
+        | Question::Place(_)
+        | Question::Output(..)
+        | Question::Made(())
+        | Question::Units(_)
+        | Question::Asks(_)
+        | Question::MayKeep(_)
+        | Question::Own(..)
+        | Question::Load(_) => None,
+    }
+}
+
+/// How a path leads elsewhere than its text says. What a question about it asks is at the end, and each link on the way says
+/// where that is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Way {
+    /// Where each link on the way lies, without a link before it and without `..`.
+    links: Vec<PathBuf>,
+    /// Where the path ends, without a link and without `..`.
+    end: PathBuf,
+}
+
+/// The path of a question, or of an output, with all that says what is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct At {
+    /// The path from the root of the file system, as it is written.
+    path: PathBuf,
+    /// Whether the question asks about what is below that too.
+    has_below: bool,
+    /// How it leads there, or `None` where its text says it, as for most.
+    way: Option<Rc<Way>>,
+}
+
+impl At {
+    /// Each path at which a write changes what is asked about, and whether one below it does so too: nothing is below a
+    /// link.
+    pub fn places(&self) -> impl Iterator<Item = (&Path, bool)> {
+        let way = self.way.as_deref();
+        let end = way.map(|way| (way.end.as_path(), self.has_below));
+        let links = way.into_iter().flat_map(|way| &way.links).map(|link| (link.as_path(), false));
+        [(self.path.as_path(), self.has_below)].into_iter().chain(end).chain(links)
+    }
+
+    /// The path of an output as it is written, and where it is where that is not the same.
+    pub fn as_output(&self) -> impl Iterator<Item = &Path> {
+        [self.path.as_path()].into_iter().chain(self.way.as_deref().map(|way| way.end.as_path()))
+    }
+
+    /// The same question with what is below its path: a directory is there once something is in it.
+    pub fn with_below(self) -> Self {
+        Self { has_below: true, ..self }
+    }
+
+    /// Whether this is in that output, and no link that lies in the output leads out of it again.
+    pub fn is_in(&self, output: &Self) -> bool {
+        let is_at_or_above = |link: &PathBuf| output.as_output().any(|output| output.starts_with(link));
+        match &self.way {
+            None => output.as_output().any(|output| self.path.starts_with(output)),
+            Some(way) => {
+                let is_there = [&self.path, &way.end].into_iter().chain(&way.links).any(|path| {
+                    let goes_up = path.components().any(|part| part == Component::ParentDir);
+                    !goes_up && output.as_output().any(|output| path.starts_with(output))
+                });
+                is_there && way.links.iter().all(is_at_or_above)
+            }
+        }
+    }
+}
+
+/// Finds the ways of paths, that of each directory once. So it is for one moment.
+pub struct Ways<'w> {
+    world: &'w World,
+    dirs: HashMap<PathBuf, Option<Rc<Way>>>,
+    /// How many links the path that is followed now may still go through.
+    left: u32,
+}
+
+impl<'w> Ways<'w> {
+    /// By the looks that this world keeps, where it does.
+    pub fn new(world: &'w World) -> Self {
+        Self { world, dirs: HashMap::new(), left: LINKS }
+    }
+
+    /// Where this question asks, if it asks about a path.
+    pub fn of(&mut self, question: &Question) -> Option<At> {
+        let path: PathBuf = self.world.place(path_of(question)?).components().collect();
+        let way = self.way(&path, !matches!(question, Question::Link(_)));
+        // A right is one of the path itself, however much is written below it.
+        let has_below = !matches!(question, Question::File(_) | Question::Link(_) | Question::May(..));
+        Some(At { path, has_below, way })
+    }
+
+    /// Where the output at this path is. An output that is a link is that link: two of them can lead to one file, which
+    /// neither unit has as its output.
+    pub fn of_output(&mut self, path: &Path) -> At {
+        let path: PathBuf = path.components().collect();
+        let way = self.way(&path, false);
+        At { path, has_below: true, way }
+    }
+
+    fn way(&mut self, path: &Path, to_the_end: bool) -> Option<Rc<Way>> {
+        self.world.followed.set(self.world.followed.get() + 1);
+        self.left = LINKS;
+        self.follow(path, to_the_end)
+    }
+
+    /// The way of a path that is as [`Path::components`] gives it. A link at its end is followed where `to_the_end` says so.
+    fn follow(&mut self, path: &Path, to_the_end: bool) -> Option<Rc<Way>> {
+        let above = self.dir(path.parent()?);
+        let Some(Component::Normal(name)) = path.components().next_back() else {
+            // `..` leads up from where the way is by then, and not from the text before it.
+            let (links, end) = above.map_or_else(
+                || (Vec::new(), path.parent().unwrap_or(path).to_owned()),
+                |above| (above.links.clone(), above.end.clone()),
+            );
+            let end = end.parent().map(Path::to_owned).unwrap_or(end);
+            return Some(Rc::new(Way { links, end }));
+        };
+        let at = above.as_ref().map(|above| above.end.join(name));
+        let there = at.as_deref().unwrap_or(path);
+        let is_link =
+            to_the_end && self.left > 0 && self.world.there(there, false).is_ok_and(|there| there.is_symlink());
+        let to = if is_link { self.world.read_link(there) } else { None };
+        let mut links = above.map(|above| above.links.clone()).unwrap_or_default();
+        let Some(to) = to else { return at.map(|end| Rc::new(Way { links, end })) };
+        self.left -= 1;
+        links.push(there.to_owned());
+        let to: PathBuf = there.parent().unwrap_or(there).join(to).components().collect();
+        let end = match self.follow(&to, true).as_deref() {
+            None => to,
+            Some(rest) => {
+                links.extend(rest.links.iter().cloned());
+                rest.end.clone()
+            }
+        };
+        Some(Rc::new(Way { links, end }))
+    }
+
+    fn dir(&mut self, path: &Path) -> Option<Rc<Way>> {
+        if let Some(way) = self.dirs.get(path) {
+            return way.clone();
+        }
+        let way = self.follow(path, true);
+        // A path that ran out of links says nothing of its directories.
+        if self.left > 0 {
+            self.dirs.insert(path.to_owned(), way.clone());
+        }
+        way
+    }
 }
 
 /// What one look at a path found, with the time right before it.
@@ -350,6 +588,7 @@ impl World {
             shares: Cell::new(false),
             looked: RefCell::default(),
             answered_again: Cell::new(0),
+            followed: Cell::new(0),
             fresh: Cell::new(None),
             learned: Cell::new(false),
             loads: RefCell::default(),
@@ -366,8 +605,10 @@ impl World {
     pub fn set_load(&self, name: &str, answer: Answer) {
         self.loads.borrow_mut().insert(name.to_owned(), answer);
         if let Some(looks) = &mut *self.looks.borrow_mut() {
-            looks.answers.remove(&Question::Load(name.to_owned()));
+            let question = Question::Load(name.to_owned());
+            looks.answers.remove(&question);
             looks.number = self.next();
+            looks.gone.push((looks.number, question));
         }
     }
 
@@ -398,7 +639,9 @@ impl World {
         if self.shares.get() {
             let (number, there) = (self.next(), [HashMap::new(), HashMap::new()]);
             let (links, answers) = (HashMap::new(), HashMap::new());
-            *self.looks.borrow_mut() = Some(Looks { number, at, there, links, answers });
+            let (gone, put, by_path) = (Vec::new(), Vec::new(), None);
+            let looks = Looks { number, first: number, at, there, links, answers, gone, put, by_path };
+            *self.looks.borrow_mut() = Some(looks);
         }
         at
     }
@@ -429,10 +672,73 @@ impl World {
         self.answered_again.get()
     }
 
+    /// How many paths were followed by [`Ways`], each time that it was done.
+    pub fn followed(&self) -> usize {
+        self.followed.get()
+    }
+
     /// Forgets all looks, and keeps none until [`World::begin_looks`]: the run itself wrote or may write from now on, as a
-    /// unit that starts or that ended, or an output that is put in its place.
+    /// unit that starts or that ended.
     pub fn moved(&self) {
         *self.looks.borrow_mut() = None;
+    }
+
+    /// The engine puts an output at this path next, while no unit runs, and writes nothing else in the project. So of the
+    /// looks that are kept only those go that are at this path, above it or below it, and the others serve on.
+    ///
+    /// The path does not tell all: a link or a mount can lead to the output by another path. So whoever uses these looks
+    /// after this compares each answer once more before the result of the run stands ([`World::end_looks`]). And their moment
+    /// is from before the write, so what was put back is a change since then: they serve to keep units, and not one that runs.
+    pub fn puts(&self, at: &Path) {
+        let Some(looks) = &mut *self.looks.borrow_mut() else { return };
+        let mut by_path = looks.by_path.take().unwrap_or_else(|| ByPath::of(self.root(), looks));
+        looks.number = self.next();
+        for Seen { paths, questions } in by_path.take(at) {
+            for path in paths {
+                for there in &mut looks.there {
+                    there.remove(&path);
+                }
+                looks.links.remove(&path);
+            }
+            for question in questions {
+                looks.answers.remove(&question);
+                looks.gone.push((looks.number, question));
+            }
+        }
+        looks.by_path = Some(by_path);
+        looks.put.push((looks.number, at.to_owned()));
+    }
+
+    /// Whether the engine put an output in its place since the looks began that are kept.
+    pub fn has_put(&self) -> bool {
+        self.looks.borrow().as_ref().is_some_and(|looks| !looks.put.is_empty())
+    }
+
+    /// The questions whose answers went since the kept looks had this number, while each other answer stayed. `None` where
+    /// they never had it, so that nothing stayed.
+    pub fn gone_since(&self, number: u64) -> Option<Vec<Question>> {
+        let looks = self.looks.borrow();
+        let looks = looks.as_ref().filter(|looks| looks.first <= number)?;
+        Some(looks.gone.iter().filter(|(then, _)| *then > number).map(|(_, question)| question.clone()).collect())
+    }
+
+    /// Where the engine put outputs since the kept looks had this number, and wrote nothing else. `None` where they never had
+    /// it: then anything can have been written.
+    pub fn put_since(&self, number: u64) -> Option<Vec<PathBuf>> {
+        let looks = self.looks.borrow();
+        let looks = looks.as_ref().filter(|looks| looks.first <= number)?;
+        Some(looks.put.iter().filter(|(then, _)| *then > number).map(|(_, path)| path.clone()).collect())
+    }
+
+    /// Forgets all looks, as [`World::moved`]. Where they served on after an output was put back, gives each of their answers
+    /// about what the file system holds, to be compared with what is so now.
+    pub fn end_looks(&self) -> Vec<(Question, Option<Answer>)> {
+        let looks = self.looks.borrow_mut().take().filter(|looks| !looks.put.is_empty());
+        let answers = looks.into_iter().flat_map(|looks| looks.answers);
+        answers
+            .filter(|(question, _)| path_of(question).is_some() || matches!(question, Question::Program(_)))
+            .map(|(question, (answer, _))| (question, answer))
+            .collect()
     }
 
     /// What is at a path, with a link at the end followed where `follow` says so.
@@ -462,6 +768,9 @@ impl World {
         if !is_kept && let Some(looks) = &mut *self.looks.borrow_mut() {
             let kept = found.as_ref().map(Clone::clone).map_err(io::Error::kind);
             looks.there[usize::from(follow)].insert(path.to_owned(), (kept, at));
+            if let Some(by_path) = &mut looks.by_path {
+                by_path.add_path(path);
+            }
         }
         found.map(|there| (there, at))
     }
@@ -480,6 +789,9 @@ impl World {
         let found = fs::read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.links.insert(path.to_owned(), found.clone());
+            if let Some(by_path) = &mut looks.by_path {
+                by_path.add_path(path);
+            }
         }
         found
     }
@@ -654,6 +966,9 @@ impl World {
         let found = self.answer_now(question);
         if let Some(looks) = &mut *self.looks.borrow_mut() {
             looks.answers.insert(question.clone(), (found.clone(), count));
+            if let Some(by_path) = &mut looks.by_path {
+                by_path.add_question(question);
+            }
         }
         found
     }
@@ -1522,6 +1837,62 @@ fn is_made_up(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A question asks about the output where its path is the output's, however it is written, or lies above or below it.
+    #[test]
+    fn an_output_that_is_put_ends_what_was_found_at_its_path_above_it_and_below_it() {
+        let root = std::env::temp_dir().join(format!("incremental-puts-{}", std::process::id()));
+        fs::create_dir_all(root.join("out/a")).unwrap();
+        let world = World::new(&root);
+        world.share_looks();
+        world.set_load("project", Answer::Absent);
+        world.begin_looks(Moment::now(SystemTime::now()));
+        let file = |path: &str| Question::File(path.to_owned());
+        let dir = |path: &str| Question::Dir(path.to_owned());
+        let gone = [
+            file("out/a"),
+            file("./out/a"),
+            file("lib/../out/a"),
+            file(&root.join("out/a").to_string_lossy()),
+            file("out/a/in/it"),
+            dir("out"),
+            dir(""),
+            Question::OthersIn("out".to_owned(), vec!["a".to_owned()]),
+            Question::Tree("out/a".to_owned()),
+            Question::Link("out".to_owned()),
+        ];
+        let stays = [file("out/ab"), file("out/a.b"), file("out/a-b/c"), file("outer"), file("lib/a"), dir("/usr")];
+        let of_load = Question::Load("project".to_owned());
+        let all = || gone.iter().chain(&stays).chain([&of_load]);
+        all().for_each(|question| drop(world.answer(question)));
+        let (before, was) = (world.looks_number().unwrap(), world.answered_again());
+        assert_eq!(
+            (world.has_put(), world.gone_since(before), world.put_since(before)),
+            (false, Some(vec![]), Some(vec![]))
+        );
+        // The second time, what is found after the first put is known by its path too.
+        for _ in 0..2 {
+            let number = world.looks_number().unwrap();
+            world.puts(&root.join("out/a"));
+            assert!(world.has_put() && world.looks_number() != Some(number));
+            let mut now: Vec<Question> = world.gone_since(number).unwrap();
+            let mut want = gone.to_vec();
+            now.sort();
+            want.sort();
+            assert_eq!(now, want);
+            assert_eq!(world.put_since(number), Some(vec![root.join("out/a")]));
+            all().for_each(|question| drop(world.answer(question)));
+        }
+        assert_eq!(world.answered_again() - was, 2 * (stays.len() + 1), "only what stays is not worked out anew");
+        // The load is no look, and its new answer is one too.
+        let number = world.looks_number().unwrap();
+        world.set_load("project", Answer::Unknown);
+        assert_eq!(world.gone_since(number), Some(vec![of_load.clone()]));
+        // Only what the file system holds is compared at the end.
+        assert_eq!(world.end_looks().len(), gone.len() + stays.len());
+        assert_eq!((world.gone_since(number), world.put_since(number)), (None, None));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_clock_that_was_put_back_hides_no_edit() {
