@@ -36,14 +36,14 @@ func TestTheAuthServicesAnswersReadAndWriteThePrivateProjectsBucket(t *testing.T
 	listenerSeed, listenerKey := testnats.User(t)
 	staticDispatchSeed, staticDispatchKey := testnats.User(t)
 	staticListenerSeed, staticListenerKey := testnats.User(t)
-	dispatch, listener := natsgrant.Dispatch(machine), natsgrant.Listener(machine)
+	dispatch, listener := natsgrant.Dispatch(machine, storeWords), natsgrant.Listener(machine, storeWords)
 	dispatch.Publish = append(dispatch.Publish, natsgrant.PrivateProjectsWrite()...)
 	listener.Publish = append(listener.Publish, natsgrant.PrivateProjectsRead()...)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(dispatch)},
 		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(listener)},
-		testnats.GrantedUser{Public: staticDispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine))},
-		testnats.GrantedUser{Public: staticListenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine))},
+		testnats.GrantedUser{Public: staticDispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine, storeWords))},
+		testnats.GrantedUser{Public: staticListenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine, storeWords))},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
 	t.Cleanup(admin.Close)
