@@ -502,11 +502,7 @@ func TakeCommitPullRereads(ctx context.Context, pool *store.Pool, perAccount int
 // (commit_pull_account_rereads), which a head stored at the commit, ending the answer, leaves.
 func MarkCommitPullReread(ctx context.Context, pool *store.Pool, repoFull, sha string) error {
 	if err := execDiscoveryWrite(ctx, pool, `
-		with answer as (
-			update commit_pull_reads set reread_at = now() where repo = $1 and sha = $2
-		)
-		insert into commit_pull_account_rereads (account, reread_at) values (lower(split_part($1, '/', 1)), now())
-		on conflict (account) do update set reread_at = excluded.reread_at
+		update commit_pull_reads set reread_at = now() where repo = $1 and sha = $2
 	`, repoFull, sha); err != nil {
 		return fmt.Errorf("mark the stored answer of %s at %s read again: %w", repoFull, sha, err)
 	}
