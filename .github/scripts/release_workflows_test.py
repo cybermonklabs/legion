@@ -1906,9 +1906,7 @@ class ReleaseWorkflowTestCase(unittest.TestCase):
         before_apply = (
             "## Before you apply\n\n"
             "Run `pulumi preview`: it shows whether the apply replaces the instance of the AWS event store. "
-            "A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again. "
-            f"See [how a replacement goes]({repo}/blob/{run.sha}/packages/envoy/infra/docs/aws-event-store.md"
-            "#replacing-the-instance-and-removing-the-store).\n\n"
+            "A replacement stops every read of the store for some minutes, and so does a rollback that replaces the instance again.\n\n"
             "The notes of the `legion-envoy-v` releases say what else changes for an operator. "
             f"[This search]({repo}/releases?q=legion-envoy) lists the newest ones among those of other packages.\n\n"
         ).encode()
