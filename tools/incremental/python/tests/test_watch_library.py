@@ -1099,10 +1099,7 @@ def test_a_removal_that_python_announces_is_left_out_and_others_are_not(
         ctypes.CDLL(None).unlink(b"d.txt")
         """,
     )
-    assert [n for n in notes if n[0] in "gw"] == [
-        ("g", str(tmp_path / "c.txt")),
-        ("g", str(tmp_path / "d.txt")),
-    ]
+    assert [n for n in notes if n[0] in "gw"] == [("g", str(tmp_path / "d.txt"))]
 
 
 # What the library tells to Python's hooks of the looks by entries of os.scandir, once it learned how these look.
