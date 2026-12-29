@@ -443,7 +443,24 @@ class BunTimeoutTest(TestCase):
             "s": ('const xs = [] as number[];\ntest.each([...xs])("s %s", () => {});\n',
                   'const xs = [1, 2];\ntest.each([...xs])("s %s", () => {});\n'),
             "p": ('test("p", () => {});\n', 'for (const n of [1, 2, 3]) test("p", () => {});\n'),
+            "ex": ('process.exit(0);\ntest("ex", () => {});\n', 'test("ex", () => {});\n'),
+            "ki": ('process.kill(process.pid);\ntest("ki", () => {});\n', 'test("ki", () => {});\n'),
+            "ab": ('process.abort();\ntest("ab", () => {});\n', 'test("ab", () => {});\n'),
+            "bx": ('Bun.exit(0);\ntest("bx", () => {});\n', 'test("bx", () => {});\n'),
+            "th": ('throw new Error("stop");\ntest("th", () => {});\n', 'test("th", () => {});\n'),
+            "dx": ('describe("dx", () => {\n  process.exit(0);\n  test("dx", () => {});\n});\n',
+                   'describe("dx", () => {\n  test("dx", () => {});\n});\n'),
+            "na": ('const name = "old case";\ntest(name, () => {});\n', 'const name = "new case";\ntest(name, () => {});\n'),
+            "ch": ('const choice = 1;\ntest.each([choice])("ch %s", () => {});\n',
+                   'const choice = 2;\ntest.each([choice])("ch %s", () => {});\n'),
+            "la": ('let label = "la";\nlabel = "lb";\ntest(label, () => {});\n', 'let label = "la";\ntest(label, () => {});\n'),
+            "gl": ('globalThis.gl = "old";\ntest(gl, () => {});\n', 'globalThis.gl = "new";\ntest(gl, () => {});\n'),
+            "sa": ('const same = "sa";\ntest(same, () => {});\n', 'const same = "sa";\ntest(same, () => {});\n'),
         }
+        setter = (
+            'import {beforeEach, setDefaultTimeout, test} from "bun:test";\nsetDefaultTimeout(60_000);\nbeforeEach(() => {});\n'
+            'function reset(set) { set(5_000); }\nreset(setDefaultTimeout);\n' + row("one") + row("two")
+        )
         resets = {
             "h": ("60_000", 'reset();\ntest("h", () => {});\nfunction reset() { setDefaultTimeout(5_000); }\n'),
             "q": ("50_000", 'if (globalThis.q) setDefaultTimeout(5_000);\ntest("q", () => {});\n'),
@@ -508,7 +525,7 @@ class BunTimeoutTest(TestCase):
              {"y2.test.ts": header + 'test.each([1, 2] as const)("y %s", () => {});\n'}, {}, []),
             ("the same copy with a 61 s limit", untouched,
              {"u.test.ts": renamed, "n.test.ts": source("60_000", row("two", ", 61_000"))}, {}, None),
-            ("a row under a branch, an operator, a try, a rebound condition, a return, a let alias, a table it cannot count or a loop",
+            ("a row under a branch, an operator, a try, a rebound condition, a return, a let alias, a table it cannot count, a loop, a stop before it or a changed local name",
              {f"{name}.test.ts": header + base for name, (base, _) in hidden.items()},
              {f"{name}2.test.ts": header + head for name, (_, head) in hidden.items()}, {}, [
                 *(rose(f"{name}2.test.ts", 2, "default", default, 5000, 60000) for name in hidden),
@@ -521,6 +538,12 @@ class BunTimeoutTest(TestCase):
                 rose("x2.test.ts", 4, "row", '["x %s","each",1]', 5000, 60000),
                 rose("s2.test.ts", 4, "row", '["s %s","each",1]', 5000, 60000),
                 rose("p2.test.ts", 3, "row", '["p",1]', 5000, 60000),
+                *(rose(f"{name}2.test.ts", 3, "row", f'["{name}",1]', 5000, 60000) for name in ("ex", "ki", "ab", "bx", "th")),
+                rose("dx2.test.ts", 4, "row", '["dx","dx",1]', 5000, 60000),
+                rose("na2.test.ts", 4, "row", '["name",1]', 5000, 60000),
+                rose("ch2.test.ts", 4, "row", '["ch %s","each",1]', 5000, 60000),
+                rose("la2.test.ts", 4, "row", '["label",1]', 5000, 60000),
+                rose("gl2.test.ts", 4, "row", '["gl",1]', 5000, 60000),
             ]),
             ("a reset of the default in a function, under an if or in a describe, removed in the move", {
                 f"{name}.test.ts": f'import {{describe, setDefaultTimeout, test}} from "bun:test";\nsetDefaultTimeout({limit});\n{body}'
@@ -532,6 +555,17 @@ class BunTimeoutTest(TestCase):
                 rose("h2.test.ts", 3, "row", '["h",1]', 5000, 60000),
                 rose("q2.test.ts", 3, "row", '["q",1]', 5000, 50000),
                 rose("n2.test.ts", 3, "row", '["n",1]', 5000, 40000),
+            ]),
+            ("a deleted file no base target ran", old, split, {"unselected": {"old.test.ts"}}, [
+                *(rose(file, 2, "default", default, 5000, 60000) for file in ("a.test.ts", "b.test.ts")),
+                *(rose(file, 3, "hook", hook, 5000, 60000) for file in ("a.test.ts", "b.test.ts")),
+                rose("a.test.ts", 4, "row", one, 5000, 60000),
+                rose("b.test.ts", 4, "row", two, 5000, 60000),
+            ]),
+            ("a reset through the default setter passed as a value, removed in the move", {"old.test.ts": setter}, split, {}, [
+                *(rose(file, 3, "hook", hook, 5000, 60000) for file in ("a.test.ts", "b.test.ts")),
+                rose("a.test.ts", 4, "row", one, 5000, 60000),
+                rose("b.test.ts", 4, "row", two, 5000, 60000),
             ]),
             ("a moved row beside a new row carries no default or hook", old, {
                 "a.test.ts": source("60_000", row("one"), row("fresh", ", 5_000")),
@@ -594,7 +628,8 @@ class BunTimeoutTest(TestCase):
                     if "tables" in options else contextlib.nullcontext()
                 )
                 with contextlib.redirect_stdout(io.StringIO()), bounds:
-                    check(graph(head, options.get("timeout")), "HEAD", graph(base, options.get("timeout")), problems)
+                    check(graph(head, options.get("timeout")), "HEAD",
+                          graph(base.keys() - options.get("unselected", set()), options.get("timeout")), problems)
                 results[name] = problems
         for name, _, _, _, expected in scenarios:
             if expected is not None:

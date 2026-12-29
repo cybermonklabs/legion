@@ -674,8 +674,8 @@ def declaration(call):
 
 def allocate_moves(added, deleted, kept, unusable=frozenset()):
     holders = defaultdict(list)
-    for path, calls in sorted(deleted.items()):
-        for index, call in enumerate(calls):
+    for path, answer in sorted(deleted.items()):
+        for index, call in enumerate(answer["calls"]):
             holders[declaration(call)].append((path, index, call.get("plain")))
     blocked = {declaration(call) for calls in kept.values() for call in calls}
 
@@ -715,14 +715,14 @@ def allocate_moves(added, deleted, kept, unusable=frozenset()):
 
 def moved_values(moved, target, after):
     values, cache = {}, {}
-    for key, (calls, index) in moved.items():
-        if id(calls) not in cache:
-            cache[id(calls)] = prior_values(calls, target)
-        values[key] = max(cache[id(calls)][index], after)
+    for key, (answer, index) in moved.items():
+        if id(answer) not in cache:
+            cache[id(answer)] = prior_values(answer["calls"], target, answer.get("setterValue"))
+        values[key] = max(cache[id(answer)][index], after)
     return values
 
 
-def prior_values(calls, target):
+def prior_values(calls, target, setter_value=False):
     def bound_of(call):
         bound = call.get("map", {}).get(target) if call.get("map") is not None else call["literal"]
         return call.get("resolved") if bound is None else bound
@@ -731,6 +731,8 @@ def prior_values(calls, target):
         (bound_of(call) or 0 for call in calls if call["kind"] == "default" and not call.get("plain")),
         default=None,
     )
+    if setter_value:
+        floor = 0
     timeout, values = DEFAULT_MS, []
     for call in calls:
         bound = bound_of(call)
@@ -883,7 +885,13 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
             if target not in new_targets and new_limit > old_limit:
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
-        deleted = {path: scanned[key]["calls"] for path, key in before_ids.items() if path not in head_files}
+        ran = set()
+        for target, (directory, words) in old_commands.items():
+            for label in previous_graph.sources(previous_graph.deps([target])):
+                path = label[2:].replace(":", "/", 1).lstrip("/")
+                if applies(path, directory, words):
+                    ran.add(path)
+        deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files and path in ran}
         kept = {
             path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
         }
