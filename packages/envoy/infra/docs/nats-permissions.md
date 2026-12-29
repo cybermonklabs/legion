@@ -816,11 +816,12 @@ The kind takes no machine ID and only the scope `*`, and the broker refuses any 
 Two broker accounts can each have an entry.
 Without an entry, the auth service admits no broker wake user.
 The client presents the CONNECT user `service` and its platform token.
-Its grant, `natsgrant.BrokerWake()`, publishes only `notifications.envoy.brokerwake.*` and subscribes only `_INBOX_broker_wake.>`, the reply prefix `bus.BrokerWakeInbox`.
+Its grant, `natsgrant.BrokerWake()`, publishes only `notifications.envoy.brokerwake.*` and subscribes only `_INBOX_envoy._broker_wake.>`, the reply prefix `bus.BrokerWakeInbox`.
 It cannot publish agent messages or notices, subscribe to its wake lane, or create or read a stream.
 At either account-layout step, it sits in store-less `BROKER_WAKE` and reaches the notification stream through a same-name service import from `JETSTREAM`.
-The service response carries the stream's acknowledgement to the broker's inbox.
+The service response carries the stream's acknowledgement to the brokers' inbox, which all entries of this kind share: each such account can hear the other's acknowledgements.
 Deploy a broker that knows this kind before adding an entry, since an older broker refuses it.
+The stack's notification stream must store `notifications.envoy.brokerwake.>` before a broker's wake setting goes on: neither the grant nor a rendered layout adds that subject to the stream.
 
 `session-move/-/*=<account>` names the account of the tool that moves sessions between mail paths, as a
 caller of the broker's `/v1/nats/sessions` routes. The kind has no grant, so the auth service refuses its
@@ -892,7 +893,10 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   the consumer's filters admit (`EdgePermissions`, above, says what such a delivery reaches).
   Topology can set a republish or source on the streams it creates or updates. The released
   operator grant itself can store only a server JSON document, and the held operator writes
-  keys by design. Session grants hold no `$JS.API.` publish. So no
+  keys by design. BrokerWake, on a hub with no layout step, can have the stream's acknowledgement
+  of its own publish, whose text it does not choose, stored under a reply subject that it names;
+  from the first hold on, its account has no way to a store. Session grants hold no
+  `$JS.API.` publish. So no
   record the hold trusts for completion is in NATS (the broker's cutover record in Postgres
   decides), and every reader of a bucket value decodes strictly and fails closed on a value that is
   not an exact record of its key's kind;

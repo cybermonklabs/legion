@@ -1100,7 +1100,7 @@ type Config struct {
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
 	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
-	// _INBOX_broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
+	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
 	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
 	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and

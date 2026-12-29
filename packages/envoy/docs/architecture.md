@@ -163,7 +163,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A socket of a build that predates this judgment reads a notice by its own fields, as any frame, and can withhold one it cannot judge and answer `done`, which acknowledges the message with no notice reaching the session.
 
 - The broker's wake publishing identity is the `broker-wake` service kind, admitted only for an account named by `BROKER_NATS_SERVICES=broker-wake/-/*=<account>`.
-  Its grant publishes `notifications.envoy.brokerwake.*` and subscribes only `_INBOX_broker_wake.>`, using the subject contract and `bus.BrokerWakeInbox`.
+  Its grant publishes `notifications.envoy.brokerwake.*` and subscribes only `_INBOX_envoy._broker_wake.>`, using the subject contract and `bus.BrokerWakeInbox`.
   With either account-layout step, it sits alone in store-less `BROKER_WAKE` and imports that lane from `JETSTREAM` as a same-name service, which carries the stored publish and its acknowledgement.
   It creates and reads no store, and no other service kind gains that publish right.
 
