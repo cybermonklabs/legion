@@ -249,7 +249,7 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         await b.page.keyboard.press("Backspace");
       },
       () =>
-        expectTextOutsideCards(a.page).toEqual([
+        expectTextOutsideCards(a.page).toStrictEqual([
           expect.not.stringContaining("Inserted paragraph."),
         ]),
       markdown("Inserted paragraph.", false)
@@ -260,7 +260,9 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       a,
       () => b.page.keyboard.press("ControlOrMeta+z"),
       () =>
-        expectTextOutsideCards(a.page).toEqual([expect.stringContaining("Inserted paragraph.")]),
+        expectTextOutsideCards(a.page).toStrictEqual([
+          expect.stringContaining("Inserted paragraph."),
+        ]),
       markdown("Inserted paragraph.")
     );
 
