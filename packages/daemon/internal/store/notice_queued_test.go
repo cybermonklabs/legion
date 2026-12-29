@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -22,8 +21,8 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 		issue   = "LEGION-1"
 		queued  = "outbox notice queued"
 	)
-	notice := record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
-		Reason: "The daemon keeps the pod of LEGION-1 (pod pod-a) for its disk."}
+	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: claim.RoleArchitect,
+		Reason: "Six architect turns ended in provider errors."}
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	told, err := record.NewOutboxRow(issue, notice, at)
 	if err != nil {
@@ -93,6 +92,9 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 				if logged(log, `msg="`+queued+`"`, fields...) != 1 {
 					t.Fatalf("the line %q does not carry each of %q", queued, fields)
 				}
+				if n := logged(log, "outside a commit scope"); n != 0 {
+					t.Fatalf("the log reports %d notices queued outside a commit scope, want none", n)
+				}
 			})
 			t.Run("rolled back", func(t *testing.T) {
 				t.Parallel()
@@ -132,33 +134,5 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 				}
 			})
 		})
-	}
-}
-
-func TestADeclinesNoticeIsLoggedOnlyOnceItsTransactionCommits(t *testing.T) {
-	t.Parallel()
-	const queued = "outbox notice queued"
-	st := migratedStore(t)
-	log := captureLog(t, st.pool)
-	openRunningTree(t, st)
-	at := time.Now().UTC().Truncate(time.Millisecond)
-	m, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect,
-		Reason: "The daemon keeps the pod of " + rootIssue + " (pod pod-a) for its disk."}, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
-		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &IdleReleaseRow{Kind: string(m.Kind), Payload: m.Payload}}
-
-	told, err := st.DeclineLeftPodClose(context.Background(), "legion", rootIssue, decline)
-	if err != nil || !told {
-		t.Fatalf("decline the close = %t, %v; want the architect told", told, err)
-	}
-	fields := []string{"kind=" + string(record.WorkspaceKeptNotice), "issue=" + rootIssue}
-	if n := logged(log, `msg="`+queued+`"`, fields...); n != 1 {
-		t.Fatalf("after the decline that committed the log holds %d lines %q carrying each of %q, want one", n, queued, fields)
-	}
-	if n := logged(log, "outside a commit scope"); n != 0 {
-		t.Fatalf("the log holds %d lines of a notice queued outside a commit scope, want none: the decline queues on its transaction's context", n)
 	}
 }
