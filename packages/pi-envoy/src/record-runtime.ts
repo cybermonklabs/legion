@@ -49,10 +49,10 @@ const FIRST_ENTRY = { firstUpgradedAt: 0, checkpoint: { sources: [] } } as const
 const RECORDS_PLACE = "Oh My Pi's session journal";
 
 type ConfirmedSend = NonNullable<PiApi["sendMessageConfirmed"]>;
-export type CardMessage = Parameters<ConfirmedSend>[0];
-export type CardOptions = Omit<Parameters<ConfirmedSend>[1], "binding">;
+type CardMessage = Parameters<ConfirmedSend>[0];
+type CardOptions = Omit<Parameters<ConfirmedSend>[1], "binding">;
 
-export type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
+type RuntimeDelivery = Omit<DeliveryRequest<HandledOutcome>, "binding">;
 
 const gapIdOf = ({ stream_id, sequence }: KeyedGapNotice["key"]): string =>
   JSON.stringify([stream_id, sequence]);
@@ -76,7 +76,7 @@ export const noticeDetails = (sessionId: string, eventId: string, content: strin
       }
     : LOCAL_ENVOY_NOTICE;
 
-export class RecordsClosedError extends Error {
+class RecordsClosedError extends Error {
   override readonly name = "RecordsClosedError";
 
   constructor() {
