@@ -1,10 +1,12 @@
 package natscallout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,7 +16,9 @@ import (
 
 type levelHub interface {
 	Subscribe(queue string) (levelSub, error)
-	RoundTrip(ctx context.Context) error
+	// RoundTrip returns nil once the hub has answered. It ends with an error when the connection is lost,
+	// and when enough, which it asks as each refusal arrives, is true.
+	RoundTrip(ctx context.Context, enough func() bool) error
 	// Connection is the connection that stands now. epoch rises with each new one. keyRefused is when a
 	// server of the hub refused the service's key, and zero where none did since a connection last stood.
 	Connection() (epoch uint64, connected bool, keyRefused time.Time)
@@ -93,7 +97,8 @@ func (l *loginLoop) settle(ctx context.Context) {
 
 // ask reports a refusal before it leaves the queues: a Leave can wait for the whole of a dial, and a
 // process whose hub has given no answer by then counts as healthy. A refusal of each level is an answer
-// also where its connection ended before ask read it, since no later connection has to follow.
+// also where the hub answers no round trip after it, and where its connection has ended, since no later
+// connection has to follow. A newer connection has the queues sent again, which clears their refusals.
 func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 	asked := make(map[int]levelSub, len(l.offered)+1)
 	if l.held != nil {
@@ -120,7 +125,9 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 		}
 		asked[level] = sub
 	}
-	settled := l.hub.RoundTrip(ctx) == nil
+	settled := l.hub.RoundTrip(ctx, func() bool {
+		return !slices.ContainsFunc(l.offered, func(level int) bool { return asked[level].Refused() == nil })
+	}) == nil
 	answer := loginAnswer{epoch: epoch, level: noLevel, refuse: refusedLevels, at: l.now()}
 	for _, level := range l.offered {
 		if asked[level].Refused() != nil {
@@ -131,16 +138,18 @@ func (l *loginLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 			break
 		}
 	}
-	now, connected, _ := l.hub.Connection()
-	if connected && now != epoch || answer.level != noLevel && !(settled && connected) {
-		return false
-	}
-	l.asked, l.answer, l.held = true, answer, nil
 	if answer.level == noLevel {
+		l.asked, l.answer, l.held = true, answer, nil
 		l.report(answer)
 		return true
 	}
-	l.held = asked[answer.level]
+	if !settled {
+		return false
+	}
+	if now, connected, _ := l.hub.Connection(); !connected || now != epoch {
+		return false
+	}
+	l.asked, l.answer, l.held = true, answer, asked[answer.level]
 	return true
 }
 
@@ -215,18 +224,15 @@ func (s *loginStatus) takeUnlogged() []loginAnswer {
 
 // ready judges a refusal by when the hub gave it, which can be before now: a process that was healthy
 // once stays so.
-func (s *loginStatus) ready(now time.Time) error {
+func (s *loginStatus) ready(now, keyRefused time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	first := s.answered
-	if first.IsZero() {
-		first = now
-	}
+	first := cmp.Or(s.answered, keyRefused, now)
 	switch {
 	case s.healthy || first.Sub(s.started) >= loginPendingBound:
 		s.healthy = true
 		return nil
-	case s.state.Refused:
+	case s.state.Refused || !keyRefused.IsZero():
 		return ErrLoginRefused
 	default:
 		return ErrLoginPending
@@ -239,8 +245,12 @@ func (s *loginStatus) read() (state LoginState, epoch uint64, changed <-chan str
 	return s.state, s.epoch, s.changed
 }
 
-// LoginState is what the hub last answered the service.
+// LoginState is what the hub last answered the service. It reads a refused key from the hub itself, as
+// LoginReady does: the login loop tells of it only after the lock on the connection that it waits for.
 func (s *Service) LoginState() LoginState {
+	if !s.hub.refusedKey().IsZero() {
+		return LoginState{Level: noLevel, Refused: true}
+	}
 	state, _, _ := s.login.read()
 	return state
 }
@@ -248,7 +258,7 @@ func (s *Service) LoginState() LoginState {
 // LoginReady is ErrLoginPending or ErrLoginRefused while the process that runs the service has not yet
 // been healthy, and nil for good after that: the same process serves tokens, which a refusal of the hub
 // does not end.
-func (s *Service) LoginReady() error { return s.login.ready(s.clock.Now()) }
+func (s *Service) LoginReady() error { return s.login.ready(s.clock.Now(), s.hub.refusedKey()) }
 
 // Ready is Answering's error.
 func (s *Service) Ready(ctx context.Context) error {

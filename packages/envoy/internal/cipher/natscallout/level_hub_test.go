@@ -79,7 +79,7 @@ func TestLoginLevelLoopReadsTheHubsRefusals(t *testing.T) {
 	accepted := func() (levels []int) {
 		t.Helper()
 		require.NoError(t, conn.Publish("example.refused", nil))
-		require.NoError(t, hub.RoundTrip(t.Context()))
+		require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 		for level := range 3 {
 			if err := subs[level].Refused(); err == nil {
 				levels = append(levels, level)
@@ -145,14 +145,14 @@ func TestLoginLevelLoopAnswersWhatALeftQueueHolds(t *testing.T) {
 			}, url)
 			sub, err := hub.Subscribe(natslevel.Queue(1))
 			require.NoError(t, err)
-			require.NoError(t, hub.RoundTrip(t.Context()))
+			require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 			sender := testnats.Connect(t, url)
 			for index := range requests {
 				require.NoError(t, sender.Publish(authSubject, fmt.Appendf(nil, "request %d", index)))
 			}
 			testwait.Receive(t, "the first request's answer to begin", entered)
 			require.NoError(t, sender.FlushWithContext(testnats.Context(t)))
-			require.NoError(t, hub.RoundTrip(t.Context()))
+			require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 
 			row.leave(conn, sub.(*natsSub))
 			close(release)
@@ -173,7 +173,7 @@ func TestLoginLevelLoopLeavesAQueueWhileItsConnectionIsLost(t *testing.T) {
 	hub, conn := hubOver(t, 1, func(*nats.Msg) {}, url, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
-	require.NoError(t, hub.RoundTrip(t.Context()))
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 
 	server.Stop(t)
 	testwait.Until(t, "the hub to see its connection lost", func() (bool, bool) {
@@ -281,7 +281,7 @@ func TestLoginLevelLoopAnswersWhatIsOnItsWayToALeftQueue(t *testing.T) {
 	hub, _ := hubOver(t, requests, func(msg *nats.Msg) { answered <- string(msg.Data) }, url, nats.SetCustomDialer(gatedDialer{gate}))
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
-	require.NoError(t, hub.RoundTrip(t.Context()))
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 	sender := testnats.Connect(t, url)
 
 	gate.Lock()
@@ -312,7 +312,7 @@ func TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal(t *testing
 	}, url)
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
-	require.NoError(t, hub.RoundTrip(t.Context()))
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 	sender := testnats.Connect(t, url)
 	want := make([]string, requests)
 	for index := range want {
@@ -321,7 +321,7 @@ func TestLoginLevelLoopAnswersARequestThatWaitsWhileItReadsTheRefusal(t *testing
 	}
 	testwait.Receive(t, "the first request's answer to begin", entered)
 	require.NoError(t, sender.FlushWithContext(testnats.Context(t)))
-	require.NoError(t, hub.RoundTrip(t.Context()))
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 
 	require.NoError(t, sub.Refused())
 	close(release)
@@ -340,7 +340,7 @@ func TestLoginLevelLoopKeepsTheDropsOfALeftQueue(t *testing.T) {
 	hub, _ := hubOver(t, waiting, func(*nats.Msg) { entered <- struct{}{}; <-release }, url)
 	sub, err := hub.Subscribe(natslevel.Queue(1))
 	require.NoError(t, err)
-	require.NoError(t, hub.RoundTrip(t.Context()))
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 	sender := testnats.Connect(t, url)
 	require.NoError(t, sender.Publish(authSubject, nil))
 	testwait.Receive(t, "the first request's answer to begin", entered)
@@ -348,7 +348,7 @@ func TestLoginLevelLoopKeepsTheDropsOfALeftQueue(t *testing.T) {
 		require.NoError(t, sender.Publish(authSubject, nil))
 	}
 	require.NoError(t, sender.FlushWithContext(testnats.Context(t)))
-	require.NoError(t, hub.RoundTrip(t.Context()))
+	require.NoError(t, hub.RoundTrip(t.Context(), func() bool { return false }))
 	sub.Leave()
 	close(release)
 	testwait.Receive(t, "the queue's reader to end", sub.(*natsSub).ended)
@@ -438,6 +438,85 @@ func TestLoginLevelLoopReadsARefusedKeyDuringTheNextTry(t *testing.T) {
 	require.Equal(t, refusedKey, answer.refuse)
 	_, _, arrived := hub.Connection()
 	require.Equal(t, arrived, answer.at, "a refusal counts from its arrival, not from the loop's look at it")
+}
+
+// refusingHub is a server that refuses each queue and answers no round trip after that. Once hangUp is
+// closed, it ends the connection, and it closes next as it takes another, on which it says nothing until end.
+func refusingHub(t *testing.T, hangUp <-chan struct{}) (url string, next <-chan struct{}, end func()) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	second, ended := make(chan struct{}), make(chan struct{})
+	end = sync.OnceFunc(func() { close(ended); _ = listener.Close() })
+	t.Cleanup(end)
+	go func() {
+		first, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			_, _ = io.WriteString(first, `INFO {"server_id":"fake","version":"2.15.4","proto":1,"max_payload":1048576}`+"\r\n")
+			refused := false
+			for lines := bufio.NewScanner(first); lines.Scan(); {
+				switch fields := strings.Fields(lines.Text()); {
+				case len(fields) == 4 && fields[0] == "SUB":
+					refused = true
+					_, _ = fmt.Fprintf(first, "-ERR 'Permissions Violation for Subscription to %q using queue %q'\r\n", fields[1], fields[2])
+				case len(fields) == 1 && fields[0] == "PING" && !refused:
+					_, _ = io.WriteString(first, "PONG\r\n")
+				}
+			}
+		}()
+		select {
+		case <-hangUp:
+		case <-ended:
+		}
+		_ = first.Close()
+		if silent, err := listener.Accept(); err == nil {
+			close(second)
+			<-ended
+			_ = silent.Close()
+		}
+	}()
+	return "nats://" + listener.Addr().String(), second, end
+}
+
+func TestLoginLevelLoopReadsARefusalBeforeTheRoundTripEnds(t *testing.T) {
+	t.Parallel()
+	url, _, _ := refusingHub(t, nil)
+	told := make(chan struct{}, 10)
+	hub, _ := hubOver(t, 1, func(*nats.Msg) {}, url, nats.PermissionErrOnSubscribe(true),
+		nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) { told <- struct{}{} }))
+	began := time.Now()
+	answers := make(chan loginAnswer, 10)
+	go (&loginLoop{hub: hub, offered: []int{0, 1}, now: time.Now, report: func(answer loginAnswer) {
+		if answer.refuse != "" {
+			answers <- answer
+		}
+	}}).run(t.Context())
+	answer := testwait.Receive(t, "the loop to report the refusal", answers)
+	require.Equal(t, refusedLevels, answer.refuse)
+	require.Less(t, answer.at.Sub(began), roundTripBound, "the loop waited for the answer to its round trip")
+	for range 3 {
+		testwait.Receive(t, "the connection's own error handler to hear each refusal", told)
+	}
+}
+
+// TestLoginLevelLoopEndsItsRoundTripWithTheConnection holds the dial after a lost connection open. nats.go
+// keeps the connection's lock for the whole of a dial, and its flush takes that lock before and after its wait.
+func TestLoginLevelLoopEndsItsRoundTripWithTheConnection(t *testing.T) {
+	t.Parallel()
+	hangUp := make(chan struct{})
+	url, next, end := refusingHub(t, hangUp)
+	hub, _ := hubOver(t, 1, func(*nats.Msg) {}, url, nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond), nats.Timeout(time.Hour))
+	t.Cleanup(end)
+	_, err := hub.Subscribe(natslevel.Queue(0))
+	require.NoError(t, err)
+	close(hangUp)
+	testwait.Receive(t, "the dial after the loss", next)
+	ended := make(chan error, 1)
+	go func() { ended <- hub.RoundTrip(t.Context(), func() bool { return false }) }()
+	require.Error(t, testwait.Receive(t, "the round trip to end while the next dial is open", ended))
 }
 
 func TestLoginLevelLoopStartsBesideASilentHub(t *testing.T) {

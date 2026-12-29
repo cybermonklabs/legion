@@ -13,23 +13,25 @@ import (
 )
 
 type natsHub struct {
-	dialled chan struct{}
-	conn    *nats.Conn
-	failed  error
-	changed chan struct{}
-	deliver func(*nats.Msg)
-	pending int
-	clock   clock.Clock
+	dialled  chan struct{}
+	conn     *nats.Conn
+	failed   error
+	changed  chan struct{}
+	refusals chan struct{}
+	deliver  func(*nats.Msg)
+	pending  int
+	clock    clock.Clock
 
 	mu          sync.Mutex
 	stopped, up bool
+	lost        chan struct{}
 	keyRefused  time.Time
 	subs        map[*natsSub]struct{}
 	dropped     int
 }
 
 func newNATSHub(pending int, clk clock.Clock) *natsHub {
-	return &natsHub{clock: clk, dialled: make(chan struct{}), changed: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
+	return &natsHub{clock: clk, dialled: make(chan struct{}), changed: make(chan struct{}, 1), refusals: make(chan struct{}, 1), pending: pending, subs: make(map[*natsSub]struct{})}
 }
 
 func (h *natsHub) start(dial func() (*nats.Conn, error), deliver func(*nats.Msg)) {
@@ -42,6 +44,12 @@ func (h *natsHub) start(dial func() (*nats.Conn, error), deliver func(*nats.Msg)
 // violation. Its authentication timeout says that the key came too late to be judged, so it is no refusal.
 func (h *natsHub) hear(up bool, err error) {
 	h.mu.Lock()
+	switch {
+	case up && !h.up:
+		h.lost = make(chan struct{})
+	case !up && h.up:
+		close(h.lost)
+	}
 	h.up = up
 	switch {
 	case up:
@@ -54,6 +62,9 @@ func (h *natsHub) hear(up bool, err error) {
 }
 
 func (h *natsHub) take(conn *nats.Conn, err error) {
+	if err == nil {
+		h.hearRefusals(conn)
+	}
 	h.mu.Lock()
 	stopped := h.stopped
 	if !stopped {
@@ -70,9 +81,30 @@ func (h *natsHub) take(conn *nats.Conn, err error) {
 	h.wake()
 }
 
-func (h *natsHub) wake() {
+// hearRefusals puts the hub before the connection's own error handler. nats.go stores the refusal of a
+// subscription before it calls that handler, and tells a subscription that reads into a channel nothing.
+// Both calls can wait for a whole dial, so none may hold the hub's own lock, which LoginReady takes.
+func (h *natsHub) hearRefusals(conn *nats.Conn) {
+	own := conn.ErrorHandler()
+	conn.SetErrorHandler(func(conn *nats.Conn, sub *nats.Subscription, err error) {
+		signal(h.refusals)
+		if own != nil {
+			own(conn, sub, err)
+		}
+	})
+}
+
+func (h *natsHub) refusedKey() time.Time {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.keyRefused
+}
+
+func (h *natsHub) wake() { signal(h.changed) }
+
+func signal(ch chan struct{}) {
 	select {
-	case h.changed <- struct{}{}:
+	case ch <- struct{}{}:
 	default:
 	}
 }
@@ -135,10 +167,34 @@ func (h *natsHub) Connection() (epoch uint64, connected bool, keyRefused time.Ti
 
 const roundTripBound = 10 * time.Second
 
-func (h *natsHub) RoundTrip(ctx context.Context) error {
+// RoundTrip leaves the flush to end by itself where it does not wait for the answer: the flush takes nats.go's
+// lock on the connection, which the next dial keeps for seconds.
+func (h *natsHub) RoundTrip(ctx context.Context, enough func() bool) error {
 	ctx, cancel := context.WithTimeout(ctx, roundTripBound)
 	defer cancel()
-	return h.conn.FlushWithContext(ctx)
+	h.mu.Lock()
+	lost := h.lost
+	h.mu.Unlock()
+	answered := make(chan struct{})
+	go func() {
+		if h.conn.FlushWithContext(ctx) == nil {
+			close(answered)
+		}
+	}()
+	for {
+		select {
+		case <-answered:
+			return nil
+		case <-h.refusals:
+			if enough() {
+				return nats.ErrPermissionViolation
+			}
+		case <-lost:
+			return nats.ErrConnectionClosed
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 type natsSub struct {
