@@ -1,0 +1,24 @@
+package apicode
+
+var (
+	// ForwardMergeQueryInvalid is a forward read without a branch or two immutable commits.
+	ForwardMergeQueryInvalid = Condition{"forward merge query invalid"}
+)
+
+var (
+	// MergeBotDayInvalid is a merge-bot read's day that is no UTC date, YYYY-MM-DD: GET
+	// /api/v2/merge-bot/groups and /shadow.
+	MergeBotDayInvalid = Condition{"merge bot day invalid"}
+	// MergeBotDayBeforeRetention is a groups or shadow report for a day wholly before the cutoff.
+	MergeBotDayBeforeRetention       = Condition{"merge bot day before retention"}
+	MergeBotReadinessQueryInvalid    = Condition{"merge bot readiness query invalid"}
+	MergeBotReadinessBeforeRetention = Condition{"merge bot readiness window starts before group history retention"}
+)
+
+var (
+	// MergeBotUnconfigured is a request to a merge-bot read, GET /api/v2/merge-bot/groups or
+	// /shadow, on a Dispatch that holds no merge bot records (api.Deps.MergeBot nil).
+	MergeBotUnconfigured = Condition{"merge bot unconfigured"}
+	// MergeBotRepositoryUnserved is a shadow read of a repository outside this process's merge window.
+	MergeBotRepositoryUnserved = Condition{"merge bot repository unserved"}
+)
