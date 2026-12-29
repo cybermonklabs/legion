@@ -2,7 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { DispatchServiceError } from "../dispatch-http";
-import type { RoleNotice, SessionItem, SessionMailNotice, SessionNews } from "../native/host";
+import type {
+  RoleNotice,
+  SessionItem,
+  SessionMailNotice,
+  SessionNews,
+  TopicChange,
+} from "../native/host";
+import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { COMMAND_LATE_REPLY } from "./record-delivery";
 import { type HostRecordPayloads, projectRecords } from "./records";
@@ -1969,7 +1976,7 @@ describe("a record that is gone or older than the mail", () => {
     await world.settle();
     expect(world.read).toEqual([
       RECORD_LOST,
-      UNSEEN,
+      `For a time, this session could not see everything that it may see. Messages from ${NOON} or earlier to ${ONE} may be missing, and any that this session had not read at ${NOON}.`,
       "Messages of the last three days may be missing, if this session could not see a project for a time.",
     ]);
   });
@@ -2138,12 +2145,44 @@ describe("what a start gives back", () => {
       await host.save(news({ list: list("alerts"), notices: [back] }));
       await world.settle();
       expect(world.read.at(-1)).toBe(
-        `This session can see project ALPHA again. Messages of it from ${words} to 2026-12-27T15:00:00Z may be missing, and any that this session had not read at ${words}.`
+        `This session can see project ALPHA again. Messages of it from ${words} or earlier to 2026-12-27T15:00:00Z may be missing, and any that this session had not read at ${words}.`
       );
       const { native } = await world.view();
       expect(native.connectedAt).toBe("not-known");
       expect(native.listConfirmedAt).toBeUndefined();
     }
+  });
+
+  test("a loss since a lost record says 'or earlier', also after a later confirmation, and a new one does not", async () => {
+    const TWO = "2026-12-27T14:00:00Z";
+    const world = new World();
+    const first = await world.start({ record: "gone-beside-native-lines" });
+    expect(first.mail.options.listConfirmedAt).toBe(T0);
+    await first.mail.host.save(news({ list: list("alerts") }));
+    world.mailTimes = { listConfirmedAt: T0 + HOUR };
+    await first.handle(message("m-1"));
+
+    const { host, options } = (await world.start()).mail;
+    expect(options.listConfirmedAt).toBe(T0 + HOUR);
+    const earlier = world.read.length;
+    for (const since of [T0, T0 + HOUR]) {
+      const times = { since, until: T0 + 2 * HOUR };
+      await host.save(
+        news({
+          notices: [
+            { kind: "project-back", project: "ALPHA", ...times },
+            { kind: "mail-may-be-missing", ...times },
+          ],
+        })
+      );
+      await world.settle();
+    }
+    expect(world.read.slice(earlier)).toEqual([
+      `This session can see project ALPHA again. Messages of it from ${NOON} or earlier to ${TWO} may be missing, and any that this session had not read at ${NOON}.`,
+      `For a time, this session could not see everything that it may see. Messages from ${NOON} or earlier to ${TWO} may be missing, and any that this session had not read at ${NOON}.`,
+      `This session can see project ALPHA again. Messages of it from ${ONE} to ${TWO} may be missing, and any that this session had not read at ${ONE}.`,
+      `For a time, this session could not see everything that it may see. Messages from ${ONE} to ${TWO} may be missing, and any that this session had not read at ${ONE}.`,
+    ]);
   });
 
   test("what the agent changed on the relay is the whole list after the move back", async () => {
@@ -2159,7 +2198,7 @@ describe("what a start gives back", () => {
     expect(options.savedList).toEqual({ at: AT, topics: ["t-1"] });
     expect(options.changes).toEqual([]);
     expect(await host.wholeList()).toEqual([
-      { id: expect.any(String), topic: "t-4", kind: "follow" },
+      { id: expect.any(String), topic: "t-4", kind: "follow", wasFollowed: true },
     ]);
   });
 
@@ -2178,6 +2217,10 @@ describe("what a start gives back", () => {
   const made = { id: "list-a:deploys", topic: "deploys", kind: "follow" } as const;
   const topicsOf = async (world: World) =>
     [...(savedFollows(await world.view()).state?.topics ?? [])].sort();
+  const marked = (changes: readonly TopicChange[]) =>
+    changes.filter(({ wasFollowed }) => wasFollowed === true).map(({ topic }) => topic);
+  const followedAgain = (topic: string) =>
+    `This session follows ${topic} again. Another program of this session changed its topics, or Envoy lost a change. Messages of this topic may be missing. Unfollow it if you do not need it.`;
 
   test("a follow that the library makes is saved in one write with its list, until its own answer", async () => {
     const world = new World(follows("alerts", "deploys"));
@@ -2291,12 +2334,103 @@ describe("what a start gives back", () => {
       const next = (await world.start()).mail;
       await world.settle();
       expect(next.options.savedList).toEqual({ at, topics: ["alerts"] });
-      expect(next.options.changes).toEqual(asked);
-      expect(world.read).toEqual([
-        "This session follows deploys again. Another program of this session changed its topics, or Envoy lost a change. Messages of this topic may be missing. Unfollow it if you do not need it.",
-      ]);
+      expect(next.options.changes.map(({ id }) => id)).toEqual(asked.map(({ id }) => id));
+      expect(marked(next.options.changes)).toEqual(["alerts"]);
+      expect(world.read).toEqual([followedAgain("deploys")]);
     }
   });
+
+  test("without a saved list, a topic from before is told as followed again and a first follow is not, also after a kill", async () => {
+    const answerWholeList = async ({ host }: Process["mail"]) => {
+      const given = await host.wholeList();
+      if (given === "not-known") throw new Error("the follows were lost");
+      const lost = marked(given).filter((topic) => topic !== "alerts");
+      await host.save(
+        news({
+          list: list("alerts"),
+          takenOn: lost.map((topic) => ({ topic, reason: "changed_elsewhere" as const })),
+        })
+      );
+    };
+    for (const at of [1, 2]) {
+      for (const when of ["before", "after"] as const) {
+        const world = new World(follows("alerts", "deploys"));
+        const killed = await world.start();
+        await killed.mail.change([{ topic: "builds", kind: "follow" }]);
+        world.kill = { at: world.writes + at, when };
+        const cut = endOf(answerWholeList(killed.mail));
+        await world.settle();
+        expect(killed.isAlive).toBe(false);
+        expect(await cut).toBe("AbortError");
+        for (let start = 0; start < 2; start += 1) {
+          await answerWholeList((await world.start()).mail);
+          await world.settle();
+        }
+        expect({ at, when, read: world.read }).toEqual({
+          at,
+          when,
+          read: [followedAgain("deploys")],
+        });
+      }
+    }
+  });
+
+  test("a follow says that its topic was followed before only after an answer had taken one", async () => {
+    const world = new World(follows("alerts"));
+    const { mail } = await world.start();
+    const follow = (...topics: readonly string[]) =>
+      mail.change(topics.map((topic) => ({ topic, kind: "follow" as const })));
+    const first = [...(await follow("builds", "builds")), ...(await follow("builds"))];
+    expect(marked(first)).toEqual([]);
+    expect(marked(await follow("alerts"))).toEqual(["alerts"]);
+    expect(marked(await follow("alerts", "alerts"))).toEqual(["alerts", "alerts"]);
+    await mail.host.save(
+      news({ answered: first.map(({ id }) => id), list: list("alerts", "builds") })
+    );
+    expect(marked(await follow("builds"))).toEqual(["builds"]);
+    await mail.change([{ topic: "alerts", kind: "unfollow" }]);
+    expect(marked(await follow("alerts"))).toEqual([]);
+    const { options } = (await world.start()).mail;
+    expect(marked(options.changes)).toEqual(["alerts", "alerts", "alerts", "builds"]);
+  });
+
+  test("a name of an own subagent never says that it was followed before", async () => {
+    const address = taskSubagentAddress(SESSION, "reader");
+    const names = [`notifications.agent.${address}`, `notifications.agent.ALPHA.${address}`];
+    const open = async () => (await new World(follows("alerts", ...names)).start()).mail;
+    const given = await (await open()).host.wholeList();
+    expect(given === "not-known" ? given : marked(given)).toEqual(["alerts"]);
+    const repeated = [...names, "alerts"].map((topic) => ({ topic, kind: "follow" as const }));
+    expect(marked(await (await open()).change(repeated))).toEqual(["alerts"]);
+  });
+
+  test.each(["before", "after"])(
+    "a follow that the agent repeats right %s the save that tells its topic leaves one line and no word",
+    async (order) => {
+      const world = new World(follows("alerts", "deploys"));
+      const { mail } = await world.start();
+      await mail.host.wholeList();
+      const written = Promise.withResolvers<void>();
+      world.holdWrite = () => written.promise;
+      const repeat = () => mail.change([{ topic: "deploys", kind: "follow" }]);
+      const tell = () =>
+        mail.host.save(
+          news({
+            list: list("alerts"),
+            takenOn: [{ topic: "deploys", reason: "changed_elsewhere" }],
+          })
+        );
+      const calls = order === "before" ? [repeat(), tell()] : [tell(), repeat()];
+      await world.settle();
+      written.resolve();
+      await Promise.all(calls);
+      await world.settle();
+      const { options } = (await world.start()).mail;
+      expect(options.changes.map(({ topic }) => topic)).toEqual(["alerts", "deploys", "deploys"]);
+      expect(marked(options.changes)).toEqual(["alerts"]);
+      expect(world.read).toEqual([followedAgain("deploys")]);
+    }
+  );
 
   test("each topic of the whole list is saved as a change before the library gets it", async () => {
     for (const when of ["before", "after"] as const) {

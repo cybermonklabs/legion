@@ -1,6 +1,7 @@
-import { normalizeSubscriptionTopic } from "@legion/contracts";
+import { AGENT_TOPIC_PREFIX, normalizeSubscriptionTopic, topicForms } from "@legion/contracts";
 import type { LedgerState } from "../delivery-ledger";
 import type { LeftOut, SessionNews, SessionWord, TopicChange } from "../native/host";
+import { taskSubagentOwner } from "../task-subagent-address";
 import { isOwnSubject } from "./follows";
 import type { FollowPayload, HostRecordPayloads, RecordView } from "./records";
 import { missingSince, type NativeSessionPayload, type Notice } from "./records-native";
@@ -33,6 +34,16 @@ export function topicOrder(sessionId: string, topics: Iterable<string>): readonl
     ...all.filter((topic) => !isOwnSubject(sessionId, topic)),
   ];
 }
+
+const isOwnSubagent = (sessionId: string, topic: string): boolean =>
+  topicForms(topic).some(
+    (form) =>
+      form.startsWith(AGENT_TOPIC_PREFIX) &&
+      taskSubagentOwner(form.slice(AGENT_TOPIC_PREFIX.length)) === sessionId
+  );
+
+const newestChanges = ({ native }: RecordView): Map<string, TopicChange> =>
+  new Map([...native.changes.values()].map((change) => [change.topic, change]));
 
 function followed(topics: Iterable<string>, changes: Iterable<TopicChange>): ReadonlySet<string> {
   const next = new Set(topics);
@@ -72,7 +83,7 @@ function wordNotice(
   hasProjectRecord: boolean,
   newId: () => string
 ): Notice {
-  const text = sessionWords(word);
+  const text = sessionWords(word, native.recordLostAt);
   switch (word.kind) {
     case "project-lost":
       return { id: `project-lost:${word.project}:${word.since}`, text };
@@ -134,10 +145,12 @@ function noticesOf(
     .filter(({ topic, reason }) => reason === "move" && saved?.topics.includes(topic) !== true)
     .map(({ topic }) => topic);
   if (moved.length > 0) add(movedWords(moved));
+  const followedBefore = new Set(native.list?.topics);
+  for (const { topic, wasFollowed } of native.changes.values())
+    if (wasFollowed === true) followedBefore.add(topic);
   for (const { topic, reason } of takenOn) {
     if (reason === "move") continue;
-    const isAddedBack = native.list?.topics.includes(topic) === true;
-    add(isAddedBack ? addedBackWords(topic) : takenOnWords(topic));
+    add(followedBefore.has(topic) ? addedBackWords(topic) : takenOnWords(topic));
   }
   for (const answer of news.replaced ?? []) {
     const replaced = native.replaced.find(({ session }) => session === answer.session);
@@ -179,8 +192,13 @@ export function stepOfNews(
           unanswered
         );
   const notices = noticesOf(view, saved, next, news, newId);
+  const told = new Set(news.takenOn.map(({ topic }) => topic));
+  const changes = unanswered
+    .filter(({ topic, wasFollowed }) => wasFollowed === true && told.has(topic))
+    .map(({ wasFollowed: _, ...change }) => change);
   const payload: NativeSessionPayload = {
     ...(made.length === 0 ? {} : { libraryChanges: made }),
+    ...(changes.length === 0 ? {} : { changes }),
     ...(news.answered.length === 0 ? {} : { answered: news.answered }),
     ...(list === undefined
       ? {}
@@ -204,23 +222,53 @@ export function stepOfNews(
     : step(payload, follows);
 }
 
-export function stepOfWishes(view: RecordView, changes: readonly TopicChange[]): NativeStep {
+export function stepOfWishes(
+  view: RecordView,
+  wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+  newId: () => string
+): { readonly step: NativeStep; readonly changes: readonly TopicChange[] } {
   const saved = savedFollows(view).state;
-  return step(
-    { changes },
-    saved === undefined ? undefined : followStep(saved, followed(saved.topics, changes))
-  );
+  const newest = newestChanges(view);
+  const changes = wanted.map(({ topic, kind }) => {
+    const waiting = newest.get(topic);
+    const wasFollowed =
+      waiting === undefined
+        ? saved?.topics.includes(topic) === true && !isOwnSubagent(view.binding.sessionId, topic)
+        : waiting.wasFollowed === true;
+    const change: TopicChange = {
+      id: newId(),
+      topic,
+      kind,
+      ...(kind === "follow" && wasFollowed ? { wasFollowed: true as const } : {}),
+    };
+    newest.set(topic, change);
+    return change;
+  });
+  return {
+    step: step(
+      { changes },
+      saved === undefined ? undefined : followStep(saved, followed(saved.topics, changes))
+    ),
+    changes,
+  };
 }
 
 export function wholeListStep(
   view: RecordView,
   newId: () => string
 ): { readonly step: NativeStep; readonly answer: readonly TopicChange[] | "not-known" } {
+  const { sessionId } = view.binding;
   const saved = savedFollows(view).state;
-  const newest = new Map([...view.native.changes.values()].map((change) => [change.topic, change]));
-  const answer = topicOrder(view.binding.sessionId, saved?.topics ?? []).map((topic) => {
+  const newest = newestChanges(view);
+  const answer = topicOrder(sessionId, saved?.topics ?? []).map((topic): TopicChange => {
     const waiting = newest.get(topic);
-    return waiting?.kind === "follow" ? waiting : { id: newId(), topic, kind: "follow" as const };
+    if (waiting?.kind === "follow") return waiting;
+    return {
+      id: newId(),
+      topic,
+      kind: "follow",
+      ...(isOwnSubagent(sessionId, topic) ? {} : { wasFollowed: true as const }),
+    };
   });
   const changes = answer.filter(({ id }) => !view.native.changes.has(id));
   return {

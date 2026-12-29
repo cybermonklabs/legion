@@ -196,7 +196,7 @@ export interface OpenSessionMail {
   readonly host: SessionMailHost;
   readonly options: SessionMailOptions;
   readonly firstList: Promise<void>;
-  change(wanted: readonly Omit<TopicChange, "id">[]): Promise<readonly TopicChange[]>;
+  change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): Promise<readonly TopicChange[]>;
   tellPath(notice: {
     readonly kind: "unknown" | "unavailable" | "silent" | "recovered";
     readonly text: string;
@@ -1468,8 +1468,9 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     firstList: firstList.promise,
     change: (wanted) =>
       inOrder(async () => {
-        const changes = wanted.map((change) => ({ id: newId(), ...change }));
-        if (changes.length > 0) await keep(stepOfWishes(await view(), changes));
+        if (wanted.length === 0) return [];
+        const { step, changes } = stepOfWishes(await view(), wanted, newId);
+        await keep(step);
         return changes;
       }),
     tellPath(notice) {

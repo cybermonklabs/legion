@@ -151,6 +151,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The number of that list (`at`) is kept whole, also with fields that this build does not know, so the library can add one without a change here.
   Nothing here compares it: only the library can judge by it whether the list still counts.
   The changes that the library made itself (`libraryChanges`) stand in front of every open change of the host, although they are saved later: the last change of a topic counts, and an end that the agent made while the list was on its way has to stay the last.
+  A change that is saved again while it waits replaces the earlier copy whole and keeps its place, also in `libraryChanges`, since the last change of a topic counts.
+  So the save that tells the agent of a topic that was added again can take `wasFollowed` off every follow of it that waits.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.
   A relay position holds only the follow times that its own process knows, so a topic that is still followed keeps its earlier time where a later position does not name it, and a topic that was left keeps its time until the next position, since a start finds by it a topic whose end was never saved.
   A completion names the time in Envoy's log only for mail of the session's own mailbox, and a refused message does not move `lastHandledStoredAt`: a later time would hide unread mail from the notice about missing messages (`missingSince`).
@@ -162,6 +164,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   It takes off five minutes, since a message that the log stored just before can still have waited for its copy when the list was lost.
   The entry of a replaced session holds the facts and not the time that `missingSince` makes of them, so a later build can correct that rule for sessions that have ended already.
   Only a new session replaces another, at its own first start, so a replaced session that the record already names is the same replacement written again, and keeps its answer.
+
+- On the native path the host marks a waiting follow with `wasFollowed` if an answer had already taken an earlier follow of its topic.
+  Without a saved list that counts, the library cannot tell such a topic from one that the agent has just asked for, and only the first can have missed messages while Envoy's list was without it.
+  So a first follow that is repeated before its answer has no mark, and neither has one after an end that still waits.
+  A name of an own subagent never has it, since mail to a subagent comes with the session's own and not by the list.
+  The `save` that names the topic in `takenOn` takes the mark off every follow of it that waits, in the record that holds the agent's line: all of them mean the same loss, and a mark that stayed would tell it again after a restart.
+
+- A line on missing mail that begins at `recordLostAt` says "or earlier", since the host only noticed the loss then.
+  The host compares that time with the `since` of the library's notice and with nothing else: a list that Envoy confirms later moves the start of a new loss, and not that of one that is already open.
 
 - A follow that was ended, as a host ends the topics of a role that it no longer holds, stays registered with its saved end: a post stored before the end still shows, and a later one is answered `done` without showing.
   A controller's private lane is the exception: only the holder of its role may read it, so the next registration leaves it out, and a post that the session had not received by then neither shows there nor counts as handled there.

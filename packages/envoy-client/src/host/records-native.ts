@@ -5,6 +5,7 @@ export type TopicChange = {
   readonly id: string;
   readonly topic: string;
   readonly kind: "follow" | "unfollow";
+  readonly wasFollowed?: true;
 };
 export type LeftOut = { readonly topic: string; readonly what: readonly string[] };
 export type NativeList = {
@@ -76,7 +77,14 @@ const answerFields = {
   since: time.optional(),
 };
 const TopicChangesSchema = z.array(
-  z.object({ id: text, topic: text, kind: z.enum(["follow", "unfollow"]) }).passthrough()
+  z
+    .object({
+      id: text,
+      topic: text,
+      kind: z.enum(["follow", "unfollow"]),
+      wasFollowed: z.literal(true).optional(),
+    })
+    .passthrough()
 );
 const NativeListSchema = z
   .object({
@@ -145,12 +153,14 @@ export function createNativeProjection(): NativeProjection {
     replays,
   };
   const applyNews = (news: NativeSessionPayload): void => {
-    if (news.libraryChanges !== undefined) {
+    const { libraryChanges = [], changes: own = [] } = news;
+    const made = libraryChanges.filter(({ id }) => !changes.has(id));
+    if (made.length > 0) {
       const open = [...changes.values()];
       changes.clear();
-      for (const change of [...news.libraryChanges, ...open]) changes.set(change.id, change);
+      for (const change of [...made, ...open]) changes.set(change.id, change);
     }
-    for (const change of news.changes ?? []) changes.set(change.id, change);
+    for (const change of [...libraryChanges, ...own]) changes.set(change.id, change);
     for (const id of news.answered ?? []) changes.delete(id);
     if (news.list !== undefined) native.list = news.list;
     if (news.wholeList !== undefined) native.wholeListAsked = news.wholeList === "asked";

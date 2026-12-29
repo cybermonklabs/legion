@@ -106,6 +106,7 @@ export interface TopicChange {
   readonly id: string;
   readonly topic: string;
   readonly kind: "follow" | "unfollow";
+  readonly wasFollowed?: true;
 }
 
 interface ListAt {

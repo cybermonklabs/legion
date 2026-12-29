@@ -212,7 +212,10 @@ export function replacedWords(
   }
 }
 
-export function sessionWords(word: SessionWord): string {
+const stretchWords = (start: string, end: string, orEarlier: boolean): string =>
+  `from ${start}${orEarlier ? " or earlier" : ""} to ${end}`;
+
+export function sessionWords(word: SessionWord, recordLostAt: number | undefined): string {
   switch (word.kind) {
     case "project-lost":
       return `This session can no longer see project ${word.project}. Messages of it that were waiting do not show.`;
@@ -220,14 +223,14 @@ export function sessionWords(word: SessionWord): string {
       const { project, since, until } = word;
       const start = at(Math.min(since, until));
       const end = at(Math.max(since, until));
-      return `This session can see project ${project} again. Messages of it from ${start} to ${end} may be missing, and any that this session had not read at ${start}.`;
+      return `This session can see project ${project} again. Messages of it ${stretchWords(start, end, since === recordLostAt)} may be missing, and any that this session had not read at ${start}.`;
     }
     case "mail-may-be-missing": {
       const { since, until } = word;
       if (since === undefined || until === undefined)
         return "Messages of the last three days may be missing, if this session could not see a project for a time.";
       const start = at(since);
-      return `For a time, this session could not see everything that it may see. Messages from ${start} to ${at(until)} may be missing, and any that this session had not read at ${start}.`;
+      return `For a time, this session could not see everything that it may see. Messages ${stretchWords(start, at(until), since === recordLostAt)} may be missing, and any that this session had not read at ${start}.`;
     }
     default:
       return asItCame(word);

@@ -377,6 +377,10 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       at: { logId: "log-a", listSeq: "9007199254740993" },
     };
     const follow = (id: string, topic: string) => ({ id, topic, kind: "follow" as const });
+    const followedBefore = (id: string, topic: string) => ({
+      ...follow(id, topic),
+      wasFollowed: true as const,
+    });
     const follows = { operation: "replace", topics: numbered.topics } as const;
     const older = {
       session: "older",
@@ -390,9 +394,11 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       const { binding } = harness;
       const ended = { id: "ended", topic: "notifications.team.deploys", kind: "unfollow" } as const;
       const wanted = ["notifications.team.z", "notifications.team.a"];
+      const waiting = followedBefore("z", "notifications.team.z");
+      const again = follow("b", "notifications.team.a");
       const asked = optional(binding, "asked", "native-session", {
         wholeList: "asked",
-        changes: [follow("z", "notifications.team.z"), follow("a", "notifications.team.a"), ended],
+        changes: [waiting, follow("a", "notifications.team.a"), ended],
         replaces: [older],
         connectedAt: 3,
       });
@@ -401,7 +407,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         topics: wanted,
         unfollowed: numbered.topics,
         native: {
-          changes: [follow("b", "notifications.team.a")],
+          changes: [again],
           answered: ["a"],
           list: numbered,
           pathChangeSaved: "move-7_a.b",
@@ -416,7 +422,7 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
       const view = value(await (await harness.open()).read(binding));
       expect(savedFollows(view).state).toEqual({ topics: wanted, unfollowed: numbered.topics });
       const { native } = view;
-      expect([...native.changes.keys()]).toEqual(["z", "ended", "b"]);
+      expect([...native.changes.values()]).toEqual([waiting, ended, again]);
       expect(native.list).toEqual(numbered);
       expect(native).toMatchObject({
         wholeListAsked: true,
@@ -468,6 +474,23 @@ export function recordsConformance(factory: RecordsConformanceFactory): RecordsC
         answered: [made.id, ended.id],
       });
       expect(await openAfter(answered)).toEqual([newer]);
+      for (const field of ["changes", "libraryChanges"] as const) {
+        const ids = [`${field}-waiting`, `${field}-repeated`];
+        const marked = ids.map((id) => followedBefore(id, topic));
+        const wishes = optional(binding, `${field}-wishes`, "native-session", { changes: marked });
+        expect(await openAfter(wishes)).toEqual([newer, ...marked]);
+        const told = ids.map((id) => follow(id, topic));
+        const taken = optional(binding, `${field}-taken`, "follow-change", {
+          ...follows,
+          native: {
+            list: numbered,
+            ...(field === "changes" ? { changes: told } : { libraryChanges: told }),
+          },
+        });
+        expect(await openAfter(taken)).toEqual([newer, ...told]);
+        const over = optional(binding, `${field}-over`, "native-session", { answered: ids });
+        expect(await openAfter(over)).toEqual([newer]);
+      }
     });
     register("missing mail after a kill", async (harness) => {
       const { binding } = harness;
