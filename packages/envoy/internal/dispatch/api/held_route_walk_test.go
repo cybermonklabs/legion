@@ -94,8 +94,8 @@ func heldWalkPairsOfTheRows(t *testing.T) (pairs, tokenPairs, routes int) {
 		if row.OfINFRA979 {
 			continue
 		}
-		cell := row.Caller.auth()
-		accepted, known := heldWalkAccepted(cell, len(row.Caller.scopes()) > 0 || len(row.Authorities) > 0)
+		cell := callerRuleAuth(row.Caller)
+		accepted, known := heldWalkAccepted(cell, len(callerRuleScopes(row.Caller)) > 0 || len(row.Authorities) > 0)
 		if !known {
 			t.Fatalf("the row %s %s is %q, an auth cell the walk names no credential for", row.Method, row.Pattern, cell)
 		}
@@ -420,8 +420,8 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				continue
 			}
 			name := route.Method + " " + route.Pattern
-			cell := route.Caller.auth()
-			gated := len(route.Caller.scopes()) > 0 || len(route.Authorities) > 0
+			cell := callerRuleAuth(route.Caller)
+			gated := len(callerRuleScopes(route.Caller)) > 0 || len(route.Authorities) > 0
 			accepted, known := heldWalkAccepted(cell, gated)
 			if !known {
 				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
@@ -440,7 +440,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 			switch {
 			case guarded:
 				logged[name] = "behind the credential-write guard, " + cell
-			case route.Caller.auth() == "browser" || route.Caller.auth() == "sign-in" || route.Caller.auth() == "public" || name == "GET /api/v2/me":
+			case callerRuleAuth(route.Caller) == "browser" || callerRuleAuth(route.Caller) == "sign-in" || callerRuleAuth(route.Caller) == "public" || name == "GET /api/v2/me":
 				logged[name] = cell
 			}
 			t.Run(name, func(t *testing.T) {

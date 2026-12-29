@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func rowDeadline(t *testing.T) time.Time {
@@ -31,7 +32,7 @@ func rowDeadline(t *testing.T) time.Time {
 	if !bounded {
 		return time.Time{}
 	}
-	return deadline.Add(-roomWaitMargin)
+	return deadline.Add(-testwait.Margin())
 }
 
 func fleetProcess(t *testing.T, service *Service, version, creatable int, age time.Duration) {

@@ -323,7 +323,10 @@ deleting the Cloud SQL instance deletes its backups. A teardown therefore takes 
 ### Restoring the database
 
 Stop every Dispatch process before restoring the database.
-Restore it, then start Dispatch on a build that raises event ids at start.
+Restore it.
+If it still has the tables of the one-time fills, run the query in [Migrations](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/running-dispatch.md#migrations) on it before any build starts, and follow that section where the query does not answer `0`: a build that drops the tables does so in its `migrate` or at its first start, and no release can finish the fills after that.
+Otherwise start Dispatch on a build that raises event ids at start: `legion-envoy-v56.0.0` or later.
+Before an older one starts, raise them by hand with the statement in that guide.
 Each start raises the event sequence to the database's clock in milliseconds when it stands more than sixty seconds behind, above every lost event id, so NATS and readers do not treat new events as duplicates.
 No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
 A first start with the sequence ahead of its clock is outside this limit.

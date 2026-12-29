@@ -58,6 +58,25 @@ func (p ProjectCreatedPayload) WithRankRevision(revision *int64) any {
 	return p
 }
 
+const ProjectRankOrderField = "rank_order"
+
+// ProjectRankOrder is the committed order of issues that wait for a slot.
+type ProjectRankOrder struct {
+	Revision int64    `json:"revision"`
+	Keys     []string `json:"keys" nullable:"false"`
+}
+
+type ProjectRankOrderEventPayload struct {
+	Project
+	Changed   []string         `json:"changed"`
+	RankOrder ProjectRankOrder `json:"rank_order"`
+}
+
+func (p ProjectRankOrderEventPayload) WithRankRevision(revision *int64) any {
+	p.RankRevision = revision
+	return p
+}
+
 // The two visibilities a project has (projects.visibility). Every full member sees a public
 // project; a private one is seen only by its owner and the people and groups its access list
 // names.

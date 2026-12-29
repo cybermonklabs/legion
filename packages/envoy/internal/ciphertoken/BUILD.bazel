@@ -61,13 +61,13 @@ go_test(
         "principal_test.go",
         "resultstoken_test.go",
         "revocation_model_test.go",
+        "stored_path_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "revocation.qnt",
         "//:bazel_pins",  # keep
     ],
     embed = [":ciphertoken"],
-    services = ["postgres_dispatch"],
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/clock",
@@ -77,8 +77,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/store/dpopreplay",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
