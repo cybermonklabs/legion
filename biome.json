@@ -195,6 +195,7 @@
                       "**",
                       "!@legion/contracts",
                       "!@legion/contracts/envoy-native",
+                      "!../task-subagent-address",
                       "!./follows",
                       "!./hand-over",
                       "!./host",

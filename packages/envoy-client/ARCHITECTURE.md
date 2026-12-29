@@ -299,14 +299,17 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 ## Session mail
 
-Session mail is one pure step over three parts, and each of them can be read and tested alone.
+A session's mail is decided in three parts that reach nothing outside, and each of them can be read and tested alone.
 The mailbox (`mailbox.ts`) alone decides what a copy's number means: which live copy is the next one, when a page is due, and up to which place everything is handled.
-A receipt never passes a copy that is neither handled nor refused, and a page that shows a lower place than the answered one takes that place back.
+A receipt never passes a copy that is neither handled nor refused.
+The library's own place and the one that the service has answered are two facts, since another program or a restore can move the service's: a higher one ends no copy that the host still has, and a lower one takes back nothing that is handled.
+A page from the start that shows an unread copy at or below either of them takes that one back.
 The list of topics (`follows.ts`, with `list-answer.ts` for what an answer changes) keeps the agent's changes until the service has answered them and the host has saved that answer.
 Each change that the host has to keep goes out in one `save`, in order (`session-news.ts`), and a call that rests on it waits for the host's answer to that `save`.
 A known saved list goes back whole after `no_list`; recovery asks the host for its current topics where the saved list cannot establish them.
-Where the list that follows leaves out a topic that the library then adds again, the sign-in waits for the `save` that tells the host so: a program that stops before that `save` starts the same way again, with the same notice for the agent.
-Without a saved list nothing is told as changed elsewhere, since there is nothing to compare with; the host's mark `wasFollowed` on a waiting change is then the one sign that the topic was followed before.
+The library alone writes and ends the mark of a recovery (`listWasAsked`): it is saved before the whole list or the question to the host goes out, and a `save` of its own ends it once a page has passed the gaps of the session's record and the host has saved them.
+Where the list that follows leaves out a topic that was followed before, and the library adds it again, the agent is told so, and the sign-in waits for the `save` of that notice and for no other: a program that stops before it starts the same way again, with the same notice.
+That a topic was followed before is known from the saved list, or, where none counts, from the host's mark `wasFollowed` on a waiting change.
 A stored copy becomes an item for the host, or the reason of its refusal, in `read-session-copy.ts` alone.
 
 The tests of session mail have a stand-in of the read service of their own (`test/native/session-mail/`).

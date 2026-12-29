@@ -175,7 +175,9 @@ _NATIVE_ROLE_CASES = glob(["src/__tests__/native-role-cases*.test.ts"])
 
 _NATIVE_SESSION = glob(["src/__tests__/native-session*.test.ts"]) + [
     "src/__tests__/native-follows.test.ts",
+    "src/__tests__/native-follows-restored.test.ts",
     "src/__tests__/native-mailbox.test.ts",
+    "src/__tests__/native-mailbox-places.test.ts",
     "src/__tests__/native-read-session-copy.test.ts",
 ]
 

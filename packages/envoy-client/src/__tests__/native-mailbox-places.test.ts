@@ -1,0 +1,163 @@
+import { expect, test } from "bun:test";
+import type { SessionMailPage, SessionMessageCopy } from "@legion/contracts/envoy-native";
+import {
+  acknowledge,
+  complete,
+  cut,
+  isNext,
+  isSafe,
+  type Mailbox,
+  newMailbox,
+  place,
+  type ReadCall,
+  readWanted,
+  reread,
+  type Spot,
+  takePage,
+} from "../native/mailbox";
+
+const spot = (seq: number): Spot => ({
+  seq: BigInt(seq),
+  log_seq: BigInt(seq * 10),
+  log_id: "l1",
+});
+const copy = (seq: number, message_id: string): SessionMessageCopy => ({
+  ...spot(seq),
+  session: "s",
+  message_id,
+  before: BigInt(seq - 1),
+  list_seq: 9n,
+  kind: "message",
+  first_at: 0,
+  publication_digest: "a".repeat(64),
+  publisher: "publisher",
+  mention_dedupe_keys: new Map(),
+  origin_subject: "notifications.topic",
+  origin_project: "PROJECT",
+  body: "{}",
+});
+const GATE = {
+  isOwn: true,
+  firstList: { log_id: "l1", list_seq: 9n },
+  isFree: true,
+  isKnown: false,
+  hasWaiting: false,
+};
+const FREE = { now: 0, isFree: true };
+
+function read(state: Mailbox): ReadCall {
+  const call = readWanted(state, FREE);
+  if (call === undefined) throw new Error("no read is wanted");
+  return call;
+}
+
+function answer(
+  state: Mailbox,
+  call: ReadCall,
+  copies: readonly SessionMessageCopy[],
+  through: number,
+  { store = "m1", keep = [] }: { readonly store?: string; readonly keep?: readonly string[] } = {}
+) {
+  const page: SessionMailPage = {
+    mailbox_id: store,
+    log_id: "l1",
+    through: new Map([["s", spot(through)]]),
+    copies,
+    gaps: [],
+    given_again: [],
+    more: false,
+  };
+  return takePage(state, call, page, new Set(keep), 0, () => 0);
+}
+
+const started = (...copies: readonly SessionMessageCopy[]): Mailbox => {
+  const state = newMailbox("s");
+  return answer(state, read(state), copies, Number(copies.at(-1)?.seq ?? 0n)).state;
+};
+
+const firstHandledSecondOpen = (): Mailbox =>
+  acknowledge(complete(started(copy(1, "a"), copy(2, "b")), "a", true), spot(1), [], false, "m1");
+
+test("rule 4: a service whose place went back is told the library's own place again", () => {
+  const state = acknowledge(firstHandledSecondOpen(), spot(0), [], false, "m1");
+  expect(place(state)).toEqual(spot(1));
+  expect(isSafe(state, [], new Map(), spot(1))).toBe(true);
+  expect(place(complete(state, "b", true))).toEqual(spot(2));
+});
+
+test("rule 4: another program's higher place ends no copy that the host still has", () => {
+  let state = acknowledge(firstHandledSecondOpen(), spot(2), [], false, "m1");
+  expect(place(state)).toBeUndefined();
+  expect(isSafe(state, [], new Map(), spot(2))).toBe(false);
+  state = complete(state, "b", true);
+  expect(state.done.get("b")?.highest).toBe(2n);
+  expect(isSafe(state, [], new Map(), spot(2))).toBe(true);
+  expect(acknowledge(state, spot(2), [], false, "m1").done.has("b")).toBe(false);
+});
+
+test("rule 1: a copy that comes to light below the library's own place holds it back", () => {
+  let state = acknowledge(complete(started(copy(2, "b")), "b", true), spot(2), [], false, "m1");
+  state = acknowledge(state, spot(0), [], false, "m1");
+  state = cut(state);
+  const next = answer(state, read(state), [copy(1, "hidden")], 2);
+  expect(next.copies.map(({ message_id }) => message_id)).toEqual(["hidden"]);
+  expect(place(next.state)).toBeUndefined();
+});
+
+test("rule 3: a new reading reaches the highest copy that it dropped, past a page that ends earlier", () => {
+  let state = cut(started(copy(1, "a"), copy(2, "b")));
+  expect(read(state).reach).toBe(2n);
+  state = answer(state, read(state), [copy(1, "a")], 1, { keep: ["a", "b"] }).state;
+  state = reread(state);
+  expect(read(state).reach).toBe(2n);
+  state = answer(state, read(state), [copy(1, "a")], 1, { keep: ["a"] }).state;
+  expect(read(state).reach).toBe(2n);
+});
+
+test("rule 1: a live copy that is not taken still raises the number of a handled message", () => {
+  let state = complete(started(copy(1, "x"), copy(2, "y")), "x", true);
+  const live = isNext(
+    state,
+    { mailbox_id: "m1", copy: copy(3, "x") },
+    { ...GATE, isKnown: true, hasWaiting: true }
+  );
+  expect(live.kind).toBe("read");
+  expect(live.state.number.seq).toBe(2n);
+  state = acknowledge(live.state, spot(1), [], false, "m1");
+  const next = answer(state, read(state), [copy(3, "x")], 3, { keep: ["y"] });
+  expect(next.copies).toEqual([]);
+});
+
+test("rule 1: a live copy that is not taken raises the number of a message that the host still has", () => {
+  let state = started(copy(1, "x"), copy(2, "y"));
+  state = isNext(
+    state,
+    { mailbox_id: "m1", copy: copy(3, "x") },
+    { ...GATE, isKnown: true, hasWaiting: true }
+  ).state;
+  state = acknowledge(complete(state, "x", true), spot(1), [], false, "m1");
+  const next = answer(state, read(state), [copy(3, "x")], 3, { keep: ["y"] });
+  expect(next.copies).toEqual([]);
+});
+
+test("LV7: a first page of another mailbox than the one heard since asks once more, without a number", () => {
+  const empty = newMailbox("s");
+  const first = read(empty);
+  let state = isNext(empty, { mailbox_id: "m2", copy: copy(3, "x") }, GATE).state;
+  const late = answer(state, first, [], 0, { store: "m1" });
+  expect(late.kind).toBe("stale");
+  state = late.state;
+  expect(state).toMatchObject({ store: "m2", reach: 3n });
+  const again = read(state);
+  expect(again.after.size).toBe(0);
+  expect(again.mailbox_id).toBeUndefined();
+  for (const [store, reach] of [
+    ["m1", 0n],
+    ["m2", 3n],
+  ] as const) {
+    const next = answer(state, again, [], 1, { store });
+    expect(next.kind).toBe("page");
+    expect(next.state).toMatchObject({ store, reach });
+    expect(next.state.otherStore).toBeUndefined();
+  }
+});

@@ -53,6 +53,7 @@ export interface Follows extends NewsQueue {
   readonly pathChangeSaved?: string;
   readonly whole:
     | "none"
+    | "saving-mark"
     | "wanted"
     | "saving-empty"
     | "ready-empty"
@@ -60,7 +61,7 @@ export interface Follows extends NewsQueue {
     | { readonly at: ListAt; readonly topics: readonly string[] };
   readonly recovery?: { readonly list: SessionList; readonly due?: "start" | "rights" } | "saving";
   readonly listWasAsked: boolean;
-  readonly firstPageHadGap?: boolean;
+  readonly isPastGaps?: true;
   readonly split: readonly string[];
   readonly endIsOut: boolean;
 }
@@ -139,8 +140,7 @@ export function signIn(state: Follows, why: "rights" | "log" | "start"): Follows
 
 export function nextList(state: Follows, now: number): ListCall | undefined {
   if (state.endIsOut || state.open !== undefined) return undefined;
-  if (state.recovery === "saving" && state.news.some(({ news }) => news.list !== undefined))
-    return undefined;
+  if (state.recovery === "saving") return undefined;
   const restoring = typeof state.whole === "object" ? state.whole : undefined;
   const isMarkBeingSaved = state.news.some(({ news }) => news.listWasAsked);
   if (
@@ -239,8 +239,12 @@ export function saveNews(state: Follows, id: number): Follows {
   for (const word of entry.news.takenOff)
     if (word.reason !== "changed_elsewhere") saved.add(word.topic);
   for (const word of entry.news.takenOn) if (word.reason === "move") saved.add(word.topic);
+  const { recovery, ...rest } = state;
+  const news = state.news.slice(1);
+  const isOver = recovery === "saving" && news.every((later) => later.news.list === undefined);
   return {
-    ...state,
+    ...rest,
+    ...(recovery === undefined || isOver ? {} : { recovery }),
     changes,
     saved,
     ...(entry.news.list === undefined
@@ -249,9 +253,9 @@ export function saveNews(state: Follows, id: number): Follows {
     ...(entry.news.pathChangeSaved === undefined
       ? {}
       : { pathChangeSaved: entry.news.pathChangeSaved }),
-    news: state.news.slice(1),
+    news,
     ...(entry.news.followsGone ? { whole: "ready-empty" as const } : {}),
-    ...(entry.news.listWasAsked ? { listWasAsked: true } : {}),
+    ...(entry.news.listWasAsked ? marked(state) : {}),
     ...(entry.news.listAskIsOver ? { listWasAsked: false } : {}),
   };
 }
@@ -281,23 +285,29 @@ export function heartbeat(
   return queueNews(next, { takenOff: unsavedRemovals(next, word.taken_off) });
 }
 
-export function gapSaved(state: Follows): Follows {
-  return { ...state, listWasAsked: false };
+const marked = ({ whole }: Follows): Pick<Follows, "listWasAsked" | "whole"> => ({
+  listWasAsked: true,
+  whole: whole === "saving-mark" ? "wanted" : whole,
+});
+
+export const isAskMarked = (state: Follows): boolean =>
+  state.listWasAsked && !state.news.some(({ news }) => news.listAskIsOver);
+
+export function pastGaps(state: Follows): Follows {
+  return isAskMarked(state) ? { ...state, isPastGaps: true } : state;
 }
 
-export function firstPage(
-  state: Follows,
-  hasGap: boolean
-): { readonly state: Follows; readonly followsSlept: boolean } {
-  if (!state.listWasAsked || state.firstPageHadGap !== undefined)
-    return { state, followsSlept: false };
-  const judged = { ...state, firstPageHadGap: hasGap };
-  return hasGap
-    ? { state: judged, followsSlept: true }
-    : {
-        state: queueNews(judged, { listAskIsOver: true }),
-        followsSlept: false,
-      };
+export function endAsk(state: Follows): Follows {
+  if (!state.isPastGaps) return state;
+  const { isPastGaps, ...rest } = state;
+  return queueNews(rest, { listAskIsOver: true });
+}
+
+export function askEndFailed(state: Follows, id: number): Follows {
+  const [first, ...later] = state.news;
+  const isOvertaken = later.some(({ news }) => news.listWasAsked);
+  if (first?.id !== id || !first.news.listAskIsOver || !isOvertaken) return state;
+  return { ...state, ...marked(state), news: later.filter(({ news }) => !news.listWasAsked) };
 }
 
 export function endSent(state: Follows): Follows {

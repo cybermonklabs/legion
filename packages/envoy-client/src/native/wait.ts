@@ -20,8 +20,7 @@ export function ask(call: number, now: number, random: () => number, before?: Wa
 }
 
 export function pause(ms: number, now: number, random: () => number, before?: Wait): Wait {
-  const named = Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS);
-  const until = now + longer(named, random);
+  const until = now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS);
   return { since: before?.since ?? now, missingSince: until, tries: 0, until };
 }
 

@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import { agentInputSubject, type SessionMessageCopy } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
 import { readSessionCopy } from "../native/read-session-copy";
+import { taskSubagentAddress } from "../task-subagent-address";
 
 const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
 const other = "01a2679b-d3f9-7552-956c-c99340dccb93";
+const child = taskSubagentAddress(session, "child");
 function copy(
   origin_subject = `notifications.agent.ACME.${session}`,
   payload?: unknown
@@ -113,6 +115,8 @@ test("NF6: own direct subjects alone enforce the presence's delivery capabilitie
     `notifications.agent.${session}`,
     `notifications.agent.ACME.${session}`,
     `notifications.dispatch.agent.ACME.${session}`,
+    `notifications.agent.${child}`,
+    `notifications.agent.ACME.${child}`,
   ]) {
     expect(
       readSessionCopy(session, copy(subject, { delivery: { mode: "btw" } }), ["steer"])
@@ -132,7 +136,25 @@ test("NF6: an event's delivery field and another session's subject are not mode 
   for (const subject of [
     "notifications.github.owner.repo.event",
     `notifications.agent.${other}`,
+    `notifications.agent.${taskSubagentAddress(other, "child")}`,
     `notifications.dispatch.agent.ACME.${session}.extra`,
   ])
     expect(readSessionCopy(session, copy(subject, { delivery: 3 }), []).kind).toBe("message");
+});
+
+test("NF6: the direct address without a project enforces them too", () => {
+  for (const address of [session, child]) {
+    const mail = copy(`notifications.agent._.${address}`, { delivery: 3 });
+    expect(readSessionCopy(session, { ...mail, origin_project: "" }, ["steer"])).toEqual({
+      kind: "refused",
+      reason: { kind: "host_refused" },
+    });
+  }
+});
+
+test("NF1: the host hears the exact number of a newer format, however high", () => {
+  for (const format of [2 ** 53 - 1, 2 ** 53, 1e30])
+    expect(
+      readSessionCopy(session, { ...copy(), body: JSON.stringify({ format }) }, [])
+    ).toMatchObject({ kind: "unreadable", reason: { kind: "newer_format", format } });
 });
