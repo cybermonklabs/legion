@@ -298,6 +298,36 @@ check "git fetched no missing object by itself" "$(is "$(contains "$trace" 'fetc
 check "the script fetched the event's head by its id, with no tree" \
   "$(contains "$trace" "built-in: git fetch -q --filter=tree:0 --no-tags origin $event_head\$")"
 
+echo "case: a pull request into a branch other than main only scans its own commit messages"
+clean_pr
+pr_start
+pr_git branch prototype HEAD
+same_message="fix: refer to $planted"
+pr_git_commit "$same_message"
+pr_git_commit "fix: keep the order"
+pr_git branch -f main HEAD
+pr_git checkout -q prototype
+pr_git_commit "fix: refer to $planted_dotted"
+pr_git checkout -q pr
+pr_git merge -q --no-ff prototype -m "Merge the prototype"
+pr_push prototype
+run_pr_text
+check "a name in an ancestor of main does not fail the text scan" "$(is "$status" 0)"
+check "the complete scan produces a receipt" "$(is "$(receipts "$out")" 1)"
+
+pr_git_commit "$same_message"
+pr_push prototype
+run_pr_text
+check "the same text in a new commit still fails" "$(is "$status" 1)"
+check "only the new commit message is reported" "$(contains "$out" '::commits:2:.*PRIVATE_NAME_TERMS')"
+check "there is one finding" "$(contains "$out" '^check-private-names: 1 finding(s)')"
+check "the report keeps the term masked" "$(is "$(names_planted "$out")" false)"
+
+git -C "$pr_remote" update-ref -d refs/heads/main
+run_pr_text
+check "an unreadable main history refuses the scan" "$(is "$status" 2)"
+check "an incomplete scan produces no receipt" "$(is "$(receipts "$out")" 0)"
+
 echo "case: a pull request's issue comments, reviews and review comments, public on its page"
 clean_pr
 items 101 "Looks good." 102 "$(printf 'Two lines.\nThe second is clean too.')" > "$work/comments.1"

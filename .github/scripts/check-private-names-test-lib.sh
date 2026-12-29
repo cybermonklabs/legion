@@ -254,14 +254,19 @@ pr_many() {
   pr_git reset -q --hard pr
 }
 pr_push() {
-  local head
+  local base=${1:-main} head
   head=$(pr_git rev-parse HEAD)
-  pr_git push -q --force "$pr_remote" main HEAD:refs/pull/7/head
-  jq --arg head "$head" '.pull_request.head.sha = $head' "$work/event.json" > "$work/event.next"
+  local refs=(main HEAD:refs/pull/7/head)
+  if [ "$base" != main ]; then refs+=("$base"); fi
+  pr_git push -q --force "$pr_remote" "${refs[@]}"
+  jq --arg head "$head" --arg base "$base" \
+    '.pull_request.head.sha = $head | .pull_request.base.ref = $base' \
+    "$work/event.json" > "$work/event.next"
   mv "$work/event.next" "$work/event.json"
-  jq --arg head "$head" '.head.sha = $head' "$work/pull" > "$work/pull.next"
+  jq --arg head "$head" --arg base "$base" '.head.sha = $head | .base.ref = $base' \
+    "$work/pull" > "$work/pull.next"
   mv "$work/pull.next" "$work/pull"
-  pr_git log -z --reverse --format='%B' main..HEAD > "$work/git-log"
+  pr_git log -z --reverse --format='%B' "$base..HEAD" > "$work/git-log"
   jq -R -s 'def chomp: if endswith("\n") then .[:-1] | chomp else . end;
     [split("\u0000")[:-1][] | {commit: {message: chomp, author: {name: "Dev", email: "dev@example.com"},
       committer: {name: "Dev", email: "dev@example.com"}}}]' "$work/git-log" > "$work/pr-commits"

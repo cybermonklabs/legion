@@ -5,8 +5,8 @@
 # GITHUB_EVENT_PATH supplies the pull request number and the head to use for commit messages.
 # GitHub supplies the current title, body and branch. The check also reads issue comments, reviews
 # and review comments from trusted authors (see "Who counts" below). The checks report locations,
-# never the matched text. If GitHub's commit list is short, git reads the commits as
-# data in a bare clone and never checks out or executes code from the pull request.
+# never the matched text. For a pull request into another branch, or if GitHub's commit list is
+# short, git reads the commits as data in a bare clone without checking out the pull request.
 #
 # A completed scan emits one PR_TEXT_RECEIPT containing its rules, pull request number, event
 # head and the updatedAt of the text GitHub returned. An incomplete scan or a missing term list
@@ -54,9 +54,9 @@ head=$(jq -er '.head.sha' "$pull")
 # and GitHub's comparison lists no more than 1000 while it reports them all (pull request 4259 on
 # 2026-11-22: 1000 listed of its 1872). So a comparison listed short of its total is read from git
 # instead (THE COMMITS below), which lists every commit from the base branch to the event's head;
-# one whose total is above 1000 is read no further than its first page, since its later pages
-# cannot make it whole. A comparison GitHub cannot make is an error in its answer, which gh fails
-# on, so it is refused as the read is.
+# one whose total is above 1000 is read no further than its first page. For other target branches,
+# git reads commits outside both that branch and main. A comparison GitHub cannot make is an
+# error in its answer, which gh fails on, so it is refused as the read is.
 read -r -d '' pr_query << 'GRAPHQL' || true
 query PrText($owner: String!, $repo: String!, $number: Int!, $head: String!, $full: Boolean!,
   $commits: Boolean!, $commitsAfter: String, $comments: Boolean!, $commentsAfter: String,
@@ -176,9 +176,10 @@ read_lists() {
     jq --slurpfile answer "$work/answer" --argjson asked "$asked" "$fold_round" "$reads" \
       > "$reads.next"
     mv "$reads.next" "$reads"
-    asked=$(jq -c '. as $read
+    asked=$(jq -c --slurpfile live "$live" '. as $read
       | {full: false} + ({commits, comments, reviews, threads} | map_values(.more == true))
-      | .commits = (.commits and $read.commits.total <= 1000)' "$reads")
+      | .commits = (.commits and $read.commits.total <= 1000
+        and (($live[0].baseRefName // "main") == "main"))' "$reads")
     [ "$(jq '[.[]] | any' <<< "$asked")" = true ] || break
   done
 }
@@ -243,25 +244,28 @@ git_unknown() {
   exit 2
 }
 
-# The commit messages, as one JSON list: THE READ's comparison, or git's list when that comparison
-# is short (THE COMMITS).
+# The commit messages, as one JSON list from GitHub's comparison for main when it is whole,
+# or from git for other target branches and incomplete lists.
 commits_json="$work/commits.json"
-broken=$(jq -r '.commits.broken // empty' "$reads")
-if [ -n "$broken" ]; then
-  echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
-    "so they cannot all be checked" >&2
-  exit 1
+compare_read=
+if [ "$base_ref" = main ]; then
+  broken=$(jq -r '.commits.broken // empty' "$reads")
+  if [ -n "$broken" ]; then
+    echo "::error::GitHub's GraphQL API answered no page $broken of the commits from $base_ref to $head," \
+      "so they cannot all be checked" >&2
+    exit 1
+  fi
+  compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
+    else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
 fi
-compare_read=$(jq -r 'if (.commits.nodes | length) == .commits.total then "whole"
-  else "\(.commits.nodes | length) of its \(.commits.total)" end' "$reads")
 if [ "$compare_read" = whole ]; then
   jq '[.commits.nodes[].message]' "$reads" > "$commits_json"
 else
-  # THE COMMITS. git lists every commit the comparison holds: `git log <base branch>..<head>`, the
-  # range GitHub's comparison lists, oldest first. It clones the base branch's commits, read
-  # anonymously from GITHUB_SERVER_URL, as the repository is public, and fetches into that clone
-  # the pull request's head (refs/pull/<number>/head), then the event's head by its id when that
-  # ref has moved past it. The clone and each fetch ask for no tree and no file (--filter=tree:0).
+  # THE COMMITS. Git lists the event head's commits outside the target branch and main, oldest
+  # first. It clones the target branch's commits anonymously from GITHUB_SERVER_URL, as the
+  # repository is public, and fetches the pull request's head (refs/pull/<number>/head), then the
+  # event's head by its id when that ref has moved. For a different target branch it also fetches
+  # the repository's own main. The clone and each fetch ask for no tree and no file (--filter=tree:0).
   # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
   # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
   # read that met a missing object would fetch it by itself, the event's head with every tree of
@@ -271,8 +275,12 @@ else
   # removal can make the removal fail, which would replace the run's exit code. A read that fails,
   # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
   # UNKNOWN: refused with exit 2, never passed.
-  echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
-    "commits, so git reads them instead"
+  if [ "$base_ref" = main ]; then
+    echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
+      "commits, so git reads them instead"
+  else
+    echo "check-pr-text: git reads commits outside the target branch and main"
+  fi
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
     -c maintenance.auto=false \
@@ -285,10 +293,17 @@ else
     ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin "$head" 2> "$work/git-error"; then
     git_unknown "#$number's head $head"
   fi
-  range="refs/heads/$base_ref..$head"
+  range=("refs/heads/$base_ref..$head")
+  if [ "$base_ref" != main ]; then
+    if ! git -C "$clone" fetch -q --filter=tree:0 --no-tags origin \
+      refs/heads/main:refs/remotes/origin/main 2> "$work/git-error"; then
+      git_unknown "main's history"
+    fi
+    range+=("^refs/remotes/origin/main")
+  fi
   if ! GIT_NO_LAZY_FETCH=1 git -C "$clone" log -z --reverse --date-order --no-show-signature \
-    --no-mailmap --format='%H%n%B' "$range" > "$work/git-commits" 2> "$work/git-error" ||
-    ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "$range" 2> "$work/git-error"); then
+    --no-mailmap --format='%H%n%B' "${range[@]}" -- > "$work/git-commits" 2> "$work/git-error" ||
+    ! listed_commits=$(GIT_NO_LAZY_FETCH=1 git -C "$clone" rev-list --count "${range[@]}" -- 2> "$work/git-error"); then
     git_unknown "the commits from $base_ref to $head"
   fi
   # Each record: the sha, then the message, which git ends with a newline that GitHub's message
