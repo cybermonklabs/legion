@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -49,6 +50,10 @@ type childArchitectRig struct {
 	pool      *store.Pool
 	records   record.Store
 	handlers  []intake.Handler
+	admission *admit.Admission
+	// views holds the Dispatch workflow of each issue the rig records, taken by admissionCtx just
+	// before the read it gives the pass, and served from there by workflowSnapshot.
+	views     map[string]dispatch.WorkflowSnapshot
 	sup       *supervisor
 	rt        *fake.Runtime
 	runner    *outbox
@@ -104,8 +109,9 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 	sup.OnDurableState(answers.claimDurableState)
 	published := &outboxPublisher{}
 	client := &outboxDispatch{issue: dispatch.Issue{Key: doorChild, Status: "todo"}, statusApplied: true}
-	return &childArchitectRig{
-		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, sup: sup, rt: rt, published: published, dispatch: client,
+	rig := &childArchitectRig{
+		t: t, ctx: ctx, pool: pool, records: records, handlers: handlers, admission: admission,
+		sup: sup, rt: rt, published: published, dispatch: client,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st, tokens: outboxTokens{},
 			project: "legion", stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -117,6 +123,92 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 			},
 			corePoint: refuseCorePoint, coreNow: time.Now,
 		},
+	}
+	admission.UseTaskAdmission(rig.workflowSnapshot, func(string) {})
+	return rig
+}
+
+// workflowSnapshot answers the Dispatch workflow read of one issue from the views admissionCtx took.
+func (r *childArchitectRig) workflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	view, recorded := r.views[key]
+	if !recorded {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("the rig records no issue %s", key)
+	}
+	return view, nil
+}
+
+// admissionCtx carries into ctx the Dispatch workflow read that the daemon makes before every
+// admission pass: workflow.go calls configureTaskWorkflow for every daemon, which gives admission
+// client.WorkflowSnapshot, and task_admission.go and owed_pass.go read it into the pass's context.
+// Without the read, admission holds a todo child that is not handed over at its first phase until a
+// read names its parent (promoteHolds in internal/admit), so the child takes no admission slot and
+// its architect is never started.
+//
+// The answers come from the rig's own issue records and its blocker mirror, so the fixture's issues
+// stay the one source of truth, and each carries the default plan of the earlier wire, which keeps
+// the mirror deciding what an issue waits on, as it did before the rig read anything.
+func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
+	r.t.Helper()
+	mirror := map[string]blockers.Row{}
+	mirrored, err := r.pool.Query(ctx, `select key, status, blockers, cancelled_close_seq from dispatch_issues where project = $1`, "LEGION")
+	if err != nil {
+		r.t.Fatalf("read the Dispatch mirror of the rig's issues: %v", err)
+	}
+	for mirrored.Next() {
+		var key string
+		var row blockers.Row
+		if err := mirrored.Scan(&key, &row.Status, &row.Blockers, &row.CancelledCloseSeq); err != nil {
+			mirrored.Close()
+			r.t.Fatalf("read the Dispatch mirror of the rig's issues: %v", err)
+		}
+		mirror[key] = row
+	}
+	mirrored.Close()
+	if err := mirrored.Err(); err != nil {
+		r.t.Fatalf("read the Dispatch mirror of the rig's issues: %v", err)
+	}
+	recorded, err := r.pool.Query(ctx, `select key, coalesce(parent, ''), status, generation, last_dispatch_seq
+		from issues where project = $1 order by key`, "LEGION")
+	if err != nil {
+		r.t.Fatalf("read the rig's issues: %v", err)
+	}
+	views, keys := map[string]dispatch.WorkflowSnapshot{}, []string{}
+	for recorded.Next() {
+		var key, parent, status string
+		var generation uint64
+		var seq int64
+		if err := recorded.Scan(&key, &parent, &status, &generation, &seq); err != nil {
+			recorded.Close()
+			r.t.Fatalf("read the rig's issues: %v", err)
+		}
+		waits := blockers.Unfinished(mirror, key)
+		view := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Revision: seq, Open: status != record.DoneStatus,
+			Status: status, Labeled: true, Admission: dispatch.WorkflowAdmission{Eligible: len(waits) == 0, BlockedBy: waits},
+			Plan: &dispatch.WorkflowPlan{ID: workflow.PlanID(key, generation), Generation: int64(generation),
+				Source: record.PlanSourceDefault, Tasks: []dispatch.WorkflowTask{{ID: "default"}}}}
+		if parent != "" {
+			view.Parent = &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/" + key}
+		}
+		views[key], keys = view, append(keys, key)
+	}
+	recorded.Close()
+	if err := recorded.Err(); err != nil {
+		r.t.Fatalf("read the rig's issues: %v", err)
+	}
+	r.views = views
+	return r.admission.ReadTaskAdmission(ctx, keys)
+}
+
+// settle pays the admission's owed passes and answers its rank asks, each under the Dispatch
+// workflow read of its own moment, as the daemon's owed-pass and rank loops do.
+func (r *childArchitectRig) settle() {
+	r.t.Helper()
+	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
+	if err := payOwedPasses(r.admissionCtx(ctx), r.pool, r.handlers...); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := testrank.DrainAdmission(r.admissionCtx(ctx), r.pool, r.admission, r.handlers...); err != nil {
+		r.t.Fatal(err)
 	}
 }
 
@@ -134,12 +226,20 @@ func (r *childArchitectRig) member(key, parent string, at phase.Phase, status, r
 
 func (r *childArchitectRig) apply(id string, fact intake.Fact) {
 	r.t.Helper()
-	applyFact(r.t, r.pool, "test", id, fact, r.handlers...)
+	result, err := intake.ApplyFact(r.admissionCtx(r.ctx), r.pool, "test", id, fact, r.handlers...)
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("apply %s = %+v, %v; want it accepted", id, result.Refusal, err)
+	}
+	r.settle()
 }
 
 func (r *childArchitectRig) complete(id string, fact intake.HandoffComplete) {
 	r.t.Helper()
-	applyCompletion(r.t, r.pool, id, fact, r.handlers...)
+	result, err := complete(r.t, r.admissionCtx(r.ctx), r.pool, id, fact, r.handlers...)
+	if err != nil || result.Refusal != nil {
+		r.t.Fatalf("complete %s = %+v, %v; want it accepted", id, result.Refusal, err)
+	}
+	r.settle()
 }
 
 // personMoves applies the event Dispatch sends when by moves issue to issue.Status: an
@@ -168,8 +268,7 @@ func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	began := time.Now().UTC()
 	for range 8 {
-		settleOwedPasses(r.t, r.pool, r.handlers...)
-		testrank.Drain(r.t, r.pool, r.handlers...)
+		r.settle()
 		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
