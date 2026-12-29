@@ -48,6 +48,8 @@ const (
 	jobSearchWordCountsWalk
 	jobSearchIndexBuild
 	jobIndexRetirement
+	jobOwedIndexBuild
+	jobIndexBuildOverdueCheck
 	jobMergeWindowJournalPrune
 	jobSettlementResumption
 	jobTermStatisticsRefresh
@@ -85,7 +87,6 @@ const (
 	jobDeliveryResume
 	jobRegistryPrune
 	jobEventStoreMigrations
-	jobDeferredIndexMigrations
 	jobBootRepairs
 	jobCIIntake
 	jobPrivateProjects
@@ -130,6 +131,8 @@ var jobs = [...]struct {
 	jobSearchWordCountsWalk:           {"search word counts walk", workerRole, []string{"search word counts walk"}, []string{"search-word-counts-fill"}},
 	jobSearchIndexBuild:               {"search index build", workerRole, nil, nil},
 	jobIndexRetirement:                {"index retirement", workerRole, nil, nil},
+	jobOwedIndexBuild:                 {"owed index build", workerRole, nil, nil},
+	jobIndexBuildOverdueCheck:         {"index build overdue check", roles.All, nil, nil},
 	jobMergeWindowJournalPrune:        {"merge window journal prune", workerRole, nil, nil},
 	jobSettlementResumption:           {"settlement resumption", workerRole, []string{"settlement resumption"}, []string{"settlement-resumption"}},
 	jobTermStatisticsRefresh:          {"term statistics refresh", workerRole, []string{"search term statistics"}, []string{"search-term-stats"}},
@@ -167,7 +170,6 @@ var jobs = [...]struct {
 	jobDeliveryResume:                 {"delivery resume", workerRole, []string{"delivery resume"}, []string{api.DeliveryResumeLease}},
 	jobRegistryPrune:                  {"registry prune", workerRole, []string{"process registry prune"}, []string{"server-processes"}},
 	jobEventStoreMigrations:           {"event store migrations", workerRole, nil, nil},
-	jobDeferredIndexMigrations:        {"deferred index migrations", workerRole, nil, nil},
 	jobBootRepairs:                    {"boot repairs", workerRole, []string{"boot repairs"}, oneShotBootRepairLeases()},
 	jobCIIntake:                       {"CI intake", workerRole, delivery.CIIntakeLeaseCallers(), delivery.CIIntakeDuties()},
 	jobPrivateProjects:                {"private projects", workerRole, nil, nil},

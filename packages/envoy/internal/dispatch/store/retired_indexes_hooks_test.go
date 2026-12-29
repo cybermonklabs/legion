@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -26,13 +27,14 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 			t.Fatalf("pg_get_indexdef reads %s as %q; want %q", qualified, built, want)
 		}
 	}
-	for _, index := range retiredIndexes {
+	standing := slices.DeleteFunc(slices.Clone(retiredIndexes), func(index retiredIndex) bool { return index.droppedBy != "" })
+	for _, index := range standing {
 		checkDefinition(index, index.name, index.definition)
 		if index.replacement != "" {
 			checkDefinition(index, index.replacement, index.replacementDefinition)
 		}
 	}
-	for _, index := range retiredIndexes {
+	for _, index := range standing {
 		if _, err := store.Pool.Exec(ctx, "drop index "+pgx.Identifier{index.schema, index.name}.Sanitize()); err != nil {
 			t.Fatal(err)
 		}

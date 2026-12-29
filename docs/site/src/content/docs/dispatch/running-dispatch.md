@@ -551,11 +551,9 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before six optional indexes are built, by its own `deferred index migrations` job where its roles include `worker`, or by a `worker` process
-([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
-release prerequisites on the server's shared pool, within one second, and answers `503` naming
-what is missing as the list above does (`migration <version>_<name>` for each optional index not
-yet built), or naming only `database` when that read fails.
+Until one read finds nothing missing, a server with the step off answers `/readyz` from a read of
+the release prerequisites on its shared pool, within one second: `503` naming what is missing as
+the list above does, or naming only `database` when that read fails.
 After the gate opens, or after that first `200` of a server with the step off, `/readyz` answers
 `200` with `{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health
 connection within one second, and `503` with `"missing":["database"]` otherwise. It does not
@@ -1121,15 +1119,11 @@ A server that closed an idle connection first could close it at the instant the 
 
 ## Running more than one copy
 
-Dispatch runs as more than one server against one database, so a new version rolls out without
-taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
-serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
-new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-that a process whose roles include `worker` builds after it starts serving. An optional index's migration that `/readyz` still names after
-a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
-`envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
-processes before sending them traffic or stopping the old version. Three things have to be true
-first; Dispatch checks the first for you.
+Dispatch runs as more than one server against one database, so a new version rolls out without taking Dispatch away from everyone.
+Run the new image's `migrate` step while the old version serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`.
+With the step off, the new version does the release work at boot.
+Wait for `/readyz` to return `200` on the new processes before sending them traffic or stopping the old version.
+Three things have to be true first; Dispatch checks the first for you.
 
 - **Give every server the same `DISPATCH_SIGNING_KEY`.** A sign-in made on one server is checked by
   whichever server answers next, so each server must accept the key the others sign with. Left
@@ -1184,11 +1178,14 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
-A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
+Two kinds of connection are outside `ConnectionsPerProcess`, four at most across the deployment.
+While a process migrates a pending version, the migration runner's lock watch dials one of them beside the migration's own connection; one process migrates at a time.
+A concurrent index build that a stopping process leaves running keeps its backend past the process: at most one for each of the search, meaning-vector and owed index builds.
+A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections` and those four: `floor((max_connections - superuser_reserved_connections - 4) / ConnectionsPerProcess)`.
 
 What a reader sees while two servers are serving:
 
@@ -1299,16 +1296,18 @@ Send document socket requests to processes that include `rooms`, and every other
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
 The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
-At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
+At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
 The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
+In a process whose roles include `worker`, the owed, search and meaning-vector index builds take their sessions and lock watches from a pool of their own, two connections for each build, and `DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 8.
+A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 51, or 45 with `worker`, beside the background index builds' 6 | 2, or 8 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |
@@ -1323,6 +1322,7 @@ The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 | GitHub bulk GraphQL | `worker` | 4 | — | — | `dispatch-github-graphql-bulk` |
 | GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
+| Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; the owed index build's session sets `dispatch-index-build`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
 | Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
@@ -1530,13 +1530,6 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them after it starts serving (the job `deferred index migrations`).
-`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
-A step-off server's `/readyz` names each one's migration until it is built.
-While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
-A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
-Do not start a release that defers these indexes while an earlier release is still building them during startup.
-
 This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
 A database that `legion-envoy-v51.5.9` or a later release created has no older rows and needs no fill, whatever the query below answers.
 Before you upgrade any other existing database, run the query on it.
@@ -1643,9 +1636,22 @@ Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no fla
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
 Dispatch applies each migration but an optional index's build under a lock timeout.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
-with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
-migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
-that run.
+with `SET LOCAL statement_timeout`.
+A migration that declares a statement timeout for a concurrent index build is refused; a migration
+that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`),
+or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none.
+A migration that exceeds its timeout fails that run.
+A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
+whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
+owed and goes on, and the `owed index build` job of the processes whose roles include `worker` builds the index, with no statement
+timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
+The two builds whose indexes migrations `20261124011837` and `20261124011838` drop are the exception:
+while either drop is still pending in the run, the run builds them whatever their table's size.
+It builds an index on a smaller table within one 30-second budget that the run's builds share, and
+records a build that the budget ends, and each later one, as owed too.
+Every server reads the owed index builds as soon as its database is open, a step-on server while it
+waits for its release prerequisites too, and then each hour, and logs
+`dispatch: an index build is overdue` for each index owed for more than 6 hours.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
 

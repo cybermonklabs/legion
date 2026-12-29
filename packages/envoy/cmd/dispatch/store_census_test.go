@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -78,7 +76,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	sessions := readSessionInventory(t, ctx, databaseURL)
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
-	requireTheSizingRunsBeforeTheMigration(t, databaseURL)
+	requireTheSizingBeforeTheMigration(t, databaseURL)
 
 	_, natsURL := testnats.Start(t)
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
@@ -1025,17 +1023,25 @@ func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) 
 	}
 }
 
-func requireTheSizingRunsBeforeTheMigration(t *testing.T, databaseURL string) {
+func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := context.Background()
-	var held bool
-	if err := censusConnect(t, ctx, databaseURL).QueryRow(ctx, `select to_regclass('graph_nodes') is not null`).Scan(&held); err != nil {
-		t.Fatalf("read whether the older build holds graph_nodes: %v", err)
+	var held, history bool
+	if err := censusConnect(t, ctx, databaseURL).QueryRow(ctx, `
+		select to_regclass('graph_nodes') is not null, to_regclass('document_block_history') is not null
+	`).Scan(&held, &history); err != nil {
+		t.Fatalf("read whether the older build holds graph_nodes and document_block_history: %v", err)
 	}
 	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
-	t.Logf("census --store --sizing before this build's migrations (graph_nodes held=%t):\n%s", held, out)
+	t.Logf("census --store --sizing before this build's migrations (graph_nodes held=%t, document_block_history held=%t):\n%s", held, history, out)
+	if !history {
+		if want := "census: the database holds no view document_block_history"; code != 2 || !strings.HasPrefix(out, want) {
+			t.Fatalf("census --store --sizing exited %d over a database with no document_block_history and printed %q, want 2 and %q", code, out, want)
+		}
+		return
+	}
 	if code != 0 {
-		t.Fatalf("census --store --sizing exited %d over the database before this build's migrations, want 0: the growth pass reads only what exists before them", code)
+		t.Fatalf("census --store --sizing exited %d over an older build's database that holds document_block_history, want 0", code)
 	}
 	printed := out + "\n"
 	graphNodes := "census: sizing table name=graph_nodes held=false\n"
@@ -1335,28 +1341,4 @@ func withoutTheAddedFields(t *testing.T, path string, was, answer any) {
 	t.Logf("GET %s: removed from this build's answer %d \"state\" and %d \"visibility\" field(s) of the nodes of links and linked_from, and %d \"address\" and %d \"kind\" field(s) of members, each where the older build's answer does not hold it; and left %d \"state\", %d \"visibility\", %d \"address\" and %d \"kind\" field(s), each where it does, for the comparison field for field",
 		path, removed["state"], removed["visibility"], removed["address"], removed["kind"],
 		left["state"], left["visibility"], left["address"], left["kind"])
-}
-
-func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.Command(binary, args...)
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + home,
-		"XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + databaseURL,
-		"DISPATCH_NATS_DISABLED=1",
-	}
-	sort.Strings(cmd.Env)
-	out, err := cmd.CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
-		code = exit.ExitCode()
-	} else if err != nil {
-		t.Fatalf("run %s %s: %v\n%s", filepath.Base(binary), strings.Join(args, " "), err, out)
-	}
-	return code, strings.TrimRight(string(out), "\n")
 }

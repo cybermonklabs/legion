@@ -307,6 +307,8 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-relay"
 		case "display tree fill":
 			name = "dispatch-text-trees"
+		case "background index builds":
+			name = "dispatch-background-builds"
 		case "HNSW freeze":
 			names = append(names, hnswfreeze.ApplicationName)
 			continue
@@ -575,7 +577,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 					t.Errorf("process %s GET %s = %s, want %d (with %q when mounted)", id, path, answer, wantStatus, wantBody)
 				}
 			}
-			var wantedLogs []string
+			var wantedLogs [][3]string
 			for _, route := range routes {
 				path := probe.ReplaceAllString(route.Path, "00000000-0000-4000-8000-000000000001")
 				if path == "/api/github/rest/" {
@@ -583,7 +585,7 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				}
 				answer := roleRouteRequest(t, p, route.Method, path, "{", session)
 				if hasAPI {
-					wantedLogs = append(wantedLogs, fmt.Sprintf(" method=%s route=%s path=%s ", route.Method, route.Path, accesslog.Clip(path)))
+					wantedLogs = append(wantedLogs, [3]string{route.Method, route.Path, accesslog.Clip(path)})
 				} else if answer.status != http.StatusNotFound || string(answer.body) != "404 page not found\n" {
 					t.Errorf("process %s %s %s = %s, want the unmounted route's 404", id, route.Method, path, answer)
 				}
@@ -596,17 +598,20 @@ func TestEachRoleServesOnlyItsRoutes(t *testing.T) {
 				if logout.status != http.StatusOK {
 					t.Errorf("POST /auth/logout = %s, want 200", logout)
 				}
-				wantedLogs = append(wantedLogs, " method=POST route=/auth/logout path=/auth/logout ")
+				wantedLogs = append(wantedLogs, [3]string{http.MethodPost, "/auth/logout", "/auth/logout"})
 				session = roleRouteSession(t, p)
 			} else if logout.status != http.StatusNotFound {
 				t.Errorf("POST /auth/logout = %s, want 404", logout)
 			}
 			if hasAPI {
-				testwait.Until(t, "access logs for the API route probes", func() ([]string, bool) {
-					output := strings.Join(accesslogtest.Lines(p.Output.String()), "\n")
-					var missing []string
+				testwait.Until(t, "access logs for the API route probes", func() ([][3]string, bool) {
+					logged := make(map[[3]string]bool)
+					for _, line := range accesslogtest.Lines(p.Output.String()) {
+						logged[[3]string{accesslogtest.Field(line, "method"), accesslogtest.Field(line, "route"), accesslogtest.Field(line, "path")}] = true
+					}
+					var missing [][3]string
 					for _, route := range wantedLogs {
-						if !strings.Contains(output, route) {
+						if !logged[route] {
 							missing = append(missing, route)
 						}
 					}
@@ -683,7 +688,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
-		requireWorkerPoolSizes(t, p, size)
+		requireWorkerPoolSizes(t, p, size-store.IndexBuildConnections)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64
@@ -775,6 +780,9 @@ func requireWorkerPoolSizes(t *testing.T, p *dispatchProcess, shared int) {
 			continue
 		case "githubGraphQLTargeted":
 			lanes["github-graphql-targeted"] = size
+			continue
+		case "indexBuilds":
+			lanes["index-builds"] = size
 			continue
 		}
 		want[label] = size
@@ -2179,7 +2187,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestRunTriesAgainUntilARunAppliesEveryMigration",
 		"TestRunStoresTheBootSnapshotAfterTheMigrations",
 	}},
-	{job: jobDeferredIndexMigrations, seed: (*workerAloneRig).seedDeferredIndex, check: workerAloneSQL(`select
+	{job: jobOwedIndexBuild, seed: (*workerAloneRig).seedOwedIndex, check: workerAloneSQL(`select
 		exists (select from schema_migrations where version = 20261222175305)
 		and exists (select from pg_index where indexrelid = to_regclass('public.issue_task_progress_rules_rule')
 			and indisvalid and indisready and indislive)`)},
@@ -2253,7 +2261,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, pushSenderEnv(t, r.push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
-		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
+		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", "DISPATCH_TEST_INDEX_BUILD_RETRY",
 	} {
 		env[name] = "2s"
 	}
@@ -2588,8 +2596,7 @@ func (r *workerAloneRig) seedRetiredIndexes() {
 	}
 }
 
-func (r *workerAloneRig) seedDeferredIndex() {
-	r.exec(`delete from schema_migrations where version = 20261222175305`)
+func (r *workerAloneRig) seedOwedIndex() {
 	r.exec(`drop index issue_task_progress_rules_rule`)
 }
 

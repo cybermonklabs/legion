@@ -1038,6 +1038,7 @@ func migratedOver(t *testing.T, before, through int, what string, seed []seedSta
 	if err := database.MigrateThrough(ctx, through); err != nil {
 		t.Fatalf("migrate through %s: %v", what, err)
 	}
+	storetest.DropOwableIndexes(t, database)
 	return database
 }
 

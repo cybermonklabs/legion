@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -83,7 +84,7 @@ var ErrSearchIndexBuildHeld = errors.New("another session holds the search index
 
 const searchIndexKeyName = "the search index build's advisory lock"
 
-const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
+const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the advisory keys its session holds"
 
 const searchIndexOutlivedBuildFailedLine = "dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again"
 
@@ -109,8 +110,23 @@ func (s *Store) BuildSearchIndexes(ctx context.Context) ([]string, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
 
-func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held error) (*pgxpool.Conn, error) {
-	pooled, err := s.Pool.Acquire(ctx)
+type connAcquirer interface {
+	Acquire(context.Context) (*pgxpool.Conn, error)
+}
+
+func (s *Store) backgroundBuildConns() (connAcquirer, error) {
+	if !s.Pool.roles.Has(roles.Worker) {
+		return s.Pool, nil
+	}
+	pool, err := s.Pool.IndexBuilds()
+	if err != nil {
+		return nil, err
+	}
+	return pool, nil
+}
+
+func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer, key int64, held error) (*pgxpool.Conn, error) {
+	pooled, err := conns.Acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -133,10 +149,14 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, key int64, held er
 	return pooled, nil
 }
 
-func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error) error {
-	keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName)
+func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error, taken ...indexBuildKey) error {
+	errs := []error{err}
+	for _, other := range taken {
+		errs = append(errs, s.unlockKey(pooled.Conn(), other.key, other.name))
+	}
+	errs = append(errs, s.freeKeyThenClose(ctx, pooled, key, keyName))
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
-	return errors.Join(err, keyErr)
+	return errors.Join(errs...)
 }
 
 func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
@@ -144,18 +164,23 @@ func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTim
 }
 
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
-	pooled, err := s.acquireIndexBuildSession(ctx, SearchIndexLockKey, ErrSearchIndexBuildHeld)
+	conns, err := s.backgroundBuildConns()
+	if err != nil {
+		return nil, err
+	}
+	pooled, err := s.acquireIndexBuildSession(ctx, conns, SearchIndexLockKey, ErrSearchIndexBuildHeld)
 	if err != nil {
 		return nil, err
 	}
 	conn := pooled.Conn()
 	var outlived bool
 	var failedIndex string
+	var taken []indexBuildKey
 	defer func() {
 		if outlived {
 			return
 		}
-		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err, taken...)
 		if failedIndex != "" {
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
@@ -165,9 +190,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		return nil, err
 	}
 	locking := s.locking
-	locking.WatchConn = s.searchIndexWatchConn
+	locking.WatchConn = s.indexBuildWatchConn(conns)
 	var configLiteral string
-	var heldRows, readRows bool
+	var heldRows, readRows, keysTaken bool
 	for _, index := range ranking.needs(indexes) {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
@@ -175,6 +200,18 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		}
 		if state == searchIndexValid {
 			continue
+		}
+		if !keysTaken {
+			if taken, err = takeIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
+				return built, err
+			}
+			keysTaken = true
+		}
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey); err != nil {
+			return built, err
+		}
+		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
+			return built, err
 		}
 		bm25 := index.bm25()
 		if bm25 {
@@ -194,9 +231,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		started := time.Now()
 		slog.Info("dispatch: building a search index", "index", index.Name, "leftover", state == searchIndexLeftover)
 		var buildErr error
-		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", func(sent func()) error {
+		outlived, buildErr = s.buildOutlivingContext(ctx, pooled, index.Name, "search_items", nil, nil, func(sent func()) error {
 			migration := pgmigrate.Migration{Name: "search index " + index.Name, SQL: index.Statement, NonTransactional: true}
-			return locking.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, sent)
+			return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
 		})
 		if buildErr != nil {
 			if outlived {
@@ -204,6 +241,9 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 					logBM25Repack(ranking.version, index.Name)
 				}
 				return built, fmt.Errorf("build the search index %s: %w", index.Name, buildErr)
+			}
+			if errors.Is(buildErr, ErrIndexBuildDeferred) {
+				return built, buildErr
 			}
 			failedIndex = index.Name
 			return built, buildErr
@@ -217,7 +257,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	return built, nil
 }
 
-func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, exec func(func()) error) (outlived bool, err error) {
+func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn, name, table string, answered <-chan struct{}, reportFailure func(error) (reported bool), exec func(func()) error) (outlived bool, err error) {
 	conn := pooled.Conn()
 	backend := conn.PgConn().PID()
 	sent := make(chan struct{})
@@ -236,6 +276,8 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 	select {
 	case err := <-done:
 		return false, err
+	case <-answered:
+		return false, <-done
 	default:
 	}
 	pooled.Hijack()
@@ -247,7 +289,9 @@ func (s *Store) buildOutlivingContext(ctx context.Context, pooled *pgxpool.Conn,
 		cancel()
 		if err != nil {
 			pgmigrate.DiagnoseLockTimeout(context.Background(), err)
-			s.logOutlivedBuildEnd(name, table, backend, err)
+			if reportFailure == nil || !reportFailure(err) {
+				s.logOutlivedBuildEnd(name, table, backend, err)
+			}
 		}
 	}()
 	return true, ctx.Err()
@@ -271,14 +315,16 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 	}
 }
 
-func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
-	waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
-	defer cancel()
-	pooled, err := s.Pool.Acquire(waiting)
-	if err != nil {
-		return nil, nil, fmt.Errorf("take a connection of the shared pool for the index build's lock watch: %w", err)
+func (s *Store) indexBuildWatchConn(conns connAcquirer) func(context.Context) (*pgx.Conn, func(), error) {
+	return func(ctx context.Context) (*pgx.Conn, func(), error) {
+		waiting, cancel := s.clk().WithTimeout(ctx, s.lockTimeout())
+		defer cancel()
+		pooled, err := conns.Acquire(waiting)
+		if err != nil {
+			return nil, nil, fmt.Errorf("take a connection for the index build's lock watch: %w", err)
+		}
+		return pooled.Conn(), pooled.Release, nil
 	}
-	return pooled.Conn(), pooled.Release, nil
 }
 
 type searchIndexCondition int
