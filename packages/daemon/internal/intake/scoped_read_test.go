@@ -2,20 +2,13 @@ package intake
 
 import (
 	"errors"
-	"fmt"
-	"go/ast"
-	"go/types"
-	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testnatsinprocess"
-	"golang.org/x/tools/go/packages"
 
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
@@ -168,97 +161,4 @@ func TestScopedReadFindsTheLastMessageOnItsFilterAtTheStreamLeader(t *testing.T)
 			}
 		})
 	}
-}
-
-// A daemon whose NATS user may not read the notification stream's info runs whole, so the intake asks
-// for the info of no stream.
-func TestTheIntakeReadsTheInfoOfNoStream(t *testing.T) {
-	t.Parallel()
-	dir := testcheckout.Dir(t)
-	if sites := streamReadSites(t, dir, nil); len(sites) != 0 {
-		t.Fatalf("intake code reads stream info: %v", sites)
-	}
-	planted := filepath.Join(dir, "planted_stream_read.go")
-	source := []byte(`package intake
-
-import (
-	"context"
-
-	"github.com/nats-io/nats.go/jetstream"
-)
-
-func plantedStreamRead(ctx context.Context, js jetstream.JetStream) {
-	if stream, err := js.Stream(ctx, notificationStream); err == nil {
-		_, _ = stream.Info(ctx)
-	}
-}
-
-var plantedStreamLiteral = func(ctx context.Context, js jetstream.JetStream) {
-	_, _ = js.Stream(ctx, notificationStream)
-}
-`)
-	got := streamReadSites(t, dir, map[string][]byte{planted: source})
-	want := []string{
-		"planted_stream_read.go:10 (github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
-		"planted_stream_read.go:11 (github.com/nats-io/nats.go/jetstream.Stream).Info",
-		"planted_stream_read.go:16 (github.com/nats-io/nats.go/jetstream.StreamManager).Stream",
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("the walk over planted stream reads found %v, want %v", got, want)
-	}
-}
-
-func streamReadSites(t *testing.T, dir string, overlay map[string][]byte) []string {
-	t.Helper()
-	loaded, err := packages.Load(&packages.Config{
-		Dir: dir, Overlay: overlay,
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedSyntax |
-			packages.NeedTypes | packages.NeedTypesInfo | packages.NeedImports | packages.NeedDeps,
-	}, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(loaded) != 1 || loaded[0].TypesInfo == nil || packages.PrintErrors(loaded) != 0 {
-		t.Fatalf("UNKNOWN: cannot load the intake package's types: %d packages", len(loaded))
-	}
-	pkg := loaded[0]
-	var sites []string
-	for _, file := range pkg.Syntax {
-		ast.Inspect(file, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok {
-				return true
-			}
-			method, ok := pkg.TypesInfo.Uses[selector.Sel].(*types.Func)
-			if !ok || !readsStreamInfo(method) {
-				return true
-			}
-			at := pkg.Fset.Position(call.Pos())
-			sites = append(sites, fmt.Sprintf("%s:%d %s", filepath.Base(at.Filename), at.Line, method.FullName()))
-			return true
-		})
-	}
-	return sites
-}
-
-func readsStreamInfo(method *types.Func) bool {
-	if method.Pkg() == nil || !strings.HasPrefix(method.Pkg().Path(), "github.com/nats-io/nats.go") {
-		return false
-	}
-	switch method.Name() {
-	case "Stream", "StreamInfo", "StreamNameBySubject", "StreamNames", "Streams", "StreamsInfo", "ListStreams":
-		return true
-	case "Info":
-		receiver := method.Type().(*types.Signature).Recv()
-		if receiver == nil {
-			return false
-		}
-		named, ok := types.Unalias(receiver.Type()).(*types.Named)
-		return ok && named.Obj().Name() == "Stream"
-	}
-	return false
 }

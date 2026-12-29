@@ -610,13 +610,12 @@ A hub adds no protected-consumer deny to a `permissions` user, so without that c
 A release that renames one of the daemon's consumers adds the old name to those deletes (`DaemonEarlierConsumers` in `packages/envoy/natsgrant/daemon.go`), so the grant names its delete before that release reaches the daemon.
 To check the grant, create the three durables, restart onto them, and check that the daemon reads their lag and acknowledges a Dispatch event, a wake report and a stored notice.
 See the daemon's permission test (`packages/daemon/internal/daemon/nats_permissions_test.go`) for the grant checks.
-Before admission releases the roots it holds for the Dispatch consumer to catch up, the daemon confirms with the stream that the consumer is idle: nats-server answers a publish before it counts the message as pending on a consumer, so the consumer's own count can read idle while a message waits.
-It asks through a short-lived probe consumer on the Dispatch consumer's own subjects, which needs only the consumer grants above.
-While a probe does not answer, a reconcile and the hold poller read the consumer as not idle, log a WARN line and hold the roots until a later read succeeds.
-The daemon never asks for the stream's info, although the grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`.
-With `scoped_nats_intake` its state names the age of a consumer's oldest waiting message only where the daemon holds that message: the scoped grant holds no `STREAM.MSG.GET`, and the daemon opens no probe for the age.
-The stored-message get reaches a deployment with the envoy-infra release that carries it:
-until then the lag's oldest message is `unavailable` where the daemon does not hold it.
+For unscoped Dispatch intake, repository recovery uses a short-lived JetStream consumer to read the last matching sequence from the stream leader.
+If that read fails, recovery uses the stream's last sequence as its target.
+The daemon checks the Dispatch consumer's position against that target before releasing held roots.
+If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm coverage through the sampled stream sequence.
+A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
+With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
 an unusable daemon seed refuses boot even beside a good pane seed.
 Unset, the daemon connects with its service token when one is set (the paragraph below), else as the pane seed, and with none of them, with no credential.

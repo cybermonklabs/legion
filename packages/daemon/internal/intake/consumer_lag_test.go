@@ -194,33 +194,6 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it reads through a probe inside scopedProbeReadBound, 2 s, a wall-clock bound the load of tests beside it can cross.
-func TestDispatchCatchUpKnowsAMessageThatOnlyALaterFilterTakes(t *testing.T) {
-	ctx := testwait.Context(t)
-	served, stream := testJetStream(t)
-	standIn := &lagStandIn{JetStream: served}
-	spec := consumerSpec(&lockedBuffer{})
-	dispatch := dispatchConsumerName(spec.Project)
-	consumers, err := OpenConsumers(ctx, standIn, testpg.ForProject(migratedPool(t)), spec)
-	if err != nil {
-		t.Fatalf("OpenConsumers: %v", err)
-	}
-	const peer = "ACME"
-	if err := consumers.SetRankProjects(ctx, []string{peer}); err != nil {
-		t.Fatal(err)
-	}
-	subject, data := capturedProjectEnvelope(t)
-	sent := publish(t, served, subject, data)
-	awaitWaiting(t, stream, dispatch, 1)
-	standIn.uncounted = true
-	if filters := consumerInfo(t, stream, dispatch).Config.FilterSubjects; len(filters) < 2 || filtersTake(filters[:1], subject) {
-		t.Fatalf("control: the Dispatch consumer's filters are %q, want several, the first not the project update's", filters)
-	}
-	if got, err := consumers.DispatchPosition(ctx); err != nil || got.Reached(int64(sent.Sequence)) || got.Idle {
-		t.Fatalf("DispatchPosition through %d = %+v, %v; want the message waiting and no error", sent.Sequence, got, err)
-	}
-}
-
 func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -309,7 +282,7 @@ func answerOnceArmed[T any](t *testing.T, clock *clocktest.Fake, name, armed str
 type lagStandIn struct {
 	jetstream.JetStream
 	info      error
-	probe     func(context.Context) error
+	getMsg    func(context.Context) (*jetstream.RawStreamMsg, error)
 	uncounted bool
 }
 
@@ -339,6 +312,13 @@ func (c uncountedConsumer) CachedInfo() *jetstream.ConsumerInfo {
 	info := *c.Consumer.CachedInfo()
 	info.NumPending, info.NumAckPending = 0, 0
 	return &info
+}
+
+func (s lagStandInStream) GetMsg(ctx context.Context, seq uint64, opts ...jetstream.GetMsgOpt) (*jetstream.RawStreamMsg, error) {
+	if s.standIn.getMsg != nil {
+		return s.standIn.getMsg(ctx)
+	}
+	return s.Stream.GetMsg(ctx, seq, opts...)
 }
 
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {

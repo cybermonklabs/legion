@@ -31,13 +31,13 @@ import (
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "none: the intake reads the info of no stream",
-		"TestTheIntakeReadsTheInfoOfNoStream"},
-	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg)",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "OpenConsumers, DispatchTarget fallback, and Dispatch position coverage",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "Consumer at the reopen, Lag, DispatchTarget, DispatchPosition",
+	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg by sequence)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
-	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer, the probes of DispatchTarget and DispatchPosition",
+	{"publish", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>", "reopen, Lag, DispatchTarget, and Dispatch position",
+		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
+	{"publish", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>", "CreateConsumer, UpdateConsumer, and direct leader probes for Dispatch target and coverage",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
 	{"publish", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>", "Consume",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},
@@ -202,8 +202,11 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	if err != nil || target != int64(dispatchSent.Sequence) {
 		t.Fatalf("DispatchTarget = %d, %v; want the Dispatch event's sequence, %d\n%s", target, err, dispatchSent.Sequence, refusals())
 	}
-	if behind, err := consumers.DispatchPosition(ctx); err != nil || behind.Idle {
-		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want a position that is not idle\n%s", behind, err, refusals())
+	if behind, err := consumers.DispatchPosition(ctx, target); err != nil || behind.Reached(target) {
+		t.Fatalf("DispatchPosition with the Dispatch event waiting = %+v, %v; want it short of %d\n%s", behind, err, target, refusals())
+	}
+	if behind, err := consumers.ReconcilePosition(ctx, target); err != nil || behind.Reached(target) {
+		t.Fatalf("ReconcilePosition with the Dispatch event waiting = %+v, %v; want it short of %d\n%s", behind, err, target, refusals())
 	}
 
 	var calls atomic.Int32
@@ -219,10 +222,14 @@ func TestTheConsumersRunUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	assertAcknowledgedThrough(t, stream, names[1], wakeSent)
 	assertAcknowledgedThrough(t, stream, names[2], keptSent)
 
-	caught, err := consumers.DispatchPosition(ctx)
-	if err != nil || !caught.Idle || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(target) {
-		t.Errorf("DispatchPosition once every event is acknowledged = %+v, %v; want idle at ack floor %d, which reaches the target %d\n%s",
-			caught, err, dispatchSent.Sequence, target, refusals())
+	quietTarget := int64(wakeSent.Sequence)
+	caught, err := consumers.DispatchPosition(ctx, quietTarget)
+	if err != nil || caught.AckFloorStream != int64(dispatchSent.Sequence) || !caught.Reached(quietTarget) || caught.Reached(quietTarget+1) {
+		t.Errorf("DispatchPosition after acknowledgement = %+v, %v; want coverage through %d with ack floor %d\n%s",
+			caught, err, quietTarget, dispatchSent.Sequence, refusals())
+	}
+	if reconciled, err := consumers.ReconcilePosition(ctx, quietTarget); err != nil || !reconciled.Reached(quietTarget) {
+		t.Errorf("ReconcilePosition after acknowledgement = %+v, %v; want coverage through %d\n%s", reconciled, err, quietTarget, refusals())
 	}
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
