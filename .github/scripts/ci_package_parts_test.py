@@ -12,6 +12,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).absolute().with_name('ci-package-parts.py')
 ROUTER = runpy.run_path(str(SCRIPT))
 LAYOUT = sorted(f'//packages/dispatch:e2e_layout_shard_{number}' for number in range(1, 25))
+DASHBOARD = sorted(f'//packages/dispatch:e2e_multiprocess_dashboard_{number}' for number in range(1, 29))
 WEB = '//packages/dispatch:browser_cover_operator_test'
 DISPATCH = '//packages/envoy/cmd/dispatch:dispatch_test'
 API = '//packages/envoy/internal/dispatch/api:api_test'
@@ -59,6 +60,11 @@ class RoutingTest(unittest.TestCase):
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
+
+    def test_dashboard_shares_layout_but_not_the_previous_release_build(self):
+        remaining = [WEB, '//packages/dispatch:e2e_multiprocess_two_builds_1']
+        self.assert_parts(layout=LAYOUT + DASHBOARD, other=remaining)
+        self.assert_parts(layout=LAYOUT + DASHBOARD, web=remaining, other=[API])
 
     def test_scripts_and_both_plugins_with_both_go_modules(self):
         self.assert_parts(tools=['//scripts:control'],

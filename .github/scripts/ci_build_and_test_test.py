@@ -215,6 +215,17 @@ class PackagePartsStepTest(BuildAndTestStep):
             if ran.returncode:
                 raise AssertionError(f"{part}: {ran.stdout}{ran.stderr}")
 
+    def test_only_the_completed_split_can_skip_disk_cleanup(self):
+        setup = 'PATH=/dev/null; df() { :; }; sudo() { echo cleanup; exit 0; }\n'
+        complete = dict(LEGION_PLAN_RESULT="success", LEGION_PART_RESULT="success")
+        for changed in [{}, {"GITHUB_JOB": "package-part"}, {"GITHUB_JOB": "main-cache"},
+                        {"LEGION_PACKAGE_PARTS": ""}, {"LEGION_PACKAGE_TESTS": "larger"},
+                        {"LEGION_PLAN_RESULT": "failure"}, {"LEGION_PART_RESULT": "cancelled"}]:
+            with self.subTest(changed=changed):
+                ran = self.bash(setup + STEPS["Free disk space"], self.temp, **(complete | changed))
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertEqual(ran.stdout, "cleanup\n" if changed else "")
+
     @classmethod
     def metadata(cls, part):
         receipt = f"{cls.environment['GITHUB_RUN_ID']}:{cls.environment['GITHUB_RUN_ATTEMPT']}:{part}"
