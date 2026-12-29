@@ -105,21 +105,6 @@ capture's own):
                                 read from the head binary started afterwards on the same database
                                 (`kind` person and no `carries_version` key, the shape of a review
                                 event stored before Dispatch recorded carries).
-  From the d1066d6d run, on a database of its own, whose event ids are its own:
-  result-recorded               ACME-1, event 5, result.recorded: session ...0001's fail of the
-                                check `unit` at 1111111111111111111111111111111111111111 (write 77)
-  result-retracted              ACME-1, event 6, result.retracted of that result by the session
-                                that recorded it (write 78)
-  deploy-recorded               ACME-1, event 8, deploy.recorded: the person's deploy of the program
-                                widgets-api, which the check `live` (subject production) reads, on
-                                the one open issue holding a result of it not retracted (write 80)
-  issue-pull-request-attribution-changed
-                                ACME-2, event 12, issue.pull_request_attribution_changed by the
-                                system actor delivery-attribution: pull request #5 of acme/widgets
-                                reaching ACME-2 from nobody by its branch legion/ACME-2 (`from`
-                                null, `to` ACME-2, `source` branch), which Dispatch learned from
-                                GitHub, the stand-in ghstandin below, for the commit of a result
-                                recorded at that pull request's head (write 83)
 
 artifact.digest has no pair here: no Dispatch at the head writes it. Its row builds the whole event
 in Go from packages/contracts/fixtures/hash-gate/artifact-digest.json through hashGateEvent

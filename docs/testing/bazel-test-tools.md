@@ -17,8 +17,8 @@ Run attributes belong to the public test; the inner also keeps the original user
 The public test sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
 A `go_test_part` reads build attributes and the user's `env` from `<of>_inner`, not the parent's generated tool variables; it takes its other run attributes and tags from `of`.
 When `data` is omitted, a part takes the data of its base Go test.
-Explicit `data` replaces it and adds the package's `test_files`, unless `package_test_files = False`.
-Only a non-shared part can replace runfiles from the inner binary.
+Explicit `data` replaces the base's data for a non-shared part or tagged test.
+A shared part runs the base's executable and can add to its runfiles, not replace them.
 Tool activation is per target; each part runs only the tools it names.
 `go_test_by_hand(name, of, tests)` in `bazel/go/by_hand.bzl` declares Go tests that a person runs with `bazel run`, for tests that read a database or a server that the shell's environment names, which no input of a test target declares.
 It declares no test target: `<name>_binary` is a `go_test_binary` built from the sources, dependencies, data, `x_defs`, `gc_goopts` and `gotags` of `of`, or of `<of>_inner` where `of` is an `sh_test`, `service_test` or `timed_service_test` whose inner is tagged `ci-inner`, and `name` is an `sh_binary` that runs it with `-test.paniconexit0 -test.v -test.run` and `anchored(tests)`.
@@ -88,6 +88,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The skeleton uses only `.go` files, including tests, and `go.mod` files, including nested module boundaries.
   The proxy action and the checksum test declare the workspace files, skeleton and worker workspace flags directly; unrelated tool repositories do not read them.
   `bazel test //bazel/go:check_go_work_sum` checks the root and worker image workspace checksums, whether `go work sync` would change any used module's `go.mod`, and whether `GOWORK=off go mod tidy -diff` would change a used module that commits a `go.sum`.
+  Pull-request CI runs this medium test separately when the affected-target selection includes it.
   An edit below a file's imports does not invalidate its result.
   It and `go` both set the proxy's variable, so a target names one of them.
 
@@ -98,8 +99,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   `bazel/tools/BUILD.bazel` makes `go_stdlib`'s seed visible to its declared consumers, including `//packages/pi-legion:__pkg__`, and `go_stdlib_cgo`'s to the packages under `tools/models`; `bazel/go/internal/seedcache/BUILD.bazel` grants the corresponding access to `seedcache`.
   A test in another package first widens both visibility lists.
   `go_stdlib`'s action runs `go build` on the packages that `//bazel/tools:go_stdlib_cache` names and a `-trimpath` build of one program with `CGO_ENABLED=0`; a target that names it without a tool that sets the module proxy (`go` or `go_module_graph`) also gets `CGO_ENABLED=0` and `GOPROXY=off`.
+  It also runs `go test -c` once on a standard package: the first `go test` of a fixture builds the packages of the test's own main program and vets every dependency, which took over 5 s on CI's four cores.
   A test compiles each other standard package that its temporary module imports: when a new fixture imports an expensive one, add its import path to that target.
-  The action also builds `encoding/json` and `go/parser` with `-trimpath`, since go keeps such builds under cache keys of their own: where a new fixture builds with that flag, add its import to that line instead.
+  The action also builds `crypto/sha256`, `encoding/json` and `go/parser` with `-trimpath`, since go keeps such builds under cache keys of their own: where a new fixture builds with that flag, add its import to that line instead.
   The wrapper sets `GOCACHEPROG` to `seedcache` (`bazel/go/internal/seedcache`) with the seed's path, so go reads the seed's entries where Bazel left them and writes its new ones under `$GOCACHE/seedcache`; `GOCACHEPROG` is split by go's `cmd/internal/quoted.Split` rules, so a path holding both quote characters is refused.
   It returns the seed's files through a link under `GOCACHE`, as go moves a cached file outside `GOCACHE` that `go build -o` exports, and it keeps a new entry only when its body's SHA-256 is its output ID.
   go never changes the modification time of a path a `GOCACHEPROG` returns, so Bazel's files keep their bytes and times.
