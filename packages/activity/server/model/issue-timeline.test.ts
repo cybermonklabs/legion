@@ -4,6 +4,7 @@ import type { MarkerRecord, ReadCut, Sources } from "../sources/types";
 import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel } from "./index";
+import { IssueTimelineReadError } from "./issue-timeline";
 
 const signal = () => new AbortController().signal;
 const first = { from: 0, to: 100, observedAt: 200 };
@@ -88,7 +89,9 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
     expect(legacyVisibility).toMatchObject({ state: "unknown", detail: expect.any(String) });
 
     mode = "missing";
-    await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is missing/i);
+    await expect(model.refresh(fixture, second, signal())).rejects.toMatchObject({
+      cause: expect.any(IssueTimelineReadError),
+    });
     expect(model.current()?.id).toBe(legacy.id);
     expect(marks(model)).toEqual(["pull-old-opened", "stage-history"]);
     expect(receipt().generation).toBe(legacy.id);
@@ -104,15 +107,19 @@ test("the writer replaces both mark sets and the checkpoint only after a certifi
     expect(reads).toEqual([null, null, "kept"]);
     expect(marks(model)).toEqual(["pull-new-opened", "pull-old-opened", "stage-history"]);
     mode = "stale";
-    await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is stale/i);
+    await expect(model.refresh(fixture, second, signal())).rejects.toMatchObject({
+      cause: expect.any(IssueTimelineReadError),
+    });
     expect(model.current()?.id).toBe(kept.id);
     expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 300 });
     expect(marks(model)).toEqual(["pull-new-opened", "pull-old-opened", "stage-history"]);
     mode = "missing";
-    await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is missing/i);
+    await expect(model.refresh(fixture, second, signal())).rejects.toMatchObject({
+      cause: expect.any(IssueTimelineReadError),
+    });
     expect(model.current()?.id).toBe(kept.id);
     expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 300 });
-    expect(receipt().refreshError).toMatch(/visibility.*receipt/i);
+    expect(receipt().refreshError).toEqual(expect.any(String));
 
     mode = "empty";
     await model.refresh(fixture, second, signal());

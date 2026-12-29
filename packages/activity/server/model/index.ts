@@ -2946,6 +2946,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // store or SQLite code (never the query or an answer). It comes after the record, so that
         // an error whose own fields throw cannot take the record with it.
         console.error(`Activity refresh failed while ${operation}: ${operatorCause(error)}.`);
+        if (error instanceof IssueTimelineReadError) throw new Error(reason, { cause: error });
         throw new Error(reason);
       } finally {
         refreshing = false;
