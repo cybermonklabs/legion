@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // TestV2RouteTour tours every composed /api/v2 route (v2RouteTour).
@@ -32,4 +33,12 @@ func TestV2Refusals(t *testing.T) {
 func TestEveryResolvingIDRouteAnswersTheNotFoundItNames(t *testing.T) {
 	t.Parallel()
 	api.EveryResolvingIDRouteAnswersTheNotFoundItNames(t, composed(t))
+}
+
+// TestEveryKeyedCreateReplaysWithoutAnotherCreation sends every composed keyed route that creates
+// something its create, the same create again and another body under the same key
+// (everyKeyedCreateReplaysWithoutAnotherCreation).
+func TestEveryKeyedCreateReplaysWithoutAnotherCreation(t *testing.T) {
+	t.Parallel()
+	api.EveryKeyedCreateReplaysWithoutAnotherCreation(t, composed(t, apptest.WithoutTestHooks()))
 }
