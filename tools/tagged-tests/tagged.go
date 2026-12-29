@@ -67,9 +67,6 @@ func taggedNames(dir, tag string) ([]string, bool, error) {
 		if err != nil {
 			return nil, true, err
 		}
-		if constraint == "!"+tag {
-			continue
-		}
 		if constraint != tag && constraint != tag+" && testhooks" {
 			if slices.Contains(strings.Fields(notTagChar.ReplaceAllString(constraint, " ")), tag) {
 				return nil, true, fmt.Errorf("%s: //go:build %s mentions %s in an unsupported shape", path, constraint, tag)
