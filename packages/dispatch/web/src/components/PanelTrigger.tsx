@@ -160,7 +160,9 @@ export function PanelTrigger({
           anchorRef={trigger}
           className={
             panelClassName ??
-            (fields ? FIELDS_FRAME : `${PANEL_FRAME} ${stacked ? "items-start gap-2 p-2 xl:any-pointer-coarse:gap-y-3" : ""}`)
+            (fields
+              ? FIELDS_FRAME
+              : `${PANEL_FRAME} ${stacked ? "items-start gap-2 p-2 xl:any-pointer-coarse:gap-y-3" : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}
