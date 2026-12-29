@@ -100,6 +100,14 @@ func (s *failRoomDuringLoadStore) LoadDocument(ctx context.Context, room string)
 	return loaded, err
 }
 
+func (s *failRoomDuringLoadStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err == nil {
+		s.failDuringLoad(room)
+	}
+	return loaded, err
+}
+
 func (s *failRoomDuringLoadStore) failDuringLoad(room string) {
 	if room != s.room || !s.armed.Load() {
 		return

@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -2139,15 +2138,14 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		return
 	}
 	s.pauseContentWrite(r.Context(), artifact.ID)
-	release := func() {}
-	if input.Precondition != nil {
-		acquired, err := s.deps.Docs.AcquireConditionalEdit(r.Context(), artifact.ID)
+	if len(input.Ops) != 0 || input.Precondition != nil {
+		loaded, release, err := s.deps.Docs.LoadBeforeLock(r.Context(), artifact.ID, input.Precondition != nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		release = sync.OnceFunc(acquired)
 		defer release()
+		r = r.WithContext(loaded)
 	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
@@ -2279,7 +2277,6 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	release()
 	if edit.Applied > 0 {
 		s.deps.Docs.ScheduleSettlement(artifact.ID)
 	}
