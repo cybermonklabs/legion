@@ -255,7 +255,6 @@ type testServerOptions struct {
 	listenerRosterUncached bool
 	notices                *pglisten.Hub
 	outboxPublisher        outbox.Publisher
-	serve                  func(*server) http.Handler
 	issuesTestOptions
 	deploysTestOptions
 	documentsTestOptions
