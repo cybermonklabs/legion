@@ -908,18 +908,24 @@ POOL = (
     "        pool.map({module}.same, [1])\n"
 )
 
-# case: (the program's file, its code, whether the project is listed, the module that it reads)
+# case: (the program's file, its code, the directory of the project that it lists, the module that it reads)
 STARTED_PYTHON = {
-    "tool": ("tool.py", "import helper\n", False, "helper.py"),
-    "pool": ("pool.py", POOL.format(module="helper"), False, "helper.py"),
-    "package": ("tool.py", "import lib.helpers\n", False, "lib/helpers.py"),
-    "package-pool": ("pool.py", POOL.format(module="lib.helpers"), False, "lib/helpers.py"),
-    "listdir": ("tool.py", "import helper, os\nos.listdir('.')\n", True, "helper.py"),
-    "listdir-first-in-a-module": ("tool.py", "import lister\n", True, "lister.py"),
+    "tool": ("tool.py", "import helper\n", None, "helper.py"),
+    "pool": ("pool.py", POOL.format(module="helper"), None, "helper.py"),
+    "package": ("tool.py", "import lib.helpers\n", None, "lib/helpers.py"),
+    "package-pool": ("pool.py", POOL.format(module="lib.helpers"), None, "lib/helpers.py"),
+    "import-module": (
+        "tool.py",
+        "import importlib\nimportlib.import_module('lib.helpers')\n",
+        None,
+        "lib/helpers.py",
+    ),
+    "listdir": ("tool.py", "import helper, os\nos.listdir('.')\n", ".", "helper.py"),
+    "listdir-first-in-a-module": ("tool.py", "import lister\n", ".", "lister.py"),
     "listdir-after-failed-import": (
         "tool.py",
         "import os\ntry:\n    import absent_module\nexcept ImportError:\n    pass\nos.listdir({root!r})\n",
-        True,
+        ".",
         None,
     ),
 }
@@ -942,7 +948,7 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     project = [
         path for path in stage.kinds("d") if path == str(root) or path.startswith(f"{root}/")
     ]
-    assert project == [str(root)] * listed
+    assert project == ([] if listed is None else [os.path.normpath(root / listed)])
     assert read is None or str(root / read) in stage.kinds("r")
 
 
