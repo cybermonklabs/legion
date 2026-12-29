@@ -48,6 +48,10 @@ func rowRepairNoSuiteFacts(repo string) cistore.State {
 //
 // Control: the parent's record whole and holding every suite's facts, where the read asks nothing.
 //
+// A check scoped to the fork reads the fork's key, which is the repository the row's head is in,
+// so that head is compared and the read goes down the branch that lists GitHub. Its row is still
+// the parent's, and the record its repair belongs to is still the parent's.
+//
 // Mutants: the branch that reads the listener alone schedules no repair
 // (M-ListenerBranchSkipsTheRepair), the compared branch schedules none
 // (M-ResultsReadSchedulesNoParentRepair), and a whole list with missing facts is held complete
@@ -56,12 +60,15 @@ func TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord(t *tes
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
+		scope  string
 		parent cistore.State
 		want   string
 	}{
-		{"the parent's run list incomplete", partialParentState(matrixParent, false), matrixParent},
-		{"the parent's run list whole and a suite's facts missing", rowRepairNoSuiteFacts(matrixParent), matrixParent},
-		{"control, the parent's record whole", partialParentState(matrixParent, true), ""},
+		{"the parent's run list incomplete", "", partialParentState(matrixParent, false), matrixParent},
+		{"the parent's run list whole and a suite's facts missing", "", rowRepairNoSuiteFacts(matrixParent), matrixParent},
+		{"a check scoped to the fork, the parent's run list incomplete", matrixFork, partialParentState(matrixParent, false), matrixParent},
+		{"control, the parent's record whole", "", partialParentState(matrixParent, true), ""},
+		{"control, a check scoped to the fork, the parent's record whole", matrixFork, partialParentState(matrixParent, true), ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -75,7 +82,11 @@ func TestTheResultsReadAsksAWholeReadOfAnInstalledParentsIncompleteRecord(t *tes
 			serving.stagedCI, serving.ciRecords = true, records
 			rig := newBrokerTokenRigOn(t, serving)
 			issueInRepository(t, rig.handler, "RESRR", matrixFork, "A row the reader's record belongs to")
-			key := issueOfProject(t, rig.handler, "RESRR", row.name, ciCheckBlock("c1", ciCheckKept))
+			check := ciCheckKept
+			if row.scope != "" {
+				check += ` ci_repo="` + row.scope + `"`
+			}
+			key := issueOfProject(t, rig.handler, "RESRR", row.name, ciCheckBlock("c1", check))
 			writeHead(t, rig.database, matrixParent, 70, eachHeadH1, "open", key)
 			if _, err := rig.database.Pool.Exec(t.Context(),
 				`update pull_request_heads set head_repo = $3, head_repo_id = 4242 where repo = $1 and number = $2`,
