@@ -2324,7 +2324,6 @@ func (tx editTx) Rollback(ctx context.Context) error {
 
 const storedHistoryBytesStatement = `select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1`
 
-// This sample is outside the transaction so reading it adds no time to the owner's held lock.
 func (s *server) noteStoredHistory(ctx context.Context, onLine accesslog.Edit, artifactID string) {
 	var bytes int64
 	if err := s.deps.Store.Pool.QueryRow(ctx, storedHistoryBytesStatement, artifactID).Scan(&bytes); err != nil {
