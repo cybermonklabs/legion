@@ -4,9 +4,11 @@
 module publish_order {
   const EVENTS: int           // ids 1 to EVENTS, in the order the owner's transactions take them
   const FAULTS: int           // how many faults one run has at most
+  const STOPS: int            // how many orderly stops one run has at most
   const SECOND: Set[int]      // the events that also go to the second destination
   const MIN_BATCH: int        // the shortest run that goes as one fast batch
   const EARLIER: Set[str]     // the processes that run the build before fast batches
+  const SECOND_EARLIER: Set[int]  // the events that those processes send to the second destination
 
   pure val TOPIC = "topic"      // the owner's topic, which every event goes to
   pure val SESSION = "session"  // the second destination, whose reader hears the topic too
@@ -60,6 +62,7 @@ module publish_order {
   var safe: int               // how many of its messages the stream has committed
   var late: Set[Flight]       // messages in the network that no process waits for any more
   var faults: int             // the faults left
+  var stops: int              // the orderly stops left
 
   /// The stated exception to the order, one pair for each copy it lets out of place: a process
   /// without the hold counted lost as stored and sent later, and lost went with its leader.
@@ -77,7 +80,11 @@ module publish_order {
   pure def first(events: Set[int]): int = events.fold(EVENTS + 1, (a, b) => if (a < b) a else b)
   pure def highest(events: Set[int]): int = events.fold(0, (a, b) => if (a > b) a else b)
   pure def copies(events: Set[int], d: str): Set[Copy] = events.map(e => { event: e, to: d })
-  pure def goesTo(e: int, d: str): bool = d == TOPIC or SECOND.contains(e)
+
+  /// Whether p sends e to d. The two builds can find different recipients for one event.
+  pure def goesTo(p: str, e: int, d: str): bool =
+    d == TOPIC or (if (EARLIER.contains(p)) SECOND_EARLIER else SECOND).contains(e)
+
   pure def allOf(l: List[Copy]): Set[Copy] = l.indices().map(i => l[i])
 
   def stored: Set[Copy] = allOf(log.slice(0, safe))
@@ -128,18 +135,18 @@ module publish_order {
   action commit = all {
     rows.next <= EVENTS,
     rows' = { ...rows, next: rows.next + 1, committed: rows.committed.union(Set(rows.next)) },
-    same_process, same_stream, faults' = faults, hold' = hold,
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
   }
 
   action rollBack = all {
     rows.next <= EVENTS, faults > 0,
     rows' = { ...rows, next: rows.next + 1 },
-    same_process, same_stream, faults' = faults - 1, hold' = hold,
+    same_process, same_stream, faults' = faults - 1, stops' = stops, hold' = hold,
   }
 
   action same_process = process' = process
   action same_stream = all { log' = log, safe' = safe, late' = late, residual' = residual }
-  action same_rest = all { rows' = rows, same_stream, faults' = faults, hold' = hold }
+  action same_rest = all { rows' = rows, same_stream, faults' = faults, stops' = stops, hold' = hold }
 
   // The hold.
 
@@ -152,7 +159,7 @@ module publish_order {
     not(process.get(p).busy), not(mine(p)), waiting == Set(),
     process' = process.set(p, if (hold.live) { ...IDLE, waits: true } else taker(hold.take + 1)),
     hold' = if (hold.live) hold else { take: hold.take + 1, live: true },
-    rows' = rows, same_stream, faults' = faults,
+    rows' = rows, same_stream, faults' = faults, stops' = stops,
   }
 
   /// The hold runs out, and a take that waited for its row gets it.
@@ -160,7 +167,7 @@ module publish_order {
     hold.live,
     hold' = if (waiting == Set()) { ...hold, live: false } else { take: hold.take + 1, live: true },
     process' = PROCESSES.mapBy(p => if (waiting.contains(p)) taker(hold.take + 1) else process.get(p)),
-    faults' = faults - cost, rows' = rows, same_stream,
+    faults' = faults - cost, stops' = stops, rows' = rows, same_stream,
   }
 
   def orphaned: bool = PROCESSES.forall(p => process.get(p).take != hold.take)
@@ -193,7 +200,7 @@ module publish_order {
     val q = process.get(p)
     val due = readable.exclude(rows.later)
     val alone = due.filter(e => EARLIER.contains(p) or e <= q.through or q.sent.contains(e))
-    def owes(e, d) = goesTo(e, d) and not(rows.got.contains({ event: e, to: d }))
+    def owes(e, d) = goesTo(p, e, d) and not(rows.got.contains({ event: e, to: d }))
     def heldBack(e, d) = readable.intersect(rows.later).exists(x => x < e and (owes(x, d) or owes(x, TOPIC)))
     all {
       mayRead(p), not(q.busy), due != Set(),
@@ -239,7 +246,7 @@ module publish_order {
       f.events != Set(), not(f.open) or faults > 0,
       process' = process.set(p, after.handOffs()),
       late' = late.union(process.get(p).leftOf(d)),
-      faults' = if (f.open) faults - 1 else faults,
+      faults' = if (f.open) faults - 1 else faults, stops' = stops,
       rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
     }
   }
@@ -267,14 +274,23 @@ module publish_order {
   pure def passOver(q: Process, sent: Set[int]): Process =
     { ...IDLE, take: q.take, through: q.through, sent: sent }
 
-  /// Marks each event that reached all its destinations and puts the others off. What a fast
-  /// batch's answer covered counts only while this take has the hold. A record that finds the hold
-  /// gone ends the process's turn.
+  /// The copies that a record of p's pass counts as sent. What a fast batch's answer covered counts
+  /// only while this take has the hold.
+  def counted(p: str): Set[Copy] = {
+    val q = process.get(p)
+    if (mine(p)) q.has else q.has.exclude(q.batched)
+  }
+
+  /// The events of p's pass that counts has at each destination that p sends them to.
+  def complete(p: str, counts: Set[Copy]): Set[int] =
+    process.get(p).due.filter(e => DESTS.forall(d => goesTo(p, e, d) implies counts.contains({ event: e, to: d })))
+
+  /// Marks each event that reached all its destinations and puts the others off. A record that
+  /// finds the hold gone ends the process's turn.
   action record(p: str): bool = {
     val q = process.get(p)
-    val counts = if (mine(p)) q.has else q.has.exclude(q.batched)
-    val marks = q.due.filter(e => DESTS.forall(d => goesTo(e, d) implies q.has.contains({ event: e, to: d }))
-      and (mine(p) or DESTS.forall(d => not(q.batched.contains({ event: e, to: d })))))
+    val counts = counted(p)
+    val marks = complete(p, counts)
     all {
       finished(q),
       rows' = {
@@ -283,7 +299,7 @@ module publish_order {
         later: (if (mine(p)) rows.later.union(q.due) else rows.later).exclude(marks),
       },
       process' = process.set(p, if (mine(p)) q.passOver(q.sent.union(q.handed).exclude(marks)) else IDLE),
-      same_stream, faults' = faults, hold' = hold,
+      same_stream, faults' = faults, stops' = stops, hold' = hold,
     }
   }
 
@@ -292,14 +308,14 @@ module publish_order {
     all {
       finished(q), faults > 0,
       process' = process.set(p, q.passOver(q.sent.union(q.handed))),
-      rows' = rows, same_stream, faults' = faults - 1, hold' = hold,
+      rows' = rows, same_stream, faults' = faults - 1, stops' = stops, hold' = hold,
     }
   }
 
   action comeDue = all {
     rows.later != Set(),
     rows' = { ...rows, later: Set() },
-    same_process, same_stream, faults' = faults, hold' = hold,
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
   }
 
   /// The process ends, in a pass or between two, and another starts in its place. What it handed to
@@ -308,7 +324,40 @@ module publish_order {
     faults > 0, process.get(p).take > 0,
     late' = late.union(DESTS.map(d => process.get(p).leftOf(d)).flatten()),
     process' = process.set(p, IDLE),
-    faults' = faults - 1, rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
+    faults' = faults - 1, stops' = stops, rows' = rows, hold' = hold, log' = log, safe' = safe, residual' = residual,
+  }
+
+  /// The events that the record of a stopped pass can put off: each one with no copy left to send or
+  /// to hear of that did not reach all its destinations. The outbox puts such an event off after a
+  /// failed send, and lets it go if it waited for a send that the stop cut off. The model does not
+  /// follow which send an event waited for, so it allows both.
+  def mayPutOff(p: str): Set[int] = {
+    val q = process.get(p)
+    val open = DESTS.map(d => q.todo.get(d).union(q.out.get(d).events)).flatten()
+    if (mine(p)) q.due.exclude(open).exclude(complete(p, counted(p))) else Set()
+  }
+
+  /// The process stops in order, in a pass or between two, and another starts in its place. It
+  /// hands off nothing more, records what NATS answered, lets every other event of the pass go and
+  /// gives the hold up, which the next take gets at once. What it handed to NATS can still land.
+  /// The holder's stop beside a take that waits for its row is left out: that take gets the hold as
+  /// if it had asked after the stop, so it reaches no other state.
+  action shutDown(p: str, putOff: Set[int]): bool = {
+    val q = process.get(p)
+    val counts = counted(p)
+    val marks = complete(p, counts)
+    all {
+      stops > 0, q.take > 0, mine(p) implies waiting == Set(), putOff.subseteq(mayPutOff(p)),
+      rows' = {
+        ...rows,
+        marked: rows.marked.union(marks), got: rows.got.union(counts),
+        later: rows.later.union(putOff).exclude(marks),
+      },
+      hold' = if (mine(p)) { ...hold, live: false } else hold,
+      late' = late.union(DESTS.map(d => q.leftOf(d)).flatten()),
+      process' = process.set(p, IDLE),
+      stops' = stops - 1, faults' = faults, log' = log, safe' = safe, residual' = residual,
+    }
   }
 
   // The stream.
@@ -351,7 +400,7 @@ module publish_order {
       process' = process.set(p, if (refused) q.failed(d).handOffs() else {
         ...q, out: q.out.set(d, landed(f)), handed: if (f.batch) q.handed.union(f.events) else q.handed,
       }),
-      rows' = rows, safe' = safe, late' = late, faults' = faults, hold' = hold,
+      rows' = rows, safe' = safe, late' = late, faults' = faults, stops' = stops, hold' = hold,
     }
   }
 
@@ -365,7 +414,7 @@ module publish_order {
       log' = log.appended(copy),
       residual' = residual.union(overtaken(f, copy)),
       late' = late.exclude(Set(f)).union(pending(Set({ ...landed(f), events: f.events.exclude(Set(e)) }), stored)),
-      rows' = rows, same_process, safe' = safe, faults' = faults, hold' = hold,
+      rows' = rows, same_process, safe' = safe, faults' = faults, stops' = stops, hold' = hold,
     }
   }
 
@@ -374,7 +423,7 @@ module publish_order {
     safe < log.length(),
     safe' = log.length(),
     late' = late.pending(allOf(log)),
-    rows' = rows, same_process, log' = log, residual' = residual, faults' = faults, hold' = hold,
+    rows' = rows, same_process, log' = log, residual' = residual, faults' = faults, stops' = stops, hold' = hold,
   }
 
   /// Whether the next leader knows nothing of the last message of f that arrived. It knows of a
@@ -398,7 +447,7 @@ module publish_order {
     }),
     late' = late.filter(f => not(cutOff(f))),
     residual' = residual.filter(x => stored.contains(x.later)),
-    faults' = faults - 1, rows' = rows, safe' = safe, hold' = hold,
+    faults' = faults - 1, stops' = stops, rows' = rows, safe' = safe, hold' = hold,
   }
 
   /// One process has the hold, and the table is empty.
@@ -406,7 +455,7 @@ module publish_order {
     rows' = { next: 1, committed: Set(), marked: Set(), got: Set(), later: Set() },
     hold' = { take: 1, live: true },
     process' = PROCESSES.mapBy(p => if (p == "p1") { ...IDLE, take: 1, through: 0 } else IDLE),
-    log' = [], safe' = 0, late' = Set(), faults' = FAULTS, residual' = Set(),
+    log' = [], safe' = 0, late' = Set(), faults' = FAULTS, stops' = STOPS, residual' = Set(),
   }
 
   action step = {
@@ -417,7 +466,21 @@ module publish_order {
       ask(p), readHighest(p), read(p), record(p), recordFails(p), kill(p),
       arrive(p, d), hear(p, d), noAnswer(p, d), stop(p, d),
       all { late != Set(), nondet f = late.oneOf() arriveLate(f) },
+      all { stops > 0, nondet putOff = mayPutOff(p).powerset().oneOf() shutDown(p, putOff) },
     }
+  }
+
+  /// p1 goes straight to the end with no fault, for the witnesses that random steps can miss.
+  action straightOn = {
+    val q = process.get("p1")
+    if (rows.next <= EVENTS) commit
+    else if (not(q.busy)) read("p1")
+    else if (canArrive(q.out.get(TOPIC))) arrive("p1", TOPIC)
+    else if (canArrive(q.out.get(SESSION))) arrive("p1", SESSION)
+    else if (safe < log.length()) replicate
+    else if (answered(q.out.get(TOPIC))) hear("p1", TOPIC)
+    else if (answered(q.out.get(SESSION))) hear("p1", SESSION)
+    else record("p1")
   }
 
   // The properties.
@@ -433,7 +496,8 @@ module publish_order {
 
   def outOfPlace: Set[Pair] = inversions(log.slice(0, safe))
 
-  /// Each destination holds each event once and in the owner's order.
+  /// Each destination holds each event once within the stream's duplicate window, and in the owner's
+  /// order. The model has no time, so its stream never forgets a message id.
   val inOrder = outOfPlace.filter(x => x.later.to == x.lost.to).excusedBy(residual)
 
   /// The session, which reads both subjects, hears no event before an earlier one.
@@ -442,15 +506,27 @@ module publish_order {
   /// Both, with nothing excused.
   val strictOrder = outOfPlace == Set()
 
-  /// Nothing sends a marked event again, so it is at each of its destinations.
-  val nothingLost = rows.marked.forall(e => DESTS.forall(d => goesTo(e, d) implies stored.contains({ event: e, to: d })))
+  /// Whether each process would send c, whichever build it runs.
+  pure def everyBuildSends(c: Copy): bool = PROCESSES.forall(p => goesTo(p, c.event, c.to))
+
+  /// strictOrder between the copies that each process would send.
+  val sharedOrder = outOfPlace.filter(x => everyBuildSends(x.later) and everyBuildSends(x.lost)) == Set()
+
+  /// Nothing sends a marked event again, so it is at each destination that every process sends it to.
+  val nothingLost = rows.marked.forall(e => DESTS.forall(d =>
+    everyBuildSends({ event: e, to: d }) implies stored.contains({ event: e, to: d })))
+
+  /// A marked event is at each destination that any process sends it to. Two builds that find
+  /// different recipients break it: the one that marks an event sends it only to its own.
+  val everyDestination = rows.marked.forall(e => DESTS.forall(d =>
+    PROCESSES.exists(p => goesTo(p, e, d)) implies stored.contains({ event: e, to: d })))
 
   /// Every event is committed or rolled back, and each committed one is marked.
   val published = rows.next > EVENTS and rows.committed == rows.marked
 
   val sessionBatch = PROCESSES.exists(p => process.get(p).out.get(SESSION).batch)
 
-  val vars = (rows, hold, process, log, safe, late, faults, residual)
+  val vars = (rows, hold, process, log, safe, late, faults, stops, residual)
 
   /// Every committed event is published in the end, if each step that is no fault comes in time.
   temporal everyEventPublished = and {
@@ -466,7 +542,7 @@ module publish_order {
 
 /// Three events that all go to the session too: the fewest that make a fast batch of its copies.
 module publish_order_ci {
-  import publish_order(EVENTS = 3, FAULTS = 2, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set()) as M
+  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(1, 2, 3)) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -478,9 +554,19 @@ module publish_order_ci {
   val sessionBatch = M::sessionBatch
 }
 
-/// Two faults, which the exception to the order needs: a lapsed hold and a lost leader.
+/// The witnesses of publish_order_ci: every event is published, by way of a batch for the session.
+module publish_order_ci_straight {
+  import publish_order(EVENTS = 3, FAULTS = 2, STOPS = 1, SECOND = Set(1, 2, 3), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(1, 2, 3)) as M
+  action init = M::init
+  action step = if (M::published) M::step else M::straightOn
+  val published = M::published
+  val sessionBatch = M::sessionBatch
+}
+
+/// Two faults, which the exception to the order needs: a lapsed hold and a lost leader. Beside them
+/// a process stops in order.
 module publish_order_deep {
-  import publish_order(EVENTS = 2, FAULTS = 2, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set()) as M
+  import publish_order(EVENTS = 2, FAULTS = 2, STOPS = 1, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(2)) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -493,18 +579,25 @@ module publish_order_deep {
 
 /// One fault, so no exception: the order is strict.
 module publish_order_small {
-  import publish_order(EVENTS = 2, FAULTS = 1, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set()) as M
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(2)) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
   val strictOrder = M::strictOrder
   val nothingLost = M::nothingLost
   val published = M::published
+}
+
+/// The same with an orderly stop, for the property that every event is published in the end.
+module publish_order_small_stop {
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(2), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(2)) as M
+  action init = M::init
+  action step = M::step
   temporal everyEventPublished = M::everyEventPublished
 }
 
 module publish_order_small_deep {
-  import publish_order(EVENTS = 3, FAULTS = 1, SECOND = Set(2, 3), MIN_BATCH = 2, EARLIER = Set()) as M
+  import publish_order(EVENTS = 3, FAULTS = 1, STOPS = 1, SECOND = Set(2, 3), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(2, 3)) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -515,7 +608,7 @@ module publish_order_small_deep {
 
 /// A release: p1 runs the earlier build, and p2 the new one with its batches off.
 module publish_order_release {
-  import publish_order(EVENTS = 2, FAULTS = 1, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set("p1")) as M
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set("p1"), SECOND_EARLIER = Set(2)) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -525,7 +618,7 @@ module publish_order_release {
 }
 
 module publish_order_release_deep {
-  import publish_order(EVENTS = 2, FAULTS = 2, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set("p1")) as M
+  import publish_order(EVENTS = 2, FAULTS = 2, STOPS = 1, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set("p1"), SECOND_EARLIER = Set(2)) as M
   action init = M::init
   action step = M::step
   val onlyCommitted = M::onlyCommitted
@@ -534,9 +627,32 @@ module publish_order_release_deep {
   val published = M::published
 }
 
+/// A release in which the builds find different recipients: only p2, the new one, sends the first event to the session.
+/// p1 can stop in order and hand over, and the stream can lose its leader in the same run.
+module publish_order_handover {
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(1, 2), MIN_BATCH = 3, EARLIER = Set("p1"), SECOND_EARLIER = Set(2)) as M
+  action init = M::init
+  action step = M::step
+  val onlyCommitted = M::onlyCommitted
+  val sharedOrder = M::sharedOrder
+  val nothingLost = M::nothingLost
+  val strictOrder = M::strictOrder
+  val everyDestination = M::everyDestination
+  val published = M::published
+}
+
+/// What publish_order_handover must reach: p1 publishes both events, and sends the first to the topic alone.
+module publish_order_handover_straight {
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 1, SECOND = Set(1, 2), MIN_BATCH = 3, EARLIER = Set("p1"), SECOND_EARLIER = Set(2)) as M
+  action init = M::init
+  action step = if (M::published) M::step else M::straightOn
+  val everyDestination = M::everyDestination
+  val published = M::published
+}
+
 /// The outbox as it is built, whose shortest batch has three sends.
 module publish_order_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set()) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2, 3, 4, 5)) as M
   action init = M::init
   action step = M::step
 }
@@ -545,7 +661,7 @@ module publish_order_replay {
 /// random: one pass reads all five events, and the topic's answers for the first four come before
 /// the session's first.
 module publish_order_session_replay {
-  import publish_order(EVENTS = 5, FAULTS = 4, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set()) as M
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2, 3, 4, 5)) as M
   action init = M::init
 
   action towardsTheBatch = {
@@ -564,5 +680,92 @@ module publish_order_session_replay {
   action step =
     if (M::faults == 4 and not(M::sessionBatch) and not(M::allOf(M::log).contains({ event: 3, to: M::SESSION })))
       towardsTheBatch
+    else M::step
+}
+
+/// Through the faults that the replay must hold, and then on at random with two more left. p1 is killed between two passes,
+/// and p2 waits for its hold. p2's batch is stopped, a publish is refused beside an uncommitted copy of that batch, another
+/// has no answer, and the record fails. p2 loses the hold in its next pass, p1 loses it between two, and p2 is killed in one.
+module publish_order_fault_replay {
+  import publish_order(EVENTS = 5, FAULTS = 12, STOPS = 0, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2, 3, 4, 5)) as M
+  var at: int
+  action init = all { M::init, at' = 0 }
+
+  action takesOver =
+    if (at == 0) M::kill("p1")
+    else if (at == 1) M::ask("p2")
+    else if (at == 2) M::expire
+    else if (at == 3) M::rollBack
+    else M::readHighest("p2")
+
+  action batchStops =
+    if (at <= 7) M::commit
+    else if (at == 8) M::read("p2")
+    else if (at == 9) M::arrive("p2", M::TOPIC)
+    else if (at == 10) M::replicate
+    else if (at == 11) M::stop("p2", M::TOPIC)
+    else if (at == 12) M::arrive("p2", M::TOPIC)
+    else if (at == 13) M::hear("p2", M::TOPIC)
+    else { nondet f = M::late.oneOf() M::arriveLate(f) }
+
+  action nothingIsRecorded =
+    if (at == 15) M::arrive("p2", M::TOPIC)
+    else if (at == 16) M::arrive("p2", M::SESSION)
+    else if (at == 17) M::replicate
+    else if (at == 18) M::hear("p2", M::SESSION)
+    else if (at == 19) M::noAnswer("p2", M::SESSION)
+    else M::recordFails("p2")
+
+  action holdLostInAPass =
+    if (at == 21) M::read("p2")
+    else if (at == 22) M::lapse
+    else if (at == 23) M::noAnswer("p2", M::TOPIC)
+    else if (at == 24) M::noAnswer("p2", M::SESSION)
+    else M::record("p2")
+
+  action holdLostBetweenPasses =
+    if (at == 26) M::ask("p1")
+    else if (at == 27) M::lapse
+    else if (at == 28) M::ask("p2")
+    else if (at == 29) M::readHighest("p2")
+    else if (at == 30) M::read("p2")
+    else M::kill("p2")
+
+  action throughTheFaults =
+    if (at < 5) takesOver
+    else if (at < 15) batchStops
+    else if (at < 21) nothingIsRecorded
+    else if (at < 26) holdLostInAPass
+    else if (at < 32) holdLostBetweenPasses
+    else M::step
+
+  action step = all { throughTheFaults, at' = at + 1 }
+}
+
+/// Straight through two orderly stops, and then on at random with one more left. p1 stops between two passes, takes the
+/// hold again and stops in a pass that has a batch and a session copy open. p2 takes the hold at once, and then one of
+/// p1's open copies lands.
+module publish_order_stop_replay {
+  import publish_order(EVENTS = 5, FAULTS = 4, STOPS = 3, SECOND = Set(2, 3, 4, 5), MIN_BATCH = 3, EARLIER = Set(), SECOND_EARLIER = Set(2, 3, 4, 5)) as M
+  action init = M::init
+
+  action throughTheStops = {
+    val p = if (M::stops > 1) "p1" else "p2"
+    val q = M::process.get(p)
+    val topic = q.out.get(M::TOPIC)
+    if (M::stops == 3) M::shutDown("p1", Set())
+    else if (q.take == 0) M::ask(p)
+    else if (q.through < 0) M::readHighest(p)
+    else if (M::rows.next <= 3) M::commit
+    else if (not(q.busy)) M::read(p)
+    else if (p == "p2") { nondet f = M::late.oneOf() M::arriveLate(f) }
+    else if (topic.arrived == Set()) M::arrive("p1", M::TOPIC)
+    else if (M::safe < M::log.length()) M::replicate
+    else if (topic.events.contains(1)) M::hear("p1", M::TOPIC)
+    else M::shutDown("p1", Set())
+  }
+
+  action step =
+    if (M::faults == 4 and (M::stops > 1 or (M::stops == 1 and M::log.length() == 1))) throughTheStops
     else M::step
 }

@@ -52,7 +52,7 @@ type orderModelFlight struct {
 type orderModelProcess struct {
 	Take, Through int
 	Waits, Busy   bool
-	Sent          []int
+	Sent, Due     []int
 	Todo          map[string][]int
 	Out           map[string]orderModelFlight
 	Has           []orderModelCopy
@@ -80,6 +80,7 @@ type orderModelState struct {
 	Process map[string]orderModelProcess
 	Log     []orderModelCopy
 	Faults  int
+	Stops   int
 }
 
 func readOrderModel(state modelreplay.State) (orderModelState, error) {
@@ -261,6 +262,8 @@ type orderModelReplay struct {
 	messages  map[string]orderModelCopy
 	copies    map[orderModelCopy]string
 	processes map[string]*orderModelOutbox
+	landing   map[orderModelCopy]bool
+	released  bool
 	dead      []*duty.Hold
 	row       pgx.Tx
 	taken     chan *duty.Hold
@@ -272,7 +275,7 @@ func newOrderModelReplay(t *testing.T, seen map[string]int) *orderModelReplay {
 	r := &orderModelReplay{
 		t: t, database: storetest.Open(t), broker: events.NewBroker(), seen: seen,
 		ids: map[int]int64{}, messages: map[string]orderModelCopy{}, copies: map[orderModelCopy]string{},
-		processes: map[string]*orderModelOutbox{},
+		processes: map[string]*orderModelOutbox{}, landing: map[orderModelCopy]bool{},
 	}
 	if _, err := r.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`); err != nil {
 		t.Fatalf("create project: %v", err)
@@ -378,7 +381,7 @@ func (r *orderModelReplay) apply(was, now orderModelState) error {
 			}
 		}
 	}
-	if was.Hold.Live && now.Hold != was.Hold {
+	if was.Hold.Live && now.Hold != was.Hold && now.Stops == was.Stops {
 		for _, process := range was.Process {
 			if process.Take == was.Hold.Take && !process.Busy {
 				r.seen["a hold lost between two passes"]++
@@ -392,6 +395,9 @@ func (r *orderModelReplay) apply(was, now orderModelState) error {
 		if err := r.schedule(`update events set next_attempt_at = now() - interval '1 hour' where published_at is null and next_attempt_at is not null`); err != nil {
 			return err
 		}
+	}
+	if len(now.Log) > len(was.Log) && reflect.DeepEqual(was.Process, now.Process) && r.landing[now.Log[len(now.Log)-1]] {
+		r.seen["a copy that landed after its process stopped"]++
 	}
 	for _, name := range slices.Sorted(maps.Keys(now.Process)) {
 		if reflect.DeepEqual(was.Process[name], now.Process[name]) {
@@ -412,7 +418,14 @@ func (r *orderModelReplay) schedule(statement string) error {
 func (r *orderModelReplay) advance(name string, before, after orderModelState) error {
 	p, was, now := r.processes[name], before.Process[name], after.Process[name]
 	faulty := after.Faults < before.Faults
+	holds := before.Hold.Live && was.Take == before.Hold.Take
 	switch {
+	case after.Stops < before.Stops:
+		if err := r.shutDown(p, was, holds, after); err != nil {
+			return err
+		}
+		r.processes[name] = r.newOutbox()
+		return nil
 	case faulty && was.Take != 0 && now.Take == 0:
 		if was.Busy {
 			r.seen["a process killed in a pass"]++
@@ -425,7 +438,7 @@ func (r *orderModelReplay) advance(name string, before, after orderModelState) e
 	case was.Busy && now.Busy:
 		r.answer(p, was, now, faulty)
 	case was.Busy:
-		return r.record(p, faulty, before.Hold.Live && was.Take == before.Hold.Take)
+		return r.record(p, faulty, holds)
 	case now.Busy:
 		r.read(p)
 	case now.Waits:
@@ -455,6 +468,10 @@ func (r *orderModelReplay) advance(name string, before, after orderModelState) e
 func (r *orderModelReplay) take(p *orderModelOutbox) error {
 	if p.hold, _ = p.box.tryHold(r.t.Context()); p.hold == nil {
 		return errors.New("the outbox did not take the free hold")
+	}
+	if r.released {
+		r.seen["a take at once after a stop"]++
+		r.released = false
 	}
 	return r.keepHold()
 }
@@ -667,6 +684,64 @@ func (r *orderModelReplay) record(p *orderModelOutbox, fails, holds bool) error 
 	return r.schedule(`update events set next_attempt_at = now() + interval '1 hour' where published_at is null and next_attempt_at > now()`)
 }
 
+func (r *orderModelReplay) shutDown(p *orderModelOutbox, was orderModelProcess, holds bool, after orderModelState) error {
+	if p.pass == nil {
+		r.seen["a process stopped between two passes"]++
+	} else {
+		r.seen["a process stopped in a pass"]++
+		if err := r.stopPass(p, was, holds, after); err != nil {
+			return err
+		}
+	}
+	r.released = r.released || holds
+	hold := p.hold
+	p.hold = nil
+	return hold.Release(r.t.Context())
+}
+
+func (r *orderModelReplay) stopPass(p *orderModelOutbox, was orderModelProcess, holds bool, after orderModelState) error {
+	p.stop()
+	if !p.recording {
+		testwait.Receive(r.t, "the stopped pass's record", p.records.reached)
+	}
+	p.records.goOn <- true
+	pass := testwait.Receive(r.t, "the stopped pass to return", p.pass)
+	p.pass = nil
+	if pass.err != nil || pass.result.fenced == holds {
+		return fmt.Errorf("the stopped pass came to %+v, %v; its take has the hold: %t", pass.result, pass.err, holds)
+	}
+	select {
+	case send := <-p.publisher.handed:
+		return fmt.Errorf("the stopped pass handed off %d more messages", len(send.items))
+	default:
+	}
+	open := map[int]bool{}
+	for _, to := range []string{orderModelTopic, orderModelSessionDest} {
+		for _, event := range slices.Concat(was.Todo[to], was.Out[to].Events) {
+			open[event] = true
+		}
+		for _, event := range was.Out[to].Events {
+			if !slices.Contains(was.Out[to].Arrived, event) {
+				r.landing[orderModelCopy{Event: event, To: to}] = true
+			}
+		}
+	}
+	if !holds {
+		return nil
+	}
+	for _, event := range was.Due {
+		if open[event] || slices.Contains(after.Rows.Marked, event) {
+			continue
+		}
+		if _, err := r.database.Pool.Exec(r.t.Context(), `
+			update events set next_attempt_at = case when $2::boolean then now() + interval '1 hour' end where id = $1
+		`, r.ids[event], slices.Contains(after.Rows.Later, event)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *orderModelReplay) kill(p *orderModelOutbox) {
 	p.records.dead.Store(true)
 	if p.pass != nil {
@@ -757,6 +832,8 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 	}{
 		{module: "publish_order_replay", seed: "0x7177", traces: 30},
 		{module: "publish_order_session_replay", seed: "0x7178", traces: 10},
+		{module: "publish_order_fault_replay", seed: "0x7179", traces: 3},
+		{module: "publish_order_stop_replay", seed: "0x717a", traces: 3},
 	} {
 		traces := quint.Run(t, modelreplay.RunOptions{
 			Main:   "packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt",
@@ -777,7 +854,8 @@ func TestTheOutboxKeepsTheModelsPublishOrder(t *testing.T) {
 		"a batch to the topic", "a batch to the session", "a batch stopped", "a send with no answer",
 		"a single publish refused beside an uncommitted copy", "a take that waited", "a hold lost between two passes",
 		"a record after the hold was lost", "a record that failed", "a process killed in a pass",
-		"a process killed between two passes", "a transaction rolled back",
+		"a process killed between two passes", "a transaction rolled back", "a process stopped between two passes",
+		"a process stopped in a pass", "a take at once after a stop", "a copy that landed after its process stopped",
 	} {
 		if seen[behaviour] == 0 {
 			t.Errorf("no trace held %s, so this run says nothing about it", behaviour)

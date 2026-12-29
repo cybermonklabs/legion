@@ -1,13 +1,14 @@
 /// Scripted orders of the outbox and the stream. Each fault in faults/ that manifest.json names with a run of this file
 /// lets that run break the property it ends on. Only the third event goes to the session too.
 module publish_order_test {
-  import publish_order(EVENTS = 3, FAULTS = 4, SECOND = Set(3), MIN_BATCH = 2, EARLIER = Set()).* from "./publish_order"
+  import publish_order(EVENTS = 3, FAULTS = 4, STOPS = 1, SECOND = Set(3), MIN_BATCH = 2, EARLIER = Set(), SECOND_EARLIER = Set(3)).* from "./publish_order"
 
   // A fault can take a step away or add one. These take a step only where the model has it.
   action stay = all { same_process, same_rest }
   action arrives(p: str): bool = if (canArrive(process.get(p).out.get(TOPIC))) arrive(p, TOPIC) else stay
   action hears(p: str): bool = if (answered(process.get(p).out.get(TOPIC))) hear(p, TOPIC) else stay
   action replicates = if (safe < log.length()) replicate else stay
+  action lands = { nondet f = late.oneOf() arriveLate(f) }
 
   pure def topic(e: int): Copy = { event: e, to: TOPIC }
   pure def session(e: int): Copy = { event: e, to: SESSION }
@@ -15,12 +16,45 @@ module publish_order_test {
   run twoEvents = init.then(commit).then(commit)
 
   // p1's batch counts p2's copy of the second event, which the stream has not committed.
-  run markAfterTheHoldTest = twoEvents.then(read("p1")).then(lapse)
+  run countsAfterTheHold = twoEvents.then(read("p1")).then(lapse)
     .then(ask("p2")).then(readHighest("p2")).then(read("p2"))
     .then(arrive("p2", TOPIC)).then(replicate).then(hear("p2", TOPIC)).then(arrive("p2", TOPIC))
     .then(arrive("p1", TOPIC)).then(arrive("p1", TOPIC)).then(hear("p1", TOPIC)).then(hear("p1", TOPIC))
-    .then(record("p1"))
+
+  run markAfterTheHoldTest = countsAfterTheHold.then(record("p1"))
     .expect(nothingLost)
+
+  // A stop records by the same rule, and leaves the hold with the process that took it.
+  run stopAfterTheHoldTest = countsAfterTheHold.then(shutDown("p1", Set()))
+    .expect(nothingLost and mine("p2"))
+
+  // p1 stops with its batch on its way, and has no answer to record.
+  run stopMarksNoOpenSendTest = twoEvents.then(read("p1")).then(shutDown("p1", Set()))
+    .expect(nothingLost)
+
+  // p1 stops after the first answer of its batch. It marks that event alone, and p2 takes the hold at once. The rest of
+  // the batch lands beside p2's own copy of the second event.
+  run stopLeavesItsOpenSendsTest = twoEvents.then(read("p1"))
+    .then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC)).then(shutDown("p1", Set()))
+    .expect(and {
+      rows.marked == Set(1), rows.got == Set(topic(1)), rows.later == Set(), not(hold.live), process.get("p1") == IDLE,
+      late.map(f => f.events) == Set(Set(2)), nothingLost,
+    })
+    .then(ask("p2"))
+    .expect(mine("p2"))
+    .then(readHighest("p2")).then(read("p2"))
+    .then(lands)
+    .expect(log == [topic(1), topic(2)])
+    .then(replicate).then(arrive("p2", TOPIC)).then(hear("p2", TOPIC)).then(record("p2"))
+    .expect(rows.marked == Set(1, 2) and log == [topic(1), topic(2)] and strictOrder and nothingLost)
+
+  // p1's batch had no answer before the stop, so its record can put off either event. The second stays behind the first.
+  run stopAfterNoAnswerTest = twoEvents.then(read("p1")).then(noAnswer("p1", TOPIC))
+    .expect(mayPutOff("p1") == Set(1, 2))
+    .then(shutDown("p1", Set(1)))
+    .expect(rows.later == Set(1) and rows.marked == Set())
+    .then(ask("p2")).then(readHighest("p2")).then(read("p2"))
+    .expect(process.get("p2").due == Set(2) and process.get("p2").out.get(TOPIC).events == Set())
 
   // p1 has no answer for its batch, whose messages the stream has not committed.
   run batchOfSentEventsTest = twoEvents.then(read("p1")).then(arrive("p1", TOPIC)).then(arrive("p1", TOPIC))

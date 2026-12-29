@@ -1,7 +1,7 @@
 # highest-id-read-in-the-take: a highest id read as the take starts to wait, and not after it, violates nothingLost.
 --- a/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
 +++ b/packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt
-@@ -143,14 +143,14 @@
+@@ -150,14 +150,14 @@
  
    // The hold.
  
@@ -16,14 +16,14 @@
 -    process' = process.set(p, if (hold.live) { ...IDLE, waits: true } else taker(hold.take + 1)),
 +    process' = process.set(p, if (hold.live) { ...taker(0), waits: true } else taker(hold.take + 1)),
      hold' = if (hold.live) hold else { take: hold.take + 1, live: true },
-     rows' = rows, same_stream, faults' = faults,
+     rows' = rows, same_stream, faults' = faults, stops' = stops,
    }
-@@ -159,7 +159,7 @@
+@@ -166,7 +166,7 @@
    action runOut(cost: int): bool = all {
      hold.live,
      hold' = if (waiting == Set()) { ...hold, live: false } else { take: hold.take + 1, live: true },
 -    process' = PROCESSES.mapBy(p => if (waiting.contains(p)) taker(hold.take + 1) else process.get(p)),
 +    process' = PROCESSES.mapBy(p => if (waiting.contains(p)) { ...process.get(p), take: hold.take + 1, waits: false } else process.get(p)),
-     faults' = faults - cost, rows' = rows, same_stream,
+     faults' = faults - cost, stops' = stops, rows' = rows, same_stream,
    }
  

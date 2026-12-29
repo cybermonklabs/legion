@@ -2458,7 +2458,7 @@
     {
       "id": "publish-order",
       "kind": "quint",
-      "protocol": "The publish order of Dispatch's outbox: each committed event of an owner reaches each of its destinations once and in order, over fast batches, lost answers, a lost stream leader and a hold that changes process. The one exception to the order is a copy that was lost with its leader after a process without the hold counted it as stored.",
+      "protocol": "The publish order of Dispatch's outbox: each committed event of an owner reaches each of its destinations once within the stream's duplicate window, and in order, over fast batches, lost answers, a lost stream leader, an orderly stop and a hold that changes process. The one exception to the order is a copy that was lost with its leader after a process without the hold counted it as stored.",
       "owner": "INFRA-7177",
       "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
       "code": [
@@ -2564,7 +2564,16 @@
           "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-after-the-hold.patch",
           "violates": "nothingLost",
           "tests": [
-            "markAfterTheHoldTest"
+            "markAfterTheHoldTest",
+            "stopAfterTheHoldTest"
+          ]
+        },
+        {
+          "name": "stop-marks-open-sends",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/stop-marks-open-sends.patch",
+          "violates": "nothingLost",
+          "tests": [
+            "stopMarksNoOpenSendTest"
           ]
         },
         {
@@ -2606,13 +2615,15 @@
           "simulate": {
             "seed": "0x7177",
             "samples": 5000,
-            "steps": 50
+            "steps": 50,
+            "trace_module": "publish_order_ci_straight"
           }
         },
         "deep": {
           "simulate": {
             "samples": 100000,
-            "steps": 60
+            "steps": 60,
+            "trace_module": "publish_order_ci_straight"
           },
           "exhaustive": {
             "workers": 4,
@@ -2684,7 +2695,7 @@
             "workers": 4,
             "heap": "4G",
             "module": "publish_order_small_deep",
-            "temporal_module": "publish_order_small",
+            "temporal_module": "publish_order_small_stop",
             "timeouts": {
               "hold": "90m",
               "temporal": "60m",
@@ -2755,6 +2766,78 @@
             "module": "publish_order_release_deep",
             "timeouts": {
               "hold": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-handover",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is a release in which the two builds find different recipients for one event, and the earlier build can stop in order and hand over. The copies that both builds send keep the order, and a marked event is at each destination that both send it to. A copy that only one build sends can be missed or come late.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": [
+        "packages/envoy/internal/dispatch/outbox"
+      ],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_handover",
+        "tests": [
+          "publish_order_handover_test.qnt"
+        ]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "sharedOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "everyDestination",
+          "kind": "violate"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "violate",
+          "stage": "exhaustive",
+          "depths": [
+            "deep"
+          ]
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x7177",
+            "samples": 5000,
+            "steps": 50,
+            "trace_module": "publish_order_handover_straight"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "60m",
+              "violate": "15m",
               "witness": "15m",
               "transpile": "5m"
             }

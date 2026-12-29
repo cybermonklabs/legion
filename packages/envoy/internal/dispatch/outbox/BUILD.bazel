@@ -421,5 +421,26 @@ filegroup(
         ("formal_model_publish_order", "publish-order/quint"),
         ("formal_model_publish_order_small", "publish-order-small"),
         ("formal_model_publish_order_release", "publish-order-release"),
+        ("formal_model_publish_order_handover", "publish-order-handover"),
     ]
 ]
+
+# keep
+with_tools_test(
+    name = "formal_model_publish_order_typecheck",
+    size = "small",
+    args = [
+        "--",
+        "quint",
+        "typecheck",
+        "packages/envoy/internal/dispatch/outbox/publishorder/publish_order.qnt",
+    ],
+    data = [
+        "publishorder/publish_order.qnt",
+        "//:bazel_pins",
+    ],
+    deadline = 60,
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = ["quint"],
+)

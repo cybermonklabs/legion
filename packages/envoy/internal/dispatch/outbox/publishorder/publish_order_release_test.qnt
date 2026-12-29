@@ -1,6 +1,6 @@
 /// A release, where p1 runs the build before fast batches and p2 the new one with its batches off.
 module publish_order_release_test {
-  import publish_order(EVENTS = 2, FAULTS = 1, SECOND = Set(), MIN_BATCH = 3, EARLIER = Set("p1")).* from "./publish_order"
+  import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(), MIN_BATCH = 3, EARLIER = Set("p1"), SECOND_EARLIER = Set()).* from "./publish_order"
 
   action stay = all { same_process, same_rest }
   action arrives(p: str): bool = if (canArrive(process.get(p).out.get(TOPIC))) arrive(p, TOPIC) else stay

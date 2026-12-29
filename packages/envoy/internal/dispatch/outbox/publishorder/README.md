@@ -1,7 +1,7 @@
 # The publish order of Dispatch's outbox
 
 `publish_order.qnt` states how the outbox takes one owner's events from their commit to their place in the stream, and what holds when a process stops, pauses or loses an answer on the way.
-`tests/models/manifest.json` registers it three times: `publish-order`, `publish-order-small` and `publish-order-release`.
+`tests/models/manifest.json` registers it four times: `publish-order`, `publish-order-small`, `publish-order-release` and `publish-order-handover`.
 
 ## What it states
 
@@ -22,21 +22,29 @@ Two processes take one hold in turn, and each event goes to the owner's topic an
 
 - The record marks what a fast batch's answer covered only while the take still has the hold.
 
+- A process that stops in order, as it does on SIGTERM, hands off nothing more.
+  Its record writes what NATS answered and lets the other events of the pass go.
+  It gives the hold up, and the next take gets it at once.
+  What it handed to NATS before the stop can still land.
+
 - A process of the build before fast batches (`EARLIER`) sends every event alone, reads no highest id, and can read a pass after its hold ran out.
 
 The faults of a run are a rollback, a kill, a hold that runs out, a send with no answer, a stopped batch, a failed record and a lost stream leader.
 A kill and a hold that runs out can come in a pass or between two.
 `FAULTS` is how many of them one run has at most.
+An orderly stop is no fault: `STOPS` is how many of them one run has at most.
 
 ## Properties
 
 | Property | What it says |
 | --- | --- |
 | `onlyCommitted` | The stream holds no event that did not commit. |
-| `inOrder` | Each destination holds each event once and in the owner's order, but for the exception below. |
+| `inOrder` | Each destination holds each event once within the stream's duplicate window, and in the owner's order, but for the exception below. |
 | `sessionInOrder` | A session, which reads the topic and its own subject, hears no event before an earlier one, but for the same exception. |
 | `strictOrder` | Both, with no exception. |
-| `nothingLost` | A marked event is committed at each of its destinations. |
+| `sharedOrder` | `strictOrder` for the copies that both builds send. |
+| `nothingLost` | A marked event is committed at each destination that both builds send it to. |
+| `everyDestination` | A marked event is committed at each destination that either build sends it to. |
 | `everyEventPublished` | Every committed event is marked in the end. |
 
 **The exception.** It takes three things together:
@@ -48,37 +56,52 @@ A kill and a hold that runs out can come in a pass or between two.
 - a stream leader that is lost with that copy
 
 The first process then sends a later copy, and the lost one can only come after it.
-No event is lost.
+The stream then holds every event, but the Legion daemon ignores the one that comes late.
+So the stream loses nothing, and that reader misses an event.
 
 `residual` holds one pair for each such case: the later copy and the lost one.
 The model adds a pair only as the leader takes the later copy while it no longer has the lost one.
 The pair ends if the later copy is lost too.
 `inOrder` and `sessionInOrder` allow an inversion only if exactly its own pair is there.
-So a pair excuses no other copy, no other destination, no second copy and nothing that a kill or a release does.
+So a pair excuses no other copy, no other destination, no second copy and nothing that a kill, an orderly stop or a release does.
 One lost copy can make a pair at the topic and another at the session.
 
 `strictOrder` shows that the exception is real and that it is the only one.
 With two faults the model must break it.
-With one fault, and beside the earlier build, it must hold.
+With one fault, and beside an earlier build that finds the same recipients, it must hold.
+
+**Two builds that find different recipients.** The new build sends an event to the recipients that its write recorded, and the earlier build looks them up at each pass.
+In `publish_order_handover` only the new build sends the first event to the session.
+`sharedOrder` and `nothingLost` must hold there, and the model must break the other two:
+
+- `everyDestination`: the earlier build marks that event, and nothing sends its session copy any more.
+
+- `strictOrder`: the earlier build is killed before its record, and the new build sends that session copy after the second event's.
 
 ## Instances
 
 | Module | Bounds | Use |
 | --- | --- | --- |
-| `publish_order_ci` | 3 events, all for the session too, 2 faults | Random runs of `publish-order`, at both depths. |
-| `publish_order_deep` | 2 events, 2 faults | The whole search of `publish-order` at `deep`. |
-| `publish_order_small` | 2 events, 1 fault | The whole search of `publish-order-small` at `ci`, and `everyEventPublished` at `deep`. |
-| `publish_order_small_deep` | 3 events, 1 fault | Its whole search at `deep`. |
+| `publish_order_ci` | 3 events, all for the session too, 2 faults, 1 stop | Random runs of `publish-order`, at both depths. |
+| `publish_order_ci_straight` | The same, straight to the end with no fault | Its witnesses, at both depths. |
+| `publish_order_deep` | 2 events, 2 faults, 1 stop | The whole search of `publish-order` at `deep`. |
+| `publish_order_small` | 2 events, 1 fault | The whole search of `publish-order-small` at `ci`. |
+| `publish_order_small_deep` | 3 events, 1 fault, 1 stop | Its whole search at `deep`. |
+| `publish_order_small_stop` | 2 events, 1 fault, 1 stop | `everyEventPublished` at `deep`. |
 | `publish_order_release` | 2 events, 1 fault, one process of the earlier build | The whole search of `publish-order-release` at `ci`. |
-| `publish_order_release_deep` | 2 events, 2 faults, one process of the earlier build | Its whole search at `deep`. |
+| `publish_order_release_deep` | 2 events, 2 faults, 1 stop, one process of the earlier build | Its whole search at `deep`. |
+| `publish_order_handover` | 2 events, 1 fault, 1 stop, one process of the earlier build, different recipients | Random runs of `publish-order-handover` at `ci`, and its whole search at `deep`. |
+| `publish_order_handover_straight` | The same, straight to the end with no fault | What it must reach at `ci`. |
 | `publish_order_replay` | 5 events, 4 faults, batches of at least 3 | Traces for the replay. |
 | `publish_order_session_replay` | The same, straight to a fast batch for the session and then at random | Traces for the replay. |
+| `publish_order_fault_replay` | 12 faults, through ten of them in a fixed order and then at random | Traces for the replay. |
+| `publish_order_stop_replay` | 4 faults and 3 stops, through two stops in a fixed order and then at random | Traces for the replay. |
 
 Every other instance makes a batch of two events, so that few events reach it.
 In the release's instances no batch is possible, which is the new build with its batches off.
 
 Three events for the session are the fewest that can make a fast batch of its copies, since the answer for a topic send frees one copy at a time.
-`sessionBatch` checks that the random runs reach one, and `publish_order_session_test.qnt` makes one step by step.
+`sessionBatch` checks that `publish_order_ci_straight` reaches one, and `publish_order_session_test.qnt` makes one step by step.
 
 The faults that random runs seldom reach have scripted runs in the `_test.qnt` files.
 Two of them widen the exception itself: `excuse-without-a-loss` excuses a copy that the leader still has, and `excuse-any-copy` lets one pair excuse everything.
@@ -88,7 +111,16 @@ Two of them widen the exception itself: `excuse-without-a-loss` excuses a copy t
 `../publish_order_model_test.go` runs the outbox's own take, read, sends and record on a real Postgres, one outbox for each process.
 A stand-in for the stream gives each answer that the model gives.
 After each step it compares what the outbox handed off, what the rows say and which events the outbox counts as sent before.
+
+For an orderly stop it ends the pass's context, lets the outbox write its record and releases the hold.
+The other process must then take the hold with no wait.
+An event whose send failed before the stop, or that waited for another event, can wait for its next attempt or be due at once.
+The model allows both, so the replay writes the model's choice into the row and checks nothing about that wait.
+
+The test names the behaviours that its traces must hold, and the last three modules of the table reach each of them on a fixed path.
+
 It has no process of the earlier build, whose code is not in this package.
+What the model says of that build comes from its source alone.
 
 ## What it assumes of NATS
 
@@ -96,7 +128,7 @@ The assumptions come from the source of the pinned nats-server.
 Neither the model nor the replay runs one.
 
 - **Deduplication.** The stream never appends a copy whose message id it holds, however late that copy comes.
-  The real stream forgets an id after its duplicate window.
+  The real stream forgets an id after its duplicate window of 72 hours, and keeps a message no longer than that.
   "Once" rests on this assumption: the model takes it and does not prove it.
 
 - **One message id for each copy.** An event has the same id at one destination in every send, alone or in a batch, from either process.
@@ -117,16 +149,22 @@ Neither the model nor the replay runs one.
 - It has one owner.
   It leaves out role forwards, delivery intents, refused messages and their stand-ins, and an event whose recipients could not be read.
 
-- The destinations of its events never change.
+- The destinations that one build finds for an event never change.
   That is so for an event whose write recorded its recipients.
   A pass looks the others up again, so a new route or follower can change them between two passes.
-  The earlier build looks up every event's, so the two builds can send one event to different destinations.
+  The earlier build looks up every event's.
 
 - It has no time.
-  An event sent again after the duplicate window, and how soon an event is published, are outside it.
+  An event sent again after the duplicate window, a reader that comes back after the stream dropped a message, and how soon an event is published are outside it.
+
+- It has no orderly stop of the holder while another take waits for the hold's row.
+  That take would get the hold as if it had asked after the stop.
 
 - It shows nothing for a new build that sends fast batches while a process of the earlier build can still send.
   There the new build can mark an event that the stream then loses: the fault `batches-beside-the-earlier-build` is that case.
 
 - The whole searches have two or three events.
   Longer runs are only sampled.
+
+- At `ci` the whole searches have one fault and no orderly stop.
+  There the stop has scripted runs, random runs and the replay, and `deep`, which runs by hand, searches it whole.
