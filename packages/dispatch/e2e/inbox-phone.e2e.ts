@@ -379,7 +379,7 @@ test("on a phone an opened item's strip comes first in the focus order and stays
 
 // SLOW(>=2s): two questions and a thread seeded, then the keys from the list and the item.
 // If this test fails because it is brittle, delete it.
-test("on a phone f opens the search and h opens More at the question's Snooze @phone @phone-only", async ({
+test("on a phone f opens the search and h focuses the question's Snooze without opening More @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();

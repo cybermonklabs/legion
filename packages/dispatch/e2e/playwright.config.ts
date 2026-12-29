@@ -51,7 +51,7 @@ const webkitPhoneRows = [
   /on a phone a narrowed Inbox counts its filters on Inbox options/,
   /on a phone emptying a search the address brought/,
   /on a phone an opened item's strip comes first in the focus order/,
-  /on a phone f opens the search and h opens More/,
+  /on a phone f opens the search and h focuses the question's Snooze/,
   /on a phone a question withdrawn while the reader answers it/,
   /on a phone the search bar's key over an open More/,
   /on a phone Escape in Request changes opened from More/,
