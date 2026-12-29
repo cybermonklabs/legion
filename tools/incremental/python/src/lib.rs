@@ -907,6 +907,19 @@ fn is(unit: String, now: Now) -> Told {
     }
 }
 
+/// What build this module is of: `watch`, the revision of the package `incremental_watch` that lay beside this crate when
+/// it was built (`build.rs`), and `commit`, the commit that the build said it came from (`INCREMENTAL_COMMIT`), which is
+/// an empty text where no build said. The module and that package decide together, and two builds of them do not fail to
+/// work with each other, they answer differently: a host asks the package for its own revision
+/// (`incremental_watch.revision()`), compares, and starts nothing where the two differ.
+#[pyfunction]
+fn revision<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let of = PyDict::new(py);
+    of.set_item("watch", env!("INCREMENTAL_WATCH_REVISION"))?;
+    of.set_item("commit", env!("INCREMENTAL_COMMIT"))?;
+    Ok(of)
+}
+
 /// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
 /// stage starts are not watched.
 #[pyfunction]
@@ -955,5 +968,6 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
     module.add_function(wrap_pyfunction!(watch_library, module)?)?;
+    module.add_function(wrap_pyfunction!(revision, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }
