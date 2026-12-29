@@ -28,6 +28,7 @@ go_library(
         "rows_infra-8633.go",
         "rows_infra-9386.go",
         "stored_record_bytes.go",
+        "stream_barriers.go",
         "subjects.go",
         "topology.go",
     ],
