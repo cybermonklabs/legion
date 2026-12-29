@@ -147,6 +147,10 @@ func sessionLockMessages(t *testing.T, wire *sessionLockWire) []pgproto3.Fronten
 			messages = append(messages, &pgproto3.Execute{Portal: message.Portal, MaxRows: message.MaxRows})
 		case *pgproto3.Sync:
 			messages = append(messages, &pgproto3.Sync{})
+		case *pgproto3.Close:
+			messages = append(messages, &pgproto3.Close{ObjectType: message.ObjectType, Name: message.Name})
+		case *pgproto3.Query:
+			messages = append(messages, &pgproto3.Query{String: message.String})
 		case *pgproto3.Terminate:
 			messages = append(messages, &pgproto3.Terminate{})
 		default:
