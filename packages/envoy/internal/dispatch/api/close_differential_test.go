@@ -165,7 +165,8 @@ func TestTheStoredDecisionAgreesWithTheLiveDecision(t *testing.T) {
 // pre-run asks any key, and the one after the pre-run, which reaches its landings, merges, branches
 // and holds through the snapshot's own walk. Both hold misses in most graphs, and a fact the
 // snapshot lacks, a landing set say, gives an unknown where the answers differ, never a yes or a
-// no the live read did not give.
+// no the live read did not give. A graph whose integration branches are fewer than the walk's
+// bound (mergeLandings) ends the pre-run with no landing set missing.
 //
 // If this test fails because it is brittle, delete it.
 func TestTheStoredDecisionFromAColdStartAgreesWithTheLiveDecision(t *testing.T) {
@@ -295,6 +296,10 @@ func (rig diffRig) compare(t *testing.T, g diffGraph, count int, cold bool) diff
 			}
 		}
 		decided = append(decided, fmt.Sprintf("stored %s %v, misses %+v", stored.when, stored.decision.answers, stored.decision.misses))
+	}
+	if cold && tally.landingsMissed && g.hops < mergeLandings {
+		problems = append(problems, fmt.Sprintf("after the pre-run of %d statement, the snapshot's walk left landing sets missing (%+v) of a graph with %d integration hops, within the walk's bound of %d",
+			closeColdPreRunStatements, final.misses.keys.landings, g.hops, mergeLandings))
 	}
 	if len(problems) > 0 {
 		tally.disagrees = true

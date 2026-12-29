@@ -339,7 +339,7 @@ func newDiffGraph(seed uint64, index, copy int) diffGraph {
 	}
 	heads := slices.Compact(slices.Sorted(slices.Values(slices.Concat(subjects, ownHeads))))
 	r.Shuffle(len(heads), func(i, j int) { heads[i], heads[j] = heads[j], heads[i] })
-	pair := !flipping && r.IntN(4) == 0
+	pair := !flipping && (r.IntN(4) == 0 || g.staged && r.IntN(2) == 0)
 	g.checks = make([]diffCheck, 1+r.IntN(4))
 	if pair && len(g.checks) < 2 {
 		g.checks = make([]diffCheck, 2)
