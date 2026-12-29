@@ -580,6 +580,17 @@ func (m *projectMove) holdsTaskAttempt(t *testing.T, token claim.Token, attempt 
 	return held > 0
 }
 
+func (m *projectMove) inTurnOnItsTask(t *testing.T, token claim.Token) bool {
+	t.Helper()
+	var held bool
+	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from pending_task_deliveries
+		where claim_token = $1 and task_launch is not null and confirmed_at is not null)`,
+		string(token)).Scan(&held); err != nil {
+		t.Fatalf("read the task delivery %s holds: %v", token, err)
+	}
+	return held
+}
+
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }
 
 func (m *projectMove) release(t *testing.T, name string, atBound []idleRigIssue, during func(rd *moveRelease)) *moveRelease {

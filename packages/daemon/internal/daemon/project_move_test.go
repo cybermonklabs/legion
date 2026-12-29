@@ -364,12 +364,10 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 				t.Logf("the claim whose turn the %s release cut holds %s", rd.name, holds)
 			}
 		}()
-		moveEventually(t, "the claim whose turn the release cut holding that turn's task again", func() bool {
-			if idleRigCount(r.agents.prompts(m.turn.key, string(m.turn.role))[turn.prompts:], turn.pendingTask) > 0 {
-				return true
-			}
-			holds = m.taskLaunchRows(t, turnToken)
-			return m.holdsTaskAttempt(t, turnToken, rd.turnAttempt)
+		moveEventually(t, "the claim whose turn the release cut in a turn on that turn's task again", func() bool {
+			holds = m.taskLaunchRows(t, turnToken) + ", prompted " +
+				fmt.Sprint(len(r.agents.prompts(m.turn.key, string(m.turn.role)))-turn.prompts) + " times since the release"
+			return m.holdsTaskAttempt(t, turnToken, rd.turnAttempt) && m.inTurnOnItsTask(t, turnToken)
 		})
 	}
 	if asks := m.askCounts(); !maps.Equal(asks, rd.asksAfter) {
