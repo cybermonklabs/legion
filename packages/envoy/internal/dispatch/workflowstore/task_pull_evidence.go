@@ -426,7 +426,7 @@ func (o *taskPullWindowReadiness) reviewPolicyMet() bool {
 
 func (o *taskPullWindowReadiness) requiredChecksEnded() bool {
 	for _, name := range o.Rules.Required {
-		if checknames.DispatchWritten(name) {
+		if checknames.DispatchWritten(name) && name != checknames.MergeWindowCheck {
 			continue
 		}
 		if o.HeadChecks == nil || o.HeadChecks.Commit != o.Head {
