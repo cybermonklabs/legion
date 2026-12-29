@@ -845,6 +845,11 @@ type waitingScopedOwner struct {
 
 const scopedOwnerCorrectedRepo = "acme/tools"
 
+// queueOwnerStart writes the workflow's start through a record store of its own,
+// which wakes no outbox lane of the rig's daemon, so only the outbox sweep finds
+// the row. At the 30 s default sweep the queued start waited up to 30 s.
+const scopedOwnerOutboxSweep = 250 * time.Millisecond
+
 func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	r.queueOwnerStart(t, c)
@@ -1410,6 +1415,9 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 	o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
 		r.supervisor = sup
 		r.apply = apply
+	}
+	if waiting != nil {
+		o.outboxSweep = scopedOwnerOutboxSweep
 	}
 	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 	return r
