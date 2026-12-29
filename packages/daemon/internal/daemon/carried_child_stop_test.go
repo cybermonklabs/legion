@@ -226,6 +226,29 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 }
 
+func TestAnEndFromTheOldTreeReleasesTheCarriedProcess(t *testing.T) {
+	t.Parallel()
+	const oldTree, key = "LEGION-207", "LEGION-208"
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 2, Status: "todo", Rank: "V"})
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := launchedClaim(t, sup, oldTree, key, claim.RoleImplementer)
+	runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, oldTree),
+		project: "legion", log: quietLogger(), now: time.Now}
+	payload := record.SuperviseRequest{Op: "end_session", Tree: oldTree, Role: claim.RoleImplementer, Generation: 1,
+		Reason: "the stop queued before the tree changed", CutsTurn: true, Release: true}
+	row := mustOutboxRow(t, key, payload, time.Now())
+	if err := runner.execute(ctx, row); err != nil {
+		t.Fatalf("an end for %s in its old tree: %v", token, err)
+	}
+	stops, releases := rt.CallsOf("Stop"), rt.CallsOf("Release")
+	if len(stops) != 0 || len(releases) != 1 || releases[0].Released.Claim != token {
+		t.Fatalf("runtime calls for carried %s: Stop=%v Release=%v, want a single Release of that claim", token, stops, releases)
+	}
+}
+
 func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
 	t.Parallel()
 	sup, fakeRuntime := newOutboxSupervisor(t, "legion", t.TempDir())

@@ -65,6 +65,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 		}); err != nil {
 			t.Fatalf("%s: store #%d: %v", tc.name, tc.number, err)
 		}
+		seedHeadRowIDs(t, ctx, pool, facts.Repo, tc.number, "")
 	}
 	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
