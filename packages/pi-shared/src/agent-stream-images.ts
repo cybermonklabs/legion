@@ -129,8 +129,21 @@ function dataOf(raw: unknown, digest: string): string | undefined {
   return checked !== undefined && digestOf(checked) === digest ? checked.data : undefined;
 }
 
+interface MadePicture {
+  readonly bytes: number;
+  readonly digest: string;
+  readonly index: number;
+  readonly mimeType: string;
+}
+
+interface MadePictures {
+  readonly pictures: readonly MadePicture[];
+  readonly omitted: number;
+}
+
 const detailParts = new WeakMap<readonly unknown[], readonly unknown[]>();
-const rowParts = new WeakMap<object, readonly unknown[] | undefined>();
+const madeRows = new WeakMap<object, MadePictures | undefined>();
+const describedRows = new WeakMap<object, MadePictures>();
 
 function payloadPart(raw: unknown): unknown {
   if (isImagePart(raw) || typeof raw !== "object" || raw === null) return raw;
@@ -165,18 +178,91 @@ function detailImages(details: unknown): readonly unknown[] | undefined {
   return parts;
 }
 
-function madeImages(host: object): readonly unknown[] | undefined {
-  if (rowParts.has(host)) return rowParts.get(host);
-  const made = detailImages("details" in host ? host.details : undefined);
-  rowParts.set(host, made);
+function summarised(parts: readonly unknown[]): MadePictures {
+  const pictures: MadePicture[] = [];
+  let omitted = 0;
+  parts.forEach((raw, index) => {
+    if (!isImagePart(raw)) return;
+    const inline = pictures.length === AGENT_STREAM_LIMITS.images ? null : inlineImage(raw);
+    if (inline === null) {
+      omitted += 1;
+      return;
+    }
+    pictures.push({
+      bytes: Buffer.byteLength(inline.checked.data, "base64"),
+      digest: digestOf(inline.checked),
+      index,
+      mimeType: inline.mimeType,
+    });
+  });
+  return { omitted, pictures };
+}
+
+function madePictures(host: object): MadePictures | undefined {
+  if (madeRows.has(host)) return madeRows.get(host);
+  const parts = detailImages("details" in host ? host.details : undefined);
+  const made = parts === undefined ? undefined : summarised(parts);
+  madeRows.set(host, made);
   return made;
+}
+
+export function describeImages(host: object, content: unknown): void {
+  if (!Array.isArray(content)) return;
+  const made = summarised(content);
+  if (made.pictures.length > 0 || made.omitted > 0) describedRows.set(host, made);
 }
 
 export function rowImages(host: unknown, content: unknown): unknown {
   if (typeof host !== "object" || host === null) return content;
-  const made = madeImages(host);
+  const made = detailImages("details" in host ? host.details : undefined);
   if (made === undefined) return content;
   return Array.isArray(content) ? [...content, ...made] : [...made];
+}
+
+function withMade(
+  made: MadePictures,
+  base: number,
+  tie: string,
+  mint: MintImageCursor | undefined,
+  listed: ListedImages
+): ListedImages {
+  const images: AgentStreamImage[] = [...(listed.images ?? [])];
+  let omitted = (listed.imagesOmitted ?? 0) + made.omitted;
+  for (const picture of made.pictures) {
+    const cursor =
+      images.length === AGENT_STREAM_LIMITS.images
+        ? undefined
+        : mint?.(tie, base + picture.index, picture.digest);
+    if (cursor === undefined) {
+      omitted += 1;
+      continue;
+    }
+    images.push({ bytes: picture.bytes, cursor, mimeType: picture.mimeType });
+  }
+  return {
+    ...(images.length > 0 && { images }),
+    ...(omitted > 0 && { imagesOmitted: omitted }),
+  };
+}
+
+export function countedImages(listed: ListedImages): ListedImages {
+  const counted = (listed.images?.length ?? 0) + (listed.imagesOmitted ?? 0);
+  return counted === 0 ? {} : { imagesOmitted: counted };
+}
+
+export function listRowImages(
+  host: unknown,
+  content: unknown,
+  tie: string,
+  mint: MintImageCursor | undefined
+): ListedImages {
+  const row = typeof host === "object" && host !== null ? host : undefined;
+  const described = row === undefined ? undefined : describedRows.get(row);
+  if (described !== undefined) return withMade(described, 0, tie, mint, {});
+  const listed = listImages(content, tie, mint);
+  const made = row === undefined ? undefined : madePictures(row);
+  if (made === undefined) return listed;
+  return withMade(made, Array.isArray(content) ? content.length : 0, tie, mint, listed);
 }
 
 export function imageData(
