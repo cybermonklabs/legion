@@ -839,7 +839,7 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 			`create table loadtest_copy.project_docs as
 			select distinct project_key, slug from artifacts where issue_key is null and project_key is not null`,
 			`create table loadtest_copy.uuid_set (id uuid primary key)`,
-			`create table ` + copyShardList + ` (use text, table_name text, number integer, from_block bigint, upto_block bigint)`,
+			`create table loadtest_copy.shards (use text, table_name text, number integer, from_block bigint, upto_block bigint)`,
 		}
 		if err := dropUnvalidatedChecks(ctx, tx); err != nil {
 			return err

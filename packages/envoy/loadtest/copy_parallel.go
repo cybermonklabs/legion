@@ -17,8 +17,6 @@ const (
 	copyWriteWorkers    = 24
 	copyWriteShardBytes = 256 << 20
 	copyWriteShards     = 1024
-	copyShardList       = copyScratchSchema + ".shards"
-	copyPausedList      = copyScratchSchema + ".paused_triggers"
 )
 
 // copyQuietTables are the tables the multiply writes with their "after" triggers off, but for those
@@ -49,10 +47,10 @@ func copyVectorTriggers() []string {
 // reads, and keeps the mode of each for resumeQuietTriggers.
 func (mp *copyMultiplier) pauseQuietTriggers(ctx context.Context) error {
 	_, err := mp.runStep(ctx, copyStepPause, "", 0, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "create table "+copyPausedList+" (table_name text, name text, enabled text)"); err != nil {
+		if _, err := tx.Exec(ctx, "create table loadtest_copy.paused_triggers (table_name text, name text, enabled text)"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "insert into "+copyPausedList+" "+copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers()); err != nil {
+		if _, err := tx.Exec(ctx, "insert into loadtest_copy.paused_triggers "+copyQuietTriggersSQL, copyQuietTables, copyVectorTriggers()); err != nil {
 			return fmt.Errorf("list the triggers the multiply pauses: %w", err)
 		}
 		return eachPausedTrigger(ctx, tx, func(p pausedTrigger) string { return "disable" })
@@ -68,7 +66,7 @@ func (mp *copyMultiplier) resumeQuietTriggers(ctx context.Context) error {
 }
 
 func eachPausedTrigger(ctx context.Context, tx pgx.Tx, mode func(pausedTrigger) string) error {
-	rows, err := tx.Query(ctx, "select table_name, name, enabled from "+copyPausedList+" order by 1, 2")
+	rows, err := tx.Query(ctx, "select table_name, name, enabled from loadtest_copy.paused_triggers order by 1, 2")
 	if err != nil {
 		return err
 	}
@@ -103,7 +101,7 @@ func (s copyShard) where(list string) string {
 // has no list of its own and grows with its replicas. Without blocks a shard's rows take
 // copyWriteShardBytes with their indexes.
 func (mp *copyMultiplier) cutShards(ctx context.Context, tx pgx.Tx, use, table string, blocks int64) error {
-	_, err := tx.Exec(ctx, `insert into `+copyShardList+` (use, table_name, number, from_block, upto_block)
+	_, err := tx.Exec(ctx, `insert into loadtest_copy.shards (use, table_name, number, from_block, upto_block)
 		select $1, $2, n, n * z.blocks, (n + 1) * z.blocks
 		from (select l.pages, case when $4::bigint > 0 then $4::bigint else
 				ceil(l.pages::numeric / least($6::bigint, greatest(1, l.bytes / $5::bigint)))::bigint end as blocks
@@ -119,7 +117,7 @@ func (mp *copyMultiplier) cutShards(ctx context.Context, tx pgx.Tx, use, table s
 }
 
 func (mp *copyMultiplier) shards(ctx context.Context, use, table string) ([]copyShard, error) {
-	rows, err := mp.db.Pool.Query(ctx, `select number, from_block, upto_block from `+copyShardList+` where use = $1 and table_name = $2 order by number`, use, table)
+	rows, err := mp.db.Pool.Query(ctx, `select number, from_block, upto_block from loadtest_copy.shards where use = $1 and table_name = $2 order by number`, use, table)
 	if err != nil {
 		return nil, err
 	}

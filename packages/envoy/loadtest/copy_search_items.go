@@ -210,13 +210,12 @@ func (mp *copyMultiplier) writeSearchTerms(ctx context.Context, logger *log.Logg
 }
 
 func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearchSource) ([]copySearchShard, error) {
-	const kept = copyScratchSchema + ".search_items_shards"
 	if _, err := mp.runStep(ctx, copyStepSearch+" shards", "", 0, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "create table "+kept+" (kind text, number integer, after text, upto text)"); err != nil {
+		if _, err := tx.Exec(ctx, "create table loadtest_copy.search_items_shards (kind text, number integer, after text, upto text)"); err != nil {
 			return err
 		}
 		for _, source := range sources {
-			if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into `+kept+`
+			if _, err := tx.Exec(ctx, fmt.Sprintf(`insert into loadtest_copy.search_items_shards
 				with bounds as (select (n / $2)::integer as number, id from (select %s::text as id, row_number() over (order by %s) as n from %s) numbered where n %% $2 = 0),
 				starts as (select 0 as number, null::text as id union all select number, id from bounds)
 				select $1, s.number, s.id, b.id from starts s left join bounds b on b.number = s.number + 1`,
@@ -230,7 +229,7 @@ func (mp *copyMultiplier) searchShards(ctx context.Context, sources []copySearch
 	}
 	var shards []copySearchShard
 	for _, source := range sources {
-		rows, err := mp.db.Pool.Query(ctx, `select k.number, k.after, k.upto from `+kept+` k where k.kind = $3
+		rows, err := mp.db.Pool.Query(ctx, `select k.number, k.after, k.upto from loadtest_copy.search_items_shards k where k.kind = $3
 			and not exists (select from public.loadtest_copy_progress p where p.copy_id = $1 and p.step = $2 and p.table_name = k.kind and p.replica = k.number)
 			order by k.number`, mp.progress.copyID, copyStepSearch, source.kind)
 		if err != nil {
