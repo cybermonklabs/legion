@@ -1,0 +1,89 @@
+//go:build unix
+
+package main
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var l7NextTrade = regexp.MustCompile(`; trading again in (\d+) s \((\d+) failed`)
+
+func TestProbeL7EachClientIsInAgainTwoMinutesAfterFifteenWithoutALoginService(t *testing.T) {
+	const clients, awayFor, limit = 3, 15 * time.Minute, 2 * time.Minute
+	s := newPathStandWithDeployedTimes(t)
+	s.start(t, []string{offersNative}, []string{offersNative}, []string{offersNative})
+	services := slices.Clone(s.brokers)
+	hosts := make([]*pathHost, clients)
+	for i := range hosts {
+		hosts[i] = s.session(t, fmt.Sprintf("ses_l7_%d", i)).startHost(t, services[i], false)
+		t.Cleanup(func() { t.Logf("client %d said:\n%s", i, hosts[i].Output.String()) })
+	}
+	for _, host := range hosts {
+		host.admittedOn(t, "legacy", -1)
+	}
+	for _, service := range services {
+		stopBroker(t, service)
+	}
+	stopped := time.Now()
+	t.Logf("L7 all %d processes of the login service ended at %s", len(services), stopped.UTC().Format(time.RFC3339Nano))
+	time.Sleep(awayFor)
+
+	for i, host := range hosts {
+		t.Run(fmt.Sprintf("client-%d", i), func(t *testing.T) {
+			t.Parallel()
+			events := pathHostEvents(t, host.Output.String())
+			before := len(events) - 1
+			t.Logf("L7 client %d has been without a login service for %s; it last said %q", i, time.Since(stopped).Round(time.Second), events[before].Event)
+			failed := len(l7NextTrade.FindAllString(host.Output.String(), -1))
+			var next []string
+			testwait.UntilChanged(t, "the client's next failed token request", func() (string, bool, <-chan struct{}) {
+				log, changed := host.Output.Snapshot()
+				waits := l7NextTrade.FindAllStringSubmatch(log, -1)
+				if len(waits) > failed {
+					next = waits[len(waits)-1]
+				}
+				return log, next != nil, changed
+			})
+			wait, err := strconv.Atoi(next[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			starts := time.Now()
+			t.Logf("L7 client %d asks again in %d s, after %s failed requests; its login service comes back now, %s after it ended", i, wait, next[2], starts.Sub(stopped).Round(time.Second))
+			service := startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, []string{offersNative, "BROKER_LISTEN_ADDR=" + services[i].Addr})})
+			service.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+			sofar := pathHostEvents(t, host.Output.String())
+			if slices.ContainsFunc(sofar[before+1:], pathHostEvent.admitted) {
+				t.Fatalf("client %d was in at the hub before its own login service was ready: %+v", i, sofar[before:])
+			}
+			t.Logf("L7 client %d has its login service again, ready %s after its start; the hub has admitted it no more since", i, time.Since(starts).Round(100*time.Millisecond))
+
+			var in pathHostEvent
+			testwait.UntilChanged(t, "the client to be in at the hub again", func() (string, bool, <-chan struct{}) {
+				log, changed := host.Output.Snapshot()
+				later := pathHostEvents(t, log)[len(sofar):]
+				at := slices.IndexFunc(later, pathHostEvent.admitted)
+				if at >= 0 {
+					in = later[at]
+				}
+				return log, at >= 0, changed
+			})
+			took := time.Since(starts)
+			t.Logf("L7 client %d was in again %s after its login service's start, with its token number %d", i, took.Round(100*time.Millisecond), in.Trade)
+			if in.Trade <= events[before].Trade {
+				t.Fatalf("client %d came in with its token number %d, want a newer one than %d", i, in.Trade, events[before].Trade)
+			}
+			if took > limit {
+				t.Errorf("L7 client %d needed %s, want 2 minutes at most", i, took.Round(time.Second))
+			}
+		})
+	}
+}

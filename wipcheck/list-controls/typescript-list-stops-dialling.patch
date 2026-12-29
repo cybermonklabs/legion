@@ -1,0 +1,14 @@
+# typescript-list-stops-dialling: a TypeScript host stops dialling when its list is not the held one.
+# package: ./cmd/cipherd/
+# must fail: TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree
+--- a/packages/envoy-client/src/nats-connection.ts
++++ b/packages/envoy-client/src/nats-connection.ts
+@@ -379,7 +379,7 @@
+       if (refusal?.dropped === true) hooks.onTokenDropped?.(error, attempt);
+       const waitMs = refusal?.waitMs ?? delayMs;
+       if (
+-        !redialCures(error, options) ||
++        error instanceof NatsListHeldError ||
+         elapsed() + waitMs + NATS_MIN_REDIAL_BOUND_MS > plan.budgetMs ||
+         hooks.stopped?.() === true
+       ) {

@@ -1,0 +1,15 @@
+# nats-session-list-emptied-at-each-change: each change of a session's path deletes its list, so another one is taken while a connection from before can still live.
+# package: ./cmd/cipherd/
+# must fail: TestASessionsListOutlivesItsLoginsAndItsMoves/a_move_there_and_back
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -328,6 +328,9 @@
+ }
+ 
+ func (s Store) record(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change) (Changed, error) {
++	if _, err := tx.Exec(ctx, `delete from `+s.table("session_lists")+` where session = $1`, r.Session); err != nil {
++		return Changed{}, err
++	}
+ 	if err := s.setPath(ctx, tx, r.Session, c.To, c.Link, c.At); err != nil {
+ 		return Changed{}, err
+ 	}

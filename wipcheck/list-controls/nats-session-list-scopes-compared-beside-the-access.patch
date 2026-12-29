@@ -1,0 +1,14 @@
+# nats-session-list-scopes-compared-beside-the-access: the list holds the OAuth scopes beside the access to projects, so a renewed token that gained approve is shut out.
+# package: ./cmd/cipherd/
+# must fail: TestARenewedCredentialKeepsItsSessionsList/a_token_that_gained_the_scope_approve
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -67,7 +67,7 @@
+ 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+ 	defer cancel()
+ 	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.List{
+-		Access: answer.ProjectScope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),
++		Access: answer.ProjectScope + answer.Scope, Projects: answer.Projects, Identity: sessionpath.HolderOf(answer.Person, answer.Service),
+ 	}, ends.Sub(deps.now()))
+ 	switch {
+ 	case err != nil:

@@ -1,0 +1,14 @@
+# nats-callout-reads-the-compared-list-uncounted: a token's read of the list is not counted.
+# package: ./cmd/cipherd/
+# must fail: TestTheListOfProjectsCountsUnderAWordOfItsOwn
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -117,7 +117,7 @@
+ func (p sessionPaths) listDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
+ 	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+ 	differs, err := p.lists.Differs(ctx, session, list)
+-	ended(natscallout.ReadOK, err)
++	_ = ended
+ 	return differs, err
+ }
+ 
