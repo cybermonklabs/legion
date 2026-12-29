@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Saving a plan that binds a pull request no longer deadlocks with a correction of
+  the same repository's default branch. The save takes the repositories' shared
+  locks before the pull requests' and issues' locks, so both operations can finish
+  instead of the save answering an internal server error. A refused save still
+  rolls back without storing the plan or its observed pull request.
+time: 2026-12-29T14:35:00Z

@@ -22,6 +22,7 @@ import (
 
 type taskPullReads struct {
 	observed      map[report.ResultPullRequest]*delivery.PullRequestHead
+	bound         map[report.ResultPullRequest]bool
 	inherited     string
 	callerProject string
 	finalizing    []delivery.PullRequestHead
@@ -82,6 +83,10 @@ func (s *server) prepareTaskPullRequests(ctx context.Context, issue, callerProje
 			if err := reads.checkTaskPullBinding(ctx, pool, issue, task, boundIssue, boundTask); err != nil {
 				return reads, err
 			}
+			if reads.bound == nil {
+				reads.bound = make(map[report.ResultPullRequest]bool)
+			}
+			reads.bound[ref] = true
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -133,9 +138,18 @@ func (reads taskPullReads) lock(ctx context.Context, tx pgx.Tx) error {
 	}
 	repositories := make([]string, 0, len(reads.observed))
 	numbers := make([]int, 0, len(reads.observed))
+	var binding []string
 	for ref := range reads.observed {
 		repositories = append(repositories, ref.Repository)
 		numbers = append(numbers, ref.Number)
+		if !reads.bound[ref] {
+			binding = append(binding, ref.Repository)
+		}
+	}
+	if len(binding) != 0 {
+		if err := delivery.LockRepositoryHeadWrites(ctx, tx, binding); err != nil {
+			return err
+		}
 	}
 	return store.ExecLockWait(ctx, tx, `
 		select pg_advisory_xact_lock(key)
@@ -180,6 +194,9 @@ func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
+	}
+	if reads.bound[report.ResultPullRequest{Repository: repository, Number: task.PullRequest}] {
+		return errReportStale
 	}
 	if observed != nil {
 		if err := delivery.RecordObservedTaskPullHead(ctx, tx, *observed); err != nil {

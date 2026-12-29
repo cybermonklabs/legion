@@ -23,6 +23,7 @@ type lockBudget struct {
 // a request that stores a head beside its answer: it goes on without a store that gives up (lock_timeout, SQLSTATE
 // 55P03), and the next read or webhook stores the head. A store without a budget waits for the pull request's own lock
 // as long as another transaction holds it.
+// Results and checks reads, result saves and status writes use it; a plan binding must commit and takes no budget.
 func WithLockBudget(ctx context.Context, budget time.Duration) context.Context {
 	return context.WithValue(ctx, lockBudgetKey{}, &lockBudget{left: budget})
 }
@@ -35,9 +36,13 @@ func lockBudgetOf(ctx context.Context) *lockBudget {
 const (
 	startLockBudget = `select set_config('lock_timeout', $1::bigint::text, true),
 		set_config('dispatch.lock_budget_ends', ((extract(epoch from clock_timestamp()) * 1000)::bigint + $1)::text, true)`
-	// 0 would wait without end.
-	restOfLockBudget = `select set_config('lock_timeout',
-		greatest(1, current_setting('dispatch.lock_budget_ends')::bigint - (extract(epoch from clock_timestamp()) * 1000)::bigint)::text, true)`
+	// A transaction that began no budget reads its end as null, or as empty on a connection that has had one. 0 would wait
+	// without end.
+	restOfLockBudget = `select set_config('lock_timeout', case
+		when nullif(current_setting('dispatch.lock_budget_ends', true), '') is null
+			then (select reset_val from pg_settings where name = 'lock_timeout')
+		else greatest(1, current_setting('dispatch.lock_budget_ends')::bigint
+			- (extract(epoch from clock_timestamp()) * 1000)::bigint)::text end, true)`
 )
 
 // queueWait queues the wait that queue queues, under what is left of the budget, and leaves the rest to the statements
@@ -62,6 +67,38 @@ func (b *lockBudget) spend(waited time.Duration) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.left = max(b.left-waited, 0)
+}
+
+func (b *lockBudget) remaining() time.Duration {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.left
+}
+
+// finishAttempt charges the budget with the whole time of an attempt that began with before left. Its later statements wait
+// for locks as well, in triggers too, and nothing here can tell such a wait from their work.
+func (b *lockBudget) finishAttempt(before, elapsed time.Duration, err error) {
+	b.mu.Lock()
+	b.left = min(b.left, max(before-elapsed, 0))
+	b.mu.Unlock()
+	b.endWith(err)
+}
+
+func (b *lockBudget) wait(ctx context.Context, tx pgx.Tx, wait func() error) error {
+	if b == nil {
+		return wait()
+	}
+	began := time.Now()
+	defer func() { b.spend(time.Since(began)) }()
+	if _, err := tx.Exec(ctx, startLockBudget, max(store.AtLeastMilliseconds(b.remaining()), 1)); err != nil {
+		return err
+	}
+	if err := wait(); err != nil {
+		b.endWith(err)
+		return err
+	}
+	_, err := tx.Exec(ctx, restOfLockBudget)
+	return err
 }
 
 // endWith leaves nothing of the budget where err is the end of a lock wait, which can be one after the pull request's own.

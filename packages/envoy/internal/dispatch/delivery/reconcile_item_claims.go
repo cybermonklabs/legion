@@ -280,11 +280,17 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
+		return err
+	}
 	var written headWritten
 	err = store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
 		spelling := itemSpelling(pull.Repo)
 		if err := tx.QueryRow(ctx, storedSpelling, pull.Repo, pull.Number).Scan(&spelling); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the spelling %s#%d is stored under: %w", pull.Repo, pull.Number, err)
+		}
+		if err := LockRepositoryHeadWrites(ctx, tx, []string{pull.Repo, spelling}); err != nil {
+			return fmt.Errorf("serialize finalization of %s#%d: %w", pull.Repo, pull.Number, err)
 		}
 		if err := lockStoredPullRequestHeads(ctx, tx, []string{pull.Repo, spelling}, []int{pull.Number, pull.Number}); err != nil {
 			return fmt.Errorf("lock the head of %s#%d: %w", pull.Repo, pull.Number, err)

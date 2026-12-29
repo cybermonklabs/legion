@@ -264,6 +264,8 @@ The three share one module, which pins their dependency versions, and one image;
   The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read.
   GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
   The repository lock and correction writes share that transaction's 15-second deadline.
+  A plan that binds pull requests takes their repositories' shared locks in a fixed order before the pull request and issue-owner locks, since a default-branch correction takes its repository's exclusive lock before correcting the issues' events.
+  A pull request that the plan finds bound already needs no such lock.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -373,6 +375,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A results read discovers whole-read requests before persisting them in one conditional batch.
   Close preflight uses that discovery without flushing on the pool; it persists a nonempty batch in a short transaction outside the close action's commit hooks, so a refused close stores the refresh without committing its Idempotency-Key.
   Dry-run, read-only and at-cut reads add no refresh writes.
+  A results or checks read may omit an observed head's store after 100 ms of lock waiting; a result or status write may omit it after 1 s.
+  Its head stores share that budget across the evidence, repository, head, owner and item locks and across restarted attempts.
+  A plan save cannot omit its head or binding, so neither plan route takes this optional-store budget.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
@@ -413,7 +418,10 @@ The three share one module, which pins their dependency versions, and one image;
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.
 
-- Every write of a pull request's head, delivery row or item first takes the shared delivery-evidence lock, then the advisory lock of that pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
+- Direct head writes, stored-attribution passes, observed-word head stores, parent credit moves, default-branch corrections and task-plan saves take the shared delivery-evidence lock before repository, head or issue-owner locks.
+  A transaction holding the graph lock exclusively already excludes checked admission.
+  Delivery-row-only writes through `withPullRequestHeadLock` and item-mark settlement take none: they change no head attribution, task binding or finalized outcome that checked admission counts.
+  A head or delivery write takes the advisory lock of its pull request under the repository's name as it is spelled, in lower case (`refs.PullRequestHeadLock`).
   The item has that name with one trailing `.git` taken off, once.
   The write settles its item in the same transaction only where it holds the lock of the item's own name.
   A write under another spelling, or without the lock, as of a link, an issue or a server of the release before, leaves a mark in `pull_request_item_claim_marks`, and a `worker` settles it.
