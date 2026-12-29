@@ -1,11 +1,9 @@
 -- A window invocation can outlive a later compatibility-probe replacement, so every writer must
 -- have this body before that replacement deploys.
 
--- A window that goes back to the text of its stored vector gets that text, its hash and incoming
--- covers back on the vector's row, whether the compatibility probe is true or false. A window
--- that waits with its text unchanged gets the incoming covers on its queue row: a window's id
--- names its first block alone, so its other blocks can change under the same text.
--- Only a row that differs is written, and pending_since moves only where the text does.
+-- A window's id names its first block alone, so its other blocks can change under the same text.
+-- While legacy rows are authoritative, block-state reads and activation reconciliation take
+-- covers from them.
 -- The vector rows are written by a statement of their own ahead of the
 -- queue's delete: the mark triggers of each table read the other as the statement leaves it, so
 -- one statement for both would count the change twice.
@@ -14,6 +12,7 @@ language plpgsql as $$
 declare
   v_windows jsonb;
   v_project text;
+  v_kept boolean;
   v_queued boolean := false;
 begin
   lock table public.issues in access share mode;
@@ -26,10 +25,10 @@ begin
   if v_windows is null then
     return;
   end if;
-  -- A window's project is its owner's (embeddings_owner_project_key reads the id's owner part).
   v_project := public.embeddings_owner_project_key(p_kind, p_owner);
 
-  if public.search_upkeep_kept_triggers_stand() then
+  v_kept := public.search_upkeep_kept_triggers_stand();
+  if v_kept then
     insert into public.embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
     select p_kind, w.id, w.text, w.hash, w.covers, v_project
     from pg_catalog.jsonb_to_recordset(v_windows) as w (id text, text text, hash text, covers text[])
@@ -56,7 +55,8 @@ begin
       project_key = v_project,
       pending_since = case when e.content_hash = w.hash then e.pending_since else pg_catalog.now() end
   from pg_catalog.jsonb_to_recordset(v_windows) as w (id text, text text, hash text, covers text[])
-  where e.kind = p_kind and e.id = w.id and e.embedding is not null and e.embedded_hash = w.hash
+  where e.kind = p_kind and e.id = w.id
+    and ((v_kept and e.content_hash = w.hash) or (e.embedding is not null and e.embedded_hash = w.hash))
     and (e.text_snapshot, e.content_hash, e.covers) is distinct from (w.text, w.hash, w.covers);
   update public.embedding_queue q
   set covers = w.covers

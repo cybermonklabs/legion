@@ -185,6 +185,7 @@ After preparation, restore one complete night from that prepared schema before t
 
 `20261229073000_embedding_window_restore` restores current text, hash and incoming block IDs before deleting satisfied window work.
 It preserves retry state when only block membership changes and leaves unchanged rows untouched.
+While legacy rows are authoritative, waiting windows with unchanged text receive incoming block IDs there too, so activation cannot restore stale membership.
 `20261229073104_search_upkeep_switched` then records completed activation in the activation's own transaction and backfills an already active database.
 The older trigger functions and compatibility probe keep their preceding behavior.
 The permanent record alone does not stop their work.
