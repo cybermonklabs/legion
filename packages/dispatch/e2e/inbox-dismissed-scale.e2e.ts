@@ -10,6 +10,8 @@ import {
   dismissedPageQuery,
   isDismissedPage,
   seedDismissedThreads,
+  u1prof,
+  u1snapshot,
 } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
 import { pressDone } from "./inbox-filter";
@@ -32,14 +34,22 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   browser,
 }) => {
   test.setTimeout(300_000);
+  let at = Date.now();
+  await u1snapshot("start");
+  at = Date.now();
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
+  at = u1prof("sessions, project, issue", at);
   await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
+  at = Date.now();
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
+  at = Date.now();
   await expectEmptyInbox("alice");
+  at = u1prof("empty Inbox", at);
 
   const alice = await asUser(browser, "alice");
+  at = u1prof("sign in", at);
   try {
     const page = await alice.newPage();
     await page.setViewportSize(WIDE);
@@ -112,6 +122,8 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
     await expect(row(page, back)).toHaveCount(0);
     await pressDone(page, "inbox");
     await expect(row(page, back)).toBeVisible();
+    u1prof("browser part", at);
+    await u1snapshot("end");
   } finally {
     await alice.close();
   }
