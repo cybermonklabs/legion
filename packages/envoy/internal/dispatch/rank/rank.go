@@ -1,7 +1,21 @@
+// Package rank makes keys that sort between two others, byte by byte: each key is made of the
+// 62 characters of alphabet, in their byte order. Between bounds that do not end in '0' it makes a
+// key that does not end in '0' either, so there is always room for another key below it. A bound
+// made elsewhere may end in '0', as the zero-padded row numbers migration 0015 wrote into
+// issues.rank do; then the one pair no key fills is prev and prev followed by a single '0' (Fits).
 package rank
+
+import "strings"
 
 const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
+// Fits reports whether a key sorts strictly between prev and next ("" for either is unbounded).
+func Fits(prev, next string) bool {
+	return next == "" || prev < next && next != prev+"0"
+}
+
+// Between makes a key that sorts after prev and before next, "" for either being unbounded. It
+// panics where no key fits (Fits).
 func Between(prev, next string) string {
 	if prev != "" && next != "" && prev >= next {
 		panic("rank bounds must be ordered")
@@ -43,8 +57,16 @@ func before(next string) string {
 		return "U"
 	}
 	upper := digit(next[0])
-	if upper > 1 {
+	switch {
+	case upper > 1:
 		return string(alphabet[upper/2])
+	case upper == 1 && strings.Trim(next[1:], "0") == "":
+		return "0U"
+	case upper == 0 && strings.Trim(next, "0") == "":
+		if len(next) == 1 {
+			panic("no rank fits below \"0\"")
+		}
+		return next[:len(next)-1]
 	}
 	return string(alphabet[0]) + before(next[1:])
 }

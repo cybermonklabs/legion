@@ -151,3 +151,65 @@ func TestBetweenRandomizedInsertionsStayOrderedAndValid(t *testing.T) {
 		}
 	}
 }
+
+// A key made elsewhere may end in '0': a time with an id (20 digits and 32 hex digits), or the
+// zero-padded row number migration 0015 wrote into issues.rank. Between takes such keys as bounds,
+// 50 keys in a row toward either bound, and a key that runs on from another in zeros alone, where
+// the zeros leave room for one key fewer than they number.
+func TestBetweenTakesKeysMadeOfTimesAndIdsOrRowNumbers(t *testing.T) {
+	const (
+		early = "20261229025303123456" + "0a1b2c3d4e5f60718293a4b5c6d7e8f0"
+		late  = "20261229025304000000" + "00000000000000000000000000000000"
+	)
+	for _, bound := range []struct {
+		name, prev, next       string
+		towardPrev, towardNext int
+	}{
+		{"two times", early, late, 50, 50},
+		{"before the first time", "", early, 50, 50},
+		{"a time and a rank right after it", early, early + "U", 50, 50},
+		{"a rank and a time it differs from", "202612290253032", late, 50, 50},
+		{"a rank and a time that runs on from it in zeros", late[:15], late, 36, 1},
+		{"a rank and a time that runs on from it in two zeros", late[:50], late, 1, 1},
+		{"a key and a row number that runs on from it in two zeros", "000000000000000001", "00000000000000000100", 1, 1},
+	} {
+		if !Fits(bound.prev, bound.next) {
+			t.Fatalf("%s: Fits(%q, %q) is false, want a key between them", bound.name, bound.prev, bound.next)
+		}
+		for toward, keys := range map[string]int{"prev": bound.towardPrev, "next": bound.towardNext} {
+			prev, next := bound.prev, bound.next
+			for range keys {
+				key := Between(prev, next)
+				if prev != "" && !(prev < key) || !(key < next) {
+					t.Fatalf("%s, toward %s: Between(%q, %q) is %q, not between them", bound.name, toward, prev, next, key)
+				}
+				for _, char := range key {
+					if !strings.ContainsRune(alphabet, char) {
+						t.Fatalf("%s: key %q holds %q, outside the alphabet", bound.name, key, char)
+					}
+				}
+				if toward == "prev" {
+					next = key
+				} else {
+					prev = key
+				}
+			}
+		}
+	}
+}
+
+func TestNoKeyFitsBetweenAKeyAndItWithOneZeroMore(t *testing.T) {
+	for _, bound := range []struct{ prev, next string }{{"U", "U0"}, {"", "0"}, {"V", "U"}, {"U", "U"}} {
+		if Fits(bound.prev, bound.next) {
+			t.Fatalf("Fits(%q, %q) is true, want false", bound.prev, bound.next)
+		}
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Fatalf("Between(%q, %q) returned a key, want a panic", bound.prev, bound.next)
+				}
+			}()
+			Between(bound.prev, bound.next)
+		}()
+	}
+}
