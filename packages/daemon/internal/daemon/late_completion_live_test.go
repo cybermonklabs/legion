@@ -92,6 +92,7 @@ type lateCompletionLive struct {
 	workspace, testerCommit                        string
 	run                                            fixturegit.Runner
 	implementerCall, implementerRepeatCall         *paneCall
+	implementerSecondCall                          *paneCall
 	testerCall, testerReportCall, testerRepeatCall *paneCall
 	testerChangedCall                              *paneCall
 	taskClient                                     *dispatch.HTTPClient
@@ -355,7 +356,8 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	}
 	r.testerCall = r.panes[r.token(claim.RoleTester)].arm(testerMarker, r.testing(), true)
 	if inputs == nil {
-		r.implementerRepeatCall = r.implementerCall.then(map[string]any{"op": "handoff_complete",
+		r.implementerSecondCall = r.implementerCall.then(r.implementation(), true)
+		r.implementerRepeatCall = r.implementerSecondCall.then(map[string]any{"op": "handoff_complete",
 			"summary": "Implementing is done; reporting it again.", "report": r.report("implement")}, true)
 		r.testerReportCall = r.testerCall.then(r.testing(), true)
 		r.testerRepeatCall = r.testerReportCall.then(map[string]any{"op": "handoff_complete",
@@ -589,6 +591,10 @@ func (r *lateCompletionLive) implementerCompletes() {
 		r.implementMark = mark
 		r.noOperatorDeliveryReached(implementer)
 		line = r.oneAnsweredInTheTurn("the implementer's completion", mark, implementer)
+		r.implementerSecondCall.awaitReached(t, 2*time.Minute)
+		testwait.Holds(4*time.Second, 100*time.Millisecond, func() bool { return false })
+		r.implementerSecondCall.release()
+		r.note("the same turn's second completion answered: %s", r.implementerSecondCall.awaitResult(t, 2*time.Minute).text)
 	}
 	r.note("daemon: %s", answeredLine(line))
 	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["commit"] != r.head {
