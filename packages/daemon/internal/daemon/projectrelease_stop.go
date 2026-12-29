@@ -127,6 +127,9 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if held.Locator != nil {
 		return w.bootStore.BindTaskProcess(ctx, launch, held.Generation)
 	}
+	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, w.bootStore.ClearUnstartedTaskProcess); settled || err != nil {
+		return err
+	}
 	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed {
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
@@ -205,13 +208,16 @@ func (r *projectReleaser) stopClaims(ctx context.Context, run *releaseRun, issue
 }
 
 func (r *projectReleaser) cutStartsShort(run *releaseRun, tokens []claim.Token, reason string) {
-	for _, token := range tokens {
-		m, ok := r.machines.Machine(token)
-		if !ok || !m.CutStartShort(reason) {
+	for _, c := range run.stop {
+		if !slices.Contains(tokens, c.Token) {
+			continue
+		}
+		m, ok := r.machines.Machine(c.Token)
+		if !ok || !m.CutStartShort(c.Generation, reason) {
 			continue
 		}
 		r.log.Info("project release: cut short the start in flight of a claim it stops, so the issue's task order reaches its stop",
-			"release", run.id, "claim", token, "reason", reason)
+			"release", run.id, "claim", c.Token, "generation", c.Generation, "reason", reason)
 	}
 }
 

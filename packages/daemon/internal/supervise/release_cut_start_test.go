@@ -1,0 +1,157 @@
+package supervise
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+type cutStartClears struct {
+	tokens      []claim.Token
+	generations []uint64
+}
+
+func (c *cutStartClears) clear(_ context.Context, token claim.Token, generation uint64) error {
+	c.tokens, c.generations = append(c.tokens, token), append(c.generations, generation)
+	return nil
+}
+
+func heldTaskStart(t *testing.T, h *harness, cut func(context.Context) error) (<-chan error, chan struct{}) {
+	t.Helper()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	h.rt.OnSpawn = func(ctx context.Context) error {
+		entered <- struct{}{}
+		select {
+		case <-ctx.Done():
+			return cut(ctx)
+		case <-release:
+			return nil
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- h.m.StartTaskProcess(h.ctx, "", nil) }()
+	testwait.Receive(t, "the task start to reach the runtime", entered)
+	return done, release
+}
+
+func cutBeforeAnyProcess(ctx context.Context) error {
+	return runtime.NoProcessStarted(fmt.Errorf("wait for its role launcher: %w", ctx.Err()))
+}
+
+func cutAfterTheStartWentOut(ctx context.Context) error {
+	return fmt.Errorf("start through its authenticated launcher: %w", ctx.Err())
+}
+
+func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
+	t.Parallel()
+	const why = "the project release stops it to delete its pod"
+
+	t.Run("its cut at the start's own generation records that the launch made no process", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
+		}
+		if err := testwait.Receive(t, "the cut start", done); !errors.Is(err, runtime.ErrNoProcessStarted) {
+			t.Fatalf("the cut start returned %v, want the runtime's word that it made no process", err)
+		}
+		var clears cutStartClears
+		settled, err := h.m.SettleCutStart(h.ctx, 1, clears.clear)
+		if err != nil || !settled || len(clears.generations) != 1 || clears.generations[0] != 1 || clears.tokens[0] != h.token {
+			t.Fatalf("SettleCutStart(1) = %t, %v, clearing %v of %v; want generation 1 of %s cleared once", settled, err, clears.generations, clears.tokens, h.token)
+		}
+	})
+
+	t.Run("its cut at an older generation leaves the newer start running", func(t *testing.T) {
+		t.Parallel()
+		c := queuedClaim()
+		c.Generation = 1
+		h := newHarnessOf(t, c)
+		done, release := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut of the generation it read, 1, cut the newer start at generation 2")
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the newer start returned %v while the older generation's cut was refused, want it still in flight", err)
+		case <-time.After(200 * time.Millisecond):
+		}
+		close(release)
+		if err := testwait.Receive(t, "the newer start", done); err != nil {
+			t.Fatalf("the newer start returned %v, want it started", err)
+		}
+		if got := h.m.Claim(); got.Generation != 2 || got.Locator == nil {
+			t.Fatalf("the claim after the newer start is at generation %d with locator %+v, want generation 2 with its process", got.Generation, got.Locator)
+		}
+		var clears cutStartClears
+		if settled, err := h.m.SettleCutStart(h.ctx, 1, clears.clear); settled || err != nil || len(clears.generations) != 0 {
+			t.Fatalf("SettleCutStart(1) after the refused cut = %t, %v, clearing %v; want nothing settled", settled, err, clears.generations)
+		}
+	})
+
+	t.Run("a start another cause cut leaves no evidence, even with no process made", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.stopStart("an end of the claim's session is waiting for its start", nil) {
+			t.Fatal("the end did not reach the start in flight")
+		}
+		testwait.Receive(t, "the start the end cut", done)
+		var clears cutStartClears
+		if settled, err := h.m.SettleCutStart(h.ctx, 1, clears.clear); settled || err != nil || len(clears.generations) != 0 {
+			t.Fatalf("SettleCutStart(1) after a cut that was not the release's = %t, %v, clearing %v; want nothing settled", settled, err, clears.generations)
+		}
+	})
+
+	t.Run("its cut after the start went out to the runtime leaves no evidence", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, queuedClaim())
+		done, _ := heldTaskStart(t, h, cutAfterTheStartWentOut)
+		if !h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut did not reach the start in flight")
+		}
+		if err := testwait.Receive(t, "the start cut after it went out", done); err == nil || errors.Is(err, runtime.ErrNoProcessStarted) {
+			t.Fatalf("the start returned %v, want a failure that does not say it made no process", err)
+		}
+		var clears cutStartClears
+		if settled, err := h.m.SettleCutStart(h.ctx, 1, clears.clear); settled || err != nil || len(clears.generations) != 0 {
+			t.Fatalf("SettleCutStart(1) after a cut that came after the start went out = %t, %v, clearing %v; want nothing settled", settled, err, clears.generations)
+		}
+	})
+
+	t.Run("its evidence clears no successor", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut did not reach the start in flight")
+		}
+		testwait.Receive(t, "the cut start", done)
+		if released, err := h.m.ReleaseUnfinishedLaunchAt(h.ctx, 1); err != nil || !released {
+			t.Fatalf("ReleaseUnfinishedLaunchAt(1) = %t, %v, want the cut launch queued", released, err)
+		}
+		h.rt.OnSpawn = nil
+		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+			t.Fatalf("the successor's start returned %v, want it started", err)
+		}
+		if got := h.m.Claim(); got.Generation != 2 || got.Locator == nil {
+			t.Fatalf("the successor is at generation %d with locator %+v, want generation 2 with its process", got.Generation, got.Locator)
+		}
+		var clears cutStartClears
+		for _, generation := range []uint64{1, 2} {
+			if settled, err := h.m.SettleCutStart(h.ctx, generation, clears.clear); settled || err != nil {
+				t.Fatalf("SettleCutStart(%d) with a live successor = %t, %v; want nothing settled", generation, settled, err)
+			}
+		}
+		if len(clears.generations) != 0 {
+			t.Fatalf("the settle cleared %v with a live successor, want nothing", clears.generations)
+		}
+	})
+}

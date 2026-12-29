@@ -635,6 +635,8 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	startStopped          bool
+	startGeneration       uint64
+	cutStartNoProcess     uint64
 	stopRow               int64
 	storeFaultTold        time.Time
 	podRoundWaiting       bool
@@ -1222,6 +1224,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		return nil
 	}
 	if starting.Err() != nil {
+		m.recordCutStartWithoutProcess(starting, err)
 		return err
 	}
 	var missing runtime.MissingCheckout
@@ -2554,7 +2557,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				}
 			}
 		}
+		m.markStartGeneration()
 		loc, way, specRepository, err := m.start(starting, token, nil)
+		m.recordCutStartWithoutProcess(starting, err)
 		if errors.Is(err, runtime.ErrProcessStartStopped) {
 			err = errors.Join(ErrLaunchWaits, err)
 		}
@@ -2689,6 +2694,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.markStartGeneration()
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
@@ -2774,11 +2780,11 @@ func (m *Machine) failLaunch(ctx context.Context, err error, detail string) erro
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.startStopped = cancel, false
+	m.cancelStart, m.startStopped, m.startGeneration = cancel, false, 0
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()
-		m.cancelStart = nil
+		m.cancelStart, m.startGeneration = nil, 0
 		m.startMu.Unlock()
 		cancel(nil)
 	}

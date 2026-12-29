@@ -2,8 +2,12 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 const saveWorkBeforePodEnds = "Push deliverable work to your assigned branch if safe and permitted. If you cannot push work you want to keep there, save it on a new recovery branch from a separate checkout. " +
@@ -29,8 +33,53 @@ If your `+"`legion`"+` tool has no "ready_for_update" operation, do steps 1 and 
 The daemon starts your process again in a new pod, in this same session, after the daemon starts again. The daemon holds your next task until then. Do not start new work now.`, at, round)
 }
 
-func (m *Machine) CutStartShort(why string) bool {
-	return m.stopStart(why, nil)
+var ErrStartCutShort = errors.New("a project release cut the start short to stop its claim")
+
+func (m *Machine) CutStartShort(generation uint64, why string) bool {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	if generation == 0 || m.cancelStart == nil || m.startGeneration != generation {
+		return false
+	}
+	m.log.Info("supervise: cancelling the start in flight", "why", why, "generation", generation)
+	m.cancelStart(ErrStartCutShort)
+	m.startStopped = true
+	return true
+}
+
+func (m *Machine) markStartGeneration() {
+	m.startMu.Lock()
+	m.startGeneration = m.claim.Generation
+	m.startMu.Unlock()
+}
+
+func (m *Machine) recordCutStartWithoutProcess(starting context.Context, err error) {
+	if err == nil || !errors.Is(err, runtime.ErrNoProcessStarted) || !errors.Is(context.Cause(starting), ErrStartCutShort) {
+		return
+	}
+	m.startMu.Lock()
+	m.cutStartNoProcess = m.claim.Generation
+	m.startMu.Unlock()
+	m.log.Info("supervise: the project release's cut returned before the launch started a process",
+		"generation", m.claim.Generation, "error", err)
+}
+
+func (m *Machine) SettleCutStart(ctx context.Context, generation uint64, clear func(context.Context, claim.Token, uint64) error) (bool, error) {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "SettleCutStart"
+	m.startMu.Lock()
+	cut := m.cutStartNoProcess
+	m.startMu.Unlock()
+	if generation == 0 || cut != generation || m.claim.Generation != generation || !m.claim.UnfinishedLaunch() {
+		return false, nil
+	}
+	if err := clear(ctx, m.claim.Token, generation); err != nil {
+		return false, err
+	}
+	m.log.Info("supervise: cleared the process generation of the launch the project release cut before it started a process",
+		"generation", generation)
+	return true, nil
 }
 
 func (m *Machine) ReleaseAnswered(ctx context.Context, round string, generation uint64, session string, answered func()) error {

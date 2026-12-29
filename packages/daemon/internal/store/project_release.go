@@ -49,12 +49,13 @@ type ProjectRelease struct {
 func (r ProjectRelease) Runs() bool { return r.FinishedAt.IsZero() && r.EndedAt.IsZero() }
 
 type ProjectReleaseClaim struct {
-	Token   claim.Token
-	Tree    string
-	Issue   string
-	Role    claim.Role
-	Session string
-	State   supervise.ClaimState
+	Token      claim.Token
+	Tree       string
+	Issue      string
+	Role       claim.Role
+	Session    string
+	State      supervise.ClaimState
+	Generation uint64
 }
 
 func (s *Store) StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (ProjectRelease, []ProjectReleaseClaim, error) {
@@ -141,7 +142,7 @@ func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]Pr
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state from claims
+	rows, err := tx.Query(ctx, `select token, tree, issue, role, session, state, generation from claims
 		where project = $1 and not over and state = any($2) order by token`, project, claimStateNames(supervise.LiveStates()))
 	if err != nil {
 		return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
@@ -150,9 +151,11 @@ func projectReleaseStopSet(ctx context.Context, tx pgx.Tx, project string) ([]Pr
 	var stop []ProjectReleaseClaim
 	for rows.Next() {
 		var c ProjectReleaseClaim
-		if err := rows.Scan(&c.Token, &c.Tree, &c.Issue, &c.Role, &c.Session, &c.State); err != nil {
+		var generation int64
+		if err := rows.Scan(&c.Token, &c.Tree, &c.Issue, &c.Role, &c.Session, &c.State, &generation); err != nil {
 			return nil, fmt.Errorf("read the claims the project release of %s stops: %w", project, err)
 		}
+		c.Generation = uint64(generation)
 		stop = append(stop, c)
 	}
 	if err := rows.Err(); err != nil {
