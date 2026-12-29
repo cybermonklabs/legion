@@ -1,0 +1,15 @@
+# nats-session-path-setting-before-repeat: the operator's request from any path is refused by the setting before the store looks for the change that it repeats, so an operator without an answer never learns of it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestAfterARestoreEachRequestSetsThePathThatItNames/updated-and-moved
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -199,6 +199,9 @@
+ 	if why := r.fault(); why != "" {
+ 		return invalid(why)
+ 	}
++	if r.From == FromAny && !restoring {
++		return invalid("example")
++	}
+ 	if restoring && !(r.Operator && (r.From == FromAny || r.From == FromNone)) {
+ 		return &ChangeRefused{Code: RefusedTryAgain}
+ 	}
