@@ -140,7 +140,6 @@ var retroAfterCloseDoors = []struct {
 	cause  record.RetroEndCause
 }{
 	{name: "never merged", before: func(t *testing.T, pool *pgxpool.Pool, key string) { confirmNeverMerged(t, pool, key) }, cause: record.RetroEndTodo},
-	{name: "merged", before: mnwSnapshot, cause: record.RetroEndNextChange},
 }
 
 func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {

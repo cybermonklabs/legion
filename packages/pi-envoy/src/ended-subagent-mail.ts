@@ -124,7 +124,7 @@ interface SubagentDelivery {
     | {
         readonly wake: () => Promise<void>;
         readonly attached: () => boolean;
-        readonly write: () => Promise<void>;
+        readonly write: (writtenLate: () => void) => Promise<void>;
       }
     | undefined;
   readonly sessionOpen: () => boolean;
@@ -144,6 +144,7 @@ interface SubagentMail {
   refusedUntil: number;
   writing: number;
   endsOnceWritten: boolean;
+  finished: boolean;
   step: "limit" | "gather" | "telling" | "quiet" | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
 }
@@ -193,6 +194,7 @@ export class EndedSubagentMail {
   endsWithMail(topic: string): boolean {
     const mail = this.#mail.get(topic);
     if (mail === undefined || mail.waiting.size === 0) return false;
+    mail.finished = true;
     this.#endOnceWritten(mail);
     return true;
   }
@@ -203,6 +205,7 @@ export class EndedSubagentMail {
     mail.name = name;
     if (!mail.ended) {
       mail.endsOnceWritten = false;
+      mail.finished = false;
       this.#stop(mail);
       return;
     }
@@ -236,6 +239,7 @@ export class EndedSubagentMail {
         refusedUntil: 0,
         writing: 0,
         endsOnceWritten: false,
+        finished: false,
         step: undefined,
         timer: undefined,
       };
@@ -273,17 +277,27 @@ export class EndedSubagentMail {
     return true;
   }
 
-  async #write(delivery: SubagentDelivery, write: () => Promise<void>): Promise<void> {
+  async #write(
+    delivery: SubagentDelivery,
+    write: (writtenLate: () => void) => Promise<void>
+  ): Promise<void> {
     const { topic, message } = delivery;
     const mail = this.#record(delivery);
     mail.writing += 1;
     try {
-      await write();
+      await write(() => {
+        if (!delivery.sessionOpen()) this.#writtenAfterClose.add(message.key);
+      });
     } finally {
       mail.writing -= 1;
     }
     if (!delivery.sessionOpen()) {
       this.#writtenAfterClose.add(message.key);
+      return;
+    }
+    if (mail.finished) {
+      mail.waiting.delete(message.key);
+      this.#endOnceWritten(mail);
       return;
     }
     mail.endsOnceWritten = false;

@@ -24,8 +24,10 @@ func TestPublisherSourceVectors(t *testing.T) {
 	}
 	atLeast(t, "publisher-source vectors", len(vectors.Vectors), 36)
 	for _, vector := range vectors.Vectors {
-		if got := native.PublisherSourceAllowed(vector.Source, vector.OriginSubject); got != vector.Allowed {
-			t.Errorf("PublisherSourceAllowed(%q, %q) = %t, want %t", vector.Source, vector.OriginSubject, got, vector.Allowed)
-		}
+		t.Run(vector.Source+" on "+vector.OriginSubject, func(t *testing.T) {
+			if got := native.PublisherSourceAllowed(vector.Source, vector.OriginSubject); got != vector.Allowed {
+				t.Errorf("PublisherSourceAllowed(%q, %q) = %t, want %t", vector.Source, vector.OriginSubject, got, vector.Allowed)
+			}
+		})
 	}
 }
