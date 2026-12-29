@@ -62,7 +62,7 @@ const lateExit = 2 * time.Second
 // signal.
 //
 //nolint:paralleltest // it asserts real processes' exits against Cloud Run's kill, so it runs beside no other test; its rows, each with its own NATS server and process, run beside each other.
-func TestAReceiverWhoseLogTakesNothingExitsBeforeCloudRunsKill(t *testing.T) {
+func TestAReceiverWhoseLogTakesNothingEndsItsWriteBeforeCloudRunsKill(t *testing.T) {
 	const heldStart = 3 * time.Second
 	for _, row := range []struct {
 		name   string
@@ -205,7 +205,7 @@ func signalWhileSettingsRead(t *testing.T, url string, held time.Duration) (*cmd
 		return file, err == nil
 	})
 	at := process.Terminate(t)
-	testwait.Span(t, held, "the start must stay held past the signal by more than the window's half second, so a kill stamped when the start ends would show, and the receiver marks no moment of it")
+	testwait.Span(t, held, "the start must stay held past the signal by more than lateExit, so a kill stamped when the start ends would show, and the receiver marks no moment of it")
 	_, err = secret.WriteString(intaketest.GitHubSecret)
 	require.NoError(t, err)
 	require.NoError(t, secret.Close())

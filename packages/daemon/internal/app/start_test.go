@@ -47,18 +47,18 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 	)
 	legiond := legiondBesideALegion(t)
 	for _, row := range []struct {
-		name   string
-		signal syscall.Signal
-		held   bool
-		fails  time.Duration
-		grace  time.Duration
-		stop   time.Duration
+		name        string
+		signal      syscall.Signal
+		held        bool
+		failsBefore time.Duration
+		grace       time.Duration
+		stop        time.Duration
 	}{
 		{name: "a SIGTERM to a serving daemon", signal: syscall.SIGTERM, grace: window, stop: standInStop},
 		{name: "a SIGINT to a serving daemon", signal: syscall.SIGINT, grace: window, stop: standInStop},
 		{name: "a SIGTERM while its start reads its configuration", signal: syscall.SIGTERM, held: true, grace: window, stop: standInStop},
-		{name: "a Serve failure, then a SIGTERM whose kill comes later", signal: syscall.SIGTERM, fails: time.Second, grace: window, stop: standInStop},
-		{name: "a Serve failure, then a SIGTERM whose kill comes sooner", signal: syscall.SIGTERM, fails: 500 * time.Millisecond, grace: 2 * time.Second, stop: time.Second},
+		{name: "a Serve failure, then a SIGTERM whose kill comes later", signal: syscall.SIGTERM, failsBefore: time.Second, grace: window, stop: standInStop},
+		{name: "a Serve failure, then a SIGTERM whose kill comes sooner", signal: syscall.SIGTERM, failsBefore: 500 * time.Millisecond, grace: 2 * time.Second, stop: time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -104,13 +104,13 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			} else {
 				testwait.Eventually(t, "legiond start to serve", func() bool { return running() && strings.Contains(logs.String(), standInServes) })
 			}
-			var failed time.Time
-			if row.fails > 0 {
-				failed = time.Now()
+			if row.failsBefore > 0 {
 				if err := command.Process.Signal(syscall.SIGUSR2); err != nil {
 					t.Fatalf("fail legiond start's stand-in: %v", err)
 				}
-				testwait.Eventually(t, "the stop the Serve failure began to run until its signal", func() bool { return running() && time.Since(failed) >= row.fails })
+				testwait.Eventually(t, "legiond start's stand-in to begin its stop", func() bool { return running() && strings.Contains(logs.String(), standInStopBegins) })
+				failed := time.Now()
+				testwait.Eventually(t, "the stop the Serve failure began to run until its signal", func() bool { return running() && time.Since(failed) >= row.failsBefore })
 			}
 			signalled := time.Now()
 			if err := command.Process.Signal(row.signal); err != nil {
@@ -127,7 +127,7 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			}
 			testwait.Receive(t, "legiond start to exit after its signal", exited)
 			want := 0
-			if row.fails > 0 {
+			if row.failsBefore > 0 {
 				want = 1
 			}
 			if code := command.ProcessState.ExitCode(); code != want {
@@ -140,7 +140,7 @@ func TestAStartsLogDrainEndsInsideItsStopWindowWhileItsOutputIsHeld(t *testing.T
 			if row.signal == syscall.SIGTERM {
 				end = arrived.Add(row.grace - exitAfter)
 			}
-			if row.fails > 0 && began.Add(failedWrite).Before(end) {
+			if row.failsBefore > 0 && began.Add(failedWrite).Before(end) {
 				end = began.Add(failedWrite)
 			}
 			t.Logf("legiond start exited %s after its %s arrived, %s after its stop window's end", at.Sub(arrived), row.signal, at.Sub(end))
@@ -266,13 +266,13 @@ const (
 	startReturned     = "legiond start returned at "
 )
 
-func startWithItsLinesHeld(window string) int {
+func startWithItsLinesHeld(graceAndStop string) int {
 	logs := os.Stderr
-	graceValue, stopValue, _ := strings.Cut(window, " ")
+	graceValue, stopValue, _ := strings.Cut(graceAndStop, " ")
 	grace, graceErr := time.ParseDuration(graceValue)
 	ownStop, stopErr := time.ParseDuration(stopValue)
 	if graceErr != nil || stopErr != nil || grace <= 0 || ownStop <= 0 {
-		fmt.Fprintf(logs, "TestMain: %s is %q, which is not a grace and the stand-in's stop\n", testHeldLinesEnv, window)
+		fmt.Fprintf(logs, "TestMain: %s is %q, which is not a grace and the stand-in's stop\n", testHeldLinesEnv, graceAndStop)
 		return 2
 	}
 	runDaemon = func(ctx context.Context, _ config.Config, log *slog.Logger, _ net.Listener, _, _ string, stopBegan func()) error {
@@ -285,8 +285,9 @@ func startWithItsLinesHeld(window string) int {
 		case <-failure:
 			served = errors.New("serve the API on the stand-in's address: its socket failed")
 		}
-		fmt.Fprintf(logs, "%s%s\n", standInStopBegins, time.Now().Format(time.RFC3339Nano))
+		began := time.Now()
 		stopBegan()
+		fmt.Fprintf(logs, "%s%s\n", standInStopBegins, began.Format(time.RFC3339Nano))
 		lines := time.NewTicker(100 * time.Millisecond)
 		defer lines.Stop()
 		stopped := time.After(ownStop)
