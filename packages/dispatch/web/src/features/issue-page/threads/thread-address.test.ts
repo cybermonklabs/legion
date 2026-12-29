@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 
 import { movedThreadPage } from "../../../__tests__/comment-fixture";
-import type { MessageRead } from "../../../api/types";
+import type { CommentWithTrees, MessageRead } from "../../../api/types";
 import messagesBareBody from "./fixtures/messages-bare.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import { focusedEntry, recordChoice } from "./thread-address";
@@ -61,6 +61,24 @@ describe("the choice a record opens under", () => {
   test("an agent's note opens under Agents, and a thread a person wrote in under All", () => {
     expect(choicesOf(NOTE)).toEqual(["agents"]);
     expect(choicesOf(PERSON)).toEqual(["all"]);
+  });
+
+  test.each([
+    ["rests on a document's text", { anchor: { quote: "The mirror's clock" } }, {}],
+    ["quotes a post in a reply", {}, { reply_block: { quote: "its own clock" } }],
+  ])("a thread between agents that %s opens under All, each of its records", (_, root, reply) => {
+    const row = AGENTS_PAGE.threads?.[0];
+    const [answer, ...later] = row?.replies ?? [];
+    if (row === undefined || answer === undefined) throw new Error("The page holds no answer.");
+    const records = threadRecords({
+      ...row,
+      comment: { ...row.comment, ...root } as CommentWithTrees,
+      replies: [{ ...answer, ...reply } as CommentWithTrees, ...later],
+    });
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.map((record) => recordChoice(record, PROJECT))).toEqual(
+      records.map(() => "all")
+    );
   });
 
   test("a thread the Legion daemon began that only agents wrote in opens under All", () => {

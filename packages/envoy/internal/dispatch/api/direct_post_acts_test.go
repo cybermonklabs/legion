@@ -618,6 +618,96 @@ func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.
 	}
 }
 
+// TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession: an answer on an issue is stored with
+// no attempt, so its first Retry at the message route opens attempt 1. The answered session is one
+// the listener does not know, and the attempt is queued on that session's own subject, as a message
+// is. Rows: an answer this release stored, and one an older build wrote. A mention that an edit
+// added to the answer keeps failing, at its first attempt and at its own Retry. A first Retry that
+// takes the queueing from the answer's earlier attempts alone fails each row, and one that queues
+// every Retry of an answer fails at the edit's mention.
+func TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession(t *testing.T) {
+	t.Parallel()
+	publisher := NewAgentPublishRecorder()
+	rig := newDirectPostRigOn(t, testServerOptions{agentPublisher: publisher})
+	answered := func(t *testing.T, session string) string {
+		root := decodeBody[model.Message](t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+			map[string]any{"body": directText("Which build?"), "target": "session:" + session, "delivery": "steer"}, "alice")).ID
+		awaitIntentsSettled(t, rig.database, root)
+		response := bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply", sessionAnswerOf(session, directText("Build one.")))
+		if response.Code != http.StatusCreated {
+			t.Fatalf("the session's answer: status=%d body=%s, want 201", response.Code, response.Body.String())
+		}
+		return decodeBody[model.Message](t, response).ID
+	}
+	carried := func(t *testing.T, session string) string {
+		var root, answer string
+		for _, write := range []struct {
+			id        *string
+			statement string
+			values    []any
+		}{
+			{&root, `insert into messages (issue_key, author, body, target)
+				values ($1, '{"kind":"user","id":"alice"}', 'Which build?', $2) returning id::text`, []any{rig.issue, "session:" + session}},
+			{&answer, `insert into messages (issue_key, author, body, target, in_reply_to)
+				select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), 'Build one.', target, id
+				from messages where id = $1 returning id::text`, []any{&root, session}},
+		} {
+			if err := rig.database.Pool.QueryRow(t.Context(), write.statement, write.values...).Scan(write.id); err != nil {
+				t.Fatalf("write the older build's post: %v", err)
+			}
+		}
+		seedExec(t, rig.database, "write the answered attempt", `
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
+			values ($1, 1, 'steer', $2, 'sent', $3, '{"kind":"user","id":"alice"}')`, root, session, answer)
+		return answer
+	}
+	for _, row := range []struct {
+		name  string
+		write func(t *testing.T, session string) string
+	}{{"an answer this release stored", answered}, {"an answer an older build wrote", carried}} {
+		t.Run(row.name, func(t *testing.T) {
+			session, added := "s-unknown-"+uuid.NewString(), "s-added-"+uuid.NewString()
+			answer := row.write(t, session)
+			edited := bearerRequest(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+answer,
+				map[string]any{"actor": sessionActorOf(session), "body": "Build one. [planner](dispatch://agent/" + added + ") made it."})
+			if edited.Code != http.StatusOK {
+				t.Fatalf("the edit that names another session: status=%d body=%s", edited.Code, edited.Body.String())
+			}
+			awaitIntentsSettled(t, rig.database, answer)
+			for _, retry := range []struct {
+				route string
+				input map[string]any
+			}{
+				{"comments", map[string]any{"delivery": "steer", "target": "session:" + added}},
+				{"messages", map[string]any{"delivery": "steer"}},
+			} {
+				response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/"+retry.route+"/"+answer+"/deliveries", retry.input, "alice")
+				if response.Code != http.StatusCreated {
+					t.Fatalf("the Retry at %s: status=%d body=%s, want 201", retry.route, response.Code, response.Body.String())
+				}
+			}
+			awaitIntentsSettled(t, rig.database, answer)
+			var states []string
+			for _, attempt := range settledCommentDeliveries(t, rig.database, answer) {
+				states = append(states, fmt.Sprintf("%s:%d %s", attempt.Target, attempt.Attempt, attempt.State))
+			}
+			slices.Sort(states)
+			if want := []string{"session:" + added + ":1 failed", "session:" + added + ":2 failed", "session:" + session + ":1 queued"}; !slices.Equal(states, want) {
+				t.Errorf("the answer's attempts = %q, want %q", states, want)
+			}
+			var queued []string
+			for _, envelope := range publisher.Published() {
+				if strings.Contains(envelope.DedupeKey, answer) {
+					queued = append(queued, envelope.Topic)
+				}
+			}
+			if want := []string{contracts.LegacyAgentSubject(session)}; !slices.Equal(queued, want) {
+				t.Errorf("Dispatch queued the answer on %q, want %q", queued, want)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 // TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn: a Retry, by a person or by a session, in the mode

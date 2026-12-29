@@ -26,6 +26,7 @@ interface RecordFields {
   readonly quote: string | undefined;
   readonly node: RecordNode | undefined;
   readonly writes: readonly RecordWrite[];
+  readonly threadOnText: boolean;
   readonly threadWriters: readonly Actor[];
   readonly waitsOn: string | undefined;
 }
@@ -113,6 +114,7 @@ function people(authors: readonly Actor[]): Actor[] {
 
 interface ThreadFields {
   readonly thread: string;
+  readonly threadOnText: boolean;
   readonly lastActivity: string | undefined;
   readonly threadWriters: readonly Actor[];
   readonly waitsOn: string | undefined;
@@ -147,6 +149,7 @@ function fieldsOf<P extends Post>(
     onText: part.onText,
     quote: part.quote,
     thread: shared.thread,
+    threadOnText: shared.threadOnText,
     threadWriters: shared.threadWriters,
     waitsOn: shared.waitsOn,
     writes,
@@ -190,6 +193,7 @@ function askRecords(
     entry: (id) => (id === ask.id ? askNode : commentNode(id)),
     lastActivity,
     thread: ask.id,
+    threadOnText: parts.some((part) => part.onText),
     threadWriters: people([
       ask.author,
       ...comments.map((comment) => comment.author),
@@ -237,6 +241,7 @@ function commentRecords(
     entry: drawnEntry(history),
     lastActivity,
     thread: head.id,
+    threadOnText: parts.some((part) => part.onText),
     threadWriters: people([head, ...replies].map((comment) => comment.author)),
     waitsOn: undefined,
     whole: parts.length === 1,
