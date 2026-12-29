@@ -156,6 +156,14 @@ const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_SUPERSEDED: true,
 };
 
+function mayHideAStop(refusal: UserTurnRefusal, isUntold: () => boolean): boolean {
+  if (refusal.reason !== "failed") return false;
+  const { error } = refusal;
+  return refusedForGood(error)
+    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
+    : !isUntold();
+}
+
 export interface StoppedUserTurn {
   readonly stopped: StopOutcome;
 }
@@ -176,23 +184,15 @@ function isBeforeStop({ rendered, stoppedAt }: StopAwareAcceptOptions): boolean 
   return madeAt === undefined || madeAt <= stopped + FOLLOW_CLOCK_ALLOWANCE_MS;
 }
 
-function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
-  if (refusal.reason === "handled") return isBeforeStop(options);
-  if (refusal.reason !== "failed") return false;
-  const { error } = refusal;
-  return refusedForGood(error)
-    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
-    : options.frame?.late !== false || isBeforeStop(options);
-}
-
 export async function acceptUnlessStopped(
   options: StopAwareAcceptOptions
 ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
+  const isUntold = () => options.frame?.late === false && !isBeforeStop(options);
   let refused: UserTurnRefusal | undefined;
   const accepted = await acceptUserTurn({
     ...options,
     warn: (refusal) => {
-      if (mayHideAStop(refusal, options)) refused = refusal;
+      if (mayHideAStop(refusal, isUntold)) refused = refusal;
       else options.warn(refusal);
     },
   });

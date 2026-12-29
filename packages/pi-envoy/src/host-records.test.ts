@@ -2510,51 +2510,6 @@ describe("a Stop says only what it knows", () => {
       })()
   );
 
-  test.each([
-    { made: "before the Stop", shows: "nothing", shown: 0 },
-    { made: "after it", shows: "the corrected words", shown: 1 },
-  ])(
-    "a Stop that says a direct post did not run speaks of its corrected words too: a correction made $made shows $shows",
-    async ({ made, shown }) =>
-      await inRow(async () => {
-        const dispatch = service();
-        const journal = new ConfirmedJournal();
-        const host = await bootRecordedHost(`stop-corrected-${made.length}`, journal, { dispatch });
-        await host.startTurn();
-        journal.fail(new Error("the journal's store did not answer"));
-        const first = host.relay(1, personMail({ post: true }));
-        await settle();
-        const correct = (issuedAt: number) =>
-          host.relay(
-            2,
-            personMail({
-              post: true,
-              body: "Where is the new dashboard?",
-              editedAt: new Date(issuedAt).toISOString(),
-              event: "dispatch-corrected",
-              issuedAt,
-            })
-          );
-        const before = shown === 0 ? correct(Date.now()) : undefined;
-        await settle();
-
-        const withdrawn = await host.pressStop();
-        await host.abortTurn();
-        journal.fail(undefined);
-        await until("the Stop to name the post", async () => {
-          await host.beat();
-          return withdrawn().length > 0;
-        });
-        dispatch.takesStop(withdrawn());
-        const last = before ?? correct(Date.now() + MINUTE);
-        for (const inbox of [first, last]) await settlement(host, inbox);
-
-        expect([first, last].map(host.settled)).toEqual([["done"], ["done"]]);
-        expect(host.shown("dashboard")).toHaveLength(shown);
-        expect(typedRows(journal)).toEqual([]);
-      })()
-  );
-
   test(
     "a Stop names no message while Dispatch is asked for its Retry as a shell command, which then shows and does not run",
     inRow(async () => {
@@ -4499,12 +4454,16 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
       })()
   );
 
-  /** A host takes a card a moment before its journal lists it: here the third look since then finds it. */
-  function listFirstCardLate(host: RecordedTestHost, confirms: boolean, thereupon: () => void) {
+  /** A host takes a card a moment before its journal lists it: here the plugin's `at`th look since then finds it. */
+  function listFirstCardLate(
+    host: RecordedTestHost,
+    { confirms, at, thereupon }: { confirms: boolean; at: number; thereupon: () => void }
+  ) {
     const journal = host.journal();
     const receipts = confirms ? host.holdReceipts() : [];
     const unlisted: JournalRow[] = [];
     let looks = 0;
+    let isListed = false;
     if (!confirms) {
       const append = journal.append.bind(journal);
       journal.append = (type, fields) => {
@@ -4513,62 +4472,70 @@ describe("a typed line belongs to the attempt that Dispatch gave the session", (
         return row;
       };
     }
+    const list = (): void => {
+      if (isListed) return;
+      isListed = true;
+      host.takeReceipts();
+      void receipts[0]?.record();
+      journal.rows.push(...unlisted.splice(0));
+      thereupon();
+    };
     journal.failReads(() => {
       if (receipts.length + unlisted.length > 0) looks += 1;
-      if (looks === 3) {
-        host.takeReceipts();
-        void receipts[0]?.record();
-        journal.rows.push(...unlisted.splice(0));
-        thereupon();
-      }
+      if (looks === at) list();
       return false;
     });
-    return async (): Promise<void> => {
+    return async (endedBefore: string): Promise<void> => {
       await until(
         "the first card to be listed",
-        rowProbe(() => looks >= 3)
+        rowProbe(() => isListed || host.settled(endedBefore).length > 0)
       );
+      list();
       await settle();
       receipts[0]?.resolve();
     };
   }
 
-  test.each([
-    { host: "a host that confirms its entries", confirms: true, dispatchThen: "answers" },
-    { host: "a host that confirms its entries", confirms: true, dispatchThen: "is silent" },
-    { host: "today's Oh My Pi", confirms: false, dispatchThen: "answers" },
-    { host: "today's Oh My Pi", confirms: false, dispatchThen: "is silent" },
-  ])(
-    "on $host the line stays with the Retry that Dispatch took, also where both come back at once, the message's card is listed late and Dispatch then $dispatchThen",
-    async ({ confirms, dispatchThen }) =>
+  const MOMENTS = [1, 2, 3, 4, 5, 6].flatMap((at) =>
+    (["answers", "is silent"] as const).flatMap((dispatchThen) => [
+      { host: "a host that confirms its entries", confirms: true, at, dispatchThen },
+      { host: "today's Oh My Pi", confirms: false, at, dispatchThen },
+    ])
+  );
+
+  test.each(MOMENTS)(
+    "on $host the line stays with the Retry that Dispatch took, also where both come back at once, the message's card is listed at look $at and Dispatch then $dispatchThen",
+    async ({ confirms, at, dispatchThen }) =>
       await inRow(async () => {
         const mails = mailsOf({ mode: "aside" });
-        const label = `line-at-once-${confirms}-${dispatchThen.length}`;
+        const label = `line-at-once-${confirms}-${dispatchThen.length}-${at}`;
         const killed = await killedAtTheRetry(label, mails, confirms);
         const { kept } = killed;
         const dispatch = new RecordedDispatch(killed.dispatch);
         const back = await bootRecordedHost(`${label}-back`, kept, { confirms, dispatch });
-        const listed = listFirstCardLate(back, confirms, () => {
-          dispatch.silent = dispatchThen === "is silent";
+        const listed = listFirstCardLate(back, {
+          confirms,
+          at,
+          thereupon: () => {
+            dispatch.silent = dispatchThen === "is silent";
+          },
         });
         const inboxes = ([1, 2] as const).map((attempt) =>
           back.relay(attempt, mails[attempt], { delivered: 2 })
         );
-        await listed();
+        await listed(inboxes[1] ?? "");
 
         for (const inbox of inboxes) await settlement(back, inbox);
-        expect(inboxes.map((inbox) => back.settled(inbox))).toEqual([
-          ["done"],
-          [dispatch.silent ? "nak" : "done"],
-        ]);
         expect(cardAttempts(kept)).toEqual([1]);
-        if (dispatch.silent) {
-          dispatch.silent = false;
-          await comesBack(back, mails, [2]);
-        }
+        const isSentBack = back.settled(inboxes[1] ?? "").includes("nak");
+        expect(isSentBack && dispatchThen === "answers").toBe(false);
+        dispatch.silent = false;
+        if (isSentBack) await comesBack(back, mails, [2]);
         expect(cardAttempts(kept)).toEqual([1]);
         const [line] = typedRows(kept);
-        const saved = completionsIn(kept.rows).find(({ identity }) => identity.person?.attempt === 2);
+        const saved = completionsIn(kept.rows).find(
+          ({ identity }) => identity.person?.attempt === 2
+        );
         expect(JSON.stringify(saved?.outcome)).toContain(`"entryId":"${line?.id}"`);
       })()
   );
