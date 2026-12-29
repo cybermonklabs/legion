@@ -321,8 +321,8 @@ func TestTesterReplayBuild(t *testing.T) {
 			one.NearKinds = earlier.NearKinds
 		} else {
 			if held, ok := planted[one.N]; ok {
-				if zWords(held.Query) != one.Words {
-					t.Fatalf("row %s: the planted query has %d words, want %d", one.N, zWords(held.Query), one.Words)
+				if len(strings.Fields(held.Query)) != one.Words {
+					t.Fatalf("row %s: the planted query has %d words, want %d", one.N, len(strings.Fields(held.Query)), one.Words)
 				}
 				seed, _ := strconv.ParseUint(one.N, 10, 64)
 				one.Query, one.FoundWords, one.Distinct, one.Joined = held.Query, held.Found, len(strings.Fields(held.Query)), "planted"
