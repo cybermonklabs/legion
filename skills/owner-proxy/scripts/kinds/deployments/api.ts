@@ -75,15 +75,14 @@ export class DeploymentReads {
     return (await this.get(endpoint)).json();
   }
 
+  paginate(endpoint: string) {
+    return githubPages(this.read, this.config, this.repository, this.path(endpoint));
+  }
+
   async pages(endpoint: string, list?: string, cap?: number): Promise<Row[]> {
     const accumulated: Row[] = [];
     let total: number | undefined;
-    for await (const body of githubPages(
-      this.read,
-      this.config,
-      this.repository,
-      this.path(endpoint)
-    )) {
+    for await (const body of this.paginate(endpoint)) {
       if (list) {
         const nextTotal = field(body, "total_count");
         if (

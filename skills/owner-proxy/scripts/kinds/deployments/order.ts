@@ -7,10 +7,9 @@ import {
   rows,
   runOf,
 } from "./api.ts";
-import { comparePreview } from "./compare.ts";
+import { readDeploymentComparison } from "./compare.ts";
 import { deploymentRevision, type GateJob } from "./gate.ts";
 import { readPreview } from "./preview.ts";
-import { readReviewedChanges } from "./reviews.ts";
 import type { Order } from "./rule.ts";
 import { packetGateJob } from "./workflow-job.ts";
 
@@ -69,7 +68,7 @@ export async function readOrder(
       )
       .sort(newestFirst);
     let uncertain = false;
-    let latest: { run: Run; sourceJob?: GateJob; eligible: boolean } | undefined;
+    let latest: { run: Run; job: GateJob; sourceJob?: GateJob; eligible: boolean } | undefined;
     for (const candidate of newer) {
       const pending =
         candidate.status === "waiting"
@@ -92,6 +91,7 @@ export async function readOrder(
       if (latest === undefined)
         latest = {
           run: candidate,
+          job: proof.job,
           sourceJob: proof.sourceJob,
           eligible: pending?.owned === true && pending.eligible,
         };
@@ -107,19 +107,22 @@ export async function readOrder(
     const item = deploymentUrl(api.repository, latest.run.id, gate.id);
     if (!latest.eligible) return { status: "newer" };
     const preview = await readPreview(api, latest.run, artifact, item);
-    if (
-      preview.status !== "readable" ||
-      comparePreview(preview, await readReviewedChanges(api, latest.run, false)).status !==
-        "covered"
-    ) {
-      return { status: "newer" };
-    }
+    if (preview.status !== "readable") return { status: "newer" };
+    const { comparison } = await readDeploymentComparison(
+      api,
+      latest.run,
+      { ...gate, job: latest.job },
+      preview,
+      false
+    );
+    if (comparison.status !== "covered") return { status: "newer" };
     return {
       status: "newer",
       replacement: {
         item,
         revision: deploymentRevision(latest.run, gate, latest.sourceJob),
         confirmation: "waiting",
+        evidence: comparison.evidence,
       },
     };
   } catch (error) {

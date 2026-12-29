@@ -1,5 +1,4 @@
 import { stringField } from "../../lib/json.ts";
-import type { DeploymentReads } from "./api.ts";
 import { type ChangedLine, reviewPatch } from "./patch.ts";
 
 export interface ReviewedLine {
@@ -7,21 +6,16 @@ export interface ReviewedLine {
   link: string;
 }
 
-export async function reviewedFiles(
-  api: DeploymentReads,
-  pr: { number: number; changedFiles: number | undefined },
-  review: string
-): Promise<ReviewedLine[]> {
-  const files = await api.pages(`/pulls/${pr.number}/files?per_page=100`);
-  const names = new Set(files.map((file) => file.filename));
-  if (
-    pr.changedFiles === undefined ||
-    pr.changedFiles > 3000 ||
-    files.length !== pr.changedFiles ||
-    names.size !== files.length
-  )
-    throw new Error(`GitHub did not return the complete file list for pull request ${pr.number}`);
-  const lines: ReviewedLine[] = [];
+export interface ChangedFile {
+  before: string;
+  after: string;
+  changes: ChangedLine[];
+}
+
+export function changedFiles(files: Record<string, unknown>[]): ChangedFile[] {
+  const parsed: ChangedFile[] = [];
+  const beforePaths = new Set<string>();
+  const afterPaths = new Set<string>();
   for (const file of files) {
     const path = stringField(file, "filename");
     const status = stringField(file, "status");
@@ -33,16 +27,18 @@ export async function reviewedFiles(
       typeof file.patch !== "string"
     )
       throw new Error(`GitHub did not return a complete text patch for ${path}`);
-    const changes = reviewPatch(
-      file.patch,
-      status === "added" ? "/dev/null" : previous || path,
-      status === "removed" ? "/dev/null" : path
-    );
+    const before = status === "added" ? "/dev/null" : previous || path;
+    const after = status === "removed" ? "/dev/null" : path;
+    if (beforePaths.has(before) || afterPaths.has(after))
+      throw new Error(`GitHub returned duplicate file paths for ${path}`);
+    if (before !== "/dev/null") beforePaths.add(before);
+    if (after !== "/dev/null") afterPaths.add(after);
+    const changes = reviewPatch(file.patch, before, after);
     const additions = changes.filter(({ side }) => side === "+").length;
     if (additions !== file.additions || changes.length - additions !== file.deletions) {
       throw new Error(`GitHub file patch is truncated for ${path}`);
     }
-    for (const change of changes) lines.push({ change, link: review });
+    parsed.push({ before, after, changes });
   }
-  return lines;
+  return parsed;
 }

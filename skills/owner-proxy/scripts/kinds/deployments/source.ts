@@ -32,7 +32,7 @@ export function createDeploymentSource(
         return { ok: true, count: 0, items: [] };
       const projectMap = await projects();
       for (const repository of repositories.keys()) {
-        const project = projectInScope(scope, projectMap, repository, ambiguities);
+        const project = projectInScope(scope, projectMap, repository, ambiguities)?.project;
         if (project === undefined) continue;
         const api = new DeploymentReads(scope.config, repository, read);
         const waiting = await api.pages(
@@ -54,10 +54,15 @@ export function createDeploymentSource(
               return undefined;
             });
             if (items.has(item)) throw new Error(`GitHub repeated the pending deployment ${item}`);
+            const arrived = timer ?? gate?.arrived ?? null;
             items.set(item, {
               item,
               project,
-              arrived: timer ?? gate?.arrived ?? observedAt,
+              arrived,
+              ...(arrived === null && {
+                observed_at: observedAt,
+                observation_source: `/actions/runs/${run.id}/pending_deployments`,
+              }),
               revision: deploymentRevision(run, environment, gate?.job),
             });
           }
@@ -81,7 +86,7 @@ export function createDeploymentSource(
       repositories ??= configuredDeployments(scope.config);
       const repository = deploymentRepository(item);
       return repository && repositories.has(repository)
-        ? projectInScope(scope, index, repository)
+        ? projectInScope(scope, index, repository)?.project
         : undefined;
     });
   }

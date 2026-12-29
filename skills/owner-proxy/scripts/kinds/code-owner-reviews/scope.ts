@@ -17,7 +17,7 @@ export function projectFor(
 ) {
   if (!repositoryName.test(repository) || !orgInScope(scope.config, repository.split("/")[0]))
     return undefined;
-  return projectInScope(scope, projects, repository, ambiguities);
+  return projectInScope(scope, projects, repository, ambiguities)?.project;
 }
 
 export async function batches<T, R>(

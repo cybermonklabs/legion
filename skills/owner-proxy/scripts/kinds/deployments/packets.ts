@@ -14,10 +14,10 @@ import {
   runOf,
   sha,
 } from "./api.ts";
-import { comparePreview } from "./compare.ts";
+import { readDeploymentComparison } from "./compare.ts";
 import { readOrder } from "./order.ts";
 import { readPreview } from "./preview.ts";
-import { type ReviewEvidence, readReviewedChanges } from "./reviews.ts";
+import type { ReviewEvidence } from "./reviews.ts";
 import type { Comparison, DeploymentFacts, Order, Preview } from "./rule.ts";
 import { packetGateJob } from "./workflow-job.ts";
 
@@ -64,6 +64,7 @@ export async function prepareDeploymentPackets(
   let architecture: ArchitectureAtRevision[] = [];
   let cannotRead: string | undefined;
   let review: ReviewEvidence | undefined;
+  let judgedJob: DeploymentFacts["judgedJob"];
   let preview: Preview;
   let order: Order = { status: "unknown", reason: "unreadable gate evidence" };
   let comparison: Comparison;
@@ -84,24 +85,12 @@ export async function prepareDeploymentPackets(
     if (!pending?.owned)
       throw new Error("the named environment is no longer waiting for this owner");
     preview = await readPreview(api, run, artifact, work.item);
-    try {
-      review = await readReviewedChanges(api, run, true);
-      args.push(...review.arguments);
-      comparison = comparePreview(preview, review);
-    } catch (error) {
-      const reason = `unreadable merged review evidence: ${error instanceof Error ? error.message : String(error)}`;
-      readErrors.push(reason);
-      comparison = { status: "incomplete", reason, evidence: [] };
-    }
-    const paths = review?.lines.flatMap(({ change }) => [change.before, change.after]) ?? [];
-    try {
-      architecture = await readGitHubArchitecture(read, config, bound.repository, bound.head, [
-        run.workflowFile,
-        ...paths,
-      ]);
-    } catch (error) {
-      cannotRead = `Could not read the repository principles: ${error instanceof Error ? error.message : String(error)}`;
-    }
+    comparison = {
+      status: "incomplete",
+      reason: preview.status === "unreadable" ? preview.reason : "unreadable gate evidence",
+      evidence: [],
+    };
+    let paths: string[] = [];
     try {
       if (!pending.eligible)
         throw new Error("GitHub did not authorize the owner to review this pending environment");
@@ -114,20 +103,62 @@ export async function prepareDeploymentPackets(
           run.workflowFile !== field(work.revision, "workflow_file"))
       )
         throw new Error("the named job no longer matches the bound revision");
-      if (preview.status === "readable" && comparison.status !== "unreviewed") {
-        order = await readOrder(api, run, { ...bound.environment, job: gate.job }, artifact);
+      if (gate.job) {
+        judgedJob = {
+          workflow_file: run.workflowFile,
+          environment_id: bound.environment.id,
+          environment: bound.environment.name,
+          job_name: gate.job.name,
+          job_id: gate.job.id,
+        };
+      }
+      if (preview.status === "readable") {
+        try {
+          const result = await readDeploymentComparison(
+            api,
+            run,
+            { ...bound.environment, job: gate.job },
+            preview,
+            true
+          );
+          review = result.review;
+          args.push(...review.arguments);
+          comparison = result.comparison;
+          paths = result.paths;
+        } catch (error) {
+          const reason = `unreadable merged review evidence: ${error instanceof Error ? error.message : String(error)}`;
+          readErrors.push(reason);
+          comparison = { status: "incomplete", reason, evidence: [] };
+        }
+        if (comparison.status === "covered" || comparison.status === "not_merged") {
+          order = await readOrder(api, run, { ...bound.environment, job: gate.job }, artifact);
+        }
       }
     } catch (error) {
       const reason = `unreadable gate evidence: ${error instanceof Error ? error.message : String(error)}`;
       readErrors.push(reason);
       comparison = { status: "incomplete", reason, evidence: comparison.evidence };
     }
+    try {
+      architecture = await readGitHubArchitecture(read, config, bound.repository, bound.head, [
+        run.workflowFile,
+        ...paths,
+      ]);
+    } catch (error) {
+      cannotRead = `Could not read the repository principles: ${error instanceof Error ? error.message : String(error)}`;
+    }
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     preview = { status: "unreadable", artifact, link: work.item, reason };
     comparison = { status: "incomplete", reason, evidence: [] };
   }
-  const deploymentFacts: DeploymentFacts = { subject, preview, comparison, order };
+  const deploymentFacts: DeploymentFacts = {
+    subject,
+    preview,
+    comparison,
+    order,
+    ...(judgedJob && { judgedJob }),
+  };
   return writeGitHubPackets(
     work,
     {

@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createReviewSource } from "../../../skills/owner-proxy/scripts/kinds/code-owner-reviews/source.ts";
 import type { GitHubRead } from "../../../skills/owner-proxy/scripts/kinds/github/transport.ts";
-import { effectiveMode, loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { sourceScopeForMode } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
+import {
+  effectiveMode,
+  loadConfig,
+  type Mode,
+} from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import { runWake, type WakeEntry } from "../../../skills/owner-proxy/scripts/lib/wake-engine.ts";
 
@@ -17,7 +22,7 @@ const now = new Date("2026-01-04T10:06:00Z");
 const projects = new Map([[repository, ["LINUX", "VLX"]]]);
 const delivery = { repository, number: 5, action: "review_requested", at: requested };
 
-function configFor(linux: "off" | "decide", vlx: "decide" | null) {
+function configFor(linux: Mode, vlx: Mode | null, owner: Mode) {
   const directory = mkdtempSync(join(tmpdir(), "owner-proxy-projects-"));
   try {
     const path = join(directory, "proxy.yaml");
@@ -29,7 +34,7 @@ function configFor(linux: "off" | "decide", vlx: "decide" | null) {
         model: "fixture",
         github: { orgs: [organization] },
         kinds: {
-          code_owner_reviews: "shadow",
+          code_owner_reviews: owner,
           deployments: "off",
           approvals: "off",
           questions: "off",
@@ -46,8 +51,8 @@ function configFor(linux: "off" | "decide", vlx: "decide" | null) {
   }
 }
 
-function fixture(linux: "off" | "decide", vlx: "decide" | null = "decide") {
-  const config = configFor(linux, vlx);
+function fixture(linux: Mode, vlx: Mode | null = "decide", owner: Mode = "shadow") {
+  const config = configFor(linux, vlx, owner);
   const at = new Date(Date.parse(config.changed_at) - 1_000).toISOString();
   const measured = newEntry({
     type: "round",
@@ -67,12 +72,10 @@ function fixture(linux: "off" | "decide", vlx: "decide" | null = "decide") {
     session: "fixture",
     actor: "fixture",
   });
+  const authority = [measured, ready];
   const mode = (project?: string) =>
-    effectiveMode(config, [measured, ready], "code_owner_reviews", project);
-  const scope = {
-    config,
-    excludeProjects: Object.keys(config.projects).filter((project) => mode(project) === "off"),
-  };
+    effectiveMode(config, authority, "code_owner_reviews", project);
+  const scope = () => sourceScopeForMode(config, mode);
   const calls: string[] = [];
   const records: WakeEntry[] = [];
   const read: GitHubRead = async (_config, _repo, path) => {
@@ -123,9 +126,10 @@ function fixture(linux: "off" | "decide", vlx: "decide" | null = "decide") {
         {
           kind: "code_owner_reviews",
           mode,
-          waiting: () => source.readWaiting(scope),
-          full: () => source.readFull(scope),
-          readGitHubEvent: (received) => source.readGitHubEvent(scope, received),
+          waiting: () => source.readWaiting(scope()),
+          full: () => source.readFull(scope()),
+          readGitHubEvent: (received) => source.readGitHubEvent(scope(), received),
+          allowsWork: source.scopeWork(scope()),
         },
       ],
       async append(fields) {
@@ -139,7 +143,22 @@ function fixture(linux: "off" | "decide", vlx: "decide" | null = "decide") {
         return { ownerDelivered: true, errors: [], pending: [] };
       },
     });
-  return { calls, records, execute, queuedInScope: source.scopeWork(scope) };
+  return {
+    calls,
+    records,
+    execute,
+    mode,
+    queuedInScope: (item: string, project: string) => source.scopeWork(scope())(item, project),
+    recordAuthority: (fields: Record<string, unknown>) =>
+      authority.push(
+        newEntry({
+          kind: "code_owner_reviews",
+          ...fields,
+          session: "fixture",
+          actor: "fixture",
+        })
+      ),
+  };
 }
 
 test("LINUX off excludes the shared repository despite the live VLX mapping", async () => {
@@ -157,14 +176,15 @@ test("LINUX off excludes the shared repository despite the live VLX mapping", as
 });
 
 test.each([false, true])(
-  "both live overrides use owner mode and record both mappings (event %s)",
+  "two shadow projects limit a deciding owner and report both mappings (event %s)",
   async (event) => {
-    const trial = fixture("decide");
-    expect(await trial.queuedInScope(url, `github:${repository}`)).toBe(true);
+    const trial = fixture("shadow", "shadow", "decide");
+    expect(trial.mode()).toBe("decide");
+    expect(await trial.queuedInScope(url, "LINUX")).toBe(true);
     expect(await trial.queuedInScope(url, "VLX")).toBe(false);
     const result = await trial.execute(event ? delivery : undefined);
     expect(result.work).toMatchObject([
-      { item: url, revision: head, mode: "shadow", project: `github:${repository}` },
+      { item: url, revision: head, mode: "shadow", project: "LINUX" },
     ]);
     const wake = trial.records.findLast(({ type }) => type === "wake");
     const expected = { project_ambiguities: { [repository]: ["LINUX", "VLX"] } };
@@ -173,12 +193,38 @@ test.each([false, true])(
   }
 );
 
-test("a single configured override supplies the project and its mode", async () => {
-  const trial = fixture("decide", null);
-  expect(await trial.queuedInScope(url, "LINUX")).toBe(true);
+test("a shadow mapping supplies scope even when the owner and the other mapping can decide", async () => {
+  const trial = fixture("decide", "shadow", "decide");
+  expect(trial.mode("LINUX")).toBe("decide");
+  expect(trial.mode("VLX")).toBe("shadow");
   const event = await trial.execute(delivery);
-  expect(event.work).toMatchObject([{ item: url, mode: "decide", project: "LINUX" }]);
-  expect(
-    trial.records.findLast(({ type }) => type === "wake")?.project_ambiguities
-  ).toBeUndefined();
+  expect(event.work).toMatchObject([{ item: url, mode: "shadow", project: "VLX" }]);
+});
+
+test("a project mode hold lowers the repository mode and invalidates previously queued scope", async () => {
+  const trial = fixture("decide", "decide", "decide");
+  const before = await trial.execute(delivery);
+  expect(before.work).toMatchObject([{ item: url, mode: "decide", project: "LINUX" }]);
+  trial.recordAuthority({ type: "mode_hold", project: "VLX" });
+  expect(await trial.queuedInScope(url, "LINUX")).toBe(false);
+  expect(await trial.queuedInScope(url, "VLX")).toBe(true);
+  const after = await trial.execute(delivery);
+  expect(after.work).toMatchObject([{ item: url, mode: "shadow", project: "VLX" }]);
+  expect(after.work).toHaveLength(1);
+});
+
+test("an unmet project round limits the repository despite the owner's measured round", async () => {
+  const trial = fixture("decide", "decide", "decide");
+  trial.recordAuthority({ type: "round", project: "VLX", state: "unmet" });
+  expect(trial.mode()).toBe("decide");
+  expect(trial.mode("VLX")).toBe("shadow");
+  const event = await trial.execute(delivery);
+  expect(event.work).toMatchObject([{ item: url, mode: "shadow", project: "VLX" }]);
+});
+
+test("an unconfigured alias still contributes the owner mode", async () => {
+  const trial = fixture("decide", null);
+  expect(await trial.queuedInScope(url, "VLX")).toBe(true);
+  const event = await trial.execute(delivery);
+  expect(event.work).toMatchObject([{ item: url, mode: "shadow", project: "VLX" }]);
 });

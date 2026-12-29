@@ -130,7 +130,7 @@ const reviewMatch = {
   incomplete_results: false,
   items: [{ number: 23, html_url: item, pull_request: { html_url: item } }],
 };
-const scope = { config, projects: ["WORK"] };
+const scope = { config, projects: ["WORK"], mode: () => "shadow" as const };
 const requestEvent = { repository, number: 23, action: "review_requested", at: updated };
 const teamRequest = [{ event: "review_requested", requested_team: team, created_at: requested }];
 const receipt: ProxyEntry = {
@@ -281,6 +281,23 @@ test("an own pull request gets owner_wait even when its URL is in always_ask", a
   ]);
 });
 
+test("a periodic wake keeps pull request prose out of slotted review work", async () => {
+  const wake = reviewWake({
+    ...waitingRoutes,
+    [teamSearch]: {
+      ...reviewMatch,
+      items: reviewMatch.items.map((row) => ({ ...row, title: pull.title, body: pull.body })),
+    },
+  });
+  const { work } = await wake.execute("2026-01-04T10:06:00Z");
+  expect(work).toHaveLength(1);
+  expect(work[0]).toMatchObject({ item, revision: head, slot: 0 });
+  expect(work[0]).not.toHaveProperty("title");
+  expect(work[0]).not.toHaveProperty("body");
+  expect(JSON.stringify(work[0])).not.toContain(pull.title);
+  expect(JSON.stringify(work[0])).not.toContain(pull.body);
+});
+
 test("an empty review read after a full wake reports unreadable and retains open work", async () => {
   const routes = { ...waitingRoutes };
   const wake = reviewWake(routes);
@@ -303,7 +320,9 @@ test("organization-wide review search excludes off repositories at the server", 
   const ownerSearch = search(boundary, direct);
   const ownersTeamSearch = search(boundary, teamReviewer);
   const { source, calls } = discovery({ [ownerSearch]: noReviews, [ownersTeamSearch]: noReviews });
-  expect(await source.readWaiting({ config, excludeProjects: ["COLD"] })).toEqual({
+  expect(
+    await source.readWaiting({ config, excludeProjects: ["COLD"], mode: () => "shadow" })
+  ).toEqual({
     ok: true,
     count: 0,
     items: [],

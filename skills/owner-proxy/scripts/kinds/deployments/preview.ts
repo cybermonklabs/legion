@@ -48,6 +48,7 @@ export async function readPreview(
       artifact,
       link,
       text,
+      created: instant(entry.created_at),
     };
   } catch (error) {
     return {

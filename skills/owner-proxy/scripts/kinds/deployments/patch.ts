@@ -3,6 +3,7 @@ export interface ChangedLine {
   after: string;
   side: "+" | "-";
   line: number;
+  opposite: number;
   text: string;
   context: string;
   noNewline: boolean;
@@ -40,6 +41,9 @@ function parseHunks(lines: readonly string[], before: string, after: string): Ch
       (!oldRemaining && !newRemaining)
     )
       patchError();
+    if (oldRemaining === 0) oldLine++;
+    if (newRemaining === 0) newLine++;
+    if (oldLine - oldEnd !== newLine - newEnd) patchError();
     const start = cursor;
     const firstChange = changes.length;
     while (oldRemaining || newRemaining) {
@@ -54,6 +58,7 @@ function parseHunks(lines: readonly string[], before: string, after: string): Ch
           after,
           side: mark,
           line: mark === "+" ? newLine : oldLine,
+          opposite: mark === "+" ? oldLine : newLine,
           text: entry.slice(1),
           context: "",
           noNewline,

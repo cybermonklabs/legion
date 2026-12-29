@@ -1,9 +1,10 @@
 import { field, stringField } from "../../lib/json.ts";
 import type { Evidence } from "../../lib/judge-stages.ts";
 import type { ArgumentEntry } from "../github/packets.ts";
-import { type DeploymentReads, instant, positiveId, type Run, sha } from "./api.ts";
+import { type DeploymentReads, instant, positiveId, sha } from "./api.ts";
+import type { Landing } from "./line-provenance.ts";
+import { type Range, readRange, readReviewedFiles } from "./range.ts";
 import { pullComments } from "./review-comments.ts";
-import { type ReviewedLine, reviewedFiles } from "./review-files.ts";
 
 interface PullRequest {
   number: number;
@@ -18,8 +19,7 @@ interface PullRequest {
 }
 
 export interface ReviewEvidence {
-  onDefault: boolean;
-  lines: ReviewedLine[];
+  landings: Landing[];
   evidence: Evidence[];
   ownerWords: Evidence[];
   arguments: ArgumentEntry[];
@@ -61,21 +61,6 @@ async function pullRequest(
     body: stringField(pr, "body"),
     changedFiles: field(pr, "changed_files") === 0 ? 0 : positiveId(field(pr, "changed_files")),
   };
-}
-
-async function ancestor(api: DeploymentReads, commit: string, tip: string): Promise<boolean> {
-  if (commit === tip) return true;
-  const comparison = await api.json(`/compare/${commit}...${tip}?per_page=1`);
-  const status = stringField(comparison, "status");
-  const mergeBase = sha(field(field(comparison, "merge_base_commit"), "sha"));
-  if (
-    !mergeBase ||
-    !["ahead", "behind", "diverged"].includes(status) ||
-    (status === "ahead") !== (mergeBase === commit)
-  ) {
-    throw new Error("GitHub did not establish default branch ancestry");
-  }
-  return status === "ahead";
 }
 
 async function pullReviews(
@@ -130,63 +115,96 @@ async function pullReviews(
   return [...latest.values()].find(({ state, head }) => state === "APPROVED" && head === pr.head);
 }
 
+async function associatedPulls(api: DeploymentReads, commit: string) {
+  const linked = await api.pages(`/commits/${commit}/pulls?per_page=100`);
+  const numbers = new Set<number>();
+  for (const row of linked) {
+    const number = positiveId(row.number);
+    if (!number || numbers.has(number))
+      throw new Error("GitHub returned an invalid associated pull request list");
+    numbers.add(number);
+  }
+  return numbers;
+}
+
 export async function readReviewedChanges(
   api: DeploymentReads,
-  run: Run,
-  collectWords: boolean
+  head: string,
+  branch: { name: string; tip: string },
+  collectWords: boolean,
+  range?: Range
 ): Promise<ReviewEvidence> {
-  const repository = await api.json("");
-  const defaultBranch = stringField(repository, "default_branch");
-  if (!defaultBranch) throw new Error("GitHub did not identify the repository's default branch");
-  const branch = await api.json(`/branches/${encodeURIComponent(defaultBranch)}`);
-  const tip = sha(field(field(branch, "commit"), "sha"));
-  if (stringField(branch, "name") !== defaultBranch || !tip)
-    throw new Error("GitHub did not return the default branch tip");
-  const onDefault = await ancestor(api, run.head, tip);
   const output: ReviewEvidence = {
-    onDefault,
-    lines: [],
+    landings: [],
     evidence: [],
     ownerWords: [],
     arguments: [],
   };
-  const linked = await api.pages(`/commits/${run.head}/pulls?per_page=100`);
-  const seen = new Set<number>();
-  for (const row of linked) {
-    const number = positiveId(row.number);
-    if (!number || seen.has(number))
-      throw new Error("GitHub returned an invalid associated pull request list");
-    seen.add(number);
-    const pr = await pullRequest(api, number, defaultBranch);
-    if (pr.head !== run.head && pr.merge !== run.head) continue;
-    const landed =
-      pr.defaultBase &&
-      !!pr.merge &&
-      (pr.merge === run.head ? onDefault : await ancestor(api, pr.merge, tip));
-    if (landed) {
-      output.onDefault = true;
-      output.evidence.push({
-        link: pr.link,
-        quote: `Final head ${pr.head} merged to ${defaultBranch} as ${pr.merge}`,
-      });
-    }
-    if (landed || collectWords) {
-      const approval = await pullReviews(api, pr, output, collectWords);
-      if (landed && approval) {
-        for (const line of await reviewedFiles(
-          api,
-          pr,
-          `${pr.link}#pullrequestreview-${approval.id}`
-        ))
-          output.lines.push(line);
+  if (!range) {
+    if (collectWords) {
+      for (const number of await associatedPulls(api, head)) {
+        const pr = await pullRequest(api, number, branch.name);
+        if (pr.head !== head && pr.merge !== head) continue;
+        await pullReviews(api, pr, output, true);
+        await pullComments(api, pr, output);
       }
     }
-    if (collectWords) await pullComments(api, pr, output);
+    return output;
   }
-  if (onDefault)
-    output.evidence.push({
-      link: `https://github.com/${api.repository}/tree/${tip}`,
-      quote: `Run head ${run.head} is on ${defaultBranch}`,
-    });
+
+  output.evidence.push({
+    link: `https://github.com/${api.repository}/tree/${branch.tip}`,
+    quote: `Run head ${head} is on ${branch.name}`,
+  });
+  const { firstParent } = range;
+  const landingPositions = new Map(firstParent.map(({ id }, index) => [id, index]));
+  const known = new Map<number, PullRequest>();
+  const associated = [];
+  for (const [index, commit] of firstParent.entries()) {
+    const candidates = [];
+    for (const number of await associatedPulls(api, commit.id)) {
+      let pr = known.get(number);
+      if (!pr) {
+        pr = await pullRequest(api, number, branch.name);
+        known.set(number, pr);
+      }
+      const landed = pr.merge === undefined ? undefined : landingPositions.get(pr.merge);
+      if (pr.defaultBase && landed !== undefined && landed >= index) candidates.push(pr);
+    }
+    if (candidates.length > 1)
+      throw new Error(`GitHub associated several merged pull requests with ${commit.id}`);
+    associated.push({ commit, pr: candidates[0] });
+  }
+
+  for (let start = 0; start < associated.length; ) {
+    const entry = associated[start];
+    const before = entry?.commit.parents[0];
+    if (!entry || !before) throw new Error("GitHub did not identify the pre-merge commit");
+    const { pr } = entry;
+    let end = start + 1;
+    while (pr && associated[end]?.pr === pr) end++;
+    const last = associated[end - 1]?.commit.id;
+    if (!last || (pr && last !== pr.merge)) {
+      throw new Error(
+        "GitHub did not establish a contiguous landing for the reviewed pull request"
+      );
+    }
+    const { files } =
+      start === 0 && end === associated.length ? range : await readRange(api, before, last);
+    const approval = pr && (await pullReviews(api, pr, output, collectWords));
+    const reviewed =
+      approval && pr
+        ? await readReviewedFiles(api, before, pr, `${pr.link}#pullrequestreview-${approval.id}`)
+        : [];
+    if (pr) {
+      output.evidence.push({
+        link: pr.link,
+        quote: `Final head ${pr.head} merged to ${branch.name} as ${pr.merge}`,
+      });
+      if (collectWords) await pullComments(api, pr, output);
+    }
+    output.landings.push({ files, reviewed });
+    start = end;
+  }
   return output;
 }

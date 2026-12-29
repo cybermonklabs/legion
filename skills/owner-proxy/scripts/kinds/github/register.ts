@@ -6,7 +6,7 @@ import { prepareReviewPackets } from "../code-owner-reviews/packets.ts";
 import { reviewSource } from "../code-owner-reviews/source.ts";
 import { prepareDeploymentPackets } from "../deployments/packets.ts";
 import { deploymentSource } from "../deployments/source.ts";
-import { registerKind, type SourceScope, type WorkItem } from "../registry.ts";
+import { registerKind, type SourceScope, sourceScopeForMode, type WorkItem } from "../registry.ts";
 
 function judgeWith(
   scopeWork: (scope: SourceScope) => (item: string, project: string) => Promise<boolean>,
@@ -22,10 +22,10 @@ function judgeWith(
       );
     }
     const checkScope = async () => {
-      const excludeProjects = Object.keys(config.projects).filter(
-        (project) => effectiveMode(config, entries, work.kind, project) === "off"
+      const scope = sourceScopeForMode(config, (project) =>
+        effectiveMode(config, entries, work.kind, project)
       );
-      if (!(await scopeWork({ config, excludeProjects })(work.item, work.project))) {
+      if (!(await scopeWork(scope)(work.item, work.project))) {
         throw new LedgerConflictError(`GitHub work no longer belongs to ${work.project}`);
       }
     };

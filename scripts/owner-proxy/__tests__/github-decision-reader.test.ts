@@ -28,6 +28,16 @@ test("the first reader sees the owner's linked decision without the asker's fram
       ],
     },
     [`/api/v1/issues/${issue}`]: { issue: { key: issue, title: hidden, asks: [ask] } },
+    "/api/v1/me/answers": {
+      rows: [
+        {
+          ask_id: id,
+          ref: `dispatch://${issue}/ask/${id}`,
+          question: hidden,
+          answer: ask.answer,
+        },
+      ],
+    },
   };
   const settings = {
     PATH: directory,
@@ -67,6 +77,7 @@ console.log(JSON.stringify(all));`
       expect(text).not.toContain(hidden);
     }
     expect(all[1]?.content[0]?.text).toContain("Unrelated question");
+    expect(all[3]?.content[0]?.text).toContain(id);
   } finally {
     await rm(directory, { recursive: true });
   }
