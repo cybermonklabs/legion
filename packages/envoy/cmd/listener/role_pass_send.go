@@ -147,9 +147,13 @@ func passedAttempt(pass native.RolePassRequest, envelope contracts.Envelope, lan
 }
 
 // countedElsewhere reports whether another line stands for this send: Dispatch's outbox writes one for
-// each of its events, and a later attempt keeps again what the first one sent.
+// each of its events, and a later attempt of a post keeps again what the first one sent.
 func countedElsewhere(pass native.RolePassRequest, envelope contracts.Envelope, lane string) bool {
-	return pass.Caller.Kind == native.RoleCallerDispatch && (isOutboxEvent(envelope) || passedAttempt(pass, envelope, lane) > 1)
+	if pass.Caller.Kind != native.RoleCallerDispatch {
+		return false
+	}
+	keptAgain := bus.ClassifyKeptCopy(envelope) == bus.KeptCopyDispatchDelivery && passedAttempt(pass, envelope, lane) > 1
+	return keptAgain || isOutboxEvent(envelope)
 }
 
 func isOutboxEvent(envelope contracts.Envelope) bool {

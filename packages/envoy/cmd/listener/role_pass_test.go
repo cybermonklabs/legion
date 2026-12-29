@@ -1375,6 +1375,7 @@ func TestAHandOverIsCountedOnItsOwnPathUnderItsCaller(t *testing.T) {
 		{"a post that Dispatch keeps again", altered(passDispatch(), post, bus.KeptAttemptMsgID(post.DedupeKey, passRole, 2)), http.StatusAccepted, nil},
 		{"a post under a wrong id", altered(passDispatch(), post, "another-id"), http.StatusBadRequest, []string{dispatchs}},
 		{"an event that no outbox sends", passOf(t, passDispatch(), words), http.StatusBadRequest, []string{dispatchs}},
+		{"that event under the id of a later attempt", altered(passDispatch(), words, bus.KeptAttemptMsgID(words.DedupeKey, passRole, 2)), http.StatusBadRequest, []string{dispatchs}},
 		{"a session's message under a wrong id", altered(passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "refused-"+id.New(), "refused"), "another-id"),
 			http.StatusBadRequest, []string{"role_service " + passRole + " session " + passSender}},
 		{"a message to no role", passOf(t, passDispatch(), elsewhere), http.StatusBadRequest, nil},
