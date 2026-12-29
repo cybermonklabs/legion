@@ -62,7 +62,7 @@ var routePostV1IssuesKeyArtifacts = declareRoute(routeDecl{
 		"A successful upload replay still answers 201 after the issue closes. A malformed Idempotency-Key "+
 		"gives 400 KEY_INVALID first.",
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
-	),
+	) + "\n\n" + pointerIndexOwedDescription,
 	Handler:            (*server).uploadArtifact,
 	Replay:             uploadReplayV1,
 	BodyLimit:          uploadBodyLimit,

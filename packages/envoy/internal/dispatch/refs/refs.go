@@ -64,6 +64,7 @@ type Replacement struct {
 	kinds, ids       []string
 	insertedAt       *time.Time
 	changed          []Target
+	dropped          []Target
 	held             []Target
 	forms            bool
 }
@@ -115,12 +116,13 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
+	dropped := slices.Clone(changed)
 	for _, target := range after {
 		if _, kept := stored[target]; !kept {
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, changed: changed, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, changed: changed, dropped: dropped, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -175,14 +177,7 @@ const insertReferencesWithExcerptsStatement = `
 `
 
 func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
-	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+	r.queueDropped(b)
 	if len(r.kinds) > 0 {
 		if blockIDs == nil {
 			b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
@@ -192,6 +187,26 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 		}
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
+}
+
+// queueDropped sends one statement for each kind of target, because a join on the list of targets
+// is a nested loop that reads the list again for each stored reference: a source holds so few
+// references on average that a generic plan expects one.
+func (r Replacement) queueDropped(b *store.WriteBatch) {
+	var kinds []string
+	ids := make(map[string][]string)
+	for _, target := range r.dropped {
+		if _, listed := ids[target.Kind]; !listed {
+			kinds = append(kinds, target.Kind)
+		}
+		ids[target.Kind] = append(ids[target.Kind], target.ID)
+	}
+	for _, kind := range kinds {
+		b.Queue("clear references", `
+			delete from refs
+			where from_kind = $1 and from_id = $2 and to_kind = $3 and to_id = any($4::text[])
+		`, r.fromKind, r.fromID, kind, ids[kind])
+	}
 }
 
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {

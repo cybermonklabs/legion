@@ -199,7 +199,7 @@ func seedItems(t *testing.T, q querier, project string) seededItems {
 }
 
 // enqueueWindow writes one window of owner ownerKey, covering covers, as the writer of that
-// owner's windows writes it (refs.writeWindows, through embeddings_enqueue_window).
+// owner's windows writes it (refs.writeWindows).
 func enqueueWindow(t *testing.T, q querier, kind, ownerKey, suffix, text string, covers ...string) {
 	t.Helper()
 	mustExec(t, q, `select embeddings_enqueue_window($1, $2, $3, $4)`, kind, ownerKey+"#"+suffix, text, covers)
@@ -223,8 +223,8 @@ func seedEveryKind(t *testing.T, q querier, project string) int {
 
 // seedWindowsAgain rewrites every window the database holds with the text and the covers it
 // already holds, as a writer of windows rewrites those of an owner whose blocks a write left
-// unchanged: refs.writeWindows writes an owner's whole set, and embeddings_enqueue_window
-// writes a row only where the hash of its text moved.
+// unchanged: refs.writeWindows takes an owner's whole set, and writes a row only where the hash
+// of its text moved.
 func seedWindowsAgain(t *testing.T, database *store.Store) {
 	t.Helper()
 	mustExec(t, database.Pool, `

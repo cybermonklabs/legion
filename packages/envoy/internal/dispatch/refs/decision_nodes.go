@@ -642,7 +642,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, sum)
 		b.excerpts = append(b.excerpts, BlockExcerpt(body, origins))
 		b.textIDs, b.texts = append(b.textIDs, block.ID), append(b.texts, &body)
-		held[block.ID] = storedBlock{sum: sum, joined: now, node: namedNode(refKey, block.ID, fits[position])}
+		held[block.ID] = storedBlock{sum: sum, typ: block.Type, joined: now, node: namedNode(refKey, block.ID, fits[position])}
 		if !fits[position] {
 			continue
 		}
@@ -650,7 +650,7 @@ func PlanQuestionCitations(ctx context.Context, q store.Queryer, index BlockInde
 		placed = append(placed, blockNode(address, record, at, graphstore.StateLive, typed.supertag(block.ID, block.Type), true))
 		members = append(members, membership(address, refKey, now, record.Writer))
 	}
-	if err := b.planTextSince(ctx, q, index); err != nil {
+	if err := b.planTextSince(ctx, q, index, nil); err != nil {
 		return QuestionCitations{}, err
 	}
 	parents, placement, err := b.planBlockParents(ctx, q, index, nodes, fits, typed.askParents, added, record.Writer)
