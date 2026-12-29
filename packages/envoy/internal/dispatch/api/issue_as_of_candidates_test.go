@@ -26,6 +26,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+var issueRowWithProgressStatementAtCut = issueRowStatements[issueRowForm{progress: true, atCut: true}]
+
 func issueRowAtCutSelect(progress string) string {
 	return issueRowSelect(`select $1::text as key`, ``, `i.key = $1`, prioritiesLiveAtCutTerm+`,
 		`+issueAdvancesTermsAtCut, issueComponentsTermsAtCut, progress, true)

@@ -25,6 +25,7 @@ import (
 
 type issueListItemV2 struct {
 	displaymodel.IssueSummary
+	model.IssueEligibility
 	LastEventID *int64              `json:"last_event_id"`
 	Steps       *[]model.StepRecord `json:"steps,omitempty"`
 	StepCount   *int                `json:"step_count,omitempty"`
@@ -126,11 +127,12 @@ func (s *server) readIssueBillingOwners(ctx context.Context, issues []issueListI
 
 type issueListRowV2 struct {
 	issueSummaryRow
+	unmet       []*string
 	lastEventID *int64
 }
 
 func (r *issueListRowV2) targets(leading ...any) []any {
-	return append(r.issueSummaryRow.targets(leading...), &r.lastEventID)
+	return append(r.issueSummaryRow.targets(leading...), &r.unmet, &r.lastEventID)
 }
 
 func (r *issueListRowV2) resolve(actors actorDecodeCache) (issueListItemV2, error) {
@@ -138,7 +140,7 @@ func (r *issueListRowV2) resolve(actors actorDecodeCache) (issueListItemV2, erro
 	if err != nil {
 		return issueListItemV2{}, err
 	}
-	return issueListItemV2{IssueSummary: summary, LastEventID: r.lastEventID}, nil
+	return issueListItemV2{IssueSummary: summary, IssueEligibility: summaryEligibility(r.unmet), LastEventID: r.lastEventID}, nil
 }
 
 type v2IssueFilterSet struct {
@@ -919,6 +921,9 @@ var listingValuesSeenV2 = listingValues{
 	repoColumns:     refs.IssueRepoColumns,
 }
 
+var issueSummaryColumnsV2 = issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
+	       coalesce(blockers.unmet, '{}')`
+
 var issueKeyedSummaryJoins = `left join lateral (
 		select facts.keys, facts.seen_unmet || case when cardinality(facts.every_unmet) > cardinality(facts.seen_unmet)
 		       then array[null::text] else '{}' end as unmet
@@ -983,7 +988,7 @@ func issueFilteredListingV2Query(f v2IssueFilterSet, pinned, routes bool, order 
 		limit %s offset %s
 	)`, order.terms(), limit, offset)
 	columns := "(select count(*) from filtered) as total,\n\t       " +
-		issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + ",\n\t       " + issueLastEventIDColumn("i")
+		issueSummaryColumnsV2 + ",\n\t       " + issueLastEventIDColumn("i")
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from page
@@ -1125,7 +1130,7 @@ func issueChangedAfterListingV2Query(f v2IssueFilterSet, pinned, routes bool) st
 	), subjects as (
 		select key from page
 	), ` + chainTerm(chain, issueFilteredSubjectsSeed(f)) + `, ` + issueKeyedSummaryTerms(chain) + `
-	select ` + issueSummaryColumns(issueAdvancesColumns, listingValuesSeenV2) + `,
+	select ` + issueSummaryColumnsV2 + `,
 	       page.last_event_id
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `

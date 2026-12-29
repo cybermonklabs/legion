@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const issueRunPart = 4000
@@ -53,10 +52,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactBlocker: {
 		places: `k.place`, first: `l.target_key`, order: ` order by k.place, l.target_key`,
-		holds: `cardinality(issue_unmet_blockers(jsonb_build_object(l.target_key, ` +
-			store.IssueBlockerFact("t", "t", "k.key") + `))) > 0`,
-		from: `listed k join page_links l on l.issue_key = k.key
-			left join page_targets t on t.key = l.target_key`,
+		from: `listed k join issue_links l on l.kind = 'blocked_by' and l.issue_key = k.key`,
 	},
 	issueFactOpenAsk: {
 		places: `k.place`,
@@ -106,7 +102,7 @@ var issueFactsQuery = func() string {
 		select r.issue_key as key, k.place::integer as place, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issue_resolved r on r.issue_key = k.key
-	), ` + pageBlockerTerms(`l.issue_key = any($1::text[])`)
+	)`
 	for fact, read := range issueFactReads {
 		if fact > 0 {
 			query += `
@@ -293,9 +289,6 @@ func (run *issueRun) fill(place int, project string, row *issueSummaryRow) {
 	blockers := &facts[issueFactBlocker]
 	for _, at := range blockers.at(place) {
 		row.issue.BlockedBy = append(row.issue.BlockedBy, blockers.first[at])
-		if blockers.holds[at] {
-			row.unmet = append(row.unmet, &blockers.first[at])
-		}
 	}
 	if row.issue.ClosedAt == nil {
 		row.issue.OpenAsks = len(facts[issueFactOpenAsk].at(place))

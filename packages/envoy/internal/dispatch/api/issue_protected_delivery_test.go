@@ -189,9 +189,16 @@ func requireListedEligibility(t *testing.T, handler http.Handler, what, dependen
 	if got == nil || got.Eligible != eligible || !slices.Equal(got.BlockedBy, unmet) {
 		t.Errorf("%s: workflow admission of %s is %+v, want eligible %t and blocked_by %#v", what, dependent, got, eligible, unmet)
 	}
+	issuePath, listPath := "/api/v2/issues/"+dependent, "/api/v2/issues?key="+dependent
+	items := decodeV2IssueListPage(t, wantStatus(t, "list "+listPath,
+		dispatchRequest(t, handler, http.MethodGet, listPath, nil, "alice"), http.StatusOK)).Items
+	if len(items) != 1 {
+		t.Fatalf("%s: GET %s lists %d issues, want %s alone", what, listPath, len(items), dependent)
+	}
 	for read, got := range map[string]model.IssueEligibility{
-		"issue": readTestIssue(t, handler, dependent).IssueEligibility,
-		"list":  listedIssue(t, handler, "/api/v1/issues?project="+legionProjectOf(dependent), dependent).IssueEligibility,
+		"issue": decodeBody[model.IssueEligibility](t, wantStatus(t, "read "+issuePath,
+			dispatchRequest(t, handler, http.MethodGet, issuePath, nil, "alice"), http.StatusOK)),
+		"list": items[0].IssueEligibility,
 	} {
 		if got.Eligible == nil || *got.Eligible != eligible || got.UnmetBlockers == nil || !slices.Equal(got.UnmetBlockers, unmet) {
 			t.Errorf("%s: %s eligibility of %s is %+v, want eligible %t and unmet_blockers %#v", what, read, dependent, got, eligible, unmet)

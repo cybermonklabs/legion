@@ -123,7 +123,6 @@
   "decisions_artifact_id": "",
   "design_gates": [],
   "due_date": null,
-  "eligible": true,
   "external_links": [],
   "holder_state": null,
   "key": "ACME-1",
@@ -161,7 +160,6 @@
   "status": "triage",
   "takeable_at": null,
   "title": "A parent",
-  "unmet_blockers": [],
   "updated_at": "2026-01-01T00:00:04Z",
   "verification_artifact_id": "00000000-0000-4000-8000-000000000002"
 }
