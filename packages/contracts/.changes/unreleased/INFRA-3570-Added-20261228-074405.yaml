@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  A `plan.recorded` plan's task may carry `guidance`, the `skills` and `docs` text the plan gives
+  it, and `role_prompt`, its role prompt or null, as the plan routes answer them
+  (`PlanRecordedPayloadSchema`, `PlanRecordSchema`). A plan recorded by an earlier Dispatch carries
+  neither, so both are optional. `fixtures/dispatch-events/plan-recorded.json` holds them.
+time: 2026-12-28T07:44:05Z
+custom:
+  Issue: INFRA-3570
