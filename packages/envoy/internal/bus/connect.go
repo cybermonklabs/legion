@@ -386,7 +386,8 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if callbacks.eachAddress {
 			next.IgnoreDiscoveredServers = true
 			if len(next.Servers) > 1 {
-				next.Servers = slices.Concat(urls[1:], urls[:1])
+				named := natsurl.Named(urls)
+				next.Servers = slices.Concat(named[1:], named[:1])
 				dial = skipDials(dial, len(urls)-1)
 			}
 		}

@@ -59,7 +59,7 @@ func fakeServers(t *testing.T, kinds ...string) (urls []string, dialled func() [
 	}
 }
 
-func dialForChanges(t *testing.T, urls []string) (changes <-chan error) {
+func dialForChanges(t *testing.T, urls []string) (conn *nats.Conn, changes <-chan error) {
 	t.Helper()
 	heard := make(chan error, 1000)
 	conn, err := Dial("service", urls, func(string) (string, bool) { return "", false }, WithConnectInBackground(), WithPromptReconnect(),
@@ -67,7 +67,7 @@ func dialForChanges(t *testing.T, urls []string) (changes <-chan error) {
 		WithConnectionChanges(func(_ bool, err error) { heard <- err }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
-	return heard
+	return conn, heard
 }
 
 func TestConnectionChangesTellEachAddressesOwnError(t *testing.T) {
@@ -80,7 +80,7 @@ func TestConnectionChangesTellEachAddressesOwnError(t *testing.T) {
 		t.Run(strings.Join(kinds, ","), func(t *testing.T) {
 			t.Parallel()
 			urls, dialled := fakeServers(t, kinds...)
-			changes := dialForChanges(t, urls)
+			_, changes := dialForChanges(t, urls)
 			var want []string
 			for round := range 2 {
 				for index, kind := range kinds {
@@ -98,6 +98,32 @@ func TestConnectionChangesTellEachAddressesOwnError(t *testing.T) {
 	}
 }
 
+// TestConnectionChangesReadAShortAddressAsNATSDoes gives the second address no scheme. nats.go reads such an
+// address by the kind of the list's first one, and asks each server for TLS where one is written wss:// or tls://.
+func TestConnectionChangesReadAShortAddressAsNATSDoes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ first, firstRead, secondRead string }{
+		{"ws://", "ws://", "ws://"}, {"wss://", "wss://", "wss://"}, {"tls://", "tls://", "nats://"},
+		{"nats://", "nats://", "nats://"}, {"", "nats://", "nats://"},
+	} {
+		t.Run(row.first, func(t *testing.T) {
+			t.Parallel()
+			urls, dialled := fakeServers(t, "ends", "ends")
+			first, second := strings.TrimPrefix(urls[0], "nats://"), strings.TrimPrefix(urls[1], "nats://")
+			conn, changes := dialForChanges(t, []string{row.first + first, second})
+			for range urls {
+				require.Error(t, testwait.Receive(t, "a try's error", changes))
+			}
+			require.Equal(t, []string{serverName(1), serverName(2)}, dialled()[:2])
+			var read []string
+			for _, server := range conn.ServerPool() {
+				read = append(read, server.URL.String())
+			}
+			require.ElementsMatch(t, []string{row.firstRead + first, row.secondRead + second}, read)
+		})
+	}
+}
+
 func TestConnectionChangesTellOfTheFirstAddressThatAccepts(t *testing.T) {
 	t.Parallel()
 	_, accepting := testnats.StartConfig(t, "authorization { users: [{ user: service, password: service }] }\n", nil, false)
@@ -106,7 +132,7 @@ func TestConnectionChangesTellOfTheFirstAddressThatAccepts(t *testing.T) {
 			t.Parallel()
 			urls, _ := fakeServers(t, kinds...)
 			after, _ := fakeServers(t, "ends")
-			changes := dialForChanges(t, slices.Concat(urls, []string{accepting}, after))
+			_, changes := dialForChanges(t, slices.Concat(urls, []string{accepting}, after))
 			for range kinds {
 				require.Error(t, testwait.Receive(t, "a try's error", changes))
 			}
