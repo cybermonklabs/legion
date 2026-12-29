@@ -348,18 +348,15 @@ describe("createCodexDelivery", () => {
     ["the event itself, with no attempt", ownEventAsNews, true, true],
     ["a Retry", send(2, "evt-2"), false, false],
     ["a corrected text", send(1, "evt-2", { edited_at: "2026-12-27T12:01:00Z" }), false, false],
-  ] as const)(
-    "a card finds the handoff kept for its message: %s",
-    (_, card, isKept, isOfEvent) => {
-      const event = { content: "Ship it.", dispatchMessageId: "owned", eventId: "evt-1" }
-      const attempt = { ...event, dispatchAttempt: 1 }
-      expect({
-        named: isKeptHandoffOf({ ...attempt, identity: send(1, "evt-1") }, card),
-        unnamed: isKeptHandoffOf(attempt, card),
-        withoutAttempt: isKeptHandoffOf(event, card),
-      }).toEqual({ named: isKept, unnamed: isKept, withoutAttempt: isOfEvent })
-    },
-  )
+  ] as const)("a card finds the handoff kept for its message: %s", (_, card, isKept, isOfEvent) => {
+    const event = { content: "Ship it.", dispatchMessageId: "owned", eventId: "evt-1" }
+    const attempt = { ...event, dispatchAttempt: 1 }
+    expect({
+      named: isKeptHandoffOf({ ...attempt, identity: send(1, "evt-1") }, card),
+      unnamed: isKeptHandoffOf(attempt, card),
+      withoutAttempt: isKeptHandoffOf(event, card),
+    }).toEqual({ named: isKept, unnamed: isKept, withoutAttempt: isOfEvent })
+  })
 
   test("a kept handoff that names neither its event nor its attempt takes no card for its own", () => {
     const kept = { content: "Ship it.", dispatchMessageId: "owned" }
@@ -434,8 +431,9 @@ describe("createCodexDelivery", () => {
       warn: () => undefined,
     })
     const cards = codexCardNotifier((item, key) => delivery.deliver(item, key))
-    const show = (content: string, identity: HandledIdentity, key: string) =>
-      cards.notification({ content, identity }, key)
+    const show = async (content: string, identity: HandledIdentity, key: string): Promise<void> => {
+      await cards.notification({ content, identity }, key)
+    }
     try {
       const replay = show("fallback rendering", send(1, "evt-first"), "replay")
       await settledBeforeDeadline("the replay to wait on its original handoff", watching.promise)

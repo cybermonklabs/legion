@@ -90,7 +90,7 @@ function mail(thread: string, words: string): HandledIdentity {
     sessionMail: true,
     eventId: "evt-mail",
     sender: "ses_peer",
-    words,
+    words: JSON.stringify([null, words]),
   }
 }
 
@@ -450,7 +450,7 @@ test("a card too long for one argument is found by its mark and imported with it
   const binding = { sessionId: THREAD, journalId: THREAD }
   expect((await records.findRow(binding, mail(THREAD, words))).kind).toBe("found")
   const rows = found(await records.listLegacyRows())
-  expect(rows.map(({ identity }) => identity.words)).toEqual([words])
+  expect(rows.map(({ identity }) => identity)).toEqual([mail(THREAD, words)])
 })
 
 test("a card is found in the line that also holds another hook's context", async () => {
