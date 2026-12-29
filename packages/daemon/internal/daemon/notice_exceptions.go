@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -559,51 +558,40 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception roleLaneExceptio
 	return reportedNotice{issue: issue, notice: notice, key: exception.DedupeKey, architect: architect}, true, nil
 }
 
-type noticeAttempts struct {
-	mu   sync.Mutex
-	open map[*noticeAttempt]struct{}
+func (r *outbox) beginNotice(row record.OutboxRow) {
+	if row.Kind != record.OutboxKindNotice {
+		return
+	}
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	if r.readied == nil {
+		r.readied = map[int64][]claim.Token{}
+	}
+	r.readied[row.ID] = nil
 }
 
-type noticeAttempt struct{ readied []claim.Token }
-
-func (a *noticeAttempts) begin(kind record.OutboxKind) *noticeAttempt {
-	if kind != record.OutboxKindNotice {
-		return nil
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.open == nil {
-		a.open = map[*noticeAttempt]struct{}{}
-	}
-	attempt := &noticeAttempt{}
-	a.open[attempt] = struct{}{}
-	return attempt
-}
-
-func (a *noticeAttempts) ready(architects []claim.Token) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for attempt := range a.open {
-		attempt.readied = append(attempt.readied, architects...)
+func (r *outbox) noteReadied(architects []claim.Token) {
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	for id := range r.readied {
+		r.readied[id] = append(r.readied[id], architects...)
 	}
 }
 
-func (a *noticeAttempts) end(attempt *noticeAttempt) []claim.Token {
-	if attempt == nil {
-		return nil
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.open, attempt)
-	return attempt.readied
+func (r *outbox) endNotice(id int64) []claim.Token {
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	architects := r.readied[id]
+	delete(r.readied, id)
+	return architects
 }
 
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {
-	r.noticeAttempts.ready(architects)
-	return r.releaseNotices(ctx, architects...)
+	r.noteReadied(architects)
+	return r.releaseNotices(ctx, 0, architects)
 }
 
-func (r *outbox) releaseNotices(ctx context.Context, architects ...claim.Token) error {
+func (r *outbox) releaseNotices(ctx context.Context, attempted int64, architects []claim.Token) error {
 	now := r.now()
 	released := []record.OutboxRow{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -619,6 +607,9 @@ func (r *outbox) releaseNotices(ctx context.Context, architects ...claim.Token) 
 			}
 			notice, ok := payload.(record.Notice)
 			if !ok || notice.PacedAt.After(now) {
+				continue
+			}
+			if attempted != 0 && row.ID != attempted && notice.Resends > 0 {
 				continue
 			}
 			issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)

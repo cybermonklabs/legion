@@ -7,11 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -26,12 +29,6 @@ type midwayPublisher struct {
 
 func (p *midwayPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	taken, err := p.holderPublisher.Publish(ctx, topic, message, payload, key)
-	p.once.Do(p.midway)
-	return taken, err
-}
-
-func (p *midwayPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
-	taken, err := p.holderPublisher.PublishKept(ctx, topic, message, payload, key)
 	p.once.Do(p.midway)
 	return taken, err
 }
@@ -68,6 +65,45 @@ func TestANoticeInAnAttemptWhileItsArchitectBecomesReadyIsTriedAgainAtOnce(t *te
 	}
 	if attempts, delivered := publisher.snapshot(); attempts != 2 || len(delivered) != 1 {
 		t.Fatalf("the notice was published %d times and delivered %+v, want the refused publish and the one its architect took", attempts, delivered)
+	}
+}
+
+func TestTheReleaseAfterAnAttemptLeavesACopyInItsWait(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	noticeTree(t, pool, record.NewStore(), false)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architect := architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+	clock := microClock()
+	publisher := &midwayPublisher{holderPublisher: &holderPublisher{}}
+	publisher.setAbsent(architectTopic(t, "LEGION-1"))
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", notices: publisher, supervisor: sup, project: "legion", owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner.records = wakingRecords(runner)
+	lastCopy := mustOutboxRow(t, "LEGION-3", record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning,
+		Resends: len(noticeReholdDelays), ResendOf: 1}, clock.Now().Add(noticeReholdDelays[len(noticeReholdDelays)-1]))
+	publisher.midway = func() {
+		publisher.setAbsent()
+		if err := runner.releaseWaiting(context.Background(), architect); err != nil {
+			t.Errorf("release the architect's notices: %v", err)
+		}
+		if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return runner.records.Enqueue(ctx, tx, lastCopy)
+		}); err != nil {
+			t.Errorf("queue the copy: %v", err)
+		}
+	}
+	runLanes(t, runner, clock)
+
+	row := mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, clock.Now())
+	row.Attempts = manyAttempts
+	commitRows(t, pool, runner.records, "in-flight-notice", row)
+	testwait.Eventually(t, "the notice arrived in its second attempt", func() bool { return outboxRowsOf(t, pool, "LEGION-2") == 0 })
+	left := outboxIDs(t, pool)
+	if len(left) != 1 {
+		t.Fatalf("rows %v are left, want the last copy still waiting: it was queued after its architect became ready", left)
+	}
+	if due := rowStateOf(t, pool, left[0]).nextAt; !due.Equal(lastCopy.NextAt) {
+		t.Fatalf("the last copy is due at %s, want %s: the release after another notice's attempt spent its wait", due, lastCopy.NextAt)
 	}
 }
 

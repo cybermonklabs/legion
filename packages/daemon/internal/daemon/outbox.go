@@ -76,7 +76,8 @@ type outbox struct {
 	owedMu                  sync.Mutex
 	owed                    map[int64]roleNotice
 	catchUps                *catchUpPacing
-	noticeAttempts          noticeAttempts
+	readiedMu               sync.Mutex
+	readied                 map[int64][]claim.Token
 	supervisor              *supervisor
 	trees                   outboxTrees
 	tokens                  appauth.Tokens
