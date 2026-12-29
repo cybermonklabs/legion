@@ -174,11 +174,19 @@ if (envoyUrl && sessionId) {
   }
 }
 
+const registrationAbort = new AbortController()
 const envoyClient =
   envoyUrl && sessionId
     ? createEnvoyClient({
         baseUrl: envoyUrl,
-        fetch: globalThis.fetch,
+        fetch: (input, init) =>
+          globalThis.fetch(input, {
+            ...init,
+            signal: init?.signal
+              ? AbortSignal.any([init.signal, registrationAbort.signal])
+              : registrationAbort.signal,
+          }),
+        stopping: () => stopping,
         ...(credential !== undefined ? { credential } : {}),
       })
     : undefined
@@ -226,6 +234,7 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined
 
 const stop = (): void => {
   stopping = true
+  registrationAbort.abort()
   clearTimeout(retryTimer)
   cancelRetry?.()
   server.shutdown()
@@ -292,7 +301,7 @@ try {
       )
       process.exit(4)
     }
-    if (registered) warn("registered with Envoy")
+    if (registered && !stopping) warn("registered with Envoy")
   }
 
   if (!stopping) {

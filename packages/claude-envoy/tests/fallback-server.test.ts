@@ -4329,6 +4329,108 @@ describe("built binary with scripted relay", () => {
       stderrReader.releaseLock()
     }
   }, 10_000)
+
+  test("SIGTERM during in-flight subscribe cancels the request without retry or registration", async () => {
+    const dir = setup()
+    const launcher = await syntheticLauncher(dir)
+    launchers.push(launcher)
+
+    let subscribeCount = 0
+    const arrived = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const standIn = startRelaySocketStandIn({
+      routes: async (request) => {
+        const url = new URL(request.url)
+        if (request.method === "POST" && url.pathname === "/v1/interests/subscribe") {
+          subscribeCount++
+          arrived.resolve()
+          await release.promise
+          return new Response("Service Unavailable", { status: 503 })
+        }
+        if (request.method === "GET" && url.pathname === "/v1/sessions") {
+          return Response.json([])
+        }
+        return undefined
+      },
+    })
+    cleanups.push(() => standIn.stop())
+
+    const proc = Bun.spawn(["bun", join(import.meta.dir, "../bin/fallback-server.ts")], {
+      env: {
+        ...process.env,
+        ...brokerEnv(standIn, dir),
+        [LAUNCHER_SOCKET_VARIABLE]: launcher.socketPath,
+        [PRIMARY_PLUGIN_VARIABLE]: "",
+        ENVOY_URL: standIn.url,
+        ENVOY_SESSION_ID: "test-sigterm-inflight",
+        REGISTRATION_RETRIES: "1",
+        REGISTRATION_BASE_DELAY_MS: "400",
+      },
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    cleanups.push(() => {
+      try {
+        proc.kill("SIGTERM")
+      } catch {}
+    })
+
+    await launcher.nextRequest("conversation")
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-inflight",
+      cwd: "/work",
+    })
+
+    expect(
+      await Promise.race([arrived.promise.then(() => true), Bun.sleep(3500).then(() => false)]),
+    ).toBe(true)
+    expect(subscribeCount).toBe(1)
+
+    const sockets = [...launcher.sockets]
+    expect(sockets.length).toBeGreaterThan(0)
+    const disconnected = Promise.all(sockets.map((s) => once(s, "close")))
+
+    proc.kill("SIGTERM")
+
+    expect(
+      await Promise.race([disconnected.then(() => true), Bun.sleep(1500).then(() => false)]),
+    ).toBe(true)
+
+    const countBeforeRelease = subscribeCount
+    release.resolve()
+
+    const exitCode = await Promise.race([
+      proc.exited,
+      Bun.sleep(2000).then(() => "timeout" as const),
+    ])
+
+    if (exitCode === "timeout") {
+      proc.kill("SIGKILL")
+      await proc.exited
+      throw new Error("process did not exit within 2s after held response was released")
+    }
+
+    const stderrReader = proc.stderr.getReader()
+    const dec = new TextDecoder()
+    let stderr = ""
+    try {
+      for (;;) {
+        const { value, done } = await stderrReader.read()
+        if (done) break
+        stderr += dec.decode(value)
+      }
+      stderr += dec.decode()
+    } finally {
+      stderrReader.releaseLock()
+    }
+
+    expect(exitCode).toBe(0)
+    expect(subscribeCount).toBe(countBeforeRelease)
+    expect(stderr).not.toContain("registered with Envoy")
+    expect(stderr).not.toContain("ready")
+  }, 10_000)
 })
 
 describe("built entrypoint (source tree unavailable)", () => {
