@@ -226,7 +226,7 @@ FAULTS = {
     ),
     "two names that were swapped take each other away": (
         "note_at(flags & RENAME_EXCHANGE ? 'w' : 'g', 0, od, old, from);",
-        "note_at('g', 0, od, old, from);",
+        "(void)flags, note_at('g', 0, od, old, from);",
         "swapped",
     ),
     "a removal that Python announced is noted again": (
