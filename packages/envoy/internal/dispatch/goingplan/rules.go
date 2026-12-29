@@ -44,12 +44,17 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		if !hasText(args["artifact"]) && !hasText(args["issue"]) {
 			return refusal("name an issue or a document artifact")
 		}
-		if tool.Spec.Name == "dispatch_doc_edit" {
+		switch {
+		case tool.Spec.Name == "dispatch_doc_edit":
 			if _, fenced := args["precondition"]; !fenced || len(args["ops"].([]any)) == 0 {
 				return refusal("a direct edit needs operations and a document precondition")
 			}
-		} else if !hasText(args["quote"]) {
+		case args["edits"] != nil:
+			return blockEditsProblem(args)
+		case !hasText(args["quote"]):
 			return refusal("a suggestion needs a non-blank quote")
+		case args["replace_with"] == nil:
+			return refusal("argument %q is required", "replace_with")
 		}
 		return nil
 	}

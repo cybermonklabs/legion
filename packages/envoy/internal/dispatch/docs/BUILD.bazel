@@ -35,6 +35,7 @@ go_library(
         "awareness_relay.go",
         "block_index.go",
         "block_index_roll.go",
+        "block_suggestion.go",
         "caller_content.go",
         "check_branches.go",
         "ci_check.go",

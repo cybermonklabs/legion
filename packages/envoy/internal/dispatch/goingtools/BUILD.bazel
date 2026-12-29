@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "reads.go",
         "tools.go",
+        "writes_documents.go",
         "writes_fields.go",
         "writes_words.go",
     ],

@@ -1,0 +1,185 @@
+package changeplan
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func (s scripted) Documents(context.Context, string) ([]Document, error) { return nil, nil }
+
+func (s scripted) FindDocuments(context.Context, string, string) ([]Document, error) {
+	return nil, nil
+}
+
+func (s scripted) DocumentBlocks(context.Context, string) ([]DocumentBlock, error) { return nil, nil }
+
+type papers struct {
+	scripted
+	owned   map[string][]Document
+	near    []Document
+	blocks  map[string][]DocumentBlock
+	written string
+	asked   *string
+}
+
+func (s papers) Documents(_ context.Context, owner string) ([]Document, error) {
+	return slices.Clone(s.owned[owner]), nil
+}
+
+func (s papers) FindDocuments(context.Context, string, string) ([]Document, error) {
+	return slices.Clone(s.near), nil
+}
+
+func (s papers) DocumentBlocks(_ context.Context, document string) ([]DocumentBlock, error) {
+	return slices.Clone(s.blocks[document]), nil
+}
+
+func (s papers) Write(ctx context.Context, system, input string) (string, error) {
+	if system != documentRules && system != newDocumentRules {
+		return s.scripted.Write(ctx, system, input)
+	}
+	if s.asked != nil {
+		*s.asked = input
+	}
+	return s.written, nil
+}
+
+var exportSpec = []DocumentBlock{
+	{ID: "b0", Type: "heading", Markdown: "# CSV export"},
+	{ID: "b1", Type: "paragraph", Markdown: "Exports keep 7 days."},
+	{ID: "b2", Type: "heading", Markdown: "## Limits"},
+	{ID: "b3", Type: "paragraph", Markdown: "A file holds at most 10,000 rows."},
+	{ID: "b4", Type: "heading", Markdown: "## Rollout"},
+	{ID: "b5", Type: "paragraph", Markdown: "Ship on Friday."},
+}
+
+func exportPapers() papers {
+	return papers{
+		scripted: scripted{
+			issues: map[string]Issue{"DEMO-16": {Key: "DEMO-16", Project: "DEMO", Title: "CSV export: times out"}},
+			yes:    map[string]bool{"op:document": true, "doc:spec-16": true},
+		},
+		owned: map[string][]Document{
+			"DEMO-16": {{ID: "spec-16", Name: "spec", Slug: "spec", Issue: "DEMO-16", Primary: true}},
+			"DEMO":    {{ID: "runbook", Name: "Export runbook", Slug: "export-runbook", Project: "DEMO"}},
+		},
+		blocks: map[string][]DocumentBlock{"spec-16": exportSpec},
+	}
+}
+
+func suggested(t *testing.T, source Source, request Request) []map[string]any {
+	t.Helper()
+	outcome, err := Plan(t.Context(), source, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal == nil {
+		t.Fatalf("no plan; asked %q", outcome.Question)
+	}
+	var rows []map[string]any
+	for _, change := range outcome.Proposal.Changes {
+		var arguments map[string]any
+		if err := json.Unmarshal(change.Arguments, &arguments); err != nil {
+			t.Fatal(err)
+		}
+		arguments["tool"] = change.Tool
+		rows = append(rows, arguments)
+	}
+	return rows
+}
+
+func TestADocumentChangeIsASuggestionOfTheChosenBlocksOnly(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.choices = map[string]string{"do:1": "change"}
+	var input string
+	source.asked = &input
+	source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."},{"id":"b3","markdown":"A file holds 5 rows."}]}]}`
+	rows := suggested(t, source, Request{Words: "in the spec, say exports keep 30 days, not 7", Issue: "DEMO-16", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["tool"] != "dispatch_suggest" || rows[0]["issue"] != "DEMO-16" || rows[0]["artifact"] != "spec-16" {
+		t.Fatalf("want one suggestion on the spec of DEMO-16, got %+v", rows)
+	}
+	edits, _ := json.Marshal(rows[0]["edits"])
+	if want := `[{"after":"Exports keep 30 days.","before":"Exports keep 7 days.","block":"b1"}]`; string(edits) != want {
+		t.Fatalf("edits = %s, want %s", edits, want)
+	}
+	if strings.Contains(input, "10,000") {
+		t.Fatalf("the writer saw a block nobody chose: %s", input)
+	}
+}
+
+func TestADocumentRequestWithTwoLikelyDocumentsAsksWhichOne(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.yes["doc:runbook"] = true
+	outcome, err := Plan(t.Context(), source, Request{Words: "fix the typo in the doc", Issue: "DEMO-16", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Proposal != nil || !strings.Contains(outcome.Question, "spec on DEMO-16 or Export runbook") {
+		t.Fatalf("want a question naming both documents, got %+v", outcome)
+	}
+}
+
+func TestANewSectionGoesAfterTheBlockItFollows(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.yes["adds"] = true
+	source.choices = map[string]string{"where": "3"}
+	source.written = `{"parts":[{"id":"1","summary":"Add a rollback section.","insert":"## Rollback\n\nTurn the export off."}]}`
+	rows := suggested(t, source, Request{Words: "add a section on rollback after the limits", Issue: "DEMO-16", Project: "DEMO"})
+	edits, _ := json.Marshal(rows[0]["edits"])
+	if want := `[{"after":"A file holds at most 10,000 rows.\n\n## Rollback\n\nTurn the export off.","before":"A file holds at most 10,000 rows.","block":"b3"}]`; len(rows) != 1 || string(edits) != want {
+		t.Fatalf("edits = %s, want %s", edits, want)
+	}
+}
+
+func TestBlocksApartAreSeparateSuggestions(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.choices = map[string]string{"do:1": "change", "do:4": "remove", "do:5": "remove"}
+	source.written = `{"parts":[{"id":"1","summary":"Keep exports 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]},{"id":"2","summary":"Drop the rollout."}]}`
+	rows := suggested(t, source, Request{Words: "say 30 days and drop the rollout section", Issue: "DEMO-16", Project: "DEMO"})
+	if len(rows) != 2 {
+		t.Fatalf("want two suggestions, got %+v", rows)
+	}
+	edits, _ := json.Marshal(rows[1]["edits"])
+	if want := `[{"after":"","before":"## Rollout","block":"b4"},{"after":"","before":"Ship on Friday.","block":"b5"}]`; string(edits) != want || rows[1]["body"] != "Drop the rollout." {
+		t.Fatalf("second suggestion = %s %v, want %s", edits, rows[1]["body"], want)
+	}
+}
+
+func TestTheDocumentOnThePageIsShownAsThisPage(t *testing.T) {
+	t.Parallel()
+	found := []Document{
+		{ID: "spec-16", Name: "spec", Issue: "DEMO-16", Primary: true},
+		{ID: "notes", Name: "notes", Slug: "notes", Issue: "DEMO-16"},
+		{ID: "runbook", Name: "Export runbook", Slug: "export-runbook", Project: "DEMO"},
+	}
+	for path, want := range map[string]string{
+		"/issues/DEMO-16/spec":                    "spec-16",
+		"/issues/DEMO-16/artifacts/notes":         "notes",
+		"/projects/DEMO/documents/export-runbook": "runbook",
+		"/issues/DEMO-16":                         "",
+	} {
+		if got := pageDocument(path, found); got != want {
+			t.Errorf("page %s: document %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestANewDocumentGoesOnTheIssueThePersonNames(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.yes = map[string]bool{"op:new_document": true}
+	source.choices = map[string]string{"owner": "DEMO-16"}
+	source.written = `{"name":"CSV fix plan","summary":"A plan for the fix.","body":"# CSV fix plan\n\nSplit the export."}`
+	rows := suggested(t, source, Request{Words: "write a one-page plan for the CSV fix", Issue: "DEMO-16", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["tool"] != "dispatch_artifact" || rows[0]["issue"] != "DEMO-16" || rows[0]["name"] != "csv-fix-plan" ||
+		rows[0]["content"] != "# CSV fix plan\n\nSplit the export.\n" {
+		t.Fatalf("want one new document on DEMO-16, got %+v", rows)
+	}
+}

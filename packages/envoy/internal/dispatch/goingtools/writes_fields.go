@@ -44,16 +44,22 @@ const (
 )
 
 type fieldWrite struct {
-	class  WriteClass
-	undo   UndoKind
-	event  string
-	routes []Route
-	extra  []toolspec.ToolField
+	class    WriteClass
+	undo     UndoKind
+	event    string
+	routes   []Route
+	extra    []toolspec.ToolField
+	optional []string
 }
 
 func (write fieldWrite) tool(spec toolspec.DispatchTool) Tool {
-	if len(write.extra) != 0 {
+	if len(write.extra) != 0 || len(write.optional) != 0 {
 		spec.Arguments = append(slices.Clone(spec.Arguments), write.extra...)
+	}
+	for at := range spec.Arguments {
+		if slices.Contains(write.optional, spec.Arguments[at].Name) {
+			spec.Arguments[at].Required = false
+		}
 	}
 	return Tool{Spec: spec, Routes: write.routes, Class: write.class, Undo: write.undo, Event: write.event}
 }
@@ -145,6 +151,7 @@ var fieldWrites = map[string]fieldWrite{
 				Relations: []string{"owned_by", "anchored_to", "mentions"},
 			},
 		},
+		extra: blockEditsFields, optional: []string{"quote", "replace_with"},
 	},
 	"dispatch_doc_edit": {
 		class: DocumentEdit, undo: NotUndone, event: "artifact.version",

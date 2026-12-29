@@ -50,6 +50,7 @@ go_library(
         "block_attributes.go",
         "block_ids.go",
         "block_path.go",
+        "block_quote.go",
         "block_views_generated.go",
         "blocks.go",
         "carry_block_ids.go",

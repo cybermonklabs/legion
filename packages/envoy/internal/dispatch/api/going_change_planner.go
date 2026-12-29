@@ -266,7 +266,7 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	}
 	asked := changeplan.Request{Words: w.run.Words, Person: login, Now: w.a.s.clock().Now()}
 	if page != nil {
-		asked.Issue, asked.Project = page.Issue, page.Project
+		asked.Issue, asked.Project, asked.Path = page.Issue, page.Project, page.Path
 	}
 	for _, turn := range turns {
 		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Changed, Dropped: turn.Dropped})

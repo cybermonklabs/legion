@@ -70,6 +70,9 @@ type Source interface {
 	Projects(ctx context.Context) ([]string, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Agents(ctx context.Context, issue string) ([]Agent, error)
+	Documents(ctx context.Context, owner string) ([]Document, error)
+	FindDocuments(ctx context.Context, project, words string) ([]Document, error)
+	DocumentBlocks(ctx context.Context, document string) ([]DocumentBlock, error)
 	Write(ctx context.Context, system, input string) (string, error)
 	Note(ctx context.Context, label string) error
 }
@@ -81,6 +84,7 @@ type Request struct {
 	Earlier []Turn
 	Issue   string
 	Project string
+	Path    string
 	Person  string
 	Now     time.Time
 }
@@ -198,6 +202,7 @@ type planner struct {
 	doubts         map[string]map[string]string
 	texts          map[string]string
 	changes        []agentwire.PlanChange
+	edited         []string
 }
 
 func (p *planner) plan() (*agentwire.PlanProposal, error) {
@@ -209,10 +214,10 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() {
-		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, and message the agents that work on them. What should change, and on which issue?")
+		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, message the agents that work on them, suggest changes to documents and write new ones. What should change, and on which issue?")
 	}
 	if asked.beyond {
-		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions, write specs or documents, or delete anything, yet"); err != nil {
+		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions or delete anything, yet"); err != nil {
 			return nil, err
 		}
 	}
@@ -234,6 +239,13 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	}
 	if err := p.words(asked); err != nil {
 		return nil, err
+	}
+	for _, a := range actions {
+		if asked.actions[a.id] && a.plan != nil {
+			if err := a.plan(p, asked); err != nil {
+				return nil, err
+			}
+		}
 	}
 	switch count := len(p.changes); {
 	case count == 0 && len(p.targets) == 0:
@@ -370,6 +382,7 @@ func (p *planner) summary() string {
 		}
 		_ = json.Unmarshal(change.Arguments, &arguments)
 		switch {
+		case change.Tool == "dispatch_suggest" || change.Tool == "dispatch_artifact":
 		case change.Tool == "dispatch_comment":
 			commented[arguments.Issue] = true
 		case change.Tool == "dispatch_send_to_agent":
@@ -407,6 +420,7 @@ func (p *planner) summary() string {
 	if len(messaged) != 0 {
 		parts = append(parts, "message "+counted(len(messaged), "agent"))
 	}
+	parts = append(parts, p.documentParts()...)
 	summary := strings.Join(parts, " and ")
 	if summary == "" {
 		return ""

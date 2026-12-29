@@ -49,7 +49,7 @@ func (s *server) goingPlanReader(ctx context.Context, q queryer, person model.Ac
 	b := &planBackend{server: s, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
 		writer: issueWriter{actor: person, credential: credential}, issues: make(map[string]model.Issue)}
 	b.lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID}, SessionID: credential.Session,
-		Read: b.read, Document: b.documentIDs, Words: b.words}
+		Read: b.read, Document: b.documentIDs, Words: b.words, Suggestion: b.suggestion}
 	return b, nil
 }
 
@@ -311,6 +311,9 @@ func (b *planBackend) observeDocument(ctx context.Context, change agentwire.Plan
 	base := goingDocumentBase{Version: heads[artifact.ID].newest()}
 	if base.Version == 0 {
 		return shown, goingplan.Refusal{Reason: "the document has no version to review"}
+	}
+	if edits := blockEditsArguments(change.Arguments); change.Tool == "dispatch_suggest" && len(edits) != 0 {
+		return b.observeBlockEdits(ctx, issue, artifact, base, edits, args.Body)
 	}
 	var before, after string
 	summary := args.Summary

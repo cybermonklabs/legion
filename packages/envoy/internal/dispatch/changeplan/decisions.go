@@ -76,7 +76,7 @@ func (p *planner) intent() (intent, error) {
 		"this":      noul("Does `request` point at the open page's issue without its key, with words such as this, it, here or this issue?"),
 		"children":  noul("Does `request` ask to change or move the sub-issues or children that an issue has already, as a group, without naming each of them by key? Answer no when it only asks to put issues under another one."),
 		"described": noul("Does `request` ask to change existing issues that it describes by label, status, priority, assignee, kind or subject and not by key, such as every open bug, the login issues, or the P3s in the backlog? Answer yes also when it names other issues by key beside them."),
-		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues and messages to agents, to ask a person (not an agent) a question, to write or edit a spec or another document, to delete something, or to run something?"),
+		"beyond":    noul("Does `request` ask, beside or instead of changes to the fields of issues, comments on issues, messages to agents and changes to documents, to ask a person (not an agent) a question, to delete something, or to run something?"),
 		"relies":    noul("Must someone read an issue's spec, description or comments to learn which value or which parts `request` asks for, because the request does not state them?"),
 		"mixed":     noul("Does `request` ask for one change to some of the existing issues it describes and a different change to others, such as closing one kind and setting the priority of another kind? Answer no when every issue it describes gets the same change or the same changes."),
 	}

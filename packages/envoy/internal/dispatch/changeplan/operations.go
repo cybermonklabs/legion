@@ -32,6 +32,7 @@ type action struct {
 	values                      func(t target) map[string]agentloop.Question
 	write                       func(p *planner, t target, found answers) map[string]any
 	row                         func(t target, found answers, body string) map[string]any
+	plan                        func(p *planner, asked intent) error
 }
 
 var actions = []action{
@@ -79,6 +80,8 @@ var actions = []action{
 			return row
 		},
 	},
+	{id: "document", question: documentQuestion, plan: (*planner).editDocument},
+	{id: "new_document", question: newDocumentQuestion, plan: (*planner).newDocument},
 }
 
 func (p *planner) commentTargets() ([]target, error) {
@@ -184,7 +187,7 @@ func (p *planner) words(asked intent) error {
 	questions := map[string]agentloop.Question{}
 	for i := range actions {
 		a := &actions[i]
-		if !asked.actions[a.id] {
+		if !asked.actions[a.id] || a.plan != nil {
 			continue
 		}
 		candidates, err := a.targets(p)
@@ -221,7 +224,7 @@ func (p *planner) words(asked intent) error {
 	}
 	for i := range actions {
 		a := &actions[i]
-		if asked.actions[a.id] && !slices.ContainsFunc(picked, func(c chosen) bool { return c.action == a }) {
+		if asked.actions[a.id] && a.plan == nil && !slices.ContainsFunc(picked, func(c chosen) bool { return c.action == a }) {
 			if len(p.changes) == 0 && len(picked) == 0 {
 				return ask("%s. Which one do you mean?", a.missing)
 			}
@@ -256,7 +259,7 @@ func (p *planner) words(asked intent) error {
 
 func (p *planner) leaveOut(asked intent) error {
 	for _, a := range actions {
-		if !asked.actions[a.id] {
+		if !asked.actions[a.id] || a.plan != nil {
 			continue
 		}
 		if len(p.changes) == 0 {

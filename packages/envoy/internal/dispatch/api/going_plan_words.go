@@ -81,6 +81,9 @@ func (b *planBackend) tell(ctx context.Context, plan *goingplan.Plan) error {
 			continue
 		}
 		plan.Rows[landing.Row].Result = goingRowResult(plan.Rows[landing.Row], landing.Reversal)
+		if kept := goingKeptDocument(plan.Rows[landing.Row], landing.Reversal); kept != "" {
+			plan.Rows[landing.Row].Reason = kept
+		}
 		if landing.Effect == nil || landing.Effect.Kind != "create" {
 			continue
 		}

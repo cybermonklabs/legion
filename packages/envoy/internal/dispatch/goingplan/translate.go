@@ -22,6 +22,8 @@ type Lookups struct {
 	Read      func(ctx context.Context, kind, reference string) (json.RawMessage, error)
 	Document  func(ctx context.Context, issue, artifact string) (canonicalIssue, artifactID string, err error)
 	Words     func(ctx context.Context, tool string, args map[string]any) (Words, error)
+	// Suggestion reads the document as it stands and returns the suggestion that makes edits.
+	Suggestion func(ctx context.Context, artifact string, edits []BlockEdit) (Suggestion, error)
 }
 
 // Words is what a text or send row changes as the person sees it: the record it acts on, the
@@ -384,11 +386,14 @@ func translateDocument(ctx context.Context, lookups Lookups, name string, tool g
 	var body map[string]any
 	if name == "dispatch_suggest" {
 		key, value = "key", issue
-		anchor := pickFields(args, "quote", "occurrence")
+		anchor, suggestion, err := suggestionAnchor(ctx, lookups, artifact, args)
+		if err != nil {
+			return Call{}, err
+		}
 		anchor["artifact"] = artifact
 		body = pickFields(args, "body")
 		body["anchor"] = anchor
-		body["suggestion"] = pickFields(args, "replace_with")
+		body["suggestion"] = suggestion
 	} else {
 		body = pickFields(args, "ops", "precondition", "summary")
 	}

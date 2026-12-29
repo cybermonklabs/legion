@@ -37,9 +37,10 @@ type Observation struct {
 }
 
 // Row is a proposed change. Needs names zero-based earlier rows, not issue IDs. Created is the
-// key of the issue a done row filed, Reason says in words why a row failed or was skipped, and
-// Result says whether Undo reversed a done row (undone) or whether a sent row stays sent
-// (sent_not_undone); only a read of the plan fills them, from what the rows' landings recorded.
+// key of the issue a done row filed, Reason says in words why a row failed or was skipped, or why
+// Undo kept a done document row, and Result says whether Undo reversed a done row (undone) or
+// whether a sent row stays sent (sent_not_undone); only a read of the plan fills them, from what
+// the rows' landings recorded.
 type Row struct {
 	Number    int                   `json:"row"`
 	Tool      string                `json:"tool"`
@@ -121,6 +122,9 @@ func Build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposa
 		}
 		if shown.Deleted {
 			return Plan{}, changeError(index, change.Tool, refusal("the item was deleted"))
+		}
+		if err := blockEditsHeld(change, shown); err != nil {
+			return Plan{}, changeError(index, change.Tool, err)
 		}
 		if shown.Item == "" {
 			return Plan{}, changeError(index, change.Tool, errors.New("backend did not identify the item"))
