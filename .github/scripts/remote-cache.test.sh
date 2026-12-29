@@ -90,6 +90,35 @@ check "drain warns of the refused calls" "$(is "$output" "::warning::$refusals 2
 drain capture
 check "capture passes" "$(is "$status" 0)"
 check "capture leaves the report to drain" "$(is "$output" "")"
+trace_status=0
+python3 - "$RUNNER_TEMP/bazel-bep/cache-access.jsonl" "$hash" <<'PY' || trace_status=$?
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+
+trace, digest = sys.argv[1:]
+try:
+    header, *events = map(json.loads, Path(trace).read_text().splitlines())
+except (OSError, ValueError) as error:
+    raise SystemExit(f"cannot read cache access trace: {error}")
+
+expected_header = {
+    "format": 1,
+    "run": "github:12",
+    "job": "1:ci",
+    "scope": "shared",
+    "queue_pending": 0,
+    "truncated": False,
+}
+if header != expected_header:
+    raise SystemExit(f"unexpected cache access trace header: {header!r}")
+
+upload_time = int(datetime.fromisoformat("2026-12-28T10:00:02+00:00").timestamp())
+if [upload_time, "put", digest, None] not in events:
+    raise SystemExit("cache access trace is missing the fixture's upload")
+PY
+check "capture records the run identity and completed upload" "$(is "$trace_status" 0)"
 
 mkdir "$work/bin"
 printf '#!/bin/sh\nexec sleep 60\n' > "$work/bin/du"
