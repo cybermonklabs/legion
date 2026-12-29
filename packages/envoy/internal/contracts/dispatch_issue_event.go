@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // DispatchPayloadSummary is the one-line summary in an outbox envelope. A listener uses the
@@ -122,6 +124,25 @@ func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) boo
 	return ok && !sees(project)
 }
 
+const hiddenAttributionReason = "the source of this change is not shown"
+
+// A move to a hidden issue can quote a branch that names the issue in lower case, which is no key.
+func hideAttributionReason(payload map[string]json.RawMessage, sees func(project string) bool) bool {
+	var reason string
+	if json.Unmarshal(payload["reason"], &reason) != nil {
+		return false
+	}
+	hidden := func(key string) bool {
+		project, ok := IssueProject(key)
+		return ok && !sees(project)
+	}
+	if !hiddenDispatchIssueKey(payload["to"], sees) && !slices.ContainsFunc(prtext.Keys(reason), hidden) {
+		return false
+	}
+	payload["reason"] = json.RawMessage(`"` + hiddenAttributionReason + `"`)
+	return true
+}
+
 func redactDispatchIssueEvent(kind string, stored json.RawMessage, payload map[string]json.RawMessage, sees func(project string) bool) (json.RawMessage, error) {
 	hidden := func(key string) bool {
 		project, ok := IssueProject(key)
@@ -139,6 +160,7 @@ func redactDispatchIssueEvent(kind string, stored json.RawMessage, payload map[s
 	nullKey("parent")
 	nullKey("priority_from")
 	if kind == "issue.pull_request_attribution_changed" {
+		changed = hideAttributionReason(payload, sees) || changed
 		nullKey("from")
 		nullKey("to")
 	}

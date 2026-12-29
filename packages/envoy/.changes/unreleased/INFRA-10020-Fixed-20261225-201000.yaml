@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Once a project is private, a caller who cannot see it no longer finds it through delivery records.
+  A caller who does not see every project gets no `last_event_at` from `GET /api/v2/settings/delivery`, and a fixed text in place of `last_error`.
+  A `check.state_changed` event leaves out the pull requests that its reader cannot see.
+time: 2026-12-25T20:10:00Z
+custom:
+  Issue: INFRA-10020

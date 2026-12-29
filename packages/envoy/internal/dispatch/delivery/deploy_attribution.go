@@ -261,16 +261,38 @@ func attributePullRequest(ctx context.Context, pool *store.Pool, pr unattributed
 
 func pullRequestShipJoin(alias string) string {
 	return `left join lateral (
-			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at
+			select d.id as ship_deploy, d.run_id as ship_run, d.deployed_at as ship_at, d.repo as ship_repo
 			from deploys d
 			where d.id = ` + alias + `.deploy_id
 		) ship on true`
 }
 
+// The first deploy of each repository is found by walking the programs of deploys_newest, which searches the bare
+// columns. A policy keeps Postgres from searching deploys_repository_deployed for a request, since lower() is not
+// leakproof, and each pull request would then read every deploy. Rows may still spell one repository in several cases.
 const pullRequestShipColumns = `ship.ship_deploy, ship.ship_run, ship.ship_at,
 	merged_at >= (
-		select min(earliest.deployed_at) from deploys earliest
-		where lower(earliest.repo) = (select lower(shipping.repo) from deploys shipping where shipping.id = ship.ship_deploy)
+		with recursive programs (repo, program) as (
+			(select d.repo, d.program from deploys d order by d.repo, d.program limit 1)
+			union all
+			select following.repo, following.program
+			from programs
+			cross join lateral (
+				select d.repo, d.program from deploys d
+				where (d.repo, d.program) > (programs.repo, programs.program)
+				order by d.repo, d.program limit 1
+			) following
+		), first_deploys as materialized (
+			select lower(programs.repo) as repo, min(earliest.deployed_at) as deployed_at
+			from programs
+			cross join lateral (
+				select d.deployed_at from deploys d
+				where d.repo = programs.repo and d.program = programs.program
+				order by d.deployed_at limit 1
+			) earliest
+			group by lower(programs.repo)
+		)
+		select first_deploys.deployed_at from first_deploys where first_deploys.repo = lower(ship.ship_repo)
 	) as ship_lead_timed`
 
 func scanShippedPullRequest(row pgx.Row, extra ...any) (DeliveryPullRequest, error) {

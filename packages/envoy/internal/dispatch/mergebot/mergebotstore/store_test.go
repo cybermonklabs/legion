@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -442,6 +443,59 @@ func TestAReaderAnswersTheSnapshotOfTheRequestTransactionItIsGiven(t *testing.T)
 		}},
 		{"DayTreeChecks", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
 			return counted(mergebotstore.NewReader(q).DayTreeChecks(ctx, repo, day))
+		}},
+	})
+}
+
+func TestDeliveryReadsAnswerTheSnapshotOfTheRequestTransactionTheyAreGiven(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	repo := "acme/widgets"
+	settings := delivery.DeliverySettings{DeployRepo: repo, ProductionJobNames: []string{"production"}}
+	noon := day.Add(12 * time.Hour)
+	commit := func(n int) {
+		t.Helper()
+		at := day.Add(time.Duration(n) * time.Hour)
+		exec := func(sql string, args ...any) {
+			t.Helper()
+			if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		exec(`insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, unfetchable_at)
+			values ($1, $2::int, 'feat: a widget', 'https://github.com/acme/widgets/pull/' || $2::int::text, 'octocat', $3, $3, $3)`, repo, n, at)
+		exec(`insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, created_at, url, head_branch, event)
+			values ($1, $2::bigint, 'deploy', 'head', $3, $3, $3, 'https://github.com/acme/widgets/actions/runs/' || $2::bigint::text, 'main', 'push')`, repo, n, at)
+		exec(`insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion)
+			values ($1, $2, 'production', $3, $3, 'success'), ($1, $2, 'smoke', $3, $3, 'failure')`, repo, n, at)
+		exec(`insert into merge_bot_queue_reads (repo, read_at, groups, entries)
+			select $1::text, $2::timestamptz, merge_window_queue_groups(entries), entries
+			from (select jsonb_agg(jsonb_build_object('number', k, 'head', 'head', 'position', k, 'state', 'QUEUED')) as entries from generate_series(1, $3::int) k) queue`, repo, at, n)
+	}
+	window := func(count func(delivery.MergedRows, delivery.Deploys) int) func(context.Context, store.Queryer) (int, error) {
+		return func(ctx context.Context, q store.Queryer) (int, error) {
+			merged, deploys, err := delivery.ReadWindowRows(ctx, q, settings, day, noon, true, true)
+			return count(merged, deploys), err
+		}
+	}
+	requireSnapshotReads(t, database, commit, []snapshotRead{
+		{"the pull requests of ReadWindowRows", 1, 2, window(func(m delivery.MergedRows, _ delivery.Deploys) int { return len(m.PullRequests) })},
+		{"the deploy runs of ReadWindowRows", 1, 2, window(func(m delivery.MergedRows, _ delivery.Deploys) int { return len(m.ApplyRuns) })},
+		{"the named and failed jobs of ReadWindowRows", 2, 4, window(func(m delivery.MergedRows, _ delivery.Deploys) int {
+			jobs := 0
+			for _, own := range m.ApplyJobs {
+				jobs += len(own)
+			}
+			return jobs
+		})},
+		{"the deploys of ReadWindowRows", 1, 2, window(func(_ delivery.MergedRows, d delivery.Deploys) int { return len(d.Applies) })},
+		{"ListPullRequestsWaitingAt", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			return counted(delivery.ListPullRequestsWaitingAt(ctx, q, repo, noon))
+		}},
+		{"CountUnfetchablePullRequests", 1, 2, delivery.CountUnfetchablePullRequests},
+		{"the queue entries of ReadWindowTailIn", 1, 2, func(ctx context.Context, q store.Queryer) (int, error) {
+			tail, err := delivery.ReadWindowTailIn(ctx, q, repo, nil, noon)
+			return tail.QueueEntries, err
 		}},
 	})
 }

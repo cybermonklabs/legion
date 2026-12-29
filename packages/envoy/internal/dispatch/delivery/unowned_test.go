@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -61,7 +62,7 @@ func TestListUnownedP0(t *testing.T) {
 		{key: "ACMEB-1", number: 1, title: "another project's unowned P0", status: "todo", priority: &p0},
 	})
 
-	unowned, err := ListUnownedP0(ctx, pool, "")
+	unowned, err := ListUnownedP0(ctx, pool, "", false)
 	if err != nil {
 		t.Fatalf("ListUnownedP0: %v", err)
 	}
@@ -74,7 +75,7 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 = %+v, want %+v (open, P0, neither claimed nor routed; project then number)", unowned, want)
 	}
 
-	acme, err := ListUnownedP0(ctx, pool, "ACME")
+	acme, err := ListUnownedP0(ctx, pool, "ACME", false)
 	if err != nil {
 		t.Fatalf("ListUnownedP0 of ACME: %v", err)
 	}
@@ -82,7 +83,7 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 of ACME = %+v, want %+v (its open P0 issues neither claimed nor routed, by number)", acme, want)
 	}
 	for project, want := range map[string]int{"ACME": 2, "ACMEB": 1} {
-		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
+		if count, err := CountUnownedP0(ctx, pool, project, false); err != nil || count != want {
 			t.Errorf("CountUnownedP0 of %s = %d, %v; want %d, the length of its list", project, count, err, want)
 		}
 	}
@@ -100,7 +101,7 @@ func TestListUnownedP0(t *testing.T) {
 		{key: "ACME-160", number: 160, title: "inheriting, closed", status: "done", parent: "ACME-2"},
 	})
 	atCap, pastCap := seedChainPastTheCap(t, ctx, pool, "ACMEC")
-	unowned, err = ListUnownedP0(ctx, pool, "")
+	unowned, err = ListUnownedP0(ctx, pool, "", false)
 	if err != nil {
 		t.Fatalf("ListUnownedP0 with the inheriting issues: %v", err)
 	}
@@ -137,7 +138,10 @@ func TestListUnownedP0(t *testing.T) {
 	if !slices.Equal(got, wantKeys) {
 		t.Fatalf("ListUnownedP0 with the inheriting issues = %v, want %v (project then number)", got, wantKeys)
 	}
-	acme, err = ListUnownedP0(ctx, pool, "ACME")
+	if climbed, err := ListUnownedP0(ctx, pool, "", true); err != nil || !slices.Equal(climbed, unowned) {
+		t.Errorf("where nothing is hidden, a reader who may not see every issue gets %+v, %v; want the same list %+v", climbed, err, unowned)
+	}
+	acme, err = ListUnownedP0(ctx, pool, "ACME", false)
 	if err != nil {
 		t.Fatalf("ListUnownedP0 of ACME with the inheriting issues: %v", err)
 	}
@@ -149,8 +153,10 @@ func TestListUnownedP0(t *testing.T) {
 		t.Fatalf("ListUnownedP0 of ACME with the inheriting issues = %v, want %v (by number)", got, want)
 	}
 	for project, want := range map[string]int{"ACME": 7, "ACMEB": 1, "ACMEC": 2} {
-		if count, err := CountUnownedP0(ctx, pool, project); err != nil || count != want {
-			t.Errorf("CountUnownedP0 of %s with the inheriting issues = %d, %v; want %d", project, count, err, want)
+		for _, hidesRows := range []bool{false, true} {
+			if count, err := CountUnownedP0(ctx, pool, project, hidesRows); err != nil || count != want {
+				t.Errorf("CountUnownedP0 of %s with the inheriting issues, hidesRows %t = %d, %v; want %d", project, hidesRows, count, err, want)
+			}
 		}
 	}
 	open, err := OpenP0Keys(ctx, pool)
@@ -161,6 +167,59 @@ func TestListUnownedP0(t *testing.T) {
 		if _, p0 := open[key]; !p0 {
 			t.Errorf("OpenP0Keys does not hold %s, an open child of the P0 ACME-2 with no priority of its own", key)
 		}
+	}
+}
+
+func TestAnUnownedIssueBelowAHiddenP0ParentIsListedAndCounted(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	requests := storetest.Request(t, database).Pool
+	p0, p1 := 0, 1
+	route := "role:dora"
+	seedUnownedIssueProject(t, ctx, pool, "HIDE", []unownedSeed{
+		{key: "HIDE-1", number: 1, title: "the hidden P0", status: "todo", priority: &p0},
+	})
+	if _, err := pool.Exec(ctx, `update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`); err != nil {
+		t.Fatalf("make HIDE private: %v", err)
+	}
+	seedUnownedIssueProject(t, ctx, pool, "ACME", []unownedSeed{
+		{key: "ACME-1", number: 1, title: "one level below", status: "todo", parent: "HIDE-1"},
+		{key: "ACME-2", number: 2, title: "two levels below", status: "todo", parent: "ACME-1"},
+		{key: "ACME-3", number: 3, title: "its own P1 below", status: "todo", priority: &p1, parent: "HIDE-1"},
+		{key: "ACME-4", number: 4, title: "routed below", status: "todo", route: &route, parent: "HIDE-1"},
+		{key: "ACME-5", number: 5, title: "a P0 of its own", status: "todo", priority: &p0},
+	})
+	own := UnownedIssue{Key: "ACME-5", Title: "a P0 of its own"}
+	visible := []UnownedIssue{{Key: "ACME-1", Title: "one level below"}, {Key: "ACME-2", Title: "two levels below"}, own}
+	for _, reader := range []struct {
+		name          string
+		viewer        store.Viewer
+		want, descent []UnownedIssue
+	}{
+		{"a full member outside the private project", store.Viewer{Person: "reader@example.com", Sees: []string{"ACME"}, Open: true},
+			visible, []UnownedIssue{own}},
+		{"a member limited to the child's project", store.Viewer{Person: "limited@example.com", Sees: []string{"ACME"}},
+			visible, []UnownedIssue{own}},
+		{"a member of the private project", store.Viewer{Person: "member@example.com", Sees: []string{"ACME", "HIDE"}, Open: true},
+			append(slices.Clone(visible), UnownedIssue{Key: "HIDE-1", Title: "the hidden P0"}),
+			append(slices.Clone(visible), UnownedIssue{Key: "HIDE-1", Title: "the hidden P0"})},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			as := store.WithViewer(ctx, reader.viewer)
+			if listed, err := ListUnownedP0(as, requests, "", true); err != nil || !slices.Equal(listed, reader.want) {
+				t.Errorf("the unowned P0 issues = %+v, %v; want %+v", listed, err, reader.want)
+			}
+			if listed, err := ListUnownedP0(as, requests, "ACME", true); err != nil || !slices.Equal(listed, visible) {
+				t.Errorf("the unowned P0 issues of ACME = %+v, %v; want %+v", listed, err, visible)
+			}
+			if count, err := CountUnownedP0(as, requests, "ACME", true); err != nil || count != len(visible) {
+				t.Errorf("the count of ACME = %d, %v; want %d", count, err, len(visible))
+			}
+			if listed, err := ListUnownedP0(as, requests, "", false); err != nil || !slices.Equal(listed, reader.descent) {
+				t.Errorf("control: the descent from the P0 issues that the reader sees = %+v, %v; want %+v", listed, err, reader.descent)
+			}
+		})
 	}
 }
 

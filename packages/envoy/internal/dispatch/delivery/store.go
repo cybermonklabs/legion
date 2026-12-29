@@ -19,6 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// OwnerReadsDeliverySettings reads the deployment's operational configuration for authenticated
+// delivery readers without exposing its server-only table to ordinary request SQL.
+const OwnerReadsDeliverySettings store.OwnerRule = "read the deployment's delivery configuration"
+
+// OwnerWritesDeliverySettings saves an authorized settings write and resets its reconcile progress.
+// Both tables are server-owned operational state, not repository or pull-request content.
+const OwnerWritesDeliverySettings store.OwnerRule = "save the deployment's delivery configuration"
+
 const SettingsColumns = `deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name, pr_checks_workflow_path, population_authors, excluded_repos, staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, last_event_at, last_reconcile_at, last_error, updated_by, updated_at`
 
 func ScanSettings(row pgx.Row) (DeliverySettings, error) {
@@ -41,7 +49,12 @@ func ScanSettings(row pgx.Row) (DeliverySettings, error) {
 var ErrNoSettings = errors.New("delivery settings are not configured")
 
 func GetSettings(ctx context.Context, q store.Queryer) (DeliverySettings, error) {
-	settings, err := ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
+	var settings DeliverySettings
+	err := store.AsOwnerIn(ctx, q, OwnerReadsDeliverySettings, func(q store.Queryer) error {
+		var err error
+		settings, err = ScanSettings(q.QueryRow(ctx, `select `+SettingsColumns+` from delivery_settings where singleton`))
+		return err
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return DeliverySettings{}, ErrNoSettings
@@ -63,7 +76,15 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	if excludedRepos == nil {
 		excludedRepos = []string{}
 	}
-	return ScanSettings(pool.QueryRow(ctx, `
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	var saved DeliverySettings
+	err = store.AsOwner(ctx, tx, OwnerWritesDeliverySettings, func(tx pgx.Tx) error {
+		var err error
+		saved, err = ScanSettings(tx.QueryRow(ctx, `
 		with cleared as (delete from delivery_reconcile_progress)
 		insert into delivery_settings (
 			singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
@@ -88,10 +109,19 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 			updated_by = excluded.updated_by,
 			updated_at = now()
 		returning `+SettingsColumns,
-		settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
-		settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
-		settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
-	))
+			settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
+			settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
+			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
+		))
+		return err
+	})
+	if err != nil {
+		return DeliverySettings{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return DeliverySettings{}, err
+	}
+	return saved, nil
 }
 
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {
@@ -461,11 +491,14 @@ func ListPullRequestsWaitingAt(ctx context.Context, q store.Queryer, deployRepo 
 	return waiting, rows.Err()
 }
 
+var pullRequestsWaitingAt = `from delivery_pull_requests pr
+		` + pullRequestShipJoin("pr") + `
+		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)`
+
 var pullRequestsWaitingAtQuery = `
 		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
-		from delivery_pull_requests pr
-		` + pullRequestShipJoin("pr") + `
-		where lower(pr.repo) = lower($1) and pr.merged_at < $2 and (ship.ship_at is null or ship.ship_at >= $2)
+		` + pullRequestsWaitingAt + `
+			and (` + pullRequestItemAdmissionPredicate("pr.repo", "pr.number", "select pr.repo, pr.number "+pullRequestsWaitingAt) + `)
 		order by pr.merged_at, (pr.repo || '#' || pr.number) collate "C"
 		limit $3`
 
@@ -503,9 +536,11 @@ func MarkPullRequestUnfetchable(ctx context.Context, pool *store.Pool, repo stri
 	return err
 }
 
-func CountUnfetchablePullRequests(ctx context.Context, pool *store.Pool) (int, error) {
+func CountUnfetchablePullRequests(ctx context.Context, q store.Queryer) (int, error) {
 	var count int
-	err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where unfetchable_at is not null`).Scan(&count)
+	const unfetchable = `from delivery_pull_requests where unfetchable_at is not null`
+	err := q.QueryRow(ctx, `select count(*) `+unfetchable+`
+		and (`+pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number", "select repo, number "+unfetchable)+`)`).Scan(&count)
 	return count, err
 }
 
@@ -550,7 +585,7 @@ func listPullRequests(ctx context.Context, pool *store.Pool, query string, args 
 
 const RunColumns = `repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt`
 
-const runCreatedAt = `coalesce(r.created_at, r.started_at)`
+var runCreatedAt = store.FallbackKey("r.created_at", "r.started_at")
 
 func ScanRun(row pgx.Row) (DeliveryRun, error) {
 	return scanRun(row)
@@ -898,8 +933,8 @@ func ListRunJobsForRuns(ctx context.Context, q store.Queryer, repo string, runID
 	return runJobsByRun(ctx, q, runIDs, runJobsNamedForRunsQuery, repo, runIDs, names)
 }
 
-func listRunJobsFailedForRuns(ctx context.Context, pool *store.Pool, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
-	return runJobsByRun(ctx, pool, runIDs, runJobsFailedForRunsQuery, repo, runIDs, nonNil(names))
+func listRunJobsFailedForRuns(ctx context.Context, q store.Queryer, repo string, runIDs []int64, names []string) (map[int64][]DeliveryRunJob, error) {
+	return runJobsByRun(ctx, q, runIDs, runJobsFailedForRunsQuery, repo, runIDs, nonNil(names))
 }
 
 func namedAndFailedJobs(runs []DeliveryRun, named, failed map[int64][]DeliveryRunJob) map[int64][]DeliveryRunJob {
@@ -975,10 +1010,12 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
+// applyRunsCreated takes the end from a select of its own, since a policy keeps a comparison with COALESCE out of the index,
+// whatever it is over.
 func applyRunsCreated(start, end string) string {
-	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= coalesce((
+	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= (select coalesce((
 			` + firstShipCompletion("$1", "$4", "$5", ">= "+end) + `
-		), 'infinity')`
+		), 'infinity'))`
 }
 
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated
@@ -1004,12 +1041,12 @@ var windowRunsQuery = `
 		order by ` + runCreatedAt + `, r.run_id
 		limit $6`
 
-func listWindowRuns(ctx context.Context, pool *store.Pool, repo string, production Production, from, to time.Time, started bool) (windowRuns, error) {
+func listWindowRuns(ctx context.Context, q store.Queryer, repo string, production Production, from, to time.Time, started bool) (windowRuns, error) {
 	query := windowApplyRunsQuery
 	if started {
 		query = windowRunsQuery
 	}
-	rows, err := pool.Query(ctx, query, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
+	rows, err := q.Query(ctx, query, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow)
 	if err != nil {
 		return windowRuns{}, err
 	}
@@ -1128,14 +1165,17 @@ func runsWithJobsStartedIn(ctx context.Context, q store.Queryer, repo string, ki
 
 const maxPullRequestsPerWindow = 50_000
 
-func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
-	rows, err := q.Query(ctx, `
-		select `+PullRequestColumns+`, `+pullRequestShipColumns+`
-		from delivery_pull_requests `+pullRequestShipJoin("delivery_pull_requests")+`
+var pullRequestsInWindowQuery = `
+		select ` + PullRequestColumns + `, ` + pullRequestShipColumns + `
+		from delivery_pull_requests ` + pullRequestShipJoin("delivery_pull_requests") + `
 		where merged_at >= $1 and merged_at < $2
+			and (` + pullRequestItemAdmissionPredicate("delivery_pull_requests.repo", "delivery_pull_requests.number",
+	"select repo, number from delivery_pull_requests where merged_at >= $1 and merged_at < $2") + `)
 		order by merged_at, (repo || '#' || number) collate "C"
-		limit $3
-	`, from, to, maxPullRequestsPerWindow)
+		limit $3`
+
+func ListPullRequestsInWindow(ctx context.Context, q store.Queryer, from, to time.Time) ([]DeliveryPullRequest, error) {
+	rows, err := q.Query(ctx, pullRequestsInWindowQuery, from, to, maxPullRequestsPerWindow)
 	return scanPullRequests(rows, err)
 }
 

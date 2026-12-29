@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
-	"github.com/sjawhar/envoy/poolguard"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type deliveryPipelineResponse struct {
@@ -35,20 +35,40 @@ type pipelinePopulation struct {
 }
 
 func (s *server) readPipelinePopulation(ctx context.Context, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
+	readCtx, tx, _, err := s.beginItemRead(ctx)
+	if err != nil {
+		return pipelinePopulation{}, err
+	}
+	defer tx.Rollback(readCtx)
+	return s.readPipelinePopulationOn(readCtx, tx, settings, at)
+}
+
+func (s *server) readPipelinePopulationOn(ctx context.Context, q store.Queryer, settings delivery.DeliverySettings, at time.Time) (pipelinePopulation, error) {
 	from := measures.WindowStart(at)
 	to := from.AddDate(0, 0, measures.ShownDayCount)
 	var pop pipelinePopulation
-	if err := poolguard.ReadSideBySide(ctx,
+	reads := []func(context.Context) error{
 		func(ctx context.Context) error {
-			ci, err := delivery.ReadCIRows(ctx, s.deps.Store.Pool, settings.DeployRepo, from, to, measures.DeployCardJobNames(measures.DeployCards(settings)))
+			ci, err := delivery.ReadCIRows(ctx, q, settings.DeployRepo, from, to, measures.DeployCardJobNames(measures.DeployCards(settings)))
 			pop.checks, pop.deploys = ci.Checks, ci.Deploys
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pop.leadTimes, err = s.readDeliveryRows(ctx, settings, from, to, url.Values{}, false, false)
+			pop.leadTimes, err = s.readDeliveryRowsOn(ctx, q, settings, from, to, url.Values{}, false, false)
 			return err
 		},
-	); err != nil {
+	}
+	for _, read := range reads {
+		if err := read(ctx); err != nil {
+			return pipelinePopulation{}, err
+		}
+	}
+	viewer, err := s.requestViewer(ctx)
+	if err != nil {
+		return pipelinePopulation{}, err
+	}
+	pop.checks, err = s.projectDeliveryCheckRunsOn(ctx, q, viewer, settings.DeployRepo, pop.checks)
+	if err != nil {
 		return pipelinePopulation{}, err
 	}
 	return pop, nil

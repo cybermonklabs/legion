@@ -244,6 +244,20 @@ The three share one module, which pins their dependency versions, and one image;
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.
   PL/pgSQL keeps the plan of a function's first call for the whole session, so the triggers compare the old and the new rows of a statement without a join: a nested loop that suits one row takes minutes for a thousand.
 
+- Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
+  Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
+  Aggregate readers retain their existing caller restrictions and omit inaccessible pull request identities.
+  Repository count residuals require a separately approved reader population.
+  Both session-group tables are server-only; a declared owner read inspects complete membership and lists a group only when every member session is visible.
+  Unset viewer settings admit no session group.
+  The delivery settings answer their configured names as they were typed, since a save sends back the whole form that was read; the time of the last GitHub event and the reconcile error are about no project that the server can name, so a caller who does not see every project gets neither.
+  Delivery-settings reads retain their full-member admission.
+  Operational settings, compatibility markers and pending changes deny direct request SQL; declared owner operations read settings, while owner-run triggers maintain pending changes and staging prefixes without granting callers a privileged writer.
+  Session-group membership holds no protection keys and takes no part in session-key propagation.
+  Earlier releases retain their group mutations against the server-owned storage.
+  Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
+  Title selection uses the projected display fields so a query cannot match a hidden reference.
+
 - The GitHub proxy, the forward-merge read, the setting of an architecture or spec source and the record of a result or a deploy tell a reader nothing of a repository or an item that is hidden from them (`internal/dispatch/api/repository_admission.go`).
   A repository that only hidden projects name answers as one that the App is not installed on.
   An item that a hidden issue claims answers as one that the repository does not hold.

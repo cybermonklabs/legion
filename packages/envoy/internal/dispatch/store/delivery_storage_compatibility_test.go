@@ -196,6 +196,7 @@ func TestDeliveryStorageCutoverKeepsQueueOrderAndStagingPrefixes(t *testing.T) {
 			on conflict(repo,id) do update set sha=excluded.sha`, repo, stagingID)
 		checkPrefixes()
 	}
+	// A repository has one staging in flight at a time.
 	exec(`update merge_bot_stagings set ended_at=now(),verdict='not_ready' where repo=$1 and id=$2`, repo, stagingID)
 	checkPrefixes()
 	const unbuiltID = "00000000-0000-4000-8000-000000000080"

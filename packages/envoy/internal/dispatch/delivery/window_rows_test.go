@@ -274,11 +274,11 @@ func TestTheWindowsRunsReadIsBoundedThroughItsIndexes(t *testing.T) {
 		indexes              map[string][]string
 	}{
 		{"window_apply_runs", windowApplyRunsQuery, window.parameters, window.literals, "$2",
-			map[string][]string{"delivery_runs_kind_created": {">=", "<="}}},
+			map[string][]string{"delivery_runs_kind_created_or_started": {">=", "<="}}},
 		{"window_runs", windowRunsQuery, window.parameters, window.literals, "$2",
-			map[string][]string{"delivery_runs_kind_created": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
+			map[string][]string{"delivery_runs_kind_created_or_started": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
 		{"days_runs", daysRunsQuery, days.parameters, days.literals, "from_at",
-			map[string][]string{"delivery_runs_kind_created": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
+			map[string][]string{"delivery_runs_kind_created_or_started": {">=", "<="}, "delivery_runs_kind_started_at": {">=", "<"}}},
 	} {
 		plan := explaintest.GenericPlan(t, ctx, connection, read.name, read.statement, read.parameters, read.literals,
 			"set local enable_seqscan = off", "set local enable_bitmapscan = off")
