@@ -69,9 +69,10 @@ body: |-
   grant admits the inbox again, the connection reconnects by itself, and the outbox sends again
   once the new life's subscription is confirmed. During a NATS outage the deploy order is the only
   guard against a release whose grant lacks the inbox, since a Dispatch that cannot reach NATS has
-  sent no subscription and serves. On `aws:Dispatch` the container's health check reads `/livez`
-  in place of `/healthz`, so the load balancer's target group is the one check on which ECS
-  replaces a task that reads the outcome. A NATS server that grants Dispatch by hand must give it
+  sent no subscription and serves. On `aws:Dispatch`, whatever `ownReplyInbox` says, the container's
+  health check reads `/livez` in place of `/healthz`, so the load balancer's target group is the one
+  check on which ECS replaces a task that reads the outcome, and taking this version replaces the
+  task once, with a short outage on a tailnet. A NATS server that grants Dispatch by hand must give it
   the one subscribe entry `_INBOX_envoy.dispatch.<machine id>.>`: under a grant split into
   `<inbox>.*` and `<inbox>.*.>` of the outbox's inbox, nats-server 2.15.4 refuses the reply path's
   subscription to the whole inbox, and Dispatch stays not ready. The grant must also hold no
