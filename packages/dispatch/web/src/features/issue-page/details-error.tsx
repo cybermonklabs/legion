@@ -73,6 +73,7 @@ export function DetailsErrorLine({
       {onRetry === undefined ? null : (
         <PageButton
           {...retry.props}
+          data-acts-at-once={retrying === undefined ? "" : undefined}
           pending={retry.out}
           {...(refused === undefined ? {} : { refused })}
         >

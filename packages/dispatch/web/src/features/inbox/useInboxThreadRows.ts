@@ -17,12 +17,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import {
-  type PageRead,
-  readFailed,
-  usePageRead,
-  usePageReads,
-} from "../../api/page-error";
+import { type PageRead, readFailed, usePageRead, usePageReads } from "../../api/page-error";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -313,8 +308,7 @@ export function useInboxThreadRows({
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
     answersError: done && answersRead.error instanceof Error ? answersRead.error : undefined,
     answersRetry: { onRetry: () => void answers.refetch(), reads: [answersRead] },
-    dismissedError:
-      done && dismissedRead.error instanceof Error ? dismissedRead.error : undefined,
+    dismissedError: done && dismissedRead.error instanceof Error ? dismissedRead.error : undefined,
     dismissedRetry: { onRetry: () => void dismissed.refetch(), reads: [dismissedRead] },
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,

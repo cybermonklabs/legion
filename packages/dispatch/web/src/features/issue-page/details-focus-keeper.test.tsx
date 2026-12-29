@@ -12,6 +12,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type { Subscriber } from "../../api/types";
+import * as focusPlace from "../../components/focus-place";
 import { ACTION_BOUND_MS, ARM_ON_PRESS } from "../../components/focus-place";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { subscriber } from "../inbox/ask-recipients-fixture";
@@ -1378,3 +1379,44 @@ test("Details' own drawer keeps the focus inside it when the control that held i
     restore();
   }
 });
+
+test.each(["write", "read"] as const)(
+  "recovery beside a Details Retry that starts a %s chooses a safe control",
+  async (kind) => {
+    const user = userEvent.setup();
+    const restore = chromiumLayout(inPageOrder);
+    let asked = 0;
+    const view = render(
+      <main>
+        <button type="button">Back</button>
+        <DetailsErrorLine
+          message="The operation failed."
+          onRetry={() => {
+            asked += 1;
+          }}
+          retrying={kind === "read" ? false : undefined}
+        />
+      </main>
+    );
+    try {
+      const retry = screen.getByRole("button", { name: "Retry" });
+      const notice = document.createElement("button");
+      notice.textContent = "Retry read";
+      retry.parentElement?.append(notice);
+      focusPlace.errorGoes(notice);
+      const recover = focusPlace.returnFromPlaceOf(notice);
+      act(() => {
+        notice.focus();
+        notice.remove();
+        recover();
+      });
+      expect(kind === "read" ? retry : screen.getByRole("button", { name: "Back" })).toHaveFocus();
+      expect(asked).toBe(0);
+      await user.click(retry);
+      expect(asked).toBe(1);
+    } finally {
+      view.unmount();
+      restore();
+    }
+  }
+);

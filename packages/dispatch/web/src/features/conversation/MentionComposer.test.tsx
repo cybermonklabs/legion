@@ -60,6 +60,7 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import * as focusPlace from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
@@ -4830,6 +4831,82 @@ test("the issue page's box draws its host's Retry word beside a refused upload a
     view.unmount();
     uploadArtifact.mockRestore();
     createComment.mockRestore();
+  }
+});
+
+test("recovery beside the outline composer's refused send skips its sending Retry", async () => {
+  const createComment = spyOn(api, "createComment").mockRejectedValue(commentRefused);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "issue-page-composer",
+    inMain: true,
+    outline: hostLook,
+  });
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Agreed");
+    await user.click(screen.getByRole("button", { name: "Post" }));
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    const retry = screen.getByRole("button", { name: "Try again" });
+    const notice = document.createElement("button");
+    notice.textContent = "Retry read";
+    retry.parentElement?.append(notice);
+    focusPlace.errorGoes(notice);
+    const recover = focusPlace.returnFromPlaceOf(notice);
+    act(() => {
+      notice.focus();
+      notice.remove();
+      recover();
+    });
+    await afterFrameAndTasks();
+    expect(retry).not.toHaveFocus();
+    expect(document.body).not.toHaveFocus();
+    expect(screen.getByRole("main").contains(document.activeElement)).toBe(true);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    await user.click(retry);
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("recovery beside the outline composer's failed read can choose its read-only Retry", async () => {
+  const getCommentBody = spyOn(api, "getCommentBody").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { view } = renderComposer({
+    box: "issue-page-composer",
+    edit: { body: "Original", id: "comment-1" },
+    inMain: true,
+    outline: hostLook,
+  });
+  try {
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    const notice = document.createElement("button");
+    notice.textContent = "Retry read";
+    retry.parentElement?.append(notice);
+    focusPlace.errorGoes(notice);
+    const recover = focusPlace.returnFromPlaceOf(notice);
+    act(() => {
+      notice.focus();
+      notice.remove();
+      recover();
+    });
+    await afterFrameAndTasks();
+    expect(retry).toHaveFocus();
+    expect(getCommentBody).toHaveBeenCalledTimes(1);
+    expect(saveCommentBody).not.toHaveBeenCalled();
+    await user.click(retry);
+    await waitFor(() => expect(getCommentBody).toHaveBeenCalledTimes(2));
+    expect(saveCommentBody).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    getCommentBody.mockRestore();
+    saveCommentBody.mockRestore();
   }
 });
 

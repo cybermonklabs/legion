@@ -508,6 +508,7 @@ function OutlineRefusal({
         <button
           className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
           {...retry.props}
+          data-acts-at-once={reads === undefined ? "" : undefined}
           type="button"
         >
           {retry.label}
