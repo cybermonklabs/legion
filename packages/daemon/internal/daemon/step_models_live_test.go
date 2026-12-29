@@ -873,6 +873,9 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	r.dispatch = &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, scratchDispatchOptions{
 		root: r.root, natsURL: nats, log: evidenceFile(t, r.evidenceFileAt("dispatch.log")),
 	}), client: &http.Client{Timeout: 10 * time.Second}}
+	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the Dispatch token file: %v", err)
+	}
 	r.cfg.DispatchURL = r.dispatch.base
 
 	r.legion = buildProofLegion(t, r.root, r.work)
@@ -917,8 +920,6 @@ func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 func (r *stepModelsLive) setUpDispatch() {
 	t := r.t
 	t.Helper()
-	r.cfg.DispatchTokenBroker, r.cfg.DispatchTokenFile = true, ""
-	r.dispatch.acceptProofsAt(r.dispatch.base)
 	r.dispatch.user(http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": r.cfg.Project, "name": "Step models chain"}, http.StatusCreated, nil)
 	r.dispatch.user(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository",
@@ -1065,8 +1066,7 @@ func claudeStandinEnvironment(url string) []string {
 func (r *stepModelsLive) startRuntime() {
 	r.rt = newLocalRuntime(r.t, r.cfg.StateDir, r.legion, r.omp, r.home, r.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = r.cfg.DaemonURL, newPaneListener(r.t), r.cfg.NatsURLs
-	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, ""
-	r.rt.environment = append(r.rt.environment, sharedScratchBroker().withDaemonIdentity([]string{"DISPATCH_TOKEN_BROKER=1"})...)
+	r.rt.dispatchURL, r.rt.dispatchTokenFile = r.cfg.DispatchURL, r.cfg.DispatchTokenFile
 	r.rt.claude = tmux.ClaudeLaunch{Binary: r.claude, PluginDir: r.pluginDir, Bun: r.bun}
 	r.rt.overlays = func(token claim.Token) []string {
 		if overlays, driven := r.overlays[token]; driven {
@@ -1232,7 +1232,6 @@ func (r *stepModelsLive) overrides() overrides {
 	o.environ = append(os.Environ(),
 		toolEnv("claude")+"="+r.claude, toolEnv("bun")+"="+r.bun, claudePluginDirEnv+"="+r.pluginDir)
 	o.environ = append(o.environ, tmuxBootEnviron(r.cfg.StateDir)...)
-	o.environ = sharedScratchBroker().withDaemonIdentity(o.environ)
 	return o
 }
 
@@ -1525,6 +1524,11 @@ func (r *stepModelsLive) observe(issue *stepModelsIssue, token claim.Token, why 
 
 func (r *stepModelsLive) observation(issue *stepModelsIssue, token claim.Token, why string) (stepModelsObservation, string) {
 	r.t.Helper()
+	return r.observationOf(issue, token, why, "")
+}
+
+func (r *stepModelsLive) observationOf(issue *stepModelsIssue, token claim.Token, why, attemptID string) (stepModelsObservation, string) {
+	r.t.Helper()
 	role := claim.RoleImplementer
 	task := stepModelsTask
 	if token == issue.tester {
@@ -1556,7 +1560,7 @@ func (r *stepModelsLive) observation(issue *stepModelsIssue, token claim.Token, 
 			continue
 		}
 		ordinal++
-		if attempt.Definition.Role != string(role) || !attempt.Current {
+		if attempt.Definition.Role != string(role) || (attemptID == "" && !attempt.Current) || (attemptID != "" && attempt.ID != attemptID) {
 			continue
 		}
 		launch := attempt.Launches[len(attempt.Launches)-1]
@@ -1616,6 +1620,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	}
 	r.keepSession(event.token, r.seen[event.token])
 	r.observe(issue, event.token, "live after the step's last response")
+	stopping := r.observations[len(r.observations)-1].Attempt
 	task := stepModelsTask
 	if event.token == issue.tester {
 		task = stepModelsCheckTask
@@ -1634,7 +1639,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
 		event.token, event.step+1, issue.key, task)
 	r.await("Dispatch to retire the stopped launch of "+issue.key+"'s task "+task, stepModelsWait, func() bool {
-		seen, state := r.observation(issue, event.token, "after the stop")
+		seen, state := r.observationOf(issue, event.token, "after the stop", stopping)
 		if state == "retired" {
 			r.observations = append(r.observations, seen)
 		}
