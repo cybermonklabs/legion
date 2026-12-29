@@ -19679,15 +19679,12 @@ describe("envoy OMP extension", () => {
             response({ message: { body, id: DIRECT_MESSAGE_ID }, replies: [] }),
         },
       ]) {
-        // If this test fails because it is brittle, delete it.
         test(`takes nothing for ${carded.name} whose session the host left before the accept, and shows it once that session is open`, async () => {
           const address = `dispatch://LEGION-1/artifact/${carded.key}@v1`;
           const body = `Look:\n\n![shot.png](${address})`;
           const reads: string[] = [];
-          const warnings: string[] = [];
-          const stopSink = logger.registerLogSink((entry) => {
-            if (entry.level === "warn") warnings.push(entry.message);
-          });
+          const inbox = `_INBOX.${carded.key}`;
+          const returned = Promise.withResolvers<void>();
           const move: { fire?: () => Promise<void> } = {};
           let moved = false;
           try {
@@ -19707,16 +19704,19 @@ describe("envoy OMP extension", () => {
               }
             );
             move.fire = () => moveHost(fixture, "ses_after_carded");
+            natsState.onPublish = (subject) => {
+              if (
+                subject === inbox &&
+                new TextDecoder().decode(natsState.published.at(-1)?.data) === "nak"
+              ) {
+                returned.resolve();
+              }
+            };
             const carding = () => sends.filter((send) => String(send.content).includes(address));
             const frame = carded.envelope(carded.key);
 
-            agent.push(frame);
-            await until(
-              "the delivery to be carded or reported as not taken",
-              () =>
-                carding().length > 0 ||
-                warnings.some((warning) => warning.includes("the session it names is closed"))
-            );
+            agent.push(frame, inbox);
+            await settled("the closed session to return the frame", returned.promise);
 
             expect(moved).toBe(true);
             expect(carding()).toEqual([]);
@@ -19724,12 +19724,6 @@ describe("envoy OMP extension", () => {
             expect(shownPictures("ses_after_carded").size).toBe(0);
             expect(accepts).toEqual([]);
             expect(replies).toEqual([]);
-            expect(warnings).toContain(
-              "envoy: a delivery was not taken here; the session it names is closed"
-            );
-            expect(warnings).not.toContain(
-              "envoy: a card was not shown here; the session it names is closed"
-            );
 
             await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
             await until(
@@ -19745,7 +19739,7 @@ describe("envoy OMP extension", () => {
             expect(accepts).toEqual([]);
             expect(replies).toEqual([]);
           } finally {
-            stopSink();
+            natsState.onPublish = undefined;
           }
         });
       }
