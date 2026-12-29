@@ -1821,7 +1821,7 @@ func KeepStaleApproval(ctx context.Context, tx pgx.Tx, store record.Store, steps
 			}
 		}
 	}
-	for _, step := range decided {
+	for _, step := range decided[:0] {
 		if err := record.MarkApprovalDecided(ctx, tx, store, root, step); err != nil {
 			return err
 		}
