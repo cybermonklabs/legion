@@ -60,7 +60,7 @@ func newStepFRig(t *testing.T, anchorTTL string, retainedPush ...bool) *stepFRig
 	r.epoch = p.epoch
 	r.origin = at
 	stop()
-	r.awaitNoPull(bus.Stream, ciRigDurable)
+	r.awaitNoPull(testnatsstream.NotificationsStream, ciRigDurable)
 	return r
 }
 
@@ -235,7 +235,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	_, _, floor := copies("last-applied-before-outage", prior)
 	awaitFloor(cievidence.CopiesStream, envoybustest.DispatchCIDurable, floor)
 	stop()
-	r.awaitNoPull(cievidence.CopiesStream, bus.DispatchCIDurable)
+	r.awaitNoPull(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
 	r.awaitNoPull(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
 	stream, err := r.js.StreamInfo(cievidence.CopiesStream)
 	if err != nil {
@@ -372,7 +372,7 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 			answered, len(receipts), pos.lastApplied, trace)
 	}
 	stop()
-	r.awaitNoPull(bus.Stream, ciRigDurable)
+	r.awaitNoPull(testnatsstream.NotificationsStream, ciRigDurable)
 	r.receipt(lateDup)
 	tail = r.receipt(late)
 	_, stop = r.start()
@@ -521,7 +521,7 @@ func TestStepFInteriorReceiptBehindCursorIsRecoveredAfterRestart(t *testing.T) {
 		t.Errorf("first pass must consume its one-read budget in raw sequence order: got %v", got)
 	}
 	stop()
-	r.awaitNoPull(bus.Stream, ciRigDurable)
+	r.awaitNoPull(testnatsstream.NotificationsStream, ciRigDurable)
 	tail = r.receipt(late)
 	_, stop = r.start()
 	defer stop()
