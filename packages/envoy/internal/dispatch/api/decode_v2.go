@@ -852,8 +852,7 @@ func (d *v2Decoder) readBody(r *http.Request) (*http.Request, error) {
 
 func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if d.optional && r.ContentLength == 0 {
-		decoded.body = reflect.Zero(d.bodyType).Interface()
-		return nil
+		return d.readNoBody(decoded)
 	}
 	if refusal := jsonContentTypeRefusal(r); refusal != nil {
 		if decoded.delegated {
@@ -866,14 +865,14 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return err
 	}
 	if d.optional && len(data) == 0 {
-		decoded.body = reflect.Zero(d.bodyType).Interface()
-		return nil
+		return d.readNoBody(decoded)
 	}
 	if decoded.delegated {
-		if json.Unmarshal(data, &decoded.members) == nil {
-			if err := delegationBodyRefusal(apiRoute{Delegation: d.delegation, DelegationState: d.delegationState}, decoded.members, data); err != nil {
-				return err
-			}
+		if err := json.Unmarshal(data, &decoded.members); err != nil {
+			return invalidJSONBody(err)
+		}
+		if err := delegationBodyRefusal(d.delegatedRoute(), decoded.members, data); err != nil {
+			return err
 		}
 	}
 	typ, err := d.armOf(r, data)
@@ -892,14 +891,27 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	logUndeclaredMembers(r, value.Interface(), data)
 	r.Body = io.NopCloser(bytes.NewReader(data))
 	if decoded.members == nil {
-		var members map[string]json.RawMessage
-		if json.Unmarshal(data, &members) == nil {
-			decoded.members = members
+		if err := json.Unmarshal(data, &decoded.members); err != nil {
+			return invalidJSONBody(err)
 		}
 	}
 	decoded.raw = data
 	decoded.body = value.Elem().Interface()
 	return nil
+}
+
+func (d *v2Decoder) readNoBody(decoded *v2Request) error {
+	if decoded.delegated {
+		if err := delegationBodyRefusal(d.delegatedRoute(), nil, []byte("{}")); err != nil {
+			return err
+		}
+	}
+	decoded.body = reflect.Zero(d.bodyType).Interface()
+	return nil
+}
+
+func (d *v2Decoder) delegatedRoute() apiRoute {
+	return apiRoute{Delegation: d.delegation, DelegationState: d.delegationState}
 }
 
 func (d *v2Decoder) armOf(r *http.Request, data []byte) (reflect.Type, error) {
