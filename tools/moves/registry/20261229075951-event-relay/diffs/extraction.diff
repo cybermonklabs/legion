@@ -1,13 +1,13 @@
 diff --git a/.dispatch/architecture/dispatch-events.md b/.dispatch/architecture/dispatch-events.md
-index f67d4bf3c92a1b0f3dd530b6da46bff99f4eaa22..060b58351b3a4e65b0dda9ffa7d2b57aa8a62c90 100644
+index c7707d8c3cfff025f91d5270e11b9268aa37fc07..87e4ce38b4a955d7a51a7685b17880f1016b3907 100644
 --- a/.dispatch/architecture/dispatch-events.md
 +++ b/.dispatch/architecture/dispatch-events.md
 @@ -1,6 +1,10 @@
  ---
  title: Event log, its safe horizon and the Envoy listener client
  parent: dispatch-platform
--depends_on: {contracts: build, dispatch-model: build, dispatch-store: build, clock: build, dispatch-lib: build, envoy-listener: build}
-+depends_on: {contracts: build, dispatch-model: build, dispatch-store: build, clock: build, dispatch-lib: build, envoy-listener: build, dispatch-duty: build}
+-depends_on: {contracts: build, dispatch-model: build, dispatch-store: build, clock: build, dispatch-lib: build, envoy: build, envoy-listener: build}
++depends_on: {contracts: build, dispatch-model: build, dispatch-store: build, clock: build, dispatch-lib: build, envoy: build, envoy-listener: build, dispatch-duty: build}
  paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
  ---
 +
@@ -27,7 +27,7 @@ index 855abc32c6088eabe46db559d24bac847fd5a604..bf2e1c8eb14296f11a2f59310f159b96
  ["TestEveryAnswerCarriesNosniffAndAMediaType"]	300
  ["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300
 diff --git a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv
-index dfb00307d703506317e15233079a70488b950e27..4481e522a28e5be8d0fbebfbbb656c0c951836e5 100644
+index 3f78e7e97e6712d9a09dd2475d96da964e9cebd7..4a179d2bd9db525cdab37a95529759027cdad6cb 100644
 --- a/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv
 +++ b/bazel/casecap/fragments/packages/envoy/internal/dispatch/api/api_test.tsv
 @@ -960,7 +960,6 @@
@@ -106,7 +106,7 @@ index 8b7d045b6f4a3934f4e82a126640c9807cff752a..69f2eea35fee6b35aafaaf7f059178a8
  So an event write of Dispatch's database holds the frame back only when it took its transaction id before that observation took its own, and the observation saw an id above the horizon already proven.
  A write that took its transaction id after the observation's, or one open while every id the observation saw is already proven, delays nothing.
 diff --git a/packages/envoy/ARCHITECTURE.md b/packages/envoy/ARCHITECTURE.md
-index 8a31bab2c69bb10ede59ce2f3342dd0056473d3d..a12724ff3391e7d07daec83ecd85a9a2b224c1bc 100644
+index 29422d50cb1ac1c4e0fa542c20cdf32a614efc66..4cac26308ef7f6453d114d75b6a9e9f38c6249c6 100644
 --- a/packages/envoy/ARCHITECTURE.md
 +++ b/packages/envoy/ARCHITECTURE.md
 @@ -303,6 +303,10 @@ The three share one module, which pins their dependency versions, and one image;
@@ -121,7 +121,7 @@ index 8a31bab2c69bb10ede59ce2f3342dd0056473d3d..a12724ff3391e7d07daec83ecd85a9a2
    Dispatch accepts an agent result only at the repository and commit where it verified that the job had no runs or only skipped runs.
    The whole-suite job named `ci` provides repository CI evidence, not evidence for an individual check; a map entry cannot give it authority over that check.
 diff --git a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
-index 4f842a4959010e94c969c5feb5680240c8c70776..e35172f0145a1c79cbe6c1999a6be91df109c230 100644
+index f47a385385272bce9e49d01d682061823793416c..57b85d1de82e5fd00f0e17ae9e6b6fe51aef4bfa 100644
 --- a/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 +++ b/packages/envoy/cmd/dispatch/roles_multiprocess_test.go
 @@ -1166,7 +1166,7 @@ var workerTakeovers = []workerTakeover{
@@ -788,7 +788,7 @@ index 0000000000000000000000000000000000000000..fa4d9c5b84bfeb2600a88c2ef5105f56
 +		fmt.Sprintf("the reset that overtook the relay's held read, after the events it published through %d", committed))
 +}
 diff --git a/packages/envoy/internal/dispatch/api/event_stream_relay_test.go b/packages/envoy/internal/dispatch/api/event_stream_relay_test.go
-index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9dafd561ecef 100644
+index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..6e238358866f169a7df38ae24139fe3aba25b217 100644
 --- a/packages/envoy/internal/dispatch/api/event_stream_relay_test.go
 +++ b/packages/envoy/internal/dispatch/api/event_stream_relay_test.go
 @@ -2,17 +2,13 @@ package api
@@ -830,7 +830,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
  	t.Helper()
  	second := storetest.SecondProcess(t, database)
  	broker := events.NewBroker()
-@@ -89,360 +85,44 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
+@@ -89,359 +85,57 @@ func TestEventCommittedOnAnotherProcessReachesAnOpenEventFeed(t *testing.T) {
  	}
  }
  
@@ -1022,15 +1022,15 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
  	}
 -	testcleanup.Add(t, subscription.cancel)
 -	return subscription.events, subscription.cancel, subscription.head
+-}
+-
+-type relayReceipt struct {
+-	event relayedEvent
+-	open  bool
 +	testcleanup.Add(t, subscription.Cancel)
 +	return subscription.Events, subscription.Cancel, subscription.Head
  }
  
--type relayReceipt struct {
--	event relayedEvent
--	open  bool
--}
--
 -func receiveRelayedOn(t *testing.T, fake *relayClock, database *store.Store, subscription <-chan relayedEvent) relayedEvent {
 -	t.Helper()
 -	var receipt relayReceipt
@@ -1115,8 +1115,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
 -	}
 -	return connected
 -}
-+func relayPublished(relay *events.EventStreamRelay) int64 { return relay.StateForTest().Published }
- 
+-
 -func waitRelayStopped(t *testing.T, database *store.Store, relay *eventStreamRelay, dials *listenerDials, when string) {
 -	t.Helper()
 -	testwait.Returns(t, "every goroutine of the relay to return "+when, relay.running.Wait)
@@ -1129,11 +1128,8 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
 -		connected := relayBackends(t, database, dials)
 -		return connected, len(connected) == 0
 -	})
-+func endRelayGeneration(relay *events.EventStreamRelay) {
-+	letGo := relay.HoldForTest()
-+	defer letGo()
-+	relay.EndHeldForTest()
- }
+-}
++func relayPublished(relay *events.EventStreamRelay) int64 { return relay.StateForTest().Published }
  
 -func endRelayGeneration(relay *eventStreamRelay) {
 -	relay.mu.Lock()
@@ -1141,8 +1137,12 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
 -	if relay.generation != nil {
 -		relay.endLocked(relay.generation)
 -	}
--}
--
++func endRelayGeneration(relay *events.EventStreamRelay) {
++	letGo := relay.HoldForTest()
++	defer letGo()
++	relay.EndHeldForTest()
+ }
+ 
 -func relaySubscribers(relay *eventStreamRelay) int {
 -	relay.mu.Lock()
 -	defer relay.mu.Unlock()
@@ -1158,13 +1158,15 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
 -	defer relay.mu.Unlock()
 -	return relay.startsRead
 -}
--
++func relayStartsRead(relay *events.EventStreamRelay) int { return relay.StateForTest().StartsRead }
+ 
 -// TestEventStreamRelayReadsNothingWithoutASubscriber: a process nobody streams from holds no
 -// LISTEN connection for the event log and reads none of it, before its first stream and after its
 -// last one closes. A relay that kept running after its last subscriber left would read the log
 -// after every commit until the process exited.
 -func TestEventStreamRelayReadsNothingWithoutASubscriber(t *testing.T) {
--	t.Parallel()
++func TestTheServersHorizonTakesNoSharedConnectionWhileAnEventWriteIsOpen(t *testing.T) {
+ 	t.Parallel()
 -	handler, database, deps := newTestServer(t, testServerOptions{})
 -	issue := createPlainIssue(t, handler, "TEST")
 -	relay, reads, fake := newCountedRelay(t, deps)
@@ -1188,11 +1190,19 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
 -		if backends := relayBackends(t, database, dials); len(backends) != 0 {
 -			t.Fatalf("the relay's listener connections hold backends %v %s, want none", backends, when)
 -		}
--	}
++	database := storetest.Open(t)
++	holdEventWrite(t, database)
++	served := directServer(Deps{Store: database})
++	before := acquires(database)
++	if _, err := served.horizon().Safe(t.Context()); err != nil {
++		t.Fatalf("observe the horizon while an event write is open: %v", err)
+ 	}
 -
 -	if dialed := len(dials.dialed()); dialed != 0 {
 -		t.Fatalf("the relay dialed %d listener connections before anyone subscribed, want none", dialed)
--	}
++	if got := acquires(database); got != before {
++		t.Fatalf("the server's horizon took %d shared-pool connections while an event write was open, want none", got-before)
+ 	}
 -	idle("before anyone subscribed")
 -
 -	subscription, cancel, head := subscribeRelay(t, relay)
@@ -1204,12 +1214,10 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
 -	drainRelayReads(reads)
 -
 -	idle("after its last subscriber left")
--}
-+func relayStartsRead(relay *events.EventStreamRelay) int { return relay.StateForTest().StartsRead }
+ }
  
  // A relay whose wait has begun refuses every later subscribe with SHUTTING_DOWN, though the
- // server's lifetime has not ended, and starts no generation for it: shutdown waits for the
-@@ -453,79 +133,25 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
+@@ -453,79 +147,25 @@ func TestASubscribeAfterTheRelayClosedIsRefusedShuttingDown(t *testing.T) {
  	_, _, deps := newTestServer(t, testServerOptions{})
  	relay := newEventStreamRelay(directServer(deps), t.Context())
  	dials := recordRelayDials(relay, deps)
@@ -1294,7 +1302,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
  // TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder: process A commits two
  // events out of id order -- tx A appends on issue X (id a) and stays open while tx B appends on
  // issue Y (id b > a) and commits -- and the page's socket is on process B. B's relay hears B's
-@@ -554,259 +180,6 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
+@@ -554,259 +194,6 @@ func TestOutOfOrderCommitsOnAnotherProcessReachAnOpenSubscriptionInIDOrder(t *te
  	expectEventsInOrder(t, client, "events", low, high)
  }
  
@@ -1554,7 +1562,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
  // TestEventLogResetClearsTheRelaysHorizon: a reset log hands out ids from 1 again, far below the
  // horizon the relay read the old log through (this test truncates the log with `restart identity`;
  // e2e/reset.ts deletes its rows and restarts its ids between browser scenarios). The relay forgets
-@@ -958,7 +331,7 @@ func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
+@@ -958,7 +345,7 @@ func newRefusedAcquires(t *testing.T, database *store.Store) *refusedAcquires {
  }
  
  // TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock: a generation's read that fails is read
@@ -1563,7 +1571,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
  // The relay reads through a pool of its own that refuses every connection while the test says
  // (refusedAcquires), which it says only while the generation waits out the coalescing window of
  // the read its LISTEN woke, so that read is the one that fails. The relay then arms its retry on
-@@ -971,21 +344,27 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
+@@ -971,21 +358,27 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
  	refused := newRefusedAcquires(t, database)
  	held := clocktest.Held()
  	deps.Store, deps.Clock = refused.store, held
@@ -1597,7 +1605,7 @@ index 86118e83b6906abf313e4b14afdfe5cf0a4b0ef7..764c6929023da2e503779b73f5ba9daf
  	polls.AwaitArmedAt(t, "the relay's retry of the read its pool refused", retry)
  	refused.refusing.Store(false)
  	if reads, done := begun.Load(), len(ended); reads != 1 || done != 0 {
-@@ -995,7 +374,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
+@@ -995,7 +388,7 @@ func TestARelayReadThatFailsIsReadAgainAfterItsRetryOnItsClock(t *testing.T) {
  		t.Fatalf("the relay's server's own clock has %v armed, want nothing: the relay's retry runs on the relay's clock", armed)
  	}
  
@@ -2220,10 +2228,10 @@ index 3b8fce2f8fb883316b43102534bfbb168e06f485..a41e79492062e8150a47f9d02fbbe60e
  	stopped := make(chan struct{})
  	go func() {
 diff --git a/packages/envoy/internal/dispatch/api/server.go b/packages/envoy/internal/dispatch/api/server.go
-index 4bdcbb8ecf4670a625cb0fb13d32517e653e3e8b..2d5940f2a13be19b9d19232872839f6aab50a505 100644
+index 4531bde283e717d9be1ea1638e383ec494d59577..5b7f713c9d43d977d8b22d10c75cd16b15a37ed7 100644
 --- a/packages/envoy/internal/dispatch/api/server.go
 +++ b/packages/envoy/internal/dispatch/api/server.go
-@@ -245,7 +245,7 @@ type Deps struct {
+@@ -246,7 +246,7 @@ type Deps struct {
  	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
  	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
  	// event stream relay's waits run on the relay's own clock
@@ -2232,7 +2240,7 @@ index 4bdcbb8ecf4670a625cb0fb13d32517e653e3e8b..2d5940f2a13be19b9d19232872839f6a
  	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
  	// holds the server's clock still, as many of this package's do, still has these waits end on
  	// the wall clock.
-@@ -899,7 +899,7 @@ func (s *server) waitBackground() {
+@@ -900,7 +900,7 @@ func (s *server) waitBackground() {
  		s.log().Warn("dispatch: stopped waiting for agent-stream subscriptions at exit", "subscriptions", count)
  	}
  	s.deliveryHub.wait()
@@ -2241,7 +2249,7 @@ index 4bdcbb8ecf4670a625cb0fb13d32517e653e3e8b..2d5940f2a13be19b9d19232872839f6a
  	s.horizonObserver.Wait()
  	if s.testHooks != nil {
  		s.testHooks.wait()
-@@ -1097,11 +1097,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries
+@@ -1098,11 +1098,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries
  		liveEventsView: {resumes: true, start: s.startEventsView},
  		liveAgentView:  {start: s.startAgentView},
  	}
