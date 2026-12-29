@@ -1343,7 +1343,7 @@ removes the listener users' create grant at the cutover deletes the flag and thi
 The release that adds `protectedConsumers` denies each static user that the hub builds from
 `natsgrant` the consumer calls that belong to another owner, and denies the users built on the
 listener grant the subject families that only named writers publish
-([Permission sets](nats-permissions.md)). The upgrade restarts the pods of a clustered hub that has such a
+(Permission sets). The upgrade restarts the pods of a clustered hub that has such a
 user once, one after another, since a render that adds a deny changes the annotation
 `envoy-infra.sjawhar.dev/deny-render` ([A reload, not a replacement](#a-reload-not-a-replacement)).
 It replaces the VM of a `gcp:NatsHub` that has such a user once, with the outage above. A later
