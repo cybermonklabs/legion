@@ -25,3 +25,9 @@ go_test(
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )
+
+# keep
+exports_files(
+    ["testdata/signed-example.json"],
+    visibility = ["//packages/envoy/internal/login/people:__pkg__"],
+)
