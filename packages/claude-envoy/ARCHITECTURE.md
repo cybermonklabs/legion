@@ -146,6 +146,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions`, and one function for each host knows the proofs: `claudeSources` in `src/claude-transcript-sources.ts` and `codexSources` in `src/codex/codex-transcript-sources.ts`.
   Each is given the list that an earlier start left and judges a later start too, and `keepTranscriptSources` only adds what it says to that list.
+  Each start waits for the source file's data sync even when it adds no entry, because another hook may have appended the same entry without syncing it yet.
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.
   So a sign that is missing proves nothing, and neither does an option or a source that nobody has judged.
   A parent's own list counts only as far as that parent proved it, and a start that proves less than the whole keeps the list from being whole for good.
