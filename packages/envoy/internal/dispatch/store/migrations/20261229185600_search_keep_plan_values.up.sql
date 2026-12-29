@@ -29,8 +29,9 @@ begin
    ) whole
    where (strpos(v.markdown, ':::plan_task{') > 0 or v.markdown is null and exists (
            select from public.artifact_version_forms f where f.version_id = v.id and f.text_form is not null))
-     and public.search_document_text(whole.markdown) is distinct from
-         public.search_text(regexp_replace(whole.markdown, '(?s):::ask\{.*?:::', '', 'g'));
+     and (public.search_without_plan_bindings(whole.markdown) is distinct from whole.markdown
+          or public.search_document_text(whole.markdown) is distinct from
+             public.search_text(regexp_replace(whole.markdown, '(?s):::ask\{.*?:::', '', 'g')));
 
   create or replace function public.search_document_text(markdown text) returns text
   language sql immutable parallel safe strict as $$
@@ -51,15 +52,15 @@ $$;
      and d.search is distinct from v.search;
 
   update public.issues i
-     set search = latest.search
+     set search = public.issue_search_vector(i.key, i.title, latest.markdown)
     from (
-      select o.key, public.issue_search_vector(o.key, o.title, r.markdown) as search
+      select a.issue_key, r.markdown
         from plan_value_versions r
         join public.artifacts a on a.id = r.artifact_id and a.is_primary
-        join public.issues o on o.key = a.issue_key
        where r.number = (select max(v.number) from public.artifact_versions v where v.artifact_id = r.artifact_id)
     ) latest
-   where i.key = latest.key and i.search is distinct from latest.search;
+   where i.key = latest.issue_key
+     and i.search is distinct from public.issue_search_vector(i.key, i.title, latest.markdown);
 
   update public.search_items s
      set text = whole.text, search = whole.search
