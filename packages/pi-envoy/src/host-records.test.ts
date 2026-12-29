@@ -2380,6 +2380,51 @@ describe("a Stop says only what it knows", () => {
       })()
   );
 
+  test.each([
+    { made: "before the Stop", shows: "nothing", shown: 0 },
+    { made: "after it", shows: "the corrected words", shown: 1 },
+  ])(
+    "a Stop that says a direct post did not run speaks of its corrected words too: a correction made $made shows $shows",
+    async ({ made, shown }) =>
+      await inRow(async () => {
+        const dispatch = service();
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(`stop-corrected-${made.length}`, journal, { dispatch });
+        await host.startTurn();
+        journal.fail(new Error("the journal's store did not answer"));
+        const first = host.relay(1, personMail({ post: true }));
+        await settle();
+        const correct = (issuedAt: number) =>
+          host.relay(
+            2,
+            personMail({
+              post: true,
+              body: "Where is the new dashboard?",
+              editedAt: new Date(issuedAt).toISOString(),
+              event: "dispatch-corrected",
+              issuedAt,
+            })
+          );
+        const before = shown === 0 ? correct(Date.now()) : undefined;
+        await settle();
+
+        const withdrawn = await host.pressStop();
+        await host.abortTurn();
+        journal.fail(undefined);
+        await until("the Stop to name the post", async () => {
+          await host.beat();
+          return withdrawn().length > 0;
+        });
+        dispatch.takesStop(withdrawn());
+        const last = before ?? correct(Date.now() + MINUTE);
+        for (const inbox of [first, last]) await settlement(host, inbox);
+
+        expect([first, last].map(host.settled)).toEqual([["done"], ["done"]]);
+        expect(host.shown("dashboard")).toHaveLength(shown);
+        expect(typedRows(journal)).toEqual([]);
+      })()
+  );
+
   test(
     "a Stop names no message while Dispatch is asked for its Retry as a shell command, which then shows and does not run",
     inRow(async () => {
