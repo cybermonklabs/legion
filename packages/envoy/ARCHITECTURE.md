@@ -267,7 +267,6 @@ The three share one module, which pins their dependency versions, and one image;
   The indexed vector must match PostgreSQL's quoted-number rules; each whole projected field then uses PostgreSQL's text parser to find the same number without building a size-limited vector.
   A source gap containing removed markup leaves a bar between kept text spans; a gap containing only white space keeps white space.
   Addresses that stand in text keep their punctuation with their digits masked, so PostgreSQL reads the surrounding text in the same context without matching a number inside the address.
-  The source read reuses the selected identities without reapplying request filters or indexed project labels, because the current rows have already passed them in that snapshot.
   Candidate selection, parsing and paging share one snapshot and one deadline, and the split adds no cap beyond the existing list depths.
   Other searches use the shared ranking pieces in one final statement.
 
