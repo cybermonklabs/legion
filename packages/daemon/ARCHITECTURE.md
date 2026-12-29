@@ -389,7 +389,8 @@ A fact passes through one pipeline:
 
 - An answer about an earlier holder of a role changes nothing.
   The daemon keeps the highest epoch that it has seen for each role in `role_epochs`.
-  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no path from an answer to an effect has to carry it.
+  It raises that number at each answer that names one, before the caller sees the answer (`epochKeeper` in `internal/daemon/role_epoch.go`), so no sender carries the epoch of an earlier question or of a refusal.
+  An effect carries the epoch of its own answer alone.
   Each effect that says who holds a role still compares and raises in its own transaction, since a newer holder can be seen between the answer and the effect: the clear of a claim's session, and the record of whom a message reached (`store.RaiseRoleEpoch`).
   Where the raise at the answer fails, the caller still gets the answer, since a send that was taken must not go out again for it.
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.

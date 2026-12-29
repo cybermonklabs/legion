@@ -609,6 +609,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a fresh session whose second question is answered with a lower epoch than its first", aFreshSessionAnsweredLowerTheSecondTime)
 	t.Run("a record that is written again after a question named a higher epoch", anOwedRecordAfterAHigherEpoch)
+	t.Run("an answer that is repeated after a refusal named a later holder", anAnswerRepeatedAfterARefusalNamedALaterHolder)
 	t.Run("an epoch that the store does not keep", anEpochThatIsNotKept)
 	t.Run("the outbox and the claims that the daemon's start builds", theStartKeepsEachEpoch)
 	t.Run("an answer without an epoch asks nothing of the store", func(t *testing.T) {
