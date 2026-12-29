@@ -471,6 +471,40 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 	}
 }
 
+func TestATreesKeptApprovalDoesNotFollowItsIssueUnderAnotherRoot(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(*publishedCatchUp){
+		"the answer to its next send ended it":             (*publishedCatchUp).unread,
+		"a stored notice said that its reader was refused": func(c *publishedCatchUp) { c.ends(listenerwire.ReasonRecipientRefused) },
+	} {
+		t.Run("a catch-up that was told, and its issue moved, before "+name, func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.toldAndSentAgain()
+			putOutboxIssue(t, c.pool, c.runner.records, record.Issue{Key: "INFRA-20", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: storedNoticeProject, Tree: "INFRA-20", Title: "Other root", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+			c.write("move the issue under another root", func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, "update issues set tree = 'INFRA-20', parent = 'INFRA-20' where key = 'INFRA-12'")
+				return err
+			})
+			end(c)
+			owed := keptDecisions(t, c.pool, c.runner.records, "INFRA-20")
+			refs := make([]string, 0, len(owed))
+			for _, decision := range owed {
+				refs = append(refs, decision.Issue+" "+decision.Ref)
+			}
+			if want := []string{"INFRA-12 " + c.answer.Ref, "INFRA-12 " + c.changes.Ref}; !slices.Equal(refs, want) {
+				t.Errorf("the other root's tree owes the decisions %v, want %v, which go with their issue", refs, want)
+			}
+			for _, root := range []string{"INFRA-20", "INFRA-12"} {
+				if row, kept := readKeptApproval(t, c.pool, root); kept {
+					t.Errorf("%s is owed the approval %+v, want none: it was of the tree that INFRA-12 left", root, row)
+				}
+			}
+		})
+	}
+}
+
 func (r *storedNoticeRig) root(at phase.Phase, status string) {
 	r.t.Helper()
 	putOutboxIssue(r.t, r.pool, r.runner.records, record.Issue{Key: "INFRA-12", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
