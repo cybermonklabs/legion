@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"maps"
-	"math"
 	"slices"
 
 	"github.com/sjawhar/envoy/clock"
@@ -89,12 +88,14 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	retained := registered.entry
 	retained.ToldResumeGap = entry.ToldResumeGap
 	registered.delivery.toldResume = m.heldResumeGap(body, kept, entry.ToldResumeGap)
+	if held := m.heldStream.Load(); held != nil && registered.delivery.answer != nil && held.streamID == registered.delivery.answer.StreamID {
+		registered.delivery.streamFirst = held.firstSeq
+	}
 	if registered.delivery.toldResume != nil {
 		answer := *registered.delivery.answer
 		gap := true
 		answer.Gap = &gap
 		registered.delivery.answer = &answer
-		notice.found()
 	}
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, brokerToken, retained)
 	entry.AdmissionToken = id.New()
@@ -105,7 +106,6 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 		if err != nil {
 			return registered, nil, &sessionEntryWriteError{cause: err}
 		}
-		notice.withdrawn()
 		return registeredSession{}, nil, nil
 	}
 	notice.recordedOver(registered.delivery.toldResume, retained.ToldResumeGap, written)
@@ -126,12 +126,13 @@ func (k *keptRegistration) resumesAnotherStream(body listenerwire.SubscribeReque
 func (m *sessionDelivery) heldResumeGap(body listenerwire.SubscribeRequest, kept *keptRegistration, told *session.ToldResumePoint) *session.ToldResumePoint {
 	resume := subscribeDelivery(body).Resume
 	answer := kept.registered.delivery.answer
-	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID || *resume.Seq == math.MaxUint64 {
+	if resume == nil || resume.Seq == nil || answer == nil || resume.StreamID != answer.StreamID {
 		return nil
 	}
 	held := m.heldStream.Load()
 	point := session.ToldResumePoint{StreamID: resume.StreamID, Seq: *resume.Seq}
-	if held == nil || held.streamID != point.StreamID || point.Seq+1 >= held.firstSeq || (told != nil && *told == point) {
+	if held == nil || held.streamID != point.StreamID || m.expiryRelays().frontTold(body, point, told) ||
+		!m.expiryRelays().frontGap(body.SessionID, point.StreamID, point.Seq, held.firstSeq, confirmedGap(body)) {
 		return nil
 	}
 	return &point
@@ -160,7 +161,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	body.HolderEpochs = nil
 	if body.Delivery != nil {
 		delivery := *body.Delivery
-		delivery.Resume = nil
+		delivery.Resume, delivery.ConfirmedGap = nil, nil
 		body.Delivery = &delivery
 	}
 	if registered.delivery.answer != nil {

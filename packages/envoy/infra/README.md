@@ -31,7 +31,7 @@ The two nonempty lists build each user's protected-consumer denies; the [hub inp
 - [`envoy-infra barrier-read` and `step-read`](docs/barrier-read.md): check a clustered hub stack, read-only, before a barrier capture or a layout step.
 - [`envoy-infra census read`](#census-read): start one UID-fenced census and report a reading or a no-reading reason.
 - [Role holder generation](docs/roles-generation.md): advance or read the generation in Cloud Storage before recovery.
-- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks check-read`](docs/fanout-check-read.md): check, before an owner-serves file names an owner, that the turn-on read's credential reaches the owner's Deployment and is refused another.
+- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="nats-seeds"></a>[NATS seeds](docs/nats-seeds.md): create a seed in a secret store and verify the stored key.
 - <a name="envoy-infra-render"></a>[`envoy-infra render`](docs/render.md): print AWS startup scripts, listener environment or metric filters without Pulumi.
 - <a name="nats-authorization"></a>[NATS authorization](docs/nats-authorization.md) and <a name="permission-sets"></a>[permission sets](docs/nats-permissions.md): configure static users and the broker's authorization callout.
@@ -106,7 +106,7 @@ Every census hold read sends `X-Envoy-Hold-Snapshot: 1` on `GET /v1/nats-hold` a
 The broker must support verified snapshots before census reads can succeed: during a mixed fleet, a read reaching an older broker gives `hold_unreadable`, and a broker-only upgrade does not repair an older census client that never requests or checks the marker.
 The broker reader must be listed in `BROKER_NATS_HOLD_READERS`, and its token must use `BROKER_GOOGLE_OIDC_AUDIENCE`.
 The broker URL must be `https`, or `http` on a loopback host, and the command follows no redirect, since it sends the minted token there.
-A request over `http`, to the broker or for a credential, uses no proxy, whatever the environment sets: the census sends one only to a loopback host.
+A request over `http`, to the broker or for a credential, uses no proxy, whatever the environment sets: the census sends one only to a loopback address or to `localhost` in lower case.
 An operator census applies the same transport rule to its explicit kubeconfig cluster for `TokenRequest`, refuses `insecure-skip-tls-verify` off loopback before any mint, and follows no redirect.
 The loopback HTTP and insecure-TLS exceptions require a direct connection: an explicit `proxy-url` is refused before minting.
 Certificate-verified HTTPS cluster endpoints retain proxy support.
@@ -122,8 +122,10 @@ Its preview starts no Job and reads no credential.
 A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 Its live mode and this command use the same starter and connection evaluator.
 
-A reading requires the versioned census machine record, complete connection-window evidence and an exact patched-build mark for `fix-closed-client-teardown`.
-Older census logs and a build that lacks that mark give no reading.
+A reading requires the versioned census machine record and complete connection-window evidence.
+Older census logs give no reading.
+In a hold (`census.Request.HoldID`), a census also gives no reading where a server runs a build that the hub rule does not mark with `fix-closed-client-teardown`: without that fix a server can hide a program that the hold ended and that still writes.
+A census with no hold's id and the gate take a reading from any build, and each reading names each server's build.
 The command retains every open connection and each required recent closed connection.
 Output above the transport bound gives no reading rather than truncated evidence.
 
@@ -299,7 +301,7 @@ latest entry, named by its phase, gen and hold id, is not that hold's, and when 
 hold released, the released entry's gen with the two causes the route cannot tell apart: that
 entry put back from another history, or an older version of this hold's journal put back; or 400
 `bad_transition` naming the hold of a latest `held` entry that has no done record. The hand repair,
-by a database admin, starts by reading the named hold's rows (`select * from nats_hold_records
+by an admin of the database that holds the hold's rows, starts by reading the named hold's rows (`select * from nats_hold_records
 where hold_id = '<hold>'` and `select * from nats_hold_log where hold_id = '<hold>' order by gen`),
 then by cause:
 
@@ -343,7 +345,9 @@ takes any write a listed key signs. So a rotation goes in this order:
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign each family's cutover row with `PutCutover` at the
    state it holds, so the first read in step 3 lists neither and step 4 deletes neither.
-3. Read which stored rows the old key signed, by its id (`<old>` below). A signature written before
+3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
+   one that `BROKER_NATS_LOGIN_DATABASE_URL` names, or the broker's own where it is unset. In the
+   other one the read lists nothing, or rows that nobody reads any more. A signature written before
    signatures named their key has no dot, so `split_part` gives the whole signature and the read
    lists it too:
 
@@ -370,8 +374,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
    ```
 
-4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name
-   every row the first read lists, the hold row and the cutover rows included, and for each log
+4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name,
+   in the same database, every row the first read lists, the hold row and the cutover rows included, and for each log
    entry it lists, first the journal of that entry's hold, since the journal names the entry (one
    the new key wrote last, of a hold that began under the old key, still names rows the old key
    signed, and the restore reads a journal naming rows its log does not hold as unknown):

@@ -46,11 +46,21 @@ type relayRecord struct {
 	done          map[string]*seqRanges
 	consumer      relayConsumer
 	gapStream     string
+	gaps          []relayStartGap
 	pending       relayConsumerFloor
 	floorReadAt   time.Time
 	endFloorRead  context.CancelFunc
 	open          int
 	receiver      string
+	expiry        relayExpiry
+}
+
+type relayStartGap struct {
+	position, first uint64
+}
+
+func (g relayStartGap) holds(other relayStartGap) bool {
+	return g.position <= other.position && g.first >= other.first
 }
 
 type relayPositions struct {
@@ -229,12 +239,11 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 		case create.StreamID == start.StreamID:
 			position.boundary = max(position.boundary, create.LastSeq)
 			position.priorDelivered = max(position.priorDelivered, create.PriorDelivered)
-			start.Gap = start.Gap || create.Gap
 		case kept:
 			position.boundary = max(position.boundary, start.LastSeq)
 		}
 	}
-	record.holdGap(&start)
+	record.holdGaps(&start, made)
 	position.priorDelivered = max(position.priorDelivered, start.PriorDelivered)
 	record.positions[start.StreamID] = position
 	ran := relayRan{relayID: record.id, runID: run.id, lastSeq: start.LastSeq, boundary: position.boundary}
@@ -254,6 +263,7 @@ func (m *sessionRelays) relayStarted(run *relayRun, start bus.SessionConsumerSta
 			m.outcomes().moved(record.move.kind)
 		}
 	}
+	record.startExpiryLocked(start, m.clk().Now())
 	record.consumer, record.pending = relayConsumer{created: start.CreatedAt, streamID: start.StreamID}, relayConsumerFloor{}
 	if start.StreamID != "" {
 		m.streamLeftLocked(record, start.StreamID)
@@ -294,15 +304,55 @@ func (r *relayRecord) onItsStream(recreation relayRecreation) relayRecreation {
 	return recreation
 }
 
-func (r *relayRecord) holdGap(start *bus.SessionConsumerStart) {
+func (r *relayRecord) holdGaps(start *bus.SessionConsumerStart, made []bus.SessionConsumerStart) {
 	if start.StreamID == "" {
 		return
 	}
-	start.Gap = start.Gap || r.gapStream == start.StreamID
-	r.gapStream = ""
-	if start.Gap {
-		r.gapStream = start.StreamID
+	if r.gapStream != start.StreamID {
+		r.gapStream, r.gaps = start.StreamID, nil
 	}
+	for _, from := range made {
+		r.holdGap(from)
+	}
+	r.holdGap(*start)
+	start.Gap = len(r.gaps) > 0
+}
+
+func (r *relayRecord) holdGap(start bus.SessionConsumerStart) {
+	gap := relayStartGap{position: start.AckFloor, first: start.FirstSeq}
+	if !start.Gap || start.StreamID != r.gapStream || slices.ContainsFunc(r.gaps, func(held relayStartGap) bool { return held.holds(gap) }) {
+		return
+	}
+	r.gaps = append(slices.DeleteFunc(r.gaps, gap.holds), gap)
+}
+
+func (m *sessionRelays) startNotice(run *relayRun, start bus.SessionConsumerStart) *expiryNotice {
+	if !start.Gap {
+		return nil
+	}
+	gaps, held := []relayStartGap{{position: start.AckFloor, first: start.FirstSeq}}, false
+	m.framesMu.Lock()
+	if held = run.relay != nil && start.StreamID != "" && run.relay.gapStream == start.StreamID; held {
+		gaps = slices.Clone(run.relay.gaps)
+	}
+	m.framesMu.Unlock()
+	gaps = slices.DeleteFunc(gaps, func(gap relayStartGap) bool {
+		return !m.frontGap(run.sessionID, start.StreamID, gap.position, gap.first, nil)
+	})
+	if held {
+		m.framesMu.Lock()
+		run.relay.gaps = gaps
+		m.framesMu.Unlock()
+	}
+	if len(gaps) == 0 {
+		return nil
+	}
+	var first uint64
+	for _, gap := range gaps {
+		first = max(first, gap.first)
+	}
+	entry, _ := m.sessions.Get(run.sessionID)
+	return &expiryNotice{key: session.ExpiryKey{StreamID: session.FrontKeyStream(start.StreamID), Sequence: first - 1}, confirms: entry.ConfirmsGap, front: true}
 }
 
 func (m *sessionRelays) startRecordHold(r relayStartRecord) {
@@ -478,8 +528,8 @@ func (m *sessionRelays) framePublished(frame *relayFrame, whole bool) {
 	if !whole {
 		published = frame.notice
 	}
-	if frame.gap && frame.gapReason == bus.RelayGapRetention && frame.relay.gapStream == frame.streamID {
-		frame.relay.gapStream = ""
+	if frame.gap && !frame.gapLeftOut && frame.gapReason == bus.RelayGapRetention && frame.relay.gapStream == frame.streamID {
+		frame.relay.gaps = nil
 	}
 	proven := published.is(relayTokenProven)
 	published.state &^= relayTokenProven

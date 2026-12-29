@@ -30,7 +30,7 @@ type widgetAgentMark struct {
 	Pinned *bool `json:"pinned"`
 }
 
-func (widgetAgentMark) sessionsAddressed(r *http.Request) []string {
+func (widgetAgentMark) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
 
@@ -74,7 +74,6 @@ func tokenRequest(t *testing.T, handler http.Handler, method, target string, bod
 	return response
 }
 
-// challenge refuseMissingScope gives it.
 func assertScopeRefused(t *testing.T, what string, response *httptest.ResponseRecorder, scope string) {
 	t.Helper()
 	code, text := refusalOf(t, response)
@@ -187,7 +186,7 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	}
 }
 
-// A body that names the sessions its write goes into (sessionAddressing) is held to the session
+// A body that names the sessions its write goes into (routing.SessionAddressing) is held to the session
 // the caller's credential proved (refusesSessionOtherThanProved): a credential that proved one
 // session writes into no other session's rows, and an arm whose id is no session is not held to
 // it. The made-up row, whose caller rule (callerSignedIn) implies no scope, stands for the agent

@@ -146,7 +146,7 @@ func readPlanItem[T any](ctx context.Context, lookups Lookups, kind, reference s
 	}
 	raw, err := lookups.Read(ctx, kind, reference)
 	if err != nil {
-		return item, fmt.Errorf("read %s %q: %w", kind, reference, err)
+		return item, &refusalContext{prefix: fmt.Sprintf("read %s %q: ", kind, reference), err: err}
 	}
 	if err := json.Unmarshal(raw, &item); err != nil {
 		return item, fmt.Errorf("decode %s %q: %w", kind, reference, err)

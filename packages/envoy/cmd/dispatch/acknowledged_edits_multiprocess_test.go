@@ -1,4 +1,4 @@
-//go:build multiprocess
+//go:build multiprocess && testhooks
 
 package main
 
@@ -66,6 +66,8 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	roomAppendsWaitingOnTheLock(t, run.pair)
 	run.pair.a.Terminate(t)
 	run.browser.awaitEnd(t)
+	testwait.Quiet(t, "A's exit while its appends still wait for doc_updates", run.pair.a.Exited, 500*time.Millisecond,
+		"no signal says that A has given its held appends up, and one that gave them up as it closed the browser would have stored none")
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
 		t.Fatalf("release the appends after document shutdown closed the browser: %v", err)
 	}

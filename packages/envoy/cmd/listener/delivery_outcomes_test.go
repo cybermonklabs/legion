@@ -141,6 +141,12 @@ func outcomeRigOver(rig *relayRig) *outcomeRig {
 	return &outcomeRig{relayRig: rig, met: met, fake: fake}
 }
 
+func newOutcomeRigOnAStillBus(t *testing.T, url, deliveryURL string) *outcomeRig {
+	t.Helper()
+	still := []bus.ConnectOption{bus.WithClock(heldToTheGiveUpOn(t, clocktest.Held()))}
+	return outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, deliveryURL, nil, still), url, nil))
+}
+
 func startOutcomeRig(t *testing.T) *outcomeRig {
 	t.Helper()
 	rig := newOutcomeRig(t)
@@ -1882,7 +1888,9 @@ func requestsOn(t *testing.T, rig *outcomeRig, subject string) func() int {
 // session-consumer connection over the whole window, the relay's pass included.
 func TestAnInterleavedSessionsDoneRangesShrinkWithinOnePassAtAFullRegistrationsFloor(t *testing.T) {
 	t.Parallel()
-	rig := startOutcomeRig(t)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
+	rig.relays.setOwned(true)
 	const odd, even, completions = "ses_floor_odd", "ses_floor_even", 8
 	oddIn := startSessionStandIn(t, rig.url, odd, answerByPrefix)
 	evenIn := startSessionStandIn(t, rig.url, even, answerByPrefix)
@@ -1982,7 +1990,8 @@ func TestARelayWhoseCompletionsInterleaveKeepsItsDoneRangesWithinTheBound(t *tes
 		heldRounds    = 8
 		interval      = time.Minute
 	)
-	rig := newOutcomeRig(t)
+	url := testnats.URL(t)
+	rig := newOutcomeRigOnAStillBus(t, url, url)
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, interval
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
@@ -2157,7 +2166,7 @@ func TestAFloorReadAnsweredForAConsumerMadeSinceItBeganOffersNothing(t *testing.
 	name, _ := bus.SessionConsumerName(sessionID)
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+name)
-	rig := outcomeRigOver(startUnownedRelayRig(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, relay.URL(), nil, nil), url, nil))
+	rig := newOutcomeRigOnAStillBus(t, url, relay.URL())
 	rig.relays.doneRangesBound, rig.relays.floorReadInterval = bound, time.Minute
 	rig.relays.setOwned(true)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerByPrefix)
@@ -2998,6 +3007,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 		"refusal/" + withheldFrameUnread: {"the private-project rule's verdict on an agent-subject frame no read can place (acknowledgeWithheld)",
 			privateRefusalRow(withheldFrameUnread)},
 		"refusal/" + withheldAnotherSessionForm: {"the relay's verdict on a copy of another session's per-session form (judgeFrame)", ownSubjectRefusalRow(withheldAnotherSessionForm)},
+		"refusal/" + withheldSessionList:        {"the relay's verdict on a session's own list, which its filter still takes in (judgeFrame)", ownSubjectRefusalRow(withheldSessionList)},
 		"refusal/" + bus.LaneRefusedHeaderBlock: {"the relay's verdict on a lane message whose header block names two ids (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedHeaderBlock)},
 		"refusal/" + bus.LaneRefusedDirectGet:   {"the relay's verdict on a lane message that is a direct get's answer (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedDirectGet)},
 		"refusal/" + bus.LaneRefusedMessageID:   {"the relay's verdict on a lane message with no writer's id (laneVerdict)", ownSubjectRefusalRow(bus.LaneRefusedMessageID)},
@@ -3017,8 +3027,7 @@ func TestEveryDeliveryOutcomeIsCountedAtItsSource(t *testing.T) {
 			if err := rig.harness.client.JS().PurgeStream(bus.Stream, natsgo.Context(testwait.Context(t))); err != nil {
 				t.Fatalf("purge the stream of the framed message %d: %v", frame.seq, err)
 			}
-			observer := &presenceObserver{relays: rig.relays, logger: rig.harness.config.logger, present: map[uint64]struct{}{},
-				reads: streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}}
+			observer := newPresenceObserver(rig.relays, streamPresenceReads{consumers: rig.deps.consumers.consumers, client: rig.harness.client}, rig.harness.config.logger)
 			observer.cycle(testwait.Context(t))
 			requireCounts(t, rig.met, outcomeCounts{expirySeries(expiryStreamRemoved): 1, outcomeSeries(outcomeExpired): 1})
 		}},
@@ -3220,6 +3229,11 @@ func ownSubjectRefusalRow(reason string) func(t *testing.T) {
 		switch reason {
 		case withheldAnotherSessionForm:
 			subject, header = formSubject(t, "INFRA", other), natsgo.Header{}
+		case withheldSessionList:
+			subject, header = bus.ListTopicPrefix+sessionID, natsgo.Header{}
+			addStreamSubject(t, rig.harness.client.JS(), bus.ListTopicPrefix+">")
+			rig.awaitStarted(t, sessionID)
+			filterOnLists(t, rig.sessionConsumerRig, sessionID, subject)
 		case bus.LaneRefusedHeaderBlock:
 			header[natsgo.MsgIdHdr] = []string{writer, writersID(t, native.BrokerWakeMessageID)}
 		case bus.LaneRefusedDirectGet:
@@ -3276,6 +3290,9 @@ func TestEveryNewListenerSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 		{Name: awaitingReceiptMetric},
 		{Name: owedOldestMetric},
 		{Name: presenceBacklogMetric},
+		{Name: expiryPlaceAgeMetric},
+		{Name: expiryKnownFromAgeMetric},
+		{Name: expiryFrontOverdueMetric},
 	}
 	if err := metricstest.CheckLabels(met, rows...); err != nil {
 		t.Fatal(err)

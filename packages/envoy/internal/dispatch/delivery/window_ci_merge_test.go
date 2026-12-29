@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 )
@@ -28,14 +28,14 @@ func TestAWindowSettlementSharesItsTransactionAndRespectsServingMode(t *testing.
 			listener, records := openJournalCIStore(t, ctx)
 			run := contracts.CIObservation{Owner: "acme", Repo: "widgets", Number: "7", SHA: head, CheckName: "lint",
 				CheckRunID: 700, AppID: "15368", Status: "completed", Conclusion: "failure", ObservedAt: "2026-01-01T00:17:00Z"}
-			if err := listener.Record(ctx, run); err != nil {
+			if _, err := listener.Record(ctx, run); err != nil {
 				t.Fatal(err)
 			}
 			state, found, err := records.Head(ctx, "acme", "widgets", "7", head)
 			if err != nil || !found {
 				t.Fatalf("read legacy settlement: found=%t, err=%v", found, err)
 			}
-			payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cistore.SummaryOf(state).CheckRuns}
+			payload := map[string]any{"kind": "checks", "repo": repo, "number": "7", "sha": head, "check_runs": cirecord.SummaryOf(state).CheckRuns}
 			raw, err := json.Marshal(payload)
 			if err != nil {
 				t.Fatal(err)
