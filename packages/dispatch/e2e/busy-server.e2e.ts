@@ -13,6 +13,7 @@ import {
   getIssue,
   holdRoomLimit,
   listOpenRooms,
+  quiesceDocuments,
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -32,11 +33,14 @@ function busyWords(scope: Page | Locator): Locator {
   return scope.getByRole("status").filter({ hasText: BUSY });
 }
 
-/** Takes the whole limit and waits until the server has closed each document nothing uses. */
+/** Takes the whole limit and waits until the server has closed each document nothing uses. The
+ *  server opens a new document for its first settlement, and a page that comes then joins it past
+ *  the limit, so that settlement ends first. */
 async function fillRoomLimit(): Promise<void> {
   await expect
     .poll(
       async () => {
+        await quiesceDocuments();
         await holdRoomLimit(true);
         return (await listOpenRooms()).rooms;
       },
