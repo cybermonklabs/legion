@@ -669,13 +669,15 @@ func (f DispatchResultChanged) RecordsOwnCheck() bool {
 
 type DispatchConsumerPosition struct {
 	AckFloorStream int64
+	CoveredThrough int64
+	HoldVersion    uint64
 	Idle           bool
 }
 
 func (DispatchConsumerPosition) namedIssue() (string, bool) { return "", false }
 
 func (p DispatchConsumerPosition) Reached(target int64) bool {
-	return p.AckFloorStream >= target || p.Idle
+	return max(p.AckFloorStream, p.CoveredThrough) >= target || p.Idle
 }
 
 type IssueStatus struct {

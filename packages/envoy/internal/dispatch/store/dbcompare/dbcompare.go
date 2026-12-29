@@ -161,6 +161,21 @@ func UserSchema(schema string) string {
 	return schema + " <> 'information_schema' and " + schema + " !~ '^pg_'"
 }
 
+// GraphHistoryWindow is the window of graph_tuples in which the facts of one subject and one
+// predicate are one history (GraphFactPosition).
+const GraphHistoryWindow = "window graph_history as (partition by from_kind, from_id, kind)"
+
+// GraphFactPosition is, in a select from graph_tuples that ends in GraphHistoryWindow, what a
+// comparison of two databases reads a fact by in place of its seq: its position in its history. It
+// is null in a history that holds anything but values of attributes and supertags that no event
+// wrote, whose facts are compared by seq. A migration that inserts such values from a select
+// numbers them in the order that it reads the rows, and two databases that hold the same rows can
+// hold them in another order.
+const GraphFactPosition = `case
+	when bool_and(from_kind in ('attribute', 'supertag') and to_kind = 'value' and source_event = 0) over graph_history
+	then row_number() over (graph_history order by seq)
+end`
+
 // TableNames is every table a comparison reads, in name order.
 func TableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
 	listed, err := q.Query(ctx, comparedTables())
