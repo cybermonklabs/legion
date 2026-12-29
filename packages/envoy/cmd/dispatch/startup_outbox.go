@@ -51,7 +51,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
-	deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+	deps := withOutboxHold(startup.roleHolderDeps(&store.Store{Pool: outboxPool}), startup.boot)
 	deps.Broker = broker
 	deps.Listen = func(ctx context.Context) (*pgx.Conn, error) {
 		return database.Pool.Dedicated(ctx, store.OutboxListenerApplicationName)
@@ -104,5 +104,13 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
 		deps.RoleClaims, deps.Sessions = holders, holders
 	}
+	return deps
+}
+
+// withOutboxHold gives deps the publisher hold that boot names: a deployment leaves
+// DISPATCH_TEST_OUTBOX_HOLD_TTL unset, so its outbox holds for outbox.PublisherHoldTTL, and only a
+// test process shortens it.
+func withOutboxHold(deps outbox.Deps, boot bootConfig) outbox.Deps {
+	deps.HoldTTL = boot.OutboxHoldTTL
 	return deps
 }

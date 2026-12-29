@@ -83,7 +83,27 @@ const (
 // standby out until its release deletes the row, or for Margin after the deadline when that
 // release cannot reach the database first. That gap is the product's, and the two-process row
 // holds it to the take-over bound rather than to nothing.
-var publisherHoldOptions = duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
+var publisherHoldOptions = duty.HoldOptions{TTL: PublisherHoldTTL, Renew: time.Second, Margin: 2 * time.Second}
+
+// PublisherHoldTTL is how long the publisher hold lasts after each renewal in every deployment
+// (publisherHoldOptions). A test process may shorten it (Deps.HoldTTL); nothing lengthens it.
+const PublisherHoldTTL = 6 * time.Second
+
+// HoldOptions is the publisher hold an outbox holds for Deps.HoldTTL ttl: publisherHoldOptions
+// for zero, as every deployment runs it, and for a shorter ttl the same hold scaled to ttl, its
+// Renew and Margin the same parts of its TTL (a sixth and a third), so a renewal still has its
+// three tries before the hold reports itself lost and a killed holder's standby takes over within
+// ttl of the last renewal.
+func HoldOptions(ttl time.Duration) duty.HoldOptions {
+	options := publisherHoldOptions
+	if ttl <= 0 {
+		return options
+	}
+	options.Renew = ttl / (options.TTL / options.Renew)
+	options.Margin = ttl / (options.TTL / options.Margin)
+	options.TTL = ttl
+	return options
+}
 
 type timerClock interface {
 	NewTimer(time.Duration) clock.Timer
@@ -116,6 +136,9 @@ type Outbox struct {
 	// holdClock is the publisher hold's clock. Nil uses the real clock.
 	// A test can replace it before taking the hold or starting Run.
 	holdClock clock.Clock
+	// holdOptions is the publisher hold this outbox takes and renews: HoldOptions(Deps.HoldTTL),
+	// fixed by New. The line that reports a take names them (publish).
+	holdOptions duty.HoldOptions
 	// instance names this process in the hold's row and in every log line about the hold and its
 	// batches; token is the hold's token, the host and process id.
 	instance uuid.UUID
@@ -213,6 +236,7 @@ func New(deps Deps) *Outbox {
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
 		unsent:      newOldestUnsent(clock.Real()),
+		holdOptions: HoldOptions(deps.HoldTTL),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
@@ -446,7 +470,7 @@ func (o *Outbox) answering() bool {
 
 func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	pool := o.deps.Store.Pool
-	options := publisherHoldOptions
+	options := o.holdOptions
 	options.Token = o.token
 	options.Clock = o.holdClock
 	hold, err := duty.TryHold(ctx, pool, publisherHold, o.instance, options)
@@ -549,7 +573,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	started := o.holdTime().Now()
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
-		"started", started.Format(time.RFC3339Nano))
+		"started", started.Format(time.RFC3339Nano),
+		"ttl", o.holdOptions.TTL.String(), "renew", o.holdOptions.Renew.String(), "margin", o.holdOptions.Margin.String())
 	// The intent pass and the renewal of the claims it holds run beside the loop below, under
 	// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
 	// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.

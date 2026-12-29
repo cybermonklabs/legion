@@ -100,6 +100,7 @@ type bootConfig struct {
 	RedeliveryInterval            time.Duration
 	DeliveryReconcileInterval     time.Duration
 	LeaseInterval                 time.Duration
+	OutboxHoldTTL                 time.Duration
 	SafeDeleteHooks               *safedeletehooks.Switches
 	DeliveryReconcilePassDeadline clock.Deadline
 	ParentPullRequestReadEvery    time.Duration

@@ -904,12 +904,28 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 
 const outboxPublisherHold = "dispatch-outbox"
 
+// The hold and the windows of TestTheAPIServesWithNoFailedRequestWhileAWorkerDies. Its processes
+// hold the outbox's publisher hold for workerDiesHoldTTL (DISPATCH_TEST_OUTBOX_HOLD_TTL), not a
+// deployment's 6 s, so D takes it over about workerDiesHoldTTL after the kill, and the polls end
+// workerDiesAfterKill after it, rather than waiting out a deployment's hold.
+// TestEveryLeaseAndHoldOfTheWorkerHasATakeoverRow keeps the deployment's hold and its 10 s takeover.
+// Each window is at least four times the longest sequence it holds under packed load: before the
+// kill, the slowest poll; after it, the kill to D's event reaching its subscriber.
+const (
+	workerDiesHoldTTL    = 2 * time.Second
+	workerDiesPollPeriod = 250 * time.Millisecond
+	workerDiesBeforeKill = 5 * time.Second
+	workerDiesAfterKill  = 10 * time.Second
+)
+
 //nolint:paralleltest // it holds each poll of A and B to its client's 5 s timeout, a wall-clock bound that the package's parallel tests could break by slowing each connection A or B opens on the shared Postgres.
 func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	dispatchSlots.reserve(t, 4)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
+	hold := shortOutboxHold(workerDiesHoldTTL)
+	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey,
+		Env: map[string]string{outboxHoldTTLSetting: hold.ttl.String()}}
 	a := startTaggedRole(t, database, "split-a", "api,rooms", options)
 	b := startTaggedRole(t, database, "split-b", "api,rooms", options)
 	c := startTaggedRole(t, database, "split-c", "worker", options)
@@ -954,7 +970,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 		b.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
 		b.url("/api/v1/issues/" + issue),
 	}
-	const period, beforeKill, afterKill = 250 * time.Millisecond, 10 * time.Second, 20 * time.Second
+	const period, beforeKill, afterKill = workerDiesPollPeriod, workerDiesBeforeKill, workerDiesAfterKill
 	stopPolls := make(chan struct{})
 	endPolls := sync.OnceFunc(func() { close(stopPolls) })
 	defer endPolls()
@@ -972,15 +988,20 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	killed := c.signal(t, syscall.SIGKILL)
 	pollsEnd := time.Now().Add(afterKill)
 	c.WaitExit(t, "SIGKILL")
+	exited := time.Now()
 	written, _ := a.createIssueIn(t, project, "After the kill", "")
 	if written != project+"-2" {
 		t.Fatalf("the post-kill write made %q, want %s-2", written, project)
 	}
-	requireWorkerOutboxTakeover(t, database, d, cHolder, killed)
+	wrote := time.Now()
+	took := requireWorkerOutboxTakeover(t, database, d, cHolder, killed, hold)
 	msg, err := sub.NextMsg(testwait.Bounded(t, 10*time.Second, time.Second))
 	if err != nil {
 		t.Fatalf("read the post-kill issue.created event: %v", err)
 	}
+	t.Logf("after the kill: C exited at %v, the write answered at %v, D took the publisher hold at %v, its event arrived at %v; the polls end at %v",
+		exited.Sub(killed).Round(time.Millisecond), wrote.Sub(killed).Round(time.Millisecond),
+		took.Sub(killed).Round(time.Millisecond), time.Since(killed).Round(time.Millisecond), afterKill)
 	var envelope contracts.Envelope
 	var event model.Event
 	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
@@ -1575,26 +1596,56 @@ func workerLogTime(line string) time.Time {
 	return at
 }
 
-func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatchProcess, previous string, killed time.Time) {
+// workerOutboxHold is the publisher hold a worker of these tests holds, as the line of its take
+// names it (outbox.Outbox.publish): productionOutboxHold, unless the test shortens it with
+// DISPATCH_TEST_OUTBOX_HOLD_TTL (shortOutboxHold).
+type workerOutboxHold struct{ ttl, renew, margin time.Duration }
+
+// productionOutboxHold is a deployment's hold, written out here and not read from the outbox, so a
+// change to it, or a test setting that reached a process that does not set it, fails the rows
+// that run it.
+var productionOutboxHold = workerOutboxHold{ttl: 6 * time.Second, renew: time.Second, margin: 2 * time.Second}
+
+// shortOutboxHold is productionOutboxHold scaled to ttl, as DISPATCH_TEST_OUTBOX_HOLD_TTL scales it.
+func shortOutboxHold(ttl time.Duration) workerOutboxHold {
+	return workerOutboxHold{ttl: ttl, renew: ttl / 6, margin: ttl / 3}
+}
+
+// takeoverWithin is how soon after its holder's kill a standby holds the publisher hold: the
+// hold's TTL and two thirds of it again, for the standby's wake and take, which is 10 s at a
+// deployment's 6 s.
+func (h workerOutboxHold) takeoverWithin() time.Duration { return h.ttl * 5 / 3 }
+
+// requireWorkerOutboxTakeover waits for d to take the outbox's publisher hold from previous within
+// hold.takeoverWithin() of killed, and requires the line of its take to name hold's TTL, renewal
+// and margin. It answers the time that line gives the take.
+func requireWorkerOutboxTakeover(t *testing.T, database *store.Store, d *dispatchProcess, previous string, killed time.Time, hold workerOutboxHold) time.Time {
 	t.Helper()
 	const message = "dispatch outbox: took the publisher hold"
-	deadline := killed.Add(10 * time.Second)
+	deadline := killed.Add(hold.takeoverWithin())
+	var took time.Time
 	testwait.WithinPolling(t, time.Until(deadline), 25*time.Millisecond, "D's live outbox hold", func() bool {
 		lines := d.logLines("msg=" + strconv.Quote(message))
 		if len(lines) == 0 {
 			return false
 		}
-		at := workerLogTime(lines[0])
+		took = workerLogTime(lines[0])
 		holder := roleLogFields(t, d, message)["instance"]
-		return !at.Before(killed.Truncate(time.Millisecond)) && !at.After(deadline) &&
+		return !took.Before(killed.Truncate(time.Millisecond)) && !took.After(deadline) &&
 			holder != previous && workerHoldIs(t, database, outboxPublisherHold, holder)
 	})
+	fields := roleLogFields(t, d, message)
+	got := [3]string{fields["ttl"], fields["renew"], fields["margin"]}
+	if want := [3]string{hold.ttl.String(), hold.renew.String(), hold.margin.String()}; got != want {
+		t.Errorf("D took the publisher hold with its TTL, renewal and margin at %q, want %q", got, want)
+	}
+	return took
 }
 
 func (r *workerTakeoverRig) requireHoldsAfterKill(d *dispatchProcess, killed time.Time) {
 	t := r.t
 	t.Helper()
-	requireWorkerOutboxTakeover(t, r.database, d, r.outboxC, killed)
+	requireWorkerOutboxTakeover(t, r.database, d, r.outboxC, killed, productionOutboxHold)
 	remaining := maps.Clone(r.bindings)
 	deadline := killed.Add(17 * time.Second)
 	reading := testwait.ReadingContext(t)

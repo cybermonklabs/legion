@@ -160,6 +160,11 @@ type Deps struct {
 	// deadline and the role forward's fence are read on clocks of their own (Outbox.holdClock,
 	// clock below).
 	Clock clock.Clock
+	// HoldTTL, when positive, shortens the publisher hold's TTL from PublisherHoldTTL to it, with
+	// its renewal and margin scaled alike (HoldOptions). cmd/dispatch sets it only for a test
+	// process, from DISPATCH_TEST_OUTBOX_HOLD_TTL under DISPATCH_TEST_HOOKS=1, which refuses a
+	// value above PublisherHoldTTL; zero, as every deployment leaves it, holds publisherHoldOptions.
+	HoldTTL time.Duration
 	// Logger is where the outbox writes each line of settling an event a batch sent (settleEvent):
 	// the ERROR line of an event it backs off (backOff), for a publish that failed or a row it could
 	// not read or decode; the INFO line of one it backs off to wait for its role's holder

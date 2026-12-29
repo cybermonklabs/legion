@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -50,6 +51,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
 		{"DISPATCH_TEST_LEASE_INTERVAL", &boot.LeaseInterval},
+		{outboxHoldTTLSetting, &boot.OutboxHoldTTL},
 		{"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY", &boot.ParentPullRequestReadEvery},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", &boot.SuggestionOutcomePeriod},
@@ -78,6 +80,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	if boot.HNSWFreezeInterval > time.Hour {
 		problems.invalid("DISPATCH_TEST_HNSW_FREEZE_INTERVAL", fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL"))))
+	}
+	if boot.OutboxHoldTTL > outbox.PublisherHoldTTL {
+		problems.invalid(outboxHoldTTLSetting, fmt.Errorf("%s=%q (expected at most %s: a test shortens the outbox's publisher hold and never lengthens it)",
+			outboxHoldTTLSetting, strings.TrimSpace(env.get(outboxHoldTTLSetting)), outbox.PublisherHoldTTL))
 	}
 	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
 		if !boot.TestHooksEnabled {
@@ -175,6 +181,10 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	}
 	return boot
 }
+
+// outboxHoldTTLSetting shortens a test process's outbox publisher hold (outbox.Deps.HoldTTL), so a
+// standby takes over a killed holder's hold sooner than a deployment's 6 s.
+const outboxHoldTTLSetting = "DISPATCH_TEST_OUTBOX_HOLD_TTL"
 
 const oidcDiscoveryRetryBound = time.Second
 

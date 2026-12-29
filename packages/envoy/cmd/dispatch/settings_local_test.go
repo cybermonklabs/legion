@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -401,6 +403,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 		refusedWith(t, map[string]string{name: "1s"}, "DISPATCH_TEST_HOOKS=1 required")
+	},
+	outboxHoldTTLSetting: func(t *testing.T) {
+		const name = outboxHoldTTLSetting
+		// A deployment's hold, written out here and not read from the outbox, so a change to it, or
+		// to its wiring, fails this row rather than moving with it.
+		production := duty.HoldOptions{TTL: 6 * time.Second, Renew: time.Second, Margin: 2 * time.Second}
+		if got := outbox.HoldOptions(withOutboxHold(outbox.Deps{}, resolveWith(t, nil)).HoldTTL); got != production {
+			t.Errorf("%s unset, no test hooks: the outbox holds %+v, want %+v", name, got, production)
+		}
+		for raw, want := range map[string]duty.HoldOptions{
+			"":   production,
+			"6s": production,
+			"3s": {TTL: 3 * time.Second, Renew: 500 * time.Millisecond, Margin: time.Second},
+		} {
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: raw})
+			if got := outbox.HoldOptions(withOutboxHold(outbox.Deps{}, boot).HoldTTL); got != want {
+				t.Errorf("%s=%q: the outbox holds %+v, want %+v", name, raw, got, want)
+			}
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+		refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "6001ms"},
+			fmt.Sprintf("%s=%q (expected at most 6s", name, "6001ms"))
+		refusedWith(t, map[string]string{name: "3s"}, "DISPATCH_TEST_HOOKS=1 required with "+name)
 	},
 	"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD"
