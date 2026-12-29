@@ -535,6 +535,7 @@ exports_files(
 exports_files(
     ["fixtures/envoy-native/role-service.json"],
     visibility = [
+        "//packages/daemon/internal/notify:__pkg__",
         "//packages/daemon/internal/notify/rolestandin:__pkg__",
         "//packages/envoy/listenerwire/native:__pkg__",
     ],
