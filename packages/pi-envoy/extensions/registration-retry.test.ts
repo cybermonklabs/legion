@@ -2690,22 +2690,32 @@ describe("envoy OMP extension", () => {
                   await session.tool("envoy_role_set", { role: ROLE });
                   await subscribeLegionNotice(id, NOTICE, session.host.context, ROLE);
                 } else {
-                  await session.tool("envoy_subscribe", { topics: [OWN] });
+                  await session.tool("envoy_subscribe", { topics: [OWN, ROLE_TOPIC] });
                 }
                 const expected =
-                  kind === "fork" ? [ROLE_TOPIC, NOTICE] : role ? [ROLE_TOPIC] : [OWN];
+                  kind === "fork" ? [ROLE_TOPIC, NOTICE] : role ? [ROLE_TOPIC] : [OWN, ROLE_TOPIC];
                 await session.host.switchTo(
                   `${id}_b`,
                   kind === "fork" ? undefined : kind === "own-resume" ? "resume" : "new"
                 );
                 await session.tool("envoy_subscribe", { topics: [OTHER] });
-                const returned = session.received.length;
-                await session.host.switchTo(id, "resume");
+                const reclaim = kind === "role-new" ? session.holdClaim() : undefined;
+                let returned = session.received.length;
+                const back = session.host.switchTo(id, "resume");
+                if (reclaim !== undefined) {
+                  await until(
+                    "the reclaim on the return",
+                    rowProbe(() => reclaim.arrived())
+                  );
+                  returned = session.received.length;
+                  reclaim.release();
+                }
+                await back;
                 await session.reconnect();
-                const carried = new Set(registrationsOf(session, id, returned).flat());
+                const carried = registrationsOf(session, id, returned)[0] ?? [];
                 const followed = await session.followed();
                 expect({
-                  carried: expected.filter((topic) => carried.has(topic)),
+                  carried: expected.filter((topic) => carried.includes(topic)),
                   followed: expected.filter((topic) => followed.includes(topic)),
                 }).toEqual({ carried: expected, followed: expected });
               },
@@ -3070,35 +3080,39 @@ describe("envoy OMP extension", () => {
         })
       );
 
-      test(
-        "a return made while its row is read keeps a topic it subscribed itself that the left session's held role also names",
-        inRow(() =>
-          withRoleTopic(() =>
-            withToolTopics(
-              "switch-own-and-held",
-              async (session) => {
-                const id = session.host.context.sessionManager.getSessionId();
-                await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
-                await session.host.switchTo(`${id}_b`, "new");
-                await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
-                await session.tool("envoy_role_set", { role: ROLE });
-                const released = await returnWhileRowRead(session, id);
-                try {
-                  const inWait = await session.reconnect();
-                  expect({
-                    carried: inWait.some(
-                      ({ sessionID, topics }) => sessionID === id && topics.includes(ROLE_TOPIC)
-                    ),
-                    followed: (await session.followed()).includes(ROLE_TOPIC),
-                  }).toEqual({ carried: true, followed: true });
-                } finally {
-                  await released();
-                }
-              },
-              { transcripts: true, rows: true, claims: "grant" }
+      test.each([
+        ["subscribed too", true],
+        ["never subscribed", false],
+      ] as const)(
+        "a return made while its row is read keeps, in its first registration, a topic it subscribed itself that the left session's held role also names and the left session %s",
+        (_case, bSubscribes) =>
+          inRow(() =>
+            withRoleTopic(() =>
+              withToolTopics(
+                `switch-own-and-held-${bSubscribes ? "both" : "own"}`,
+                async (session) => {
+                  const id = session.host.context.sessionManager.getSessionId();
+                  await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+                  await session.host.switchTo(`${id}_b`, "new");
+                  if (bSubscribes) await session.tool("envoy_subscribe", { topics: [ROLE_TOPIC] });
+                  await session.tool("envoy_role_set", { role: ROLE });
+                  const released = await returnWhileRowRead(session, id);
+                  try {
+                    const inWait = await session.reconnect();
+                    expect({
+                      carried: inWait
+                        .find(({ sessionID }) => sessionID === id)
+                        ?.topics.includes(ROLE_TOPIC),
+                      followed: (await session.followed()).includes(ROLE_TOPIC),
+                    }).toEqual({ carried: true, followed: true });
+                  } finally {
+                    await released();
+                  }
+                },
+                { transcripts: true, rows: true, claims: "grant" }
+              )
             )
-          )
-        )
+          )()
       );
 
       test(
@@ -3228,6 +3242,77 @@ describe("envoy OMP extension", () => {
             { transcripts: true, rows: true }
           )
         )
+      );
+
+      test(
+        "a topic already followed, subscribed after a move no session event announced, is followed and registered by the session moved to once a pass applies the move",
+        inRow(() =>
+          withToolTopics(
+            "switch-moved-already",
+            async (session) => {
+              const id = session.host.context.sessionManager.getSessionId();
+              const next = `${id}_b`;
+              await session.tool("envoy_subscribe", { topics: [OWN] });
+              session.host.moveTo(next);
+              const subscribed = await session.tool("envoy_subscribe", { topics: [OWN] });
+              const from = session.received.length;
+              const endsAt = session.host.timeline.now + SESSION_HEARTBEAT_MS;
+              await session.host.run(() => endsAt);
+              expect({
+                already: subscribed.details.already,
+                carried: registrationsOf(session, next, from).some((topics) =>
+                  topics.includes(OWN)
+                ),
+                followed: (await session.followed()).includes(OWN),
+              }).toEqual({ already: [OWN], carried: true, followed: true });
+            },
+            { transcripts: true, rows: true }
+          )
+        )
+      );
+
+      test(
+        "a hold that a 409 naming the claimant moved to the session the host is on is claimed again at the heartbeat, as main claims it, not read through its holder",
+        inRow(() => {
+          const id = "ses_switch_reclaim_hold";
+          const next = `${id}_b`;
+          return withRoleTopic(() =>
+            withToolTopics(
+              "switch-reclaim-hold",
+              async (session) => {
+                const claim = await parkClaim(session, ROLE);
+                const away = session.host.switchTo(next, "resume");
+                await settle();
+                claim.release();
+                await claim.claiming;
+                await away;
+                await settle();
+                session.answerHolders("unknown");
+                const from = session.host.notes.length;
+                const reclaim = session.holdClaim();
+                const endsAt = session.host.timeline.now + SESSION_HEARTBEAT_MS;
+                const beat = session.host.run(() => endsAt);
+                await until(
+                  "the heartbeat's claim of the role",
+                  rowProbe(() => reclaim.arrived())
+                );
+                reclaim.release();
+                await beat;
+                expect(
+                  session.host.notes
+                    .slice(from)
+                    .filter(({ message }) => message.includes("registry heartbeat failed"))
+                ).toEqual([]);
+              },
+              {
+                transcripts: true,
+                rows: true,
+                claims: "409self",
+                records: { [next]: [roleRecord(ROLE)] },
+              }
+            )
+          );
+        })
       );
 
       test(

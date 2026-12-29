@@ -23,11 +23,8 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   That step also empties the followed set, so a session never follows or registers a topic that only the session it left asked for.
-  What stays is held for something other than that session: the agent subject of each session this process knows, until a pass forgets that session, and what a role holds, all of it for a hold that continues into the next session and only what the role alone holds for one the switch ends, which that end then closes.
-  A visit follows what its own session's records name: its session file, its listener row, and each follow the plugin accepted for that session but has not yet written to the file, such as one made before the visit's ledger opened or after a move no session event announced.
-  A return to a session this process left follows what those records name before its row is read, and its recovery settles the rest once the row is known.
-  A return also follows again what no record carries but the process kept for that session when it left: a private subject it followed, and what a role opening it left standing still followed, while that opening stands.
-  The session file's delivery clocks date those follows but do not name them, since a registration writes its topics there before it is sent; they name only a role's topic that a role opening wants, which the record of followed topics never holds.
+  Only what something other than the left session holds may cross a switch: the agent subject of each session this process knows, and a held role's subjects until that hold ends.
+  The session file's delivery clocks date follows but do not name them, since a registration writes its topics there before it is sent.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so a return restores one only when the listener's row holds it.
 
 - The session receives only from its durable consumer's relay subject, and answers `done` only once the host wrote the frame or skipped it on purpose.
