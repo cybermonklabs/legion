@@ -422,8 +422,9 @@ Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it
 `127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
 every start.
 A URL that names several hosts, or holds a query key the command does not know, such as `hostaddr` or `service`, is refused.
-The real secrets broker, which the command starts unless `DISPATCH_E2E_REAL_BROKER` is `0`, names its own database after the one in the URL's path.
-So it also refuses a space, a bracket that is not around a host, the query key `dbname`, and a database name with anything but letters, digits, `_`, `.` and `-`.
+By default the command also starts the real secrets broker (`e2e/harness-real-broker.ts` decides that), which names its own database after the one in the URL's path.
+So that broker also refuses white space, the query key `dbname`, and a database name with anything but letters, digits, `_`, `.` and `-`.
+Before the path, it refuses a bracket without its partner, and a pair that is empty or holds `/`, `?` or another bracket: in a password, write a single bracket as `%5B` or `%5D`.
 With `DATABASE_URL` unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates, starts or reuses the `dispatch-pg` container, or refuses one whose image, shared memory size or
 server settings are incompatible ([Local Postgres](../../docs/site/src/content/docs/dispatch/server/local-postgres.md)).
 The command then creates database `dispatch_local` in it once.
