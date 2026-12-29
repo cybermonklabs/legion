@@ -748,7 +748,7 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
-  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
+  select *, row_number() over (partition by kind, list order by own desc, r asc, updated_at desc, id) as pos
     from kinds
 ),
 legs as (
@@ -788,7 +788,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 	}
 	must := searchParam(p.must)
 	return searchBM25Top(p) + searchKindsCTE(arms.String(), exclude, p.seen) + `ranked as (
-  select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
+  select *, row_number() over (partition by kind, list order by own desc, r asc, updated_at desc, id) as pos
     from kinds k
    where k.list <> 'meaning' or ` + must + ` = ''
       or exists (select from search_items s
