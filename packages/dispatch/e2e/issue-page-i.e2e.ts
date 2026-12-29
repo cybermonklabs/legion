@@ -2491,6 +2491,7 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
 
     for (const view of PRESET_ORDER.filter((one) => one !== "conversation")) {
       await presetToggle(page, view).click();

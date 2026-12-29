@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -9,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -130,42 +131,6 @@ func TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange(t *testing.T) {
 	if named != "bullet_list" {
 		t.Errorf("the pointer at %s names a block the document holds as %q after the edit, want the list", listAddress, named)
 	}
-}
-
-func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service, artifactID, markdown string) {
-	t.Helper()
-	if err := uploadDocumentVersionErr(service, artifactID, markdown); err != nil {
-		t.Fatalf("upload a version of %s: %v", artifactID, err)
-	}
-	settle(t, database, artifactID)
-}
-
-func uploadDocumentVersionErr(service *Service, artifactID, markdown string) error {
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	return joinedWrite(service, func(ctx context.Context) error {
-		precondition, err := replacementPrecondition(ctx, service, artifactID)
-		if err != nil {
-			return err
-		}
-		written, err := service.ReplaceText(ctx, artifactID, markdown, alice, precondition)
-		if err != nil {
-			return err
-		}
-		tx, _ := txFromContext(ctx)
-		var number int
-		if err := tx.QueryRow(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
-			returning number
-		`, artifactID, written.Markdown).Scan(&number); err != nil {
-			return err
-		}
-		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written.Markdown)
-		if err != nil {
-			return err
-		}
-		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
-	})
 }
 
 type containerBlockRows struct {

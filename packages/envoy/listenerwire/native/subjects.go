@@ -17,6 +17,12 @@ func ValidSubjectToken(token string) bool {
 	})
 }
 
+// ValidRole reports whether role is one subject token of at most RoleMaxBytes bytes, a role that
+// some project's mailbox subject can name.
+func ValidRole(role string) bool {
+	return len(role) <= RoleMaxBytes && ValidSubjectToken(role)
+}
+
 func ValidNativeSessionID(sid string) bool {
 	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
 }

@@ -236,9 +236,9 @@ the consumer's ack floor. A targeted Dispatch
 delivery shown this way (BTW, Aside, Steer, a person's Send) is shown as that card only and
 runs nothing. If the relay already received a side question but closed before it could start,
 the original session posts one refusal instead. That question does not return as a card.
-When a direct post reached the session as a comment and Dispatch stored no try of a side question's
-answer or of a command's outcome in it, the session gets a notice with its text and the command that
-sends it again; the notice starts no turn. For a direct message only the log says so.
+When Dispatch stored no try of a side question's answer or of a command's outcome in a direct post,
+the session gets a notice with its text and the command that sends it again; the notice starts no
+turn. For a message on an issue only the log says so.
 What the consumer does not hold: anything older than 72 hours, anything published
 before the session followed the topic, and anything published before the session first
 registered. A message the session
@@ -414,6 +414,7 @@ The host roster or transcript ancestry identifies the parent, including after it
 Worker threads ask the main thread to register the address and pass replies to them.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
+The parent records each direct message a subagent took in its own session file (`envoy-replay-delivered`), so a redelivered copy of that message is dropped without reviving the subagent.
 The tools use the parent's address only after a successful registration with a listener that has never advertised direct subagent support.
 Once the listener advertises that support, failed registration or a missing capability returns an error instead of using the parent's address.
 

@@ -8,6 +8,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "daemon_proof_test", "live_proofs")
 load(":agentsession_controls.bzl", "agentsession_controls")
+load(":architecture-guides.bzl", "architecture_guide_files")
 
 live_proofs()
 
@@ -227,11 +228,11 @@ tool_harness_test(
         "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
         "LEGION_HARNESS_READONLY_RUNFILES": "yes",
         "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
-        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:smoke_image_built_load"),
+        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:dispatch_proof_image_built_load"),
     },
     images = [
         "//bazel/images:ci_busybox",
-        "//packages/envoy:smoke_image_built_load",
+        "//packages/envoy:dispatch_proof_image_built_load",
     ],
     services = ["postgres"],
     shard_count = 1,
@@ -364,6 +365,7 @@ bun_build(
 
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "role": "TestARoleWritesEveryKindWithItsOwnToken",
     "controller": "TestBrokerDaemonPublishesProjectController",
     "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
 }
@@ -432,7 +434,10 @@ DELIVERY_INTENTS_CASES = [
 # keep
 bun_build(
     name = "delivery_intents_driver_bundle",
-    srcs = ["e2e/dispatch-delivery-intents.ts"],
+    srcs = [
+        "e2e/dispatch-delivery-intents.ts",
+        "//scripts/e2e/lib:dispatch-request-line.ts",
+    ],
     command = [
         "bun",
         "build",
@@ -612,6 +617,11 @@ bun_test(
     script = None,
 )
 
+architecture_guide_files(
+    name = "architecture_guides",
+    srcs = ["//:tree"],
+)
+
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
     size = "small",
@@ -621,6 +631,7 @@ bun_test(
         "e2e/README.md",
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
+        ":architecture_guides",
         ":e2e_files",
         "//:architecture_tree",
         "//:reads_scripts_guides",
@@ -797,7 +808,6 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/daemon/internal/prompts:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",

@@ -28,6 +28,7 @@ export function startStubProxy(answer: (connect: number) => StubProxyAnswer): St
     const body = `airlock: ${given.code}: the stub proxy refuses this tunnel`;
     socket.end(
       `HTTP/1.1 ${given.status} ${given.reason}\r\nCipher-Proxy-Forwarded: false\r\n` +
+        (given.status === 407 ? 'Proxy-Authenticate: Basic realm="airlock"\r\n' : "") +
         `Cipher-Proxy-Code: ${given.code}\r\nContent-Type: text/plain\r\n` +
         `Content-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
     );

@@ -2,7 +2,7 @@
 name: dispatch-first
 description: "Use when the Dispatch command is available."
 metadata:
-  plugins: pi-dispatch claude-code-dispatch codex-dispatch
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Dispatch first

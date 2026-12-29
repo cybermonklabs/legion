@@ -104,13 +104,12 @@ import { temporaryTmpdir } from "@legion/test-fixtures/temporary-tmpdir";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
 import { settled, until } from "@legion/test-fixtures/wait";
+import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { logger } from "@oh-my-pi/pi-utils";
-import type { ConnectionOptions, NatsConnection } from "nats";
 import type envoyEntryDefault from "../../pi-envoy/extensions/envoy";
 import type { resetNatsConnectForTests as ResetNatsConnectForTests } from "../../pi-envoy/extensions/envoy";
 import pkg from "../package.json";
 import { trialLineageFor } from "../src/arm-prompt-exposure";
-import { type TrialStatus, createVendorBaseTrial } from "../src/vendor-base-trial";
 import {
   type CapabilityHost,
   ENVOY_TOOL_NAMES,
@@ -132,6 +131,11 @@ import {
   type StallWatchRecord,
 } from "../src/stall-evidence";
 import { stallExitsFile } from "../src/stall-exits";
+import {
+  createVendorBaseTrial,
+  type TrialExposure,
+  type TrialStatus,
+} from "../src/vendor-base-trial";
 import { settledInRealTime } from "../test/settled-in-real-time";
 import type legionEntryDefault from "./legion";
 import type {
@@ -4450,7 +4454,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const host = new URL(input.toString()).host;
       if (host.endsWith("dispatch.example")) {
         dispatchHosts.push(host);
-        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
       }
       return paneFetch(input, init);
     }) as typeof fetch;
@@ -9215,6 +9219,8 @@ describe("the Legion plugin's inventory", () => {
       "legion-plan-review",
       "legion-retro",
       "legion-stalled-work",
+      "thermonuclear-code-quality",
+      "thermonuclear-deep-review",
     ],
   };
 
@@ -9768,7 +9774,7 @@ describe("the vendor base trial", () => {
       });
       const before = statSync(trialConfigPath);
       chmodSync(trialConfigPath, 0);
-      let unavailable;
+      let unavailable: { blocks?: string[]; exposure: TrialExposure };
       try {
         unavailable = await instance.blocks({ blocks: ["base"], subagent: false, issueKey });
       } finally {

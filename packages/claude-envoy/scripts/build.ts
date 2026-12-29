@@ -415,13 +415,7 @@ async function bundleFromPackageRoot(
   return inputs.map((input) => resolve(packageRoot, input))
 }
 
-const PLUGIN_SOURCES = [
-  ".claude-plugin",
-  ".mcp.json",
-  ".omp-plugin",
-  "bin",
-  "hooks",
-] as const
+const PLUGIN_SOURCES = [".claude-plugin", ".mcp.json", ".omp-plugin", "bin", "hooks"] as const
 
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",
@@ -608,8 +602,8 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
 const USAGE =
   "usage: bun scripts/build.ts --out <dir> [--reads <file>] | --codex-out <dir> [--dist <built " +
   "dist/>]. dist/ and legion/ are generated, never committed: release.yaml's claude_envoy_build " +
-  "builds them and packs them into the tarballs it publishes to npm. --reads writes the record " +
-  "of every file the build read, which tests/build-inputs.test.ts checks."
+  "builds them and packs them into the tarballs it publishes to npm. --reads records the files " +
+  "the build read."
 
 type Mode =
   | { readonly kind: "out"; readonly dir: string; readonly reads?: string }

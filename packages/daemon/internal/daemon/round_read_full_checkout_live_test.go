@@ -76,8 +76,10 @@ var fullCheckoutWatchmanSocket = launcher.WatchmanDir + "/sock"
 
 var fullCheckoutRepository = ghrepo.MustParse("legion-e2e/round-read-full-checkout")
 
-const fullCheckoutShim = `shim=
+const fullCheckoutShim = `shim= last=
 for d in /proc/[0-9]*; do
+  [ "$d" != "$last" ] || continue
+  last=$d
   [ "$(sed -n "s/^PPid:[[:space:]]*//p" "$d/status" 2>/dev/null)" = 1 ] || continue
   [ "$(tr "\0" "\n" 2>/dev/null <"$d/cmdline" | sed -n 2p)" = worker-shim ] || continue
   [ -z "$shim" ] || { echo "two worker-shims: $shim and ${d##*/}" >&2; exit 1; }
