@@ -289,7 +289,6 @@
 ["TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase"]	300
 ["TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem"]	300
 ["TestHardBreaksWeighAsTheirTextAndABlock"]	300
-["TestHeavyBodiesCountedHelper"]	300
 ["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300
 ["TestIncrementalRenderCorpus"]	300
 ["TestIncrementalRenderGuards"]	300

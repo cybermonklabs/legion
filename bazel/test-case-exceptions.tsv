@@ -22188,7 +22188,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHardBreaksWeighAsTheirTextAndABlock"]	300	-
-//packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHeavyBodiesCountedHelper"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderCorpus"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_test	go	["TestIncrementalRenderGuards"]	300	-
@@ -23298,7 +23297,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestCheckLetsTheWordIncidentStand"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestCheckRefusesEachFormFault"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestCheckTakesTwoSentencesOfTwentyFiveWords"]	300	-
-//packages/envoy/internal/dispatch/specform:specform_test	go	["TestCountedWorkOfOneJudgment"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestDefinitionOfTwoSentencesIsRefused"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestEachHardFindingOfSteLintIsAFindingOfTheForm"]	300	-
 //packages/envoy/internal/dispatch/specform:specform_test	go	["TestEachHardRuleOfSteLintIsARuleOfTheForm"]	300	-
@@ -23578,7 +23576,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld"]	1800	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeldChild"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestCopyOfCopiesOnlyATestsDatabaseOfThisServer"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestEditedDatabaseSessionCheck"]	1800	-
 //packages/envoy/internal/dispatch/store/storetest:storetest_test	go	["TestEveryDatabaseRunsWithoutJIT"]	1800	-

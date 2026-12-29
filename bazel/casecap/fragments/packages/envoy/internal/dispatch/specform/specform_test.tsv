@@ -46,7 +46,6 @@
 ["TestCheckLetsTheWordIncidentStand"]	300
 ["TestCheckRefusesEachFormFault"]	300
 ["TestCheckTakesTwoSentencesOfTwentyFiveWords"]	300
-["TestCountedWorkOfOneJudgment"]	300
 ["TestDefinitionOfTwoSentencesIsRefused"]	300
 ["TestEachHardFindingOfSteLintIsAFindingOfTheForm"]	300
 ["TestEachHardRuleOfSteLintIsARuleOfTheForm"]	300
