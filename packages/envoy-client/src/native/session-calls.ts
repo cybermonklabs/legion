@@ -2,6 +2,7 @@ import { endSent, retryList, startList } from "./follows";
 import { handled, isSafe, place, readWanted, reread, standingPlace } from "./mailbox";
 import { forget, hostIsDone } from "./row";
 import { free, hasWaiting } from "./session-delivery";
+import { paced } from "./session-refusals";
 import {
   lane,
   later,
@@ -19,6 +20,7 @@ function can(turn: Turn, pace: Pace): boolean {
   if (pace.blockedAt === undefined) later(turn, pace.wait?.until);
   return false;
 }
+
 export function callList(turn: Turn): void {
   const end = turn.state.end;
   if (
@@ -42,6 +44,7 @@ export function callList(turn: Turn): void {
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
   waiting(turn, "list", number);
 }
+
 export function callRead(turn: Turn): void {
   if (turn.state.follows.due !== undefined || turn.state.follows.firstList === undefined) return;
   if (
@@ -91,7 +94,8 @@ export function callRead(turn: Turn): void {
     },
   });
 }
-export function receiptOf(state: Session) {
+
+function receiptOf(state: Session) {
   const spot = place(state.mailbox);
   const host = handled(state.mailbox, state.follows.base?.log_id ?? "");
   const newest =
@@ -103,7 +107,8 @@ export function receiptOf(state: Session) {
     return undefined;
   return { spot: standingPlace(state.mailbox), handled: fresh, gaps: state.mailbox.savedGaps };
 }
-export function owed(state: Session): boolean {
+
+function owed(state: Session): boolean {
   return (
     state.refusals.pending.size > 0 ||
     state.attempts.some(({ kind }) => kind === "receipt") ||
@@ -112,6 +117,7 @@ export function owed(state: Session): boolean {
       : receiptOf(state) !== undefined)
   );
 }
+
 export function callReceipt(turn: Turn): void {
   if (
     turn.state.mailbox.reading === "none" ||
@@ -149,6 +155,7 @@ export function callReceipt(turn: Turn): void {
   const call = send(turn, { verb: "receipt", request }, { kind: "receipt", request });
   waiting(turn, "receipt", call);
 }
+
 export function callRefusals(turn: Turn): void {
   if (
     turn.state.mailbox.reading === "none" ||
@@ -156,9 +163,8 @@ export function callRefusals(turn: Turn): void {
     turn.state.end?.sent
   )
     return;
-  const pending = new Map(turn.state.refusals.pending);
-  for (const [messageId, value] of pending) {
-    if (!can(turn, value)) continue;
+  const refusals = paced(turn.state.refusals, (value, messageId) => {
+    if (!can(turn, value)) return value;
     const call = send(
       turn,
       {
@@ -173,11 +179,12 @@ export function callRefusals(turn: Turn): void {
       { kind: "refuse", messageId, store: value.store }
     );
     const pace = sent(value, call, turn.now, turn.random);
-    pending.set(messageId, { store: value.store, spot: value.spot, reason: value.reason, ...pace });
     later(turn, pace.wait?.until);
-  }
-  update(turn, { refusals: { ...turn.state.refusals, pending } });
+    return pace;
+  });
+  update(turn, { refusals });
 }
+
 export function callEnds(turn: Turn): void {
   let end = turn.state.end;
   if (end === undefined || turn.now >= end.last) return;

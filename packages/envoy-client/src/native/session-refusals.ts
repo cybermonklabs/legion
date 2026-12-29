@@ -51,14 +51,15 @@ export function restore(state: Refusals, store: string): Refusals {
   };
 }
 
+export function paced(state: Refusals, change: (pace: Refusal, id: string) => Pace): Refusals {
+  const pending = new Map<string, Refusal>();
+  for (const [id, refusal] of state.pending) {
+    const { store, spot, reason } = refusal;
+    pending.set(id, { store, spot, reason, ...change(refusal, id) });
+  }
+  return { ...state, pending };
+}
+
 export function reconnect(state: Refusals, now: number): Refusals {
-  return {
-    ...state,
-    pending: new Map(
-      [...state.pending].map(([id, refusal]) => [
-        id,
-        { ...refusal, ...reconnectPace(refusal, now) },
-      ])
-    ),
-  };
+  return paced(state, (pace) => reconnectPace(pace, now));
 }

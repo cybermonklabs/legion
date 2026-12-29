@@ -14,7 +14,7 @@ import { EMPTY_ROW, forget, hostSince, markFailed } from "./row";
 import { answer, malformed } from "./session-answers";
 import { callEnds, callList, callRead, callReceipt, callRefusals } from "./session-calls";
 import { give, live, movedStore, restore, word } from "./session-delivery";
-import { reconnect as reconnectRefusals } from "./session-refusals";
+import { paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
   later,
@@ -70,9 +70,11 @@ export function newSession(inputs: {
     ready: false,
   };
 }
+
 export function heartbeatFence(state: Session): HeartbeatFence {
   return { connection: state.version, lists: state.follows.listAnswers, receipts: state.receipts };
 }
+
 export function heartbeatMail(state: Session): {
   readonly mailbox_id?: string;
   readonly at_host?: ReadonlyMap<string, bigint>;
@@ -81,15 +83,18 @@ export function heartbeatMail(state: Session): {
     ? {}
     : { mailbox_id: state.mailbox.store, at_host: new Map([[state.name, state.atHost]]) };
 }
+
 export function openCalls(state: Session): ReadonlySet<number> {
   return new Set(state.attempts.map(({ call }) => call));
 }
+
 export function hasEnded(state: Session, now: number): boolean {
   return (
     state.end !== undefined &&
     (now >= state.end.last || (state.end.sent && state.end.presence && state.end.answered))
   );
 }
+
 export function status(state: Session) {
   return {
     number: state.mailbox.number,
@@ -103,9 +108,7 @@ export function status(state: Session) {
     ...state.counters,
   };
 }
-export function handledBefore(state: Session): readonly string[] {
-  return [...state.mailbox.done].filter(([, value]) => value.byHost).map(([id]) => id);
-}
+
 export function textOf(state: Session): string {
   return JSON.stringify(state, (_key, value: unknown) =>
     typeof value === "bigint"
@@ -119,6 +122,7 @@ export function textOf(state: Session): string {
             : value
   );
 }
+
 /** @internal The connection has sent presence and subscribed before `up`; calls and gives wait for `time` so synchronous host words take effect first. */
 export function step(
   state: Session,
@@ -152,6 +156,7 @@ export function step(
     ...(turn.due.length === 0 ? {} : { at: Math.min(...turn.due) }),
   };
 }
+
 function reset(turn: Turn, rights: boolean): void {
   const state = turn.state;
   update(turn, {
@@ -169,6 +174,7 @@ function reset(turn: Turn, rights: boolean): void {
     refusals: reconnectRefusals(state.refusals, turn.now),
   });
 }
+
 function regularBeat(turn: Turn): void {
   const state = turn.state;
   update(turn, {
@@ -178,22 +184,10 @@ function regularBeat(turn: Turn): void {
       receipt: regular(state.lanes.receipt, turn.now),
       end: regular(state.lanes.end, turn.now),
     },
-    refusals: {
-      ...state.refusals,
-      pending: new Map(
-        [...state.refusals.pending].map(([id, value]) => [
-          id,
-          {
-            store: value.store,
-            spot: value.spot,
-            reason: value.reason,
-            ...regular(value, turn.now),
-          },
-        ])
-      ),
-    },
+    refusals: paced(state.refusals, (pace) => regular(pace, turn.now)),
   });
 }
+
 function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" }>): void {
   if (event.fence.connection !== turn.state.version || turn.state.end?.sent) return;
   if (event.regular) regularBeat(turn);
@@ -229,6 +223,7 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
   )
     update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
 }
+
 function take(turn: Turn, event: SessionEvent): void {
   switch (event.kind) {
     case "up":
@@ -345,6 +340,7 @@ function take(turn: Turn, event: SessionEvent): void {
       return;
   }
 }
+
 function stampChanges(turn: Turn): void {
   const times = new Map<string, number>();
   for (const word of turn.state.follows.changes.values()) {
@@ -362,6 +358,7 @@ function stampChanges(turn: Turn): void {
   }
   update(turn, { changeSince: times });
 }
+
 function save(turn: Turn): void {
   const first = turn.state.follows.news[0];
   const saving = turn.state.saving;
@@ -381,6 +378,7 @@ function save(turn: Turn): void {
     turn.acts.push({ kind: "whole" });
   } else later(turn, turn.state.whole.until);
 }
+
 function watch(turn: Turn): void {
   if (turn.state.end !== undefined || turn.state.barred) return;
   const waits = [
@@ -389,16 +387,12 @@ function watch(turn: Turn): void {
       .map(([, pace]) => pace),
     ...turn.state.refusals.pending.values(),
   ];
-  const missing = Math.min(
-    ...waits.flatMap(({ wait, blockedAt }) =>
-      wait === undefined ? (blockedAt === undefined ? [] : [blockedAt]) : [wait.missingSince]
-    )
-  );
-  const paused = Math.min(
-    ...waits.flatMap(({ wait, blockedAt }) =>
-      wait === undefined ? (blockedAt === undefined ? [] : [blockedAt]) : [wait.since]
-    )
-  );
+  let missing = Infinity;
+  let paused = Infinity;
+  for (const { wait, blockedAt } of waits) {
+    missing = Math.min(missing, wait?.missingSince ?? blockedAt ?? Infinity);
+    paused = Math.min(paused, wait?.since ?? blockedAt ?? Infinity);
+  }
   const host = hostSince(turn.state.row);
   const candidates = [
     { what: "answer", since: missing },

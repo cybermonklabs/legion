@@ -57,11 +57,13 @@ export type SessionRequest =
 export type SessionAnswer = SessionCallAnswer<
   SessionListResult | SessionMailPage | SessionPlaces | { readonly status: string }
 >;
+
 export interface HeartbeatFence {
   readonly connection: number;
   readonly lists: number;
   readonly receipts: number;
 }
+
 export type SessionEvent =
   | { readonly kind: "time"; readonly isStarting?: boolean }
   | { readonly kind: "up" | "down" | "rights" | "no-rights" | "beat" | "presence-ended" }
@@ -124,6 +126,7 @@ export type Attempt = { readonly call: number } & (
   | { readonly kind: "refuse"; readonly messageId: string; readonly store: string }
   | { readonly kind: "end"; readonly listId: string }
 );
+
 export type Lane = "list" | "mail" | "receipt" | "end";
 
 export interface Session {
@@ -183,12 +186,15 @@ export interface Turn {
 export function update(turn: Turn, change: Partial<Session>): void {
   turn.state = { ...turn.state, ...change };
 }
+
 export function lane(turn: Turn, name: Lane, pace: Pace): void {
   update(turn, { lanes: { ...turn.state.lanes, [name]: pace } });
 }
+
 export function later(turn: Turn, at: number | undefined): void {
   if (at !== undefined && Number.isFinite(at) && at > turn.now) turn.due.push(at);
 }
+
 export function send(
   turn: Turn,
   request: SessionRequest,
@@ -204,11 +210,13 @@ export function send(
   turn.acts.push({ kind: "call", call, request });
   return call;
 }
+
 export function waiting(turn: Turn, name: Lane, call: number, most = 30_000): void {
   const pace = sent(turn.state.lanes[name], call, turn.now, turn.random, most);
   lane(turn, name, pace);
   later(turn, pace.wait?.until);
 }
+
 export function newestHandled(
   old: SessionHandled | null,
   next: SessionHandled | null,
@@ -220,6 +228,7 @@ export function newestHandled(
     ? next
     : old;
 }
+
 export function remove(turn: Turn, kind: Attempt["kind"], through = Infinity): void {
   update(turn, {
     attempts: turn.state.attempts.filter(

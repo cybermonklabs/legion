@@ -269,3 +269,28 @@ for (const heartbeat of [false, true]) {
     expect(rig.state.follows.firstList?.list_seq).toBe(heartbeat ? 1n : 0n);
   });
 }
+
+test("LO1: a receipt answered other_mailbox leaves the next one free to go after the new page", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "handled");
+  const receipt = rig.last("receipt");
+  const answer = { request_id: "old", refusal: { code: "other_mailbox", mailbox_id: "m2" } };
+  rig.event({ kind: "answer", call: receipt.call, answer }).run();
+  rig.answer("mail", page([copy(8, { message_id: "m1" })], 8n, { mailbox_id: "m2" }));
+  expect(rig.calls("receipt")).toHaveLength(2);
+  expect(currentReceipt(rig)).toMatchObject({ mailbox_id: "m2", handled: { message_id: "m1" } });
+});
+
+test("LO1: a late receipt answer of the old mailbox settles nothing in the new one", () => {
+  const rig = new Rig().start().answer("mail", page([copy(1)]));
+  rig.word("m1", "handled");
+  const receipt = rig.last("receipt");
+  const { places } = currentReceipt(rig);
+  const mail = { ...known(), mailbox_id: "m2" };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state), mail }).run();
+  const answer = { request_id: "old", result: { mailbox_id: "m1", log_id: "l1", places } };
+  rig.event({ kind: "answer", call: receipt.call, answer }).run();
+  rig.answer("mail", page([copy(8, { message_id: "m1" })], 8n, { mailbox_id: "m2" }));
+  expect(rig.calls("receipt")).toHaveLength(2);
+  expect(currentReceipt(rig)).toMatchObject({ mailbox_id: "m2", handled: { message_id: "m1" } });
+});

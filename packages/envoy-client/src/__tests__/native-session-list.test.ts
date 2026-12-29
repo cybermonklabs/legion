@@ -299,6 +299,7 @@ for (const rights of [false, true]) {
       .run();
     if (rights) rig.event({ kind: "rights" }).event({ kind: "up" }).run();
     else reconnect(rig);
+    expect(rig.calls("list")).toHaveLength(2);
     expect(rig.last("list").request).toMatchObject({
       request: { start: true, new_session: true, whole: false, add: [] },
     });

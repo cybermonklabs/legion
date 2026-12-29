@@ -656,6 +656,18 @@ test("rule 11: a page that no longer counts still names the wait of the mailbox 
   expect(answered(late.state, { ...wait, retry_after_ms: 1000 }).state).toBe(late.state);
 });
 
+test("RC12: the highest copy that the host handled stays known when a new reading ends below it", () => {
+  const read = page(newMailbox("s"), [copy(3), copy(4), copy(5)], 5).state;
+  let state = cut(complete(read, "m3", true));
+  state = complete(complete(state, "m4", true), "m5", true);
+  state = page(state, [copy(4)], 4).state;
+  expect(place(state)).toEqual(spot(4));
+  expect(handled(state, "l1")?.message_id).toBe("m5");
+  state = acknowledge(state, spot(4), [], false, "m1");
+  expect(handled(state, "l1")?.message_id).toBe("m5");
+  expect(handled(otherMailbox(state, "m2"), "l1")).toBeNull();
+});
+
 test("LO1: live copies from a store left in this run cannot switch the mailbox back", () => {
   let state = otherMailbox(complete(page(newMailbox("s"), [copy(5)], 5).state, "m5", true), "m2");
   state = page(state, [copy(2, "m5"), copy(3)], 3).state;

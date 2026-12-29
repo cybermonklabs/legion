@@ -13,14 +13,17 @@ import { remember, restore as restoreRefusals, seen } from "./session-refusals";
 import { later, type Queued, type Session, type Turn, update } from "./session-state";
 
 export function free(state: Session): boolean {
-  return (
-    state.row.entries.filter(({ place }) => place.kind === "open").length < state.limits.hostCalls
-  );
+  let open = 0;
+  for (const { place } of state.row.entries)
+    if (place.kind === "open" && ++open >= state.limits.hostCalls) return false;
+  return open < state.limits.hostCalls;
 }
+
 export function hasWaiting(state: Session): boolean {
   return reached(state.row.entries).some(({ place }) => place.kind !== "open");
 }
-export function gapKey(gap: SessionMailGap): string {
+
+function gapKey(gap: SessionMailGap): string {
   return JSON.stringify([
     gap.kind,
     gap.session,
@@ -30,6 +33,7 @@ export function gapKey(gap: SessionMailGap): string {
     gap.to,
   ]);
 }
+
 export function movedStore(turn: Turn): void {
   update(turn, {
     refusals: restoreRefusals(turn.state.refusals, turn.state.mailbox.store ?? ""),
@@ -40,12 +44,14 @@ export function movedStore(turn: Turn): void {
     attempts: turn.state.attempts.filter(({ kind }) => kind !== "refuse"),
   });
 }
+
 export function restore(turn: Turn, store: string): void {
   const before = turn.state.mailbox.store;
   update(turn, { mailbox: otherMailbox(turn.state.mailbox, store) });
   if (before !== undefined && before !== turn.state.mailbox.store) movedStore(turn);
 }
-export function refuse(
+
+function refuse(
   turn: Turn,
   mail: SessionMailCopy,
   store: string,
@@ -62,11 +68,13 @@ export function refuse(
   }
   update(turn, { refusals });
 }
+
 export function reapply(turn: Turn, mail: SessionMailCopy, store: string): void {
   if (!turn.state.mailbox.done.has(mail.message_id))
     update(turn, { refusals: seen(turn.state.refusals, mail.message_id, store, mail) });
 }
-export function queue(turn: Turn, items: readonly Queued[]): void {
+
+function queue(turn: Turn, items: readonly Queued[]): void {
   const named = items
     .filter(
       (item) =>
@@ -89,6 +97,7 @@ export function queue(turn: Turn, items: readonly Queued[]): void {
     ),
   });
 }
+
 export function queueGaps(
   turn: Turn,
   items: readonly Extract<Queued, { readonly gap: SessionMailGap }>[]
@@ -99,6 +108,7 @@ export function queueGaps(
     });
   }
 }
+
 export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
   const items: Queued[] = [];
   for (const mail of copies) {
@@ -131,6 +141,7 @@ export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: st
   }
   queue(turn, items);
 }
+
 export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection?: number): void {
   if (
     !turn.state.up ||
@@ -170,6 +181,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
     });
   }
 }
+
 export function word(turn: Turn, call: number, answer: RoleWord): void {
   const result = takeWord(
     turn.state.row,
@@ -207,6 +219,7 @@ export function word(turn: Turn, call: number, answer: RoleWord): void {
     later(turn, turn.now + 5000);
   }
 }
+
 export function give(turn: Turn): void {
   if (
     !turn.state.up ||
