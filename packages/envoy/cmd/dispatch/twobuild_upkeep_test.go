@@ -156,7 +156,7 @@ func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
 	db := b.database
 	holdHeadUpkeepRecount(t, db)
 	head := b.startCurrent(t, upkeepBlockIndexWake())
-	settleKeptCounts(t, db, head)
+	head.awaitLog(t, coverageRecountedLine)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, "The head queues this issue")
 	upkeepVersion(t, head, issue.Key, "The head already applied this version.")
@@ -291,7 +291,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	env, calls := upkeepModel(t, rejectedUpkeepText)
 	env[blockIndexWakeSetting] = "1"
 	head := b.startCurrent(t, env)
-	settleKeptCounts(t, db, head)
+	head.awaitLog(t, coverageRecountedLine)
 	prepareUpkeepProject(t, db, head)
 	issue := createUpkeepIssue(t, head, rejectedUpkeepText)
 	waitForUpkeepDeath(t, db, "embedding_queue", issue.Key)
@@ -1340,14 +1340,6 @@ func readUpkeepState(t *testing.T, db *store.Store) (marking, activated bool) {
 	t.Helper()
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select marking, activated_at is not null from search_upkeep_state where id`).Scan(&marking, &activated))
 	return marking, activated
-}
-
-// The release before answers coverage from the kept counts only beside its fill's mark, which each
-// database that it filled holds and the head never writes.
-func settleKeptCounts(t *testing.T, db *store.Store, head *dispatchProcess) {
-	t.Helper()
-	head.awaitLog(t, coverageRecountedLine)
-	upkeepExec(t, db, `insert into search_coverage_filled (done_at) values (now()) on conflict do nothing`)
 }
 
 const keptCountsDifferences = `

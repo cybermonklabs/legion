@@ -7,6 +7,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,7 +35,11 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	api, worker := start("api"), start("worker")
 	upkeepWaitFor(t, database, "the worker to activate the search upkeep beside a process of the api role",
 		`select activated_at is not null from search_upkeep_state where id`)
-	worker.waitPromptExit(t, worker.signal(t, syscall.SIGTERM))
+	signalled := time.Now()
+	if err := worker.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM to the worker: %v", err)
+	}
+	worker.waitPromptExit(t, signalled)
 
 	api.createProject(t, "SPLIT", "Split roles")
 	key, _ := api.createIssueIn(t, "SPLIT", "An issue the API process writes", "Its specification.")

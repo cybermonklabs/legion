@@ -798,7 +798,7 @@ prepare_stack() {
   stack=$(dirname -- "${BASH_SOURCE[0]}")/stack.sh
   "$stack" setup
   "$stack" start
-  "$stack" seed
+  "$stack" seed "$@"
   local build_json=$ROOT/bin/envoy-dispatch.json build_versions build_what only_highest=""
   if [ -f "$build_json" ]; then
     build_what="Dispatch $(jq -r .dispatch_commit "$build_json")"
@@ -962,12 +962,12 @@ run_dispatch_seed() {
 }
 
 seed_writes() {
-  local corpus=$1 polls=$2 tree
+  local corpus=$1 polls=$2 asks_census=$3 tree
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
@@ -976,6 +976,7 @@ seed_writes() {
   seed_step seed
   seed_step seed-refs
   [ "$polls" != true ] || seed_step seed-polls
+  [ -z "$asks_census" ] || seed_step seed-asks "$asks_census"
   [ "$corpus" != dispatch-seed ] || seed_step seed-lists
   [ "$corpus" != issue-lists ] || seed_step seed-tokens
   seed_step seed-finish

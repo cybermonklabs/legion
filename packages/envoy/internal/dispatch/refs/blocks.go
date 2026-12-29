@@ -1353,20 +1353,24 @@ type blockState struct {
 // when none of them changed therefore leaves every row's vector, attempts and wait as they
 // stand, and an owner left with no block loses every window it had.
 //
-// The whole write is one statement, so a document of fifty windows costs one round trip, and the
-// marker that listed the owner is settled in that same round trip, an item's and a document's
-// alike (clearItemWindowsOwed, WriteDocumentWindows). It is the last statement of the
-// transaction that sends it, and everything it writes was decided before it, so the transaction
-// takes its transaction id here and holds it only to the commit (WriteDocumentWindows,
-// WriteItemWindows). The windows go through jsonb_to_recordset in the top-level select; the
-// state query, the stamp of what it returns and the delete are common table expressions, and
-// Postgres runs a data-modifying one exactly once and to completion whether or not the select
-// reads it. The delete cannot race the enqueue: it names only ids the new set does not hold, and
-// the enqueue writes only ids it does.
+// One statement writes every window, sent with its locks before it and the delete of the owner's
+// queued windows after it, so a document of fifty windows costs one round trip, and the marker that
+// listed the owner is settled in that same round trip, an item's and a document's alike
+// (clearItemWindowsOwed, WriteDocumentWindows). The owner's slot (takeWindowSlot) goes before the
+// rows (lockWindows), the order that the embedder and the activation of search upkeep take them in.
+// These are the last statements of the transaction that sends them, and everything they write was
+// decided before the locks, so the transaction takes its transaction id here and holds it only to
+// the commit (WriteDocumentWindows, WriteItemWindows).
 //
-// The delete names the kind twice, as the parameter and in the literal list of every window
-// kind, because a generic plan knows nothing of what the parameter holds: the literal list is
-// what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
+// The windows go through jsonb_to_recordset in the
+// top-level select; the state query, the stamp of what it returns and the delete are common table
+// expressions, and Postgres runs a data-modifying one exactly once and to completion whether or not
+// the select reads it. The delete cannot race the enqueue: it names only ids the new set does not
+// hold, and the enqueue writes only ids it does.
+//
+// The lock and the delete name the kind twice, as the parameter and in the literal list of every
+// window kind, because a generic plan knows nothing of what the parameter holds: the literal list
+// is what lets the planner prove embeddings_window_owner's partial predicate and read the owner's
 // rows through that index.
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -1376,9 +1380,17 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 const windowsStatementTimeout = 150 * time.Second
 
-// queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
-// decides the windows before it writes anything and sends its writes as one batch: the delete of
-// a post, whose item is left with no block and so with no window (TombstoneItem).
+const takeWindowSlot = `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`
+
+const lockWindows = `
+	select from embeddings
+	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
+	order by kind, id
+	for update`
+
+// queueWindows is writeWindows' locks and statements queued on a write phase's batch, for a writer
+// that decides the windows before it writes anything and sends its writes as one batch: the delete
+// of a post, whose item is left with no block and so with no window (TombstoneItem).
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
 	return queueWindowsBounded(b, kind, ownerKey, windows, state, 0)
 }
@@ -1389,6 +1401,8 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 		return err
 	}
 	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
+	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
 	restore := func() {}
 	if bound > 0 {
 		restore = b.QueueStatementTimeout(bound)
@@ -1996,10 +2010,14 @@ func BlockTargets(
 		own[node.ID] = node.Type
 	}
 	found := make(map[string]pmdoc.BlockTarget, len(pointers))
-	var elsewhere, qualified []string
+	var elsewhere, qualified, issues []string
 	for _, pointer := range pointers {
 		target := pointer.Target
 		nodeID := text.TargetID(target)
+		if target.Kind == "issue" {
+			issues = append(issues, nodeID)
+			continue
+		}
 		// A ref_key holds no '#', so the node id's document part ends at its first one.
 		if document, _, _ := strings.Cut(nodeID, "#"); document != writing.Document {
 			elsewhere = append(elsewhere, nodeID)
@@ -2008,6 +2026,11 @@ func BlockTargets(
 			}
 		} else if typ, ok := own[target.Block]; ok {
 			found[nodeID] = pmdoc.BlockTarget{Types: []string{typ}, Document: writing.Document, Issue: writing.Issue}
+		}
+	}
+	if len(issues) != 0 && writing.Issue != "" && actor.Credential != nil {
+		if err := issueNeedTargets(ctx, q, actor, issues, found); err != nil {
+			return pmdoc.BlockWriting{}, nil, err
 		}
 	}
 	if len(elsewhere) == 0 {
@@ -2079,6 +2102,28 @@ func BlockTargets(
 		return pmdoc.BlockWriting{}, nil, err
 	}
 	return writing, found, nil
+}
+
+func issueNeedTargets(ctx context.Context, q store.Queryer, actor model.Actor, issues []string, found map[string]pmdoc.BlockTarget) error {
+	viewer, err := access.Resolve(ctx, q, actor)
+	if err != nil {
+		return err
+	}
+	rows, err := q.Query(ctx, `select i.key from issues i where i.key = any($1) and `+
+		access.ProjectClause("i.project_key", "$2")+` and `+VisibleKind("issue", "i.key", "$3"),
+		issues, access.VisibilityArgument(viewer), VisibilityArg(actor))
+	if err != nil {
+		return fmt.Errorf("read the issues the plan needs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue string
+		if err := rows.Scan(&issue); err != nil {
+			return err
+		}
+		found[issue] = pmdoc.BlockTarget{Issue: issue}
+	}
+	return rows.Err()
 }
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block

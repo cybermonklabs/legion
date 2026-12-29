@@ -60,6 +60,18 @@ func (startup *startupState) startStoreLoops() {
 			},
 		}).Run(poolguard.WithTransactionTracking(ctx))
 	})
+	sampler := store.NewDBSampler(database.Pool, startup.met, cmp.Or(boot.DBSampleInterval, store.DBSampleInterval))
+	runner.startJob(jobDatabaseSampler, func() { sampler.Run(ctx) })
+	if runner.allows(jobTableSizes) {
+		sizes := store.NewDBSizes(database.Pool, startup.met, cmp.Or(boot.DBSizeInterval, store.DBSizeInterval))
+		runner.startJob(jobTableSizes, func() {
+			if boot.DBSizeRetry > 0 {
+				sizes.RunOn(ctx, clock.Real(), boot.DBSizeRetry)
+			} else {
+				sizes.Run(ctx)
+			}
+		})
+	}
 	runner.startJob(jobMeaningVectorsFill, func() {
 		api.RunMeaningVectorsFill(ctx, database, leases.jobs[jobMeaningVectorsFill], boot.MeaningVectorsFillPacing, boot.LeaseInterval)
 	})
