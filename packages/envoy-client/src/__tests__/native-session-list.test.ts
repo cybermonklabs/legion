@@ -30,7 +30,10 @@ test("FO1: presence readiness is followed by sign-in alone and then the first re
   });
   rig.answer("list", { status: "stored", list, added: [], refused: [] });
   expect(rig.acts.some((act) => act.kind === "ready")).toBe(true);
-  expect(rig.last("mail").request).toMatchObject({ verb: "mail", request: { after: new Map() } });
+  expect(rig.last("mail").request).toMatchObject({
+    verb: "mail",
+    request: expect.objectContaining({ after: new Map() }),
+  });
 });
 
 for (const refused of [false, true]) {
