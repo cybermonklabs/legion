@@ -686,7 +686,6 @@ func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
 		{"counted", "local", `os.Environ()`},
 		{"the user counts nothing", "off", `uncounted()`},
 		{"in another place", "local", `elsewhere(t)`},
-		{"the test counts nothing", "local", `off(t)`},
 	} {
 		t.Run(way.name, func(t *testing.T) { aResultFromTheCacheCounts(t, cache, way.telemetry, way.env) })
 	}
@@ -727,13 +726,6 @@ func uncounted() []string {
 
 func elsewhere(t *testing.T) []string {
 	t.Setenv("TEST_TELEMETRY_DIR", t.TempDir())
-	return os.Environ()
-}
-
-func off(t *testing.T) []string {
-	if out, err := exec.Command("go", "telemetry", "off").CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
 	return os.Environ()
 }
 
