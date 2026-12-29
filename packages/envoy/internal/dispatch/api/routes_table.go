@@ -357,8 +357,9 @@ func blockIndexOwedDescription(what, naming string) string {
 }
 
 var pointerIndexOwedDescription = fmt.Sprintf("Dispatch can index the blocks of a new document version later than it "+
-	"writes that version. If a write adds a pointer, such as serves, to a block that is not yet in that index, the route "+
-	"returns 409 BLOCK_INDEX_OWED. The answer names the document, its version and the block, and it has Retry-After: %d. "+
+	"writes that version. If a write adds a pointer, such as serves, to a block that this index does not hold yet, or "+
+	"holds with an older type that the pointer cannot name, the route returns 409 BLOCK_INDEX_OWED. A pointer that no "+
+	"later index can make valid is 400 instead. The 409 names the document, its version and the block, and it has Retry-After: %d. "+
 	"The route writes nothing. After that time, send the write again as a new request.", blockIndexOwedRetryAfter)
 
 const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"

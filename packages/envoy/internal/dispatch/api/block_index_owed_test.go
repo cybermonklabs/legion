@@ -802,34 +802,45 @@ func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t
 	expectRefusal(t, "the same insert once indexed", insert(), http.StatusBadRequest, "INSERT_DOES_NOT_FIT", `after: "block:r7"`)
 }
 
+// A document a project holds points only at a block of itself, so no owed index can defer a write
+// of one.
 func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 	t.Parallel()
 	_, v1 := readOpenAPI(t, apiV1)
-	for _, path := range []string{
-		"/api/v1/artifacts/{id}/edits",
-		"/api/v1/artifacts/{id}/rebuild",
-		"/api/v1/comments/{id}/accept",
-		"/api/v1/issues",
-		"/api/v1/issues/{key}/artifacts",
-		"/api/v1/issues/{key}/artifacts/{slug}/edits",
-		"/api/v1/projects/{key}/artifacts",
-		"/api/v1/projects/{key}/artifacts/{slug}/edits",
+	for path, promised := range map[string]bool{
+		"/api/v1/artifacts/{id}/edits":                  true,
+		"/api/v1/artifacts/{id}/rebuild":                true,
+		"/api/v1/comments/{id}/accept":                  true,
+		"/api/v1/issues":                                true,
+		"/api/v1/issues/{key}/artifacts":                true,
+		"/api/v1/issues/{key}/artifacts/{slug}/edits":   true,
+		"/api/v1/projects/{key}/artifacts":              false,
+		"/api/v1/projects/{key}/artifacts/{slug}/edits": false,
 	} {
-		if !strings.Contains(v1.Paths[path]["post"].Description, "409 BLOCK_INDEX_OWED") {
-			t.Errorf("POST %s answers 409 BLOCK_INDEX_OWED, which its description does not say", path)
+		operation, described := v1.Paths[path]["post"]
+		if !described {
+			t.Errorf("POST %s is not described", path)
+		} else if says := strings.Contains(operation.Description, "BLOCK_INDEX_OWED"); says != promised {
+			t.Errorf("the description of POST %s names 409 BLOCK_INDEX_OWED: %t, want %t", path, says, promised)
 		}
 	}
 	_, v2 := readOpenAPI(t, apiV2)
-	for _, route := range []struct{ method, path string }{
-		{"post", "/api/v2/artifacts/{id}/edits"},
-		{"post", "/api/v2/artifacts/{id}/rebuilds"},
-		{"put", "/api/v2/comments/{id}/state"},
-		{"post", "/api/v2/issues"},
-		{"post", "/api/v2/issues/{key}/artifacts"},
-		{"post", "/api/v2/projects/{key}/artifacts"},
+	for _, route := range []struct {
+		method, path string
+		promised     bool
+	}{
+		{"post", "/api/v2/artifacts/{id}/edits", true},
+		{"post", "/api/v2/artifacts/{id}/rebuilds", true},
+		{"put", "/api/v2/comments/{id}/state", true},
+		{"post", "/api/v2/issues", true},
+		{"post", "/api/v2/issues/{key}/artifacts", true},
+		{"post", "/api/v2/projects/{key}/artifacts", false},
 	} {
-		if _, listed := v2.Paths[route.path][route.method].RefusalCodes["BLOCK_INDEX_OWED"]; !listed {
-			t.Errorf("%s %s answers 409 BLOCK_INDEX_OWED, which its x-refusal-codes does not list", route.method, route.path)
+		operation, described := v2.Paths[route.path][route.method]
+		if !described {
+			t.Errorf("%s %s is not described", route.method, route.path)
+		} else if _, listed := operation.RefusalCodes["BLOCK_INDEX_OWED"]; listed != route.promised {
+			t.Errorf("the x-refusal-codes of %s %s list BLOCK_INDEX_OWED: %t, want %t", route.method, route.path, listed, route.promised)
 		}
 	}
 }

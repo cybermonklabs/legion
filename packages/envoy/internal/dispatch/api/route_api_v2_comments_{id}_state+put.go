@@ -46,7 +46,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Reread: (*server).rereadComment,
 		Refusals: documentContentRefusals(
 			undeclaredKeyRefusal, commentMissingRefusal, commentInvalidRefusal, issueClosedRefusal, postDeletedRefusal, documentDeletedRefusal,
-			editLostRefusal,
+			editLostRefusal, pointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.SuggestionActionInvalid, Code: apicode.InvalidSuggestion},
 			apicode.Refusal{Condition: apicode.SuggestionDecided, Code: apicode.AlreadyActioned},
 			apicode.Refusal{Condition: apicode.SuggestionMarkGone, Code: apicode.AnchorOrphaned},

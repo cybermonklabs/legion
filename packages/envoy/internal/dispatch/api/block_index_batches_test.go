@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -412,8 +413,9 @@ func (r *batchedIssues) indexAndCompare(name string, version int) {
 		}
 	}
 	t.Logf("%d commits wrote document_blocks for version %d of %s", commits, version, name)
-	if commits == 0 {
-		t.Fatalf("version %d of %s is indexed, and no commit was seen to write its document_blocks", version, name)
+	if commits < 2 {
+		t.Errorf("version %d of %s is indexed after %d commits that wrote its document_blocks, want at least 2, so that a reader stands between two batches",
+			version, name, commits)
 	}
 	if err := r.pass(context.Background()); err != nil {
 		t.Fatalf("the pass after the last commit for version %d of %s: %v", version, name, err)
@@ -579,9 +581,12 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 
 	passUntilIndexed := func(t *testing.T, document string, newest func() int, onCommit func()) {
 		t.Helper()
-		written := 0
+		written, early := 0, 0
 		commits.watch(document, func() {
 			written++
+			if blockIndexVersion(t, database, document) == nil {
+				early++
+			}
 			onCommit()
 		})
 		defer commits.watch("", nil)
@@ -598,34 +603,52 @@ func TestAReaderOfLaterMentionsMissesNoLink(t *testing.T) {
 			}
 		}
 		t.Logf("%d commits wrote document_blocks up to version %d", written, newest())
+		if early == 0 {
+			t.Errorf("each of the %d commits up to version %d left the document indexed, want at least 2 batches in one pass, so that a reader asks between them",
+				written, newest())
+		}
 	}
 
-	t.Run("a block that waits for the last batch takes the links over", func(t *testing.T) {
-		// The blocks that a version drops go in the order of their ids, which are random. Of three
-		// that hold a link, one is in an early batch in all but one of thousands of runs.
+	t.Run("a plan task that waits for the last batch takes the link over", func(t *testing.T) {
+		reader := newMentionReader(t, handler, holder)
+		first := reader.upload("shrinks.md", numberedItems(0, itemsOfAFirstIndex, "stands")).Artifact
+		document := first.ID
+		ids := blockIDsByText(t, handler, document)
+		items := slices.DeleteFunc(slices.Collect(maps.Keys(ids)), func(text string) bool { return strings.Contains(text, "\n") })
+		// The blocks that a version drops go in the order of their ids, which are random. So the first
+		// batch reaches a link for certain only on the blocks with the lowest ids.
+		slices.SortFunc(items, func(a, b string) int { return cmp.Compare(ids[a], ids[b]) })
+
+		titles := []string{"First cited", "Second cited", "Third cited"}
+		if len(items) < len(titles) {
+			t.Fatalf("the document's blocks before its index hold %d items, want at least %d to cite from", len(items), len(titles))
+		}
 		var targets []string
-		var before, addresses strings.Builder
-		for _, title := range []string{"First cited", "Second cited", "Third cited"} {
+		var cites []map[string]any
+		var tasks strings.Builder
+		for at, title := range titles {
 			target := createIssue(t, title)
 			targets = append(targets, target)
-			fmt.Fprintf(&before, "This paragraph cites dispatch://%s.\n\n", target)
-			addresses.WriteString(" dispatch://" + target)
+			cites = append(cites, map[string]any{"op": "replace", "find": items[at], "with": "This item cites dispatch://" + target + "."})
+			fmt.Fprintf(&tasks, ":::plan_task{#takes-over-%d issue=\"dispatch://%s\"}\nThe work goes on there.\n:::\n\n", at+1, target)
 		}
-		reader := newMentionReader(t, handler, holder)
-		first := reader.upload("shrinks.md", before.String()+numberedItems(0, itemsOfAFirstIndex, "stands"))
-		document := first.Artifact.ID
-		passUntilIndexed(t, document, func() int { return first.Version.Number }, func() {})
+		cited := editIssueDocument(t, handler, holder, first.Slug, cites)
+		passUntilIndexed(t, document, func() int { return cited.Number }, func() {})
 		reader.start(targets...)
+		for at, target := range targets {
+			if link := target + " from " + reader.refKeys[document] + "#" + ids[items[at]]; !reader.standing[link] {
+				t.Fatalf("the links before the pass are %v, want %s, on a block that the first batch reaches", reader.standing, link)
+			}
+		}
 
-		short := reader.upload("shrinks.md", "The document is short now.\n\n"+
-			`:::check{#takes-over surface="cli" run="dispatch read`+addresses.String()+"\"}\nIt reads them all.\n:::\n")
+		short := reader.upload("shrinks.md", "The document is short now.\n\n"+tasks.String())
 		if indexed := blockIndexVersion(t, database, document); indexed != nil {
 			t.Fatalf("the write of the short version left the document indexed at %d, want its index owed to a pass", *indexed)
 		}
 		passUntilIndexed(t, document, func() int { return short.Version.Number }, reader.ask)
 		reader.ask()
-		want := []string{reader.refKeys[document] + "#takes-over"}
-		for _, target := range targets {
+		for at, target := range targets {
+			want := []string{fmt.Sprintf("%s#takes-over-%d", reader.refKeys[document], at+1)}
 			if citers := reader.requireEveryLinkGiven(target); !slices.Equal(citers, want) {
 				t.Errorf("the citers of %s are %v, want %v alone, a new link that waits for the last batch", target, citers, want)
 			}

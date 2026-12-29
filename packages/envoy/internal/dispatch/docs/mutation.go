@@ -542,20 +542,21 @@ type pointerCaller struct {
 	reader func(context.Context) (model.Actor, error)
 }
 
-// Resolve the viewer only for a missing target so malformed requests can fail before database access.
+// Resolve the viewer only when an owed index could admit the pointer so malformed requests fail first.
 func WithPointerCaller(ctx context.Context, caller model.Actor, reader func(context.Context) (model.Actor, error)) context.Context {
 	return context.WithValue(ctx, pointerCallerKey{}, pointerCaller{actor: caller, reader: reader})
 }
 
-// BlockIndexOwedError refuses a new pointer at a block that the index does not hold, of a document
-// whose newest version is not indexed. That version can hold the block, so the same write can land later.
+// BlockIndexOwedError refuses a new pointer that the block index does not admit, at a block of a
+// document whose newest version is not indexed. That version can hold the block, or hold it with
+// another type, so the same write can land later.
 type BlockIndexOwedError struct {
 	Document, Block string
 	Version         int
 }
 
 func (e *BlockIndexOwedError) Error() string {
-	return fmt.Sprintf("the server cannot find %s: version %d of %s is not in the block index", e.Block, e.Version, e.Document)
+	return fmt.Sprintf("the server cannot check %s: version %d of %s is not in the block index", e.Block, e.Version, e.Document)
 }
 
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
@@ -569,7 +570,7 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return writing, found, refuseOwedTargets(ctx, tx, writing.Document, pointers, found, caller.reader)
+		return writing, found, markOwedTargets(ctx, tx, writing.Document, pointers, found, caller.reader)
 	}); err != nil {
 		return err
 	}
@@ -582,31 +583,36 @@ func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree
 	})
 }
 
-func refuseOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, readerOf func(context.Context) (model.Actor, error)) error {
+func markOwedTargets(ctx context.Context, tx pgx.Tx, written string, pointers []pmdoc.BlockPointer, found map[string]pmdoc.BlockTarget, readerOf func(context.Context) (model.Actor, error)) error {
 	if readerOf == nil {
 		// A write that the server makes for itself carries no caller, and nobody sends it again.
 		return nil
 	}
-	// found holds each block of the written document itself, so a block missing there is wrong, not late.
-	asked := map[string]bool{written: true}
+	documents := map[string]refs.OwedBlock{}
 	for _, pointer := range pointers {
 		nodeID := text.TargetID(pointer.Target)
-		document, _, _ := strings.Cut(nodeID, "#")
-		if _, held := found[nodeID]; held || asked[document] {
+		target, stands := found[nodeID]
+		// The written document's blocks are the write's own, so a type found there is final.
+		if !stands || target.Document == written || pointer.Admits(target) {
 			continue
 		}
-		asked[document] = true
-		reader, err := readerOf(ctx)
-		if err != nil {
-			return err
-		}
-		block, owed, err := refs.OwedBlockNode(ctx, tx, reader, nodeID)
-		if err != nil {
-			return err
+		owed, asked := documents[target.Document]
+		if !asked {
+			reader, err := readerOf(ctx)
+			if err != nil {
+				return err
+			}
+			if owed, _, err = refs.OwedBlockNode(ctx, tx, reader, nodeID); err != nil {
+				return err
+			}
+			documents[target.Document] = owed
 		}
 		// A document that the caller may not see answers as one that does not exist.
-		if owed && block.Seen {
-			return &BlockIndexOwedError{Document: block.Node.Document, Block: block.Node.Ref, Version: block.Version}
+		if owed.Seen {
+			target.Unsettled = &BlockIndexOwedError{
+				Document: owed.Node.Document, Block: refs.BlockRef(owed.Node.Document, pointer.Target.Block), Version: owed.Version,
+			}
+			found[nodeID] = target
 		}
 	}
 	return nil

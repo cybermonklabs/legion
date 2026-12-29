@@ -868,8 +868,8 @@ func passingService(t *testing.T, database *store.Store) (*Service, *loadsThen, 
 func readsUnderTheLock(statements *ownerLockTracer) (documents, versions int) {
 	statements.mu.Lock()
 	defer statements.mu.Unlock()
-	for _, sent := range statements.done {
-		for _, statement := range sent {
+	for _, hold := range statements.done {
+		for _, statement := range hold.statements {
 			if strings.Contains(statement, indexedVersionRead) {
 				documents++
 			}
@@ -881,11 +881,21 @@ func readsUnderTheLock(statements *ownerLockTracer) (documents, versions int) {
 	return documents, versions
 }
 
+func renderWorkUnderTheLock(statements *ownerLockTracer) uint64 {
+	statements.mu.Lock()
+	defer statements.mu.Unlock()
+	var work uint64
+	for _, hold := range statements.done {
+		work += hold.renderedWork
+	}
+	return work
+}
+
+//nolint:paralleltest // pmdoc.RenderWork counts the renders of every goroutine of the process: a pass renders the document that it loads in another one, and a test beside this one would add its own.
 func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database, writer := batchService(t)
-	d := newBatchedDocument(t, database, writer, "overtaken", strings.Repeat("A paragraph.\n\n", 40))
+	d := newBatchedDocument(t, database, writer, "overtaken", strings.Repeat("A paragraph that [never closes.\n\n", 40))
 	d.edit(t, reworded(t, 0, "The first edit."))
 	passing, loads, statements, _ := passingService(t, database)
 	d.watch(passing)
@@ -910,11 +920,18 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 	if documents, _ := readsUnderTheLock(statements); documents != 0 {
 		t.Fatalf("%d of the first %d reads were made under the lock, want none", documents, overtakenReadsBeforeLock)
 	}
+	if work := renderWorkUnderTheLock(statements); work != 0 {
+		t.Fatalf("the first %d reads did render work of %d under the lock, want none", overtakenReadsBeforeLock, work)
+	}
 	batches := d.batches
 	_, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged)
 	if documents, _ := readsUnderTheLock(statements); documents != 1 || d.batches != batches+1 {
 		t.Fatalf("after %d overtaken reads the next tick read the document %d times under the lock and wrote %d batches, want one of each",
 			overtakenReadsBeforeLock, documents, d.batches-batches)
+	}
+	if renderWorkUnderTheLock(statements) == 0 {
+		t.Fatalf("after %d overtaken reads the next tick did no render work under the lock, where it read the document: the tracer sees no render there",
+			overtakenReadsBeforeLock)
 	}
 	if count := passing.blockPasses.of(d.id).overtaken; count != 0 {
 		t.Fatalf("after a batch written under the lock the count is %d, want it to start again", count)

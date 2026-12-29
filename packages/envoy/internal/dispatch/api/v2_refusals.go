@@ -80,7 +80,7 @@ func markdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func documentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return documentRefusals(markdownWriteRefusals(append(more, pointerIndexOwedRefusal)...)...)
+	return documentRefusals(markdownWriteRefusals(more...)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
