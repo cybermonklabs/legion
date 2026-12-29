@@ -1,0 +1,15 @@
+# nats-people-contact-counted-by-auth-clock: a database contact timestamp is compared on the auth process's wall clock.
+# package: ./cmd/cipherd/
+# must fail: TestADependentLoginEndsWithTheContactWhateverTheAuthServicesClockSays/2-minutes-behind
+# must fail: TestADependentLoginEndsWithTheContactWhateverTheAuthServicesClockSays/2-minutes-ahead
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -100,7 +100,7 @@
+ 		return time.Time{}, accessRefusal(valid.answer.Session, err)
+ 	}
+ 	if state.Source.Rights.Dependent(valid.right.Subject) {
+-		last := asked.Add(state.Left - contactMargin)
++		last := state.ContactAt.Add(10*time.Minute - contactMargin)
+ 		if !last.After(deps.now()) {
+ 			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)
+ 		}

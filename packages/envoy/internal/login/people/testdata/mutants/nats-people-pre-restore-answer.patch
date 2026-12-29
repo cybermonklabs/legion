@@ -1,6 +1,7 @@
 # nats-people-pre-restore-answer: a request sent before restore reestablishes source authority.
 # package: ./internal/login/people/
 # must fail: TestRestoreRejectsAQuestionSentBeforeTheRestore
+# must fail: TestDispatchRestoreKeepsRemovalsUntilConfirmed/pre-restore-question
 --- a/packages/envoy/internal/login/people/apply.go
 +++ b/packages/envoy/internal/login/people/apply.go
 @@ -163,7 +163,7 @@

@@ -28,6 +28,7 @@ type dispatchSource struct {
 	store  people.Store
 	signer accesswire.Signer
 	keys   accesswire.Keys
+	public *ecdsa.PublicKey
 }
 
 func newDispatchSource(t *testing.T, pool *pgxpool.Pool, schema string) dispatchSource {
@@ -44,7 +45,7 @@ func newDispatchSource(t *testing.T, pool *pgxpool.Pool, schema string) dispatch
 	if err != nil {
 		t.Fatal(err)
 	}
-	return dispatchSource{people.Store{Pool: pool, Schema: schema, Cuts: ends.Store{Pool: pool, Schema: schema}}, signer, keys}
+	return dispatchSource{store: people.Store{Pool: pool, Schema: schema, Cuts: ends.Store{Pool: pool, Schema: schema}}, signer: signer, keys: keys, public: &key.PublicKey}
 }
 
 func (d dispatchSource) apply(t *testing.T, number int64, p accesswire.ProjectState) []int64 {
@@ -55,8 +56,12 @@ func (d dispatchSource) apply(t *testing.T, number int64, p accesswire.ProjectSt
 }
 
 func (d dispatchSource) applyProjects(t *testing.T, number int64, projects []accesswire.Project) []int64 {
+	return d.applyList(t, number, accesswire.List{Projects: projects})
+}
+
+func (d dispatchSource) applyList(t *testing.T, number int64, list accesswire.List) []int64 {
 	t.Helper()
-	body, err := accesswire.Encode(accesswire.List{Projects: projects})
+	body, err := accesswire.Encode(list)
 	if err != nil {
 		t.Fatal(err)
 	}
