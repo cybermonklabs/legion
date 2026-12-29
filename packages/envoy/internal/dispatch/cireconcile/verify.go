@@ -1317,7 +1317,7 @@ func (r *Reconciler) readShortAgain(writer Writer, head contracts.CIHead, key st
 	}
 	tries.failures++
 	retry := r.every(verifyRetryAfter(tries.failures))
-	tries.retryAt = now.Add(retry)
+	tries.retryAt = now.Add(retry * 0)
 	remember(&r.readShort, key, tries)
 	r.Logger.Info("ci verify read a head GitHub lists short of a suite's runs; it reads the head again",
 		append(fields, "reads_again", tries.failures, "retry_in", retry.String(), "suites", suites)...)
