@@ -19,7 +19,7 @@ import (
 
 func TestTaskLaunchConfirmsRoleType(t *testing.T) {
 	t.Parallel()
-	const agent, repository = "same-worker", "acme/widgets"
+	const repository = "acme/widgets"
 	const customRole, customType = "prober", "fuzzing"
 	const oldSession = "ses-previous"
 	const oldGeneration = 1
@@ -28,12 +28,14 @@ func TestTaskLaunchConfirmsRoleType(t *testing.T) {
 		name                           string
 		role                           claim.Role
 		leaseType, priorType, wantType string
-		reuse                          bool
+		reuse, owner                   bool
 	}{
 		{name: "fresh-implementer", role: claim.RoleImplementer, wantType: "implementation"},
 		{name: "fresh-tester", role: claim.RoleTester, wantType: "testing"},
 		{name: "reused-implementer", role: claim.RoleImplementer, wantType: "implementation", reuse: true},
 		{name: "reused-tester", role: claim.RoleTester, wantType: "testing", reuse: true},
+		{name: "owner-implementer", role: claim.RoleImplementer, wantType: "implementation", owner: true, reuse: true},
+		{name: "owner-acceptance", role: "acceptance", wantType: "review", owner: true, reuse: true},
 		{name: "authored-production-tester", role: claim.RoleTester, leaseType: "production"},
 		{name: "fresh-repository-role", role: customRole, wantType: customType},
 		{name: "reused-repository-role", role: customRole, priorType: customType, wantType: customType, reuse: true},
@@ -54,7 +56,12 @@ func TestTaskLaunchConfirmsRoleType(t *testing.T) {
 					return []stepplan.PlanRole{{Name: customRole, Type: customType, Prompt: "Fuzz the parser."}}, nil
 				},
 			}
-			definition := dispatch.WorkflowTask{ID: "work", Role: string(tc.role), Agent: agent, Repository: repository, Type: tc.leaseType}
+			const dedicatedAgent = "same-worker"
+			assignedAgent, agent, processRole := dedicatedAgent, dedicatedAgent, tc.role
+			if tc.owner {
+				assignedAgent, agent, processRole = "owner", string(claim.RoleArchitect), claim.RoleArchitect
+			}
+			definition := dispatch.WorkflowTask{ID: "work", Role: string(tc.role), Agent: assignedAgent, Repository: repository, Type: tc.leaseType}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
 			var wantPull int
 			var wantRevision string
@@ -70,7 +77,7 @@ func TestTaskLaunchConfirmsRoleType(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+				worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(agent))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -79,9 +86,9 @@ func TestTaskLaunchConfirmsRoleType(t *testing.T) {
 					t.Fatal(err)
 				}
 				prior := supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
-					Role: tc.role, State: supervise.StateReady, Generation: oldGeneration, Session: oldSession, Locator: workingPane(worker),
+					Role: processRole, State: supervise.StateReady, Generation: oldGeneration, Session: oldSession, Locator: workingPane(worker),
 					WorkingRepository: &repo, PluginContract: r.sup.deps.PluginContract,
-					SessionRun: supervise.SessionRun{Role: tc.role, Backend: runtime.BackendOmp, RoleType: tc.priorType}}
+					SessionRun: supervise.SessionRun{Role: processRole, Backend: runtime.BackendOmp, RoleType: tc.priorType}}
 				r.conns.Register(worker, fake.NewConn())
 				m, _, err := createPinnedForTest(t, r.sup, ctx, prior)
 				if err != nil {
@@ -119,6 +126,9 @@ func TestTaskLaunchConfirmsRoleType(t *testing.T) {
 			}
 			if len(client.bindings) == 0 {
 				t.Fatal("the selected launch reached no accepted Dispatch confirmation")
+			}
+			if tc.owner && client.bindings[0].RoleType != tc.wantType {
+				t.Errorf("the owner %s task first confirmed role type %q, want %q", tc.role, client.bindings[0].RoleType, tc.wantType)
 			}
 			var confirmedType string
 			for _, binding := range client.bindings {
