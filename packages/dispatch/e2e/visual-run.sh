@@ -75,7 +75,7 @@ trap 'exit 143' TERM
 
 # The baselines picture the product as it ships, so this stack's server runs Inbox Mute at its
 # default, off: run-server.sh turns it on for the rest of the suite's mute rows, and with it on
-# each Inbox row draws Mute beside Dismiss.
+# an open thread draws Mute beside Dismiss.
 export DISPATCH_E2E_INBOX_MUTE=off
 
 mkfifo -m 600 "$exports_fifo"

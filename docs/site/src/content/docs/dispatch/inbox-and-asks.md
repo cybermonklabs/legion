@@ -329,7 +329,7 @@ the thread of an ask you answered.
 
 On a thread's row or in its reading header, choose **Dismiss** to remove it until somebody else replies.
 That reply brings the thread back unread.
-Choose **Mute** to keep the thread out of the Inbox and unread counts through later replies.
+In the open thread, choose **Mute** to keep the thread out of the Inbox and unread counts through later replies.
 Below 1280 px, the opened thread has both actions under **More** on its reading strip.
 Press `e` to dismiss the current thread or `m` to mute it.
 If you select several rows, the selection bar can dismiss them together.
@@ -367,7 +367,7 @@ It stays pressed while Done shows; press it again to go back to the Inbox.
 Done is in the address as `?show=done`.
 A link to `?show=dismissed`, the earlier Dismissed view, and to `/answers`, the earlier **Answered by you** page, opens Done.
 
-A dismissed thread is a thread row with **Move to Inbox** and either a **Mute** action or a **Muted** status.
+A dismissed thread is a thread row with **Move to Inbox**, and with a **Muted** status when you muted it. The open thread offers **Mute** when it is not muted.
 A row of an ask you answered shows the question, and under it how you dealt with it and the issue or document it belongs to: **Answered**, **Approved**, **Answer changed**, **Changes requested**, **Replied**, or **Dismissed** when you dismissed its thread after your last answer.
 The issue or document is a link to that issue or document; `o` on the row opens the ask's own page.
 An answer an agent gave for you, through one of your personal tokens that holds the `approve` scope, says so instead: `<agent> answered through your token` (`approved` or `requested changes` for an approval), where `<agent>` is the session that used the token, or the token's name.
