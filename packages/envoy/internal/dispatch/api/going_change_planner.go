@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -21,7 +22,7 @@ import (
 
 const (
 	changeRunSlots     = 4
-	changeRunTime      = goingrun.WorkPeriod
+	changeCallGrace    = 10 * time.Second
 	changeDecisionTime = 10 * time.Second
 	changeTries        = 3
 	changeRetryPause   = 500 * time.Millisecond
@@ -58,7 +59,7 @@ func (s *server) runChangePlanner(ctx context.Context) {
 
 func (s *server) changePlanner(ctx context.Context) *AgentListener {
 	a := &AgentListener{s: s, ctx: ctx, cancel: func() {}, slots: make(chan struct{}, goingCallSlots),
-		decisionTime: changeDecisionTime, rowTime: changeRowTime, runTime: changeRunTime, stepsOnly: true}
+		decisionTime: changeDecisionTime, rowTime: changeRowTime, proseTime: going.ProseTime + changeCallGrace, stepsOnly: true}
 	a.leaseSlots.Store(changeRunSlots)
 	return a
 }
@@ -111,6 +112,7 @@ func (a *AgentListener) claimChange(ctx context.Context, instance string) (claim
 var (
 	errChangeWaits   = errors.New("the plan waits for its person again")
 	errRowsUnwritten = errors.New("the approved changes are not all written")
+	errCallOverdue   = errors.New("a call of the run went past its deadline")
 )
 
 // changeWork is one period of work on one run. Its counters are what the period spends, and
@@ -118,6 +120,7 @@ var (
 type changeWork struct {
 	a       *AgentListener
 	run     agentwire.ClaimedRun
+	stop    context.CancelCauseFunc
 	step    int
 	tokens  atomic.Int64
 	model   atomic.Int64
@@ -125,6 +128,13 @@ type changeWork struct {
 	tool    atomic.Int64
 	lastTry bool
 	sources goingSourceList
+}
+
+func (w *changeWork) within(limit time.Duration) func() bool {
+	if w.stop == nil {
+		return func() bool { return true }
+	}
+	return time.AfterFunc(limit, func() { w.stop(errCallOverdue) }).Stop
 }
 
 // took adds the time since started to one of the period's counters.
@@ -147,14 +157,14 @@ func (w *changeWork) used(started time.Time) agentwire.Budget {
 
 func (a *AgentListener) workChange(process context.Context, instance string, run agentwire.ClaimedRun) {
 	started := time.Now()
-	bounded, cancel := context.WithTimeout(process, a.runTime)
-	ctx, stop := context.WithCancelCause(bounded)
+	working, cancel := context.WithCancel(process)
+	ctx, stop := context.WithCancelCause(working)
 	var holding sync.WaitGroup
 	defer holding.Wait()
 	defer cancel()
 	defer stop(nil)
 	holding.Go(func() { a.holdChange(ctx, cancel, instance, run) })
-	w := &changeWork{a: a, run: run}
+	w := &changeWork{a: a, run: run, stop: stop}
 	if len(run.Rows) == 0 {
 		holding.Go(func() { w.watchReader(ctx, stop) })
 	}
@@ -186,12 +196,7 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 	}
 	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
 	if err != nil {
-		cause := err
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			// A call that the period's end cut reports its own failure; the run ends for its time.
-			cause = context.DeadlineExceeded
-		}
-		end.State, end.Reason, end.Offers = changeEnding(cause, run.Level, a.runTime)
+		end.State, end.Reason, end.Offers = changeEnding(err, run.Level)
 		a.s.log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
@@ -260,7 +265,9 @@ func (w *changeWork) request(kind string) agentwire.CallRequest {
 
 func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	for try := 1; ; try++ {
+		done := w.within(goingCallTime + changeCallGrace)
 		answer, refusal := w.a.call(ctx, request)
+		done()
 		if refusal == nil || refusal.Code != agentwire.CodeCallFailed || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
 			return answer, refusal
 		}
@@ -332,7 +339,9 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *
 	defer took(&w.tool, time.Now())
 	started, try := time.Now(), goingTry{}
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
+		done := w.within(goingCallTime + changeCallGrace)
 		_, refusal := w.a.callWith(ctx, request, try)
+		done()
 		if refusal == nil || !passingRefusal(refusal) || try.final {
 			return refusal
 		}
@@ -404,7 +413,7 @@ func (w *changeWork) reply(ctx context.Context, words string) error {
 	return w.show(ctx, "Replied", goingReplyFrame, map[string]string{"text": words})
 }
 
-func changeEnding(err error, level string, period time.Duration) (state, reason string, offers []string) {
+func changeEnding(err error, level string) (state, reason string, offers []string) {
 	var refusal *agentwire.Error
 	var fault changeplan.ModelFault
 	bounds := goingrun.LevelOf(level)
@@ -412,8 +421,6 @@ func changeEnding(err error, level string, period time.Duration) (state, reason 
 		return agentwire.StateStopped, fmt.Sprintf(format, args...) + "; Continue starts a new run with a new budget", []string{agentwire.OfferContinue}
 	}
 	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return stopped("MODEL_CALL_TIME: this run worked the %s that one period of work may", period)
 	case errors.As(err, &fault) && fault.Fault == agentloop.FaultLength:
 		return stopped("OUTPUT_TOKEN_BUDGET: a model call of this run wrote the %d tokens a call of a %s run may", bounds.OutputTokens, level)
 	case errors.As(err, &fault):

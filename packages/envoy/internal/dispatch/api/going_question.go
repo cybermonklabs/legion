@@ -215,8 +215,9 @@ func (w questionWork) Write(ctx context.Context, system, input string, onText fu
 	if err != nil {
 		return "", err
 	}
-	started := time.Now()
+	started, done := time.Now(), w.within(w.a.proseTime)
 	written, tokens, err := proser.Prose(ctx, bound, system, input, onText)
+	done()
 	w.model.Add(int64(time.Since(started)))
 	w.tokens.Add(int64(tokens))
 	return written, err

@@ -304,8 +304,9 @@ func (w *changeWork) Write(ctx context.Context, system, input string) (string, e
 	if err != nil {
 		return "", err
 	}
-	started := time.Now()
+	started, done := time.Now(), w.within(w.a.proseTime)
 	written, err := w.a.s.deps.ChangeWriter.Write(ctx, bound, system, input)
+	done()
 	// The wait for the model pacer is not time inside the call, so each is counted apart.
 	w.pace.Add(int64(written.Paced))
 	w.model.Add(max(int64(time.Since(started))-int64(written.Paced), 0))

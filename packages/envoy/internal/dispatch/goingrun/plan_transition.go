@@ -5,22 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LockOwned obtains the same retained run lock used by Stop. The time it answers is the latest
-// a period that starts now can still write, which is what the run's authority is weighed against
-// now that a run has no total time budget.
-func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, time.Time, error) {
+// LockOwned obtains the same retained run lock used by Stop.
+func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, error) {
 	var state string
-	var until time.Time
-	err := tx.QueryRow(ctx, `select r.state, `+periodEnds+`
-		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state, &until)
-	return state, until, err
+	err := tx.QueryRow(ctx, `select r.state
+		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state)
+	return state, err
 }
 
 // LockLease holds the same lease fence as a worker step through a route's commit.

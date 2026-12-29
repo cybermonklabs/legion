@@ -51,7 +51,7 @@ type AgentListener struct {
 	leaseSlots   atomic.Int64
 	decisionTime time.Duration
 	rowTime      time.Duration
-	runTime      time.Duration
+	proseTime    time.Duration
 	renewed      atomic.Int64
 	health       atomic.Pointer[agentwire.Health]
 	stepsOnly    bool

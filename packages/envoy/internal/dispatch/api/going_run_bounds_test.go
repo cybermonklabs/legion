@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,15 +26,19 @@ import (
 const runLeaseTerm = 30 * time.Second
 
 // heldProse stands in for the command-bar model. Each call says that it came in and then waits for
-// release. A deaf one ignores its call's cancellation and waits for its test to end.
+// release. A deaf one ignores its call's cancellation and waits for its test to end. bounded says
+// whether the last call's context had a deadline.
 type heldProse struct {
 	entered chan string
 	release chan struct{}
 	deaf    <-chan struct{}
 	titles  string
+	bounded atomic.Bool
 }
 
 func (h *heldProse) Write(ctx context.Context, _ changeplan.Bound, _, input string) (changeplan.Written, error) {
+	_, bounded := ctx.Deadline()
+	h.bounded.Store(bounded)
 	h.entered <- input
 	written := changeplan.Written{Words: h.titles, Tokens: proseTokens}
 	if h.deaf != nil {
@@ -402,12 +407,6 @@ func (f faultyReads) ServeHTTP(out http.ResponseWriter, r *http.Request) {
 	f.reads.ServeHTTP(out, r)
 }
 
-func (f faultyReads) Handler(r *http.Request) (http.Handler, string) {
-	return f.reads.(interface {
-		Handler(*http.Request) (http.Handler, string)
-	}).Handler(r)
-}
-
 type panickingProse struct {
 	fault  *atomic.Bool
 	titles string
@@ -428,8 +427,8 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 	prose := &heldProse{entered: make(chan string, 16), release: make(chan struct{}), deaf: t.Context().Done(), titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
 	w.server.deps.ChangeWriter = prose
 	w.server.deps.Answerer = &answerProse{bounds: make(chan going.Bound, 16)}
-	const period = time.Second
-	runPlanner(t, w.server, func(a *AgentListener) { a.runTime = period })
+	const callTime = time.Second
+	runPlanner(t, w.server, func(a *AgentListener) { a.proseTime = callTime })
 
 	var stuck []string
 	for _, person := range []http.Handler{w.alice, w.alice, w.bob, w.bob} {
@@ -440,8 +439,8 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 	}
 	fifth := w.ask(t, goingRunInput{Words: "what changed this week?", Line: "ask"})
 
-	// The four runs fill the server's places past their period, and their leases stop renewing.
-	testwait.Span(t, period+time.Second, "the end of a period sends no signal that a test can wait for")
+	// The four runs fill the server's places past their prose call's deadline, and their leases stop renewing.
+	testwait.Span(t, callTime+time.Second, "a call past its deadline sends no signal that a test can wait for")
 	ends := map[string]time.Time{}
 	for _, id := range stuck {
 		ends[id] = readRunLease(t, w, id).ends
@@ -450,7 +449,7 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 	testwait.Span(t, 500*time.Millisecond, "a renewal that a wake starts sends no signal that a test can wait for")
 	for _, id := range stuck {
 		if lease := readRunLease(t, w, id); !lease.ends.Equal(ends[id]) || !lease.live {
-			t.Fatalf("after its period a stuck run's lease is %+v, was renewed to end at %s; want it live and not renewed", lease, ends[id])
+			t.Fatalf("after its call's deadline a stuck run's lease is %+v, was renewed to end at %s; want it live and not renewed", lease, ends[id])
 		}
 	}
 	if lease := readRunLease(t, w, runIDOf(fifth)); lease.state != "queued" {
@@ -493,7 +492,7 @@ func TestARunThatDoesNotEndFreesItsPlace(t *testing.T) {
 func TestEachBoundOfABackgroundRun(t *testing.T) {
 	t.Parallel()
 	// R16's numbers. The test names them itself, so that a change of the code's constants fails it.
-	const specRunPlaces, specCallSlots, specPeriod, testPeriod = 4, 16, 3 * time.Minute, 2 * time.Second
+	const specRunPlaces, specCallSlots, testHold = 4, 16, 3 * time.Second
 	started := func(t *testing.T, mux http.Handler, login string) {
 		t.Helper()
 		res := dispatchRequest(t, mux, http.MethodPost, commandBarRuns, goingRunInput{Words: "tidy the ferry work", Line: "do"}, login)
@@ -590,36 +589,54 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		}
 	})
 
-	t.Run("a period of planning", func(t *testing.T) {
+	t.Run("a run with no time limit", func(t *testing.T) {
 		t.Parallel()
-		if changeRunTime != specPeriod {
-			t.Fatalf("a period of work lasts %s, want %s", changeRunTime, specPeriod)
-		}
 		for _, held := range []string{"a decision call", "a prose call"} {
 			t.Run(held, func(t *testing.T) {
 				t.Parallel()
 				w := newCommandWitness(t)
 				issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")
 				titles := `{"issues":[{"title":"Test the navigation beacon"}]}`
-				answers := &scriptedDecisions{yes: []string{"op:create"}, picks: map[string]string{"project:$0": commandWitnessProject}}
-				prose := &heldProse{entered: make(chan string, 4), release: make(chan struct{}), titles: titles}
-				var script *atomic.Pointer[scriptedDecisions]
+				answers := scriptedDecisions{yes: []string{"op:create"}, picks: map[string]string{"project:$0": commandWitnessProject}}
+				release, entered := make(chan struct{}), make(chan struct{}, 4)
+				prose := &heldProse{entered: make(chan string, 4), release: release, titles: titles}
 				if held == "a decision call" {
-					script = scriptDecisions(t, w.server, &scriptedDecisions{held: make(chan struct{}, 4), left: make(chan struct{}), holdOn: `"op:create"`})
+					hold := answers
+					hold.held, hold.left, hold.release, hold.holdOn = entered, make(chan struct{}), release, `"op:create"`
+					scriptDecisions(t, w.server, &hold)
 					w.server.deps.ChangeWriter = scriptedTitles(titles)
 				} else {
-					script = scriptDecisions(t, w.server, answers)
+					scriptDecisions(t, w.server, &answers)
 					w.server.deps.ChangeWriter = prose
 				}
-				runPlanner(t, w.server, func(a *AgentListener) { a.runTime, a.decisionTime = testPeriod, time.Hour })
-				words := "file a beacon test like " + issue + " for " + commandWitnessProject
-				path := w.ask(t, goingRunInput{Words: words, Line: "do"})
-				requireStoppedAtBound(t, w, w.settled(t, path), "MODEL_CALL_TIME")
-				script.Store(answers)
-				close(prose.release)
-				next := w.ask(t, goingRunInput{Words: words, Line: "do", Continues: runIDOf(path)})
-				if plan := w.reaches(t, next, "waiting").Plan; plan == nil || len(plan.Rows) == 0 {
-					t.Fatalf("the run that continues one stopped at its period planned %+v; want the new issue", plan)
+				runPlanner(t, w.server, func(a *AgentListener) { a.decisionTime = time.Hour })
+				path := w.ask(t, goingRunInput{Words: "file a beacon test like " + issue + " for " + commandWitnessProject, Line: "do"})
+				id := runIDOf(path)
+				if held == "a decision call" {
+					testwait.Receive(t, "the held decision call", entered)
+				} else {
+					testwait.Receive(t, "the held prose call", prose.entered)
+				}
+				before := readRunLease(t, w, id)
+				seedExec(t, w.db, "ask the run a day ago", `update going_runs set created_at = created_at - interval '1 day' where id = $1::uuid`, id)
+				testwait.Span(t, testHold, "a run that goes on working sends no signal that a test can wait for")
+				testwait.Until(t, "the run's holder to renew its lease", func() (string, bool) {
+					w.server.goingRunEvents.Wake()
+					lease := readRunLease(t, w, id)
+					return fmt.Sprintf("%+v", lease), lease.ends.After(before.ends)
+				})
+				if err := goingrun.Recover(t.Context(), w.server.deps.Store.Pool); err != nil {
+					t.Fatal(err)
+				}
+				if lease := readRunLease(t, w, id); lease.state != "working" || !lease.live || lease.token != before.token || lease.kills != 0 {
+					t.Fatalf("a run asked a day ago and held in %s for %s is %+v; want it working on its lease %s, never taken up or stopped", held, testHold, lease, before.token)
+				}
+				if prose.bounded.Load() {
+					t.Fatal("the prose call of a run worked under a deadline of the run's; want no time limit on a run")
+				}
+				close(release)
+				if plan := w.reaches(t, path, "waiting").Plan; plan == nil || len(plan.Rows) == 0 {
+					t.Fatalf("the run held in %s planned %+v once it was released; want the new issue", held, plan)
 				}
 			})
 		}

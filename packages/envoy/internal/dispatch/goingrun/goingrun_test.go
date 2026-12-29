@@ -132,6 +132,37 @@ func TestARunWhoseWorkStopsThreeTimesEnds(t *testing.T) {
 	}
 }
 
+// TestRecoverStopsOnlyARunNoAgentTookUp stops, with Continue, a run whose lease ran out more than
+// TakeUpWindow ago, and leaves a run whose lease ran out within it, and a run asked a day ago whose
+// lease is live: a run has no time limit, so its age stops nothing.
+func TestRecoverStopsOnlyARunNoAgentTookUp(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	lost, recent, old := createTestRun(t, pool, "alice"), createTestRun(t, pool, "bob"), createTestRun(t, pool, "carol")
+	claimTestRun(t, pool, "first", lost.ID)
+	claimTestRun(t, pool, "second", recent.ID)
+	claimTestRun(t, pool, "third", old.ID)
+	execTest(t, pool, `update going_runs set lease_ends_at = now() - make_interval(secs => $2) - interval '1 second' where id = $1`, lost.ID, TakeUpWindow.Seconds())
+	execTest(t, pool, `update going_runs set lease_ends_at = now() - interval '1 second' where id = $1`, recent.ID)
+	execTest(t, pool, `update going_runs set created_at = created_at - interval '1 day' where id = $1`, old.ID)
+	if err := Recover(t.Context(), pool); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct{ id, state, reason string }{
+		{lost.ID, "stopped", "AGENT_LOST: this run's agent stopped holding it, and no agent took it up within 3m0s; Continue starts a follow-up"},
+		{recent.ID, "working", ""},
+		{old.ID, "working", ""},
+	} {
+		var state, reason string
+		if err := pool.QueryRow(t.Context(), `select state, coalesce(stop_reason, '') from going_runs where id = $1`, want.id).Scan(&state, &reason); err != nil {
+			t.Fatal(err)
+		}
+		if state != want.state || reason != want.reason {
+			t.Errorf("after Recover the run is %s, %q; want %s, %q", state, reason, want.state, want.reason)
+		}
+	}
+}
+
 func TestClaimSkipsAPersonWhoseRunLockIsHeld(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

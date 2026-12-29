@@ -31,12 +31,13 @@ import (
 )
 
 type scriptedDecisions struct {
-	yes    []string
-	picks  map[string]string
-	held   chan struct{}
-	left   chan struct{}
-	holdOn string
-	seen   func(body []byte)
+	yes     []string
+	picks   map[string]string
+	held    chan struct{}
+	left    chan struct{}
+	release chan struct{}
+	holdOn  string
+	seen    func(body []byte)
 	// in and out are the tokens the stand-in reports for each call, one each where they are zero.
 	in, out int
 }
@@ -83,9 +84,12 @@ func scriptDecisions(t *testing.T, served *server, first *scriptedDecisions) *at
 			case script.held <- struct{}{}:
 			case <-r.Context().Done():
 			}
-			<-r.Context().Done()
-			close(script.left)
-			return
+			select {
+			case <-script.release:
+			case <-r.Context().Done():
+				close(script.left)
+				return
+			}
 		}
 		answers := make(map[string]agentloop.Decision)
 		for id, question := range asked.Questions {

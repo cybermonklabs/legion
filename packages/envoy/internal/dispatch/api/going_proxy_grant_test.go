@@ -2,10 +2,10 @@ package api
 
 import "testing"
 
-// TestARunAskedLongAgoWorksAWholePeriodBehindTheProxy gives a run asked an hour ago, whose grant
-// is the person's assertion behind the Identity-Aware Proxy, its first period of work: a run has
-// no bound on its total working time, so the period it works in starts when it is claimed.
-func TestARunAskedLongAgoWorksAWholePeriodBehindTheProxy(t *testing.T) {
+// TestARunAskedLongAgoStillActsBehindTheProxy works a run asked an hour ago whose grant is the
+// person's assertion behind the Identity-Aware Proxy: a run has no time limit, so that authority
+// lasts while the run holds its lease, however long ago the run was asked.
+func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	issue := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")

@@ -3,8 +3,8 @@ package goingrun
 import "fmt"
 
 // Level is what one of R10's levels sets for a run: the most model calls it makes, and the most
-// output tokens and the reasoning effort of each call. A level sets no time: at every level each
-// period of work lasts at most WorkPeriod.
+// output tokens and the reasoning effort of each call. A level sets no time: a run has no time
+// limit.
 type Level struct {
 	Calls        int
 	OutputTokens int

@@ -199,7 +199,7 @@ func (s *server) keepGoingReview(ctx context.Context, limit time.Duration, id st
 		return nil, err
 	}
 	login := model.CanonicalLogin(person.ID)
-	state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+	state, err := goingrun.LockOwned(ctx, tx, id, login)
 	if err != nil {
 		return nil, err
 	}

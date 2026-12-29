@@ -203,7 +203,6 @@ const (
 	CodeCallPanicked       = "CALL_PANICKED"
 	CodeCallFailed         = "CALL_FAILED"
 	CodeCallBudget         = "CALL_BUDGET"
-	CodeTimeBudget         = "TIME_BUDGET"
 	CodeBlockRefused       = "BLOCK_REFUSED"
 	CodeGrantEnded         = "GRANT_ENDED"
 	CodeSignInUnavailable  = "SIGN_IN_UNAVAILABLE"

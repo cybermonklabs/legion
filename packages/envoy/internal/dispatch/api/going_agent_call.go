@@ -92,8 +92,8 @@ func (a *AgentListener) authorizeCall(ctx context.Context, request agentwire.Cal
 }
 
 func (a *AgentListener) authorizeCallOn(ctx context.Context, q queryer, request agentwire.CallRequest, hold bool) (resolvedCaller, *agentwire.Error) {
-	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, budgetEnds time.Time) (resolvedCaller, error) {
-		return a.s.goingGrantCallerOn(ctx, q, run, budgetEnds, hold)
+	return a.authorizeCallWith(ctx, q, request, func(ctx context.Context, run string, leaseEnds time.Time) (resolvedCaller, error) {
+		return a.s.goingGrantCallerOn(ctx, q, run, leaseEnds, hold)
 	})
 }
 
@@ -102,7 +102,7 @@ func (a *AgentListener) authorizeCallWith(ctx context.Context, q queryer, reques
 	if err != nil {
 		return resolvedCaller{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	caller, err := grant(ctx, request.Run, lease.BudgetEnds)
+	caller, err := grant(ctx, request.Run, lease.LeaseEnds)
 	var ended goingGrantEnded
 	switch {
 	case errors.As(err, &ended):
@@ -137,7 +137,6 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 	case err != nil:
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	// The period the worker works in bounds the call: a run has no time budget of its own.
 	running, cancel := context.WithCancel(ctx)
 	defer cancel()
 	watchDone := make(chan struct{})

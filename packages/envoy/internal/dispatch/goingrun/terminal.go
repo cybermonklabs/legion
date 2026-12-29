@@ -155,8 +155,8 @@ func endRun(ctx context.Context, tx pgx.Tx, id string, end End) (modelrun.Record
 	return record, nil
 }
 
-// Recover stops abandoned working runs whose lease ran out more than a period of work ago.
-// An expired lease within that period remains available for Claim: its holder may still be at work.
+// Recover stops working runs whose lease ran out more than TakeUpWindow ago and that no agent
+// took up again. A lease that ran out within TakeUpWindow remains available for Claim.
 func Recover(ctx context.Context, pool *store.Pool) error {
 	const reapBatch = 32
 	tx, err := pool.Begin(ctx)
@@ -181,8 +181,8 @@ func Recover(ctx context.Context, pool *store.Pool) error {
 	if len(runs) == 0 {
 		return nil
 	}
-	reason := fmt.Sprintf("TIME_BUDGET: this run's agent stopped, and no agent took it up within the %s a period of work lasts; Continue starts a follow-up",
-		WorkPeriod)
+	reason := fmt.Sprintf("AGENT_LOST: this run's agent stopped holding it, and no agent took it up within %s; Continue starts a follow-up",
+		TakeUpWindow)
 	records := make([]modelrun.Record, 0, len(runs))
 	for _, id := range runs {
 		record, err := endRun(ctx, tx, id, End{State: "stopped", Reason: reason, Offers: []string{offerContinue}})

@@ -306,7 +306,7 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.beforeIssue = prepare
 		mutation.keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
+			state, err := goingrun.LockOwned(ctx, tx, id, login)
 			if err != nil {
 				return err
 			}

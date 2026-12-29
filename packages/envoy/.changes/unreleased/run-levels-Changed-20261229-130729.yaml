@@ -2,10 +2,13 @@ kind: Changed
 body: |-
   A command-bar run's level now sets its bounds. Fast allows 6 model calls of at most 4,000
   output tokens each at low effort, Standard 24 calls of 8,000 tokens at medium effort, and Deep
-  80 calls of 16,000 tokens at high effort. Each prose call counts as a model call. At every level
-  a period of work lasts at most 3 minutes. When a run reaches its calls, its output tokens or its
-  period, it stops instead of failing, keeps the steps it saved, names the bound in its reason
-  (`CALL_BUDGET`, `OUTPUT_TOKEN_BUDGET` or `MODEL_CALL_TIME`) and offers Continue. A panel answer
-  takes the same bound: its prose calls use the level's output tokens and effort, count among the
-  run's model calls, and an answer cut at those tokens stops at `OUTPUT_TOKEN_BUDGET`.
+  80 calls of 16,000 tokens at high effort. Each prose call counts as a model call. A run has no
+  time limit: it works until it finishes, its person stops it, or it reaches a bound. Each model
+  call keeps its own deadline, and a call that does not end at its deadline lets another server
+  take the run up. When a run reaches its calls or its output tokens, it stops instead of
+  failing, keeps the steps it saved, names the bound in its reason (`CALL_BUDGET` or
+  `OUTPUT_TOKEN_BUDGET`) and offers Continue. A run whose server stopped and that no server took
+  up within 3 minutes stops with `AGENT_LOST` and offers Continue. A panel answer takes the same
+  bound: its prose calls use the level's output tokens and effort, count among the run's model
+  calls, and an answer cut at those tokens stops at `OUTPUT_TOKEN_BUDGET`.
 time: 2026-12-29T13:07:29.000000000Z

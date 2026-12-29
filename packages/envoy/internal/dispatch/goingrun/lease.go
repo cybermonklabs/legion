@@ -23,25 +23,15 @@ const (
 	historyByteLimit = 2 << 20
 	historyTooLarge  = "HISTORY_TOO_LARGE: the saved history is more than 2 MiB"
 
-	// WorkPeriod bounds one period of work on a run. A run has no bound on its total working
-	// time: it works period after period, and each period adds its time, calls and tokens to
-	// budget_used. What a level bounds is the run's model calls, in Levels.
-	WorkPeriod = 3 * time.Minute
+	// TakeUpWindow is how long a run whose lease ran out stays open to Claim before Recover
+	// stops it with Continue. A run has no time limit: its holder renews the lease while it
+	// works, so a run at work is never taken up or stopped, however long it has worked.
+	TakeUpWindow = 3 * time.Minute
 
 	notHeld = `(r.lease_ends_at is null or r.lease_ends_at <= statement_timestamp())`
 )
 
-var (
-	// periodSecs is WorkPeriod in the seconds make_interval takes.
-	periodSecs = strconv.FormatInt(int64(WorkPeriod/time.Second), 10)
-
-	// Claim and Recover use the same deadline: a lease that ran out, plus one period, which is
-	// the longest its holder could still have been working on the run.
-	abandonedUntil = `r.lease_ends_at + make_interval(secs => ` + periodSecs + `)`
-
-	// periodEnds is the latest a period that starts now can still be at work.
-	periodEnds = `statement_timestamp() + make_interval(secs => ` + periodSecs + `)`
-)
+var abandonedUntil = `r.lease_ends_at + make_interval(secs => ` + strconv.FormatInt(int64(TakeUpWindow/time.Second), 10) + `)`
 
 func lockInstanceRuns(ctx context.Context, tx pgx.Tx, instance string) error {
 	return store.ExecLockWait(ctx, tx, instanceLock, instance)
@@ -426,12 +416,12 @@ func Append(ctx context.Context, pool *store.Pool, id, token string, frames []Fr
 	return sequence, tx.Commit(ctx)
 }
 
-// ActiveLease is the authority and work window attached to a live lease.
+// ActiveLease is the authority attached to a live lease.
 type ActiveLease struct {
 	Login string
-	// BudgetEnds is the latest the period now at work can still write: one WorkPeriod from now.
-	// A run has no total time budget, so this is what bounds the authority the server acts on.
-	BudgetEnds time.Time
+	// LeaseEnds is when the lease now held ends. The authority the server acts on lasts while
+	// the run holds its lease, however long ago the run was asked.
+	LeaseEnds time.Time
 }
 
 // ReadLease verifies a lease without holding a database lock during an external call.
@@ -439,17 +429,17 @@ type ActiveLease struct {
 func ReadLease(ctx context.Context, q store.Queryer, id, token string) (ActiveLease, error) {
 	var lease ActiveLease
 	err := q.QueryRow(ctx, `
-		select author_login, `+periodEnds+`
+		select author_login, lease_ends_at
 		from going_runs r where id = $1::uuid and lease_token = $2::uuid
 		  and state = 'working' and lease_ends_at > clock_timestamp()
-	`, id, token).Scan(&lease.Login, &lease.BudgetEnds)
+	`, id, token).Scan(&lease.Login, &lease.LeaseEnds)
 	return lease, err
 }
 
 // ReserveCall charges one model call, a typed decision or a prose call, to a live run before
 // Dispatch contacts the provider. It answers the run's count of model calls after this one. The
 // lease's row lock serializes competing calls and Stop. A run's model calls are bounded by its
-// level; its time is not, since the period the caller works in bounds that.
+// level; a run has no time limit, and each call has a deadline of its own.
 func ReserveCall(ctx context.Context, pool *store.Pool, id, token string) (int, error) {
 	var spent *int
 	err := pool.QueryRow(ctx, `

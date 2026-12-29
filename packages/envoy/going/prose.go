@@ -9,10 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 )
 
-const (
-	proseTime        = 5 * time.Minute
-	proseStreamLimit = 8 << 20
-)
+// ProseTime is the deadline of one prose call.
+const ProseTime = 5 * time.Minute
+
+const proseStreamLimit = 8 << 20
 
 // ProseFault is a prose call that brought no whole answer.
 type ProseFault struct {
@@ -47,7 +47,7 @@ func (a *Answerer) Prose(ctx context.Context, bound Bound, system, input string,
 	model.Effort = bound.Effort
 	result, err := a.loop(ctx, agentloop.Request{
 		Model: model, System: system, Input: messages, CacheSystem: true,
-		Bounds:      agentloop.Bounds{Time: proseTime, Calls: 1, OutputTokens: bound.OutputTokens},
+		Bounds:      agentloop.Bounds{Time: ProseTime, Calls: 1, OutputTokens: bound.OutputTokens},
 		StreamLimit: proseStreamLimit, OnText: onText,
 	})
 	spent := 0
