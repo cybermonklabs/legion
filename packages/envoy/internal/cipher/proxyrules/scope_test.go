@@ -39,3 +39,16 @@ func TestCanonicalScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCanonicalScopeDistinguishesExactRoutes(t *testing.T) {
+	exact := Allow{Method: "GET", PathExact: "/v1/item"}
+	empty := Allow{Method: "GET", PathExact: "/v1/item", QueryExact: NewExactQuery("")}
+	query := Allow{Method: "GET", PathExact: "/v1/item", QueryExact: NewExactQuery("view=full")}
+	elsewhere := Allow{Method: "GET", PathExact: "/v1/other"}
+	prefix := Allow{Method: "GET", PathPrefix: "/v1/item"}
+	first := Kind{Allow: []Allow{prefix, query, exact, elsewhere, empty, query}}
+	second := Kind{Allow: []Allow{query, empty, elsewhere, exact, prefix}}
+	if a, b := first.CanonicalScope(), second.CanonicalScope(); !reflect.DeepEqual(a, b) || len(a.Allow) != 5 {
+		t.Errorf("canonical scopes disagree or lost a route: %+v, %+v", a.Allow, b.Allow)
+	}
+}

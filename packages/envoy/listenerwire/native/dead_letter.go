@@ -8,7 +8,7 @@ import (
 
 var (
 	deadLetterKeys = []string{"form", "identity", "recipient", "mailbox_stream_id", "reason", "sender_routing"}
-	holderKeys     = []string{"holder", "holder_generation", "holder_epoch"}
+	holderKeys     = []string{"holder", "holder_epoch"}
 )
 
 func nonempty(s string) bool { return s != "" && utf8.ValidString(s) }
@@ -58,9 +58,8 @@ func DecodeDeadLetter(body []byte) (DeadLetter, error) {
 			r.fail("role identity does not name its recipient's mailbox")
 		}
 		d.DeadLetterHolder = &DeadLetterHolder{
-			Holder:           r.session("holder"),
-			HolderGeneration: r.integer("holder_generation", JSONSequenceMax),
-			HolderEpoch:      r.integer("holder_epoch", JSONSequenceMax),
+			Holder:      r.session("holder"),
+			HolderEpoch: r.integer("holder_epoch", JSONSequenceMax),
 		}
 	} else {
 		recipient.keys([]string{"session_id", "context"})

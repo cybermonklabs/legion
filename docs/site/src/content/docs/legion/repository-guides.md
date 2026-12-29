@@ -110,7 +110,8 @@ at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
 launches the role it gives it the file as the default branch's newest commit holds it, and puts it in
 the role's instructions after Legion's own role text. For that repository's work the file applies
 over Legion's text, except where it would change the role's task, its handoff or its `legion`
-commands. No setting names the file.
+commands. A direction in the file to use a merge queue applies only while the base branch has that
+queue. No setting names the file.
 
 - The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
   repository, from the default branch that the issue records. They never read it from the issue's
@@ -169,7 +170,10 @@ it takes a changed role file only at its next fresh session.
 A file at `.legion/roles/<role>.md` whose name is none of Legion's roles, such as `fuzzer.md`,
 defines a role that a step of an issue's plan in that repository may name. Its front matter names
 the role's `type`, one of Legion's five or another label that follows the role grammar.
-If it names a `model`, the deployment must list that model. The text after the front matter is the role's prompt.
+If it names a `model`, the deployment must list that model.
+The text after the front matter gives the role its own instructions.
+For `planning`, `implementation`, `testing` and `review`, the role receives Legion's instructions for the type before its own.
+Give the role its assignment and limits in the plan or role file.
 Such a file has no `mode`:
 
 ```markdown

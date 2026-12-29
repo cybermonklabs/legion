@@ -98,13 +98,13 @@ type askListV2Query struct {
 	pageQuery
 	State         string              `query:"state" enum:"open,answered,resolved,all"`
 	Project       []string            `query:"project"`
-	WaitingOn     queryFilter[string] `query:"waiting_on"`
+	WaitingOn     QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string              `query:"author_session"`
 	Source        string              `query:"source"`
 	From          *time.Time          `query:"from"`
 	To            *time.Time          `query:"to"`
 	Include       []string            `query:"include,comma" enum:"thread,mark" renders:"thread"`
-	Sort          querySort           `query:"sort" enum:"priority,created_at" default:"priority"`
+	Sort          QuerySort           `query:"sort" enum:"priority,created_at" default:"priority"`
 }
 
 type askListV2 struct {
@@ -452,20 +452,18 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	var held bool
+	err := pgx.ErrNoRows
 	if !hidesIssue(r.Context(), key) {
-		if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read whether the issue exists: %w", err))
-			return false
-		}
+		err = s.refuseMissingIssueOnPool(r.Context(), key)
 	}
-	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
+		return false
 	}
-	return held
+	return true
 }
 
-func askListOrder(sort querySort) string {
+func askListOrder(sort QuerySort) string {
 	switch {
 	case sort.Field == "created_at" && sort.Descending:
 		return "a.created_at desc, a.id desc"

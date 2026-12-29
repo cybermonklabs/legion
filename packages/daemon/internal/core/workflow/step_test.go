@@ -364,7 +364,7 @@ func waitsForReviewer(start State) State {
 func awaitReviewer() []Effect {
 	return []Effect{{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cReviewer, Role: Reviewer, Task: "a", Place: 4, Phase: Reviewing,
 		Report: testHandoff(VerdictPass, "tests pass", testBody)}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cReviewer}},
-		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
+		{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/4/reviewer/agent-wait", Episode: 1, Owner: owner}},
 		finished(3, "a", 3, Tester, Testing, "tests pass", VerdictPass), testerEnd(4, 1, ResultPassed, 0)}
 }
 
@@ -406,7 +406,7 @@ func reviewerEnd(id core.EffectID, result string, returnedTo int64) Effect {
 }
 
 func openStep(id core.EffectID, subject string, episode int64) Effect {
-	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner, WorkLimit: core.DeliverBound}}
+	return Effect{ID: id, Kind: EffectOpen, Open: core.Open{Kind: ObligationStep, Subject: subject, Episode: episode, Owner: owner}}
 }
 
 func closeStep(id core.EffectID, subject string, episode int64, outcome core.Outcome) Effect {

@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeEach, expect, jest, mock, setSystemTime } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  jest,
+  mock,
+  setSystemTime,
+} from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { Socket, type TcpSocketConnectOpts } from "node:net";
@@ -153,8 +162,10 @@ export let configDirectory = "";
 const restoreEntryLoad = captureEnvironment(["PATH", "DISPATCH_HOST", "ENVOY_CONFIG_FILE"]);
 const natsStandInEntry = "../extensions/envoy.ts?nats-stand-in";
 const {
+  resetListenerRetryDelayForTests,
   resetNatsConnectForTests,
   resetSessionRoleLoggedForTests,
+  setListenerRetryDelayForTests,
   setNatsConnectForTests: setNatsConnect,
 } = (await import(natsStandInEntry)) as typeof EnvoyEntry;
 restoreEntryLoad();
@@ -162,6 +173,11 @@ restoreEntryLoad();
 export function setNatsConnectForTests(...dialing: Parameters<typeof setNatsConnect>): void {
   if (fromEndedRow()) return;
   setNatsConnect(...dialing);
+}
+
+export function useListenerRetryDelay(delayMs: number): void {
+  beforeAll(() => setListenerRetryDelayForTests(delayMs));
+  afterAll(() => resetListenerRetryDelayForTests());
 }
 
 function setUpRow(): void {
