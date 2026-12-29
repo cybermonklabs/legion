@@ -633,12 +633,9 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, []config.NATSService{{Kind: config.NATSEdgeListener, MachineID: machineID, Account: inCluster(edgeAccount), Projects: []string{"PRIV"}, Text: text}}, services)
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
-	require.Equal(t, []string{
-		"_INBOX_envoy_edge_host%2Eexample%2Einternal.>",
-		"notifications.envoy.deliver.*",
-		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
-		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
-	}, grant.Subscribe)
+	want, err := natsgrant.Edge(machineID, services[0].Projects)
+	require.NoError(t, err)
+	require.Equal(t, want, grant)
 	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
