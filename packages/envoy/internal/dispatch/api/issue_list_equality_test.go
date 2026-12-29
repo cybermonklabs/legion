@@ -339,7 +339,7 @@ func isMainListingText(statement string) bool {
 func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total, inPage := 0, true
-	err := s.queryListingAtCut(ctx, statement, arguments, func(rows pgx.Rows) error {
+	err := s.queryListing(ctx, statement, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
 		var leading []any
