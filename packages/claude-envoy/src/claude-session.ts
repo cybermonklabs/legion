@@ -13,8 +13,9 @@ export function configuredValue(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 ? value : undefined
 }
 
-export function isLauncherConfigured(raw: string | undefined): boolean {
-  return raw !== undefined && !raw.startsWith("${") && configuredValue(raw) !== undefined
+export function launcherSocketPathOf(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.startsWith("${")) return undefined
+  return configuredValue(raw)
 }
 
 export function pluginDataDirectory(

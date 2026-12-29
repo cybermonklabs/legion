@@ -182,7 +182,7 @@ import {
   claudeSessionId,
   configuredValue,
   findClaudeTranscript,
-  isLauncherConfigured,
+  launcherSocketPathOf,
   pluginDataDirectory,
   transcriptSessionId,
 } from "./claude-session"
@@ -218,8 +218,8 @@ import {
   answerLegionTool,
   LEGION_TOOL_NAME,
   type LegionToolRuntime,
-  MANAGED_EXCLUDED_OPS,
   legionToolDefinition,
+  MANAGED_EXCLUDED_OPS,
 } from "./legion-tool"
 import { type ModLink, startModLink } from "./mod-link"
 import { type MessageEnd, type ModSession, type ModStopSession, modSession } from "./mod-session"
@@ -4138,8 +4138,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
       DISPATCH_IN_PROCESS_DEADLINE_MS,
     )
   }
-  const rawLauncherSocket = process.env[LAUNCHER_SOCKET_VARIABLE]
-  const launcherConfigured = isLauncherConfigured(rawLauncherSocket)
+  const launcherSocketPath = launcherSocketPathOf(process.env[LAUNCHER_SOCKET_VARIABLE])
+  const launcherConfigured = launcherSocketPath !== undefined
 
   const phaseHook =
     pane === undefined || daemon === undefined || launcherConfigured
@@ -4540,9 +4540,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
         capabilities: ["turn", "stop", "conversation"],
       })
 
-      const launcherSocketPath = rawLauncherSocket?.startsWith("${")
-        ? undefined
-        : configuredValue(rawLauncherSocket)
       if (launcherSocketPath !== undefined) {
         launcherClient = createLauncherClient({
           socketPath: launcherSocketPath,

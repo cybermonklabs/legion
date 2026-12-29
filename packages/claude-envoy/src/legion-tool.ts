@@ -27,14 +27,13 @@ const MANAGED_OPS = PHASE_OPS.filter(
     !MANAGED_EXCLUDED_OPS.includes(op),
 )
 
+const MANAGED_BACKWARD_MOVE_BOUNDARY =
+  "Return a required check that fails on the change alone with the bound task report that"
+
 function managedDescription(): string {
-  const requestBackward =
-    PHASE_OP_SENTENCES.requestBackwardMove
-      .replace(
-        /Return a required check[^.]*handoff_complete[^.]*\.[^\n]*\n*/,
-        "",
-      )
-      .trimEnd() + "\n\n"
+  const full = PHASE_OP_SENTENCES.requestBackwardMove
+  const cut = full.indexOf(MANAGED_BACKWARD_MOVE_BOUNDARY)
+  const requestBackward = cut > 0 ? `${full.slice(0, cut).trimEnd()}\n\n` : full
   return (
     "Read your issue's record and report defects with `legion`. " +
     "The launcher owns report delivery; use the launcher for completions and waits.\n\n" +
@@ -51,7 +50,10 @@ export function legionToolDefinition(options?: { readonly managed?: boolean }) {
       name: LEGION_TOOL_NAME,
       description: managedDescription(),
       inputSchema: z.toJSONSchema(
-        z.object({ op: z.enum(MANAGED_OPS as unknown as [string, ...string[]]), ...phaseOpParameters(z) }),
+        z.object({
+          op: z.enum(MANAGED_OPS as unknown as [string, ...string[]]),
+          ...phaseOpParameters(z),
+        }),
       ),
     }
   }

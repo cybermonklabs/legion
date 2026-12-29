@@ -4,6 +4,7 @@ import { createServer as createHttpServer } from "node:http"
 import { createServer, type Socket } from "node:net"
 import { join, resolve } from "node:path"
 import { daemonContract } from "@legion/contracts/daemon-contract"
+import { LAUNCHER_SOCKET_VARIABLE } from "@legion/contracts/launcher"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -16,6 +17,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import pkg from "../package.json" with { type: "json" }
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
+import { LEGION_TOOL_NAME, MANAGED_EXCLUDED_OPS } from "../src/legion-tool"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedBeforeTheDeadline, toolAnswer, toolList } from "./mcp-connect"
@@ -587,6 +589,205 @@ test.each(["accepted", "refused"] as const)("a Claude pane repeats a report afte
     expect(pane.daemonCalls.map(({ path }) => path)).not.toContain("/legion/v1/handoff/complete")
   } finally {
     dispatch.stop(true)
+    await pane.close()
+  }
+})
+
+test("a launcher-managed pane suppresses legacy phase reminders, excluded ops and replay", async () => {
+  const pane = await legionPaneFixture()
+  const { daemonCalls } = pane
+  const launcherSocket = join(pane.root, "launcher.sock")
+  const launcherConnections: Socket[] = []
+  const launcher = createServer((socket: Socket) => {
+    launcherConnections.push(socket)
+  })
+  await new Promise<void>((listening) => launcher.listen(launcherSocket, listening))
+
+  try {
+    const env = { [LAUNCHER_SOCKET_VARIABLE]: launcherSocket }
+    const { client, output } = await pane.connect(env)
+
+    const { tools } = await toolList(client)
+    const names = tools.map(({ name }) => name)
+
+    expect(names).toContain(LEGION_TOOL_NAME)
+    expect(names).not.toContain(PHASE_HOOK_TOOL_NAME)
+
+    const legionTool = tools.find(({ name }) => name === LEGION_TOOL_NAME)
+    expect(legionTool).toBeDefined()
+    const schema = legionTool?.inputSchema as { properties?: { op?: { enum?: string[] } } }
+    const ops = schema.properties?.op?.enum ?? []
+    for (const excluded of MANAGED_EXCLUDED_OPS) {
+      expect(ops).not.toContain(excluded)
+    }
+    expect(ops).toContain("read_record")
+    expect(ops).toContain("request_backward_move")
+    expect(ops).toContain("read_build")
+    expect(ops).toContain("report_defect")
+    expect(ops).toContain("ready_for_update")
+    expect(ops).toContain("acknowledge_wait")
+
+    expect(legionTool?.description).not.toContain("handoff_complete")
+    expect(legionTool?.description).not.toContain("declare_wait")
+
+    for (const envoySpec of envoyToolSpecs) {
+      expect(names).toContain(envoySpec.name)
+    }
+
+    await expect(
+      toolAnswer(client, "the managed server's refusal of handoff_complete", {
+        name: LEGION_TOOL_NAME,
+        arguments: { op: "handoff_complete", summary: "done" },
+      }),
+    ).rejects.toThrow("the launcher owns report delivery")
+
+    await expect(
+      toolAnswer(client, "the managed server's refusal of declare_wait", {
+        name: LEGION_TOOL_NAME,
+        arguments: { op: "declare_wait", waiting_on: "review", wake_at: "2026-01-01T00:00:00Z" },
+      }),
+    ).rejects.toThrow("the launcher owns report delivery")
+
+    await expect(
+      toolAnswer(client, "the managed server's refusal of the phase hook", {
+        name: PHASE_HOOK_TOOL_NAME,
+        arguments: { event: "Stop" },
+      }),
+    ).rejects.toThrow()
+
+    await pane.writeTranscript()
+    await waitFor(
+      async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
+      "the managed pane to register",
+      output,
+    )
+
+    const record = await toolAnswer(client, "the managed server's answer to read_record", {
+      name: LEGION_TOOL_NAME,
+      arguments: { op: "read_record", issue: "LEGION-208" },
+    })
+    expect(record.content).toEqual([
+      expect.objectContaining({ type: "text" }),
+    ])
+
+    const build = await toolAnswer(client, "the managed server's answer to read_build", {
+      name: LEGION_TOOL_NAME,
+      arguments: { op: "read_build" },
+    })
+    expect(build.content).toEqual([
+      expect.objectContaining({ type: "text" }),
+    ])
+  } finally {
+    for (const conn of launcherConnections) conn.destroy()
+    launcher.close()
+    await pane.close()
+  }
+})
+
+test("a launcher-managed pane does not replay pending task reports left by an unmanaged session", async () => {
+  const guardMs = 45_000
+  useRowGuard(guardMs)
+  const run = "00000000-0000-4000-8000-000000000201"
+  const binding = "00000000-0000-4000-8000-000000000202"
+  const afterReceipt = "00000000-0000-4000-8000-000000000203"
+  const commit = "b".repeat(40)
+  const report = JSON.stringify({ head: commit, note: "Managed review." })
+  const summary = "Review passed."
+  const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
+  const token = fixtureSecret("dsp")
+  let loseReply = true
+  const answered: string[] = []
+  const dispatch = createHttpServer((request, response) => {
+    if (request.method !== "PUT" || request.url !== reportPath) {
+      response.writeHead(404).end()
+      return
+    }
+    if (request.headers.authorization !== `Bearer ${token}`) {
+      response.writeHead(403).end()
+      return
+    }
+    let body = ""
+    request.setEncoding("utf8")
+    request.on("data", (chunk: string) => {
+      body += chunk
+    })
+    request.on("end", () => {
+      if (loseReply) {
+        request.socket.destroy()
+        return
+      }
+      response
+        .writeHead(200, { "Content-Type": "application/json" })
+        .end(JSON.stringify({ id: "receipt-201", issue: "LEGION-208", run, status: "accepted" }))
+      answered.push(body)
+    })
+  })
+  const pane = await legionPaneFixture({
+    role: "reviewer",
+    claimToken: "legion-legion-legion-208-reviewer",
+  })
+  const launcherSocket = join(pane.root, "launcher.sock")
+  const launcherConnections: Socket[] = []
+  const launcher = createServer((socket: Socket) => {
+    launcherConnections.push(socket)
+  })
+  await new Promise<void>((listening) => launcher.listen(launcherSocket, listening))
+
+  try {
+    const host = loopbackHost()
+    const listening = Promise.withResolvers<void>()
+    dispatch.once("error", listening.reject)
+    dispatch.listen(0, host, listening.resolve)
+    await listening.promise
+    const address = dispatch.address()
+    if (address === null || typeof address === "string") throw new Error("no Dispatch port")
+    const dispatchEnv = {
+      DISPATCH_URL: `http://${host}:${address.port}`,
+      DISPATCH_TOKEN: token,
+      LEGION_ISSUE: "LEGION-208",
+    }
+    await pane.writeTranscript()
+    const ready = () => pane.daemonCalls.filter(({ path }) => path === "/legion/v1/claims/ready")
+
+    const first = await pane.connect(dispatchEnv)
+    await waitFor(async () => ready().length === 1, "the unmanaged pane to register", first.output)
+    await expect(
+      toolAnswer(first.client, "the unmanaged report whose Dispatch reply was lost", {
+        name: LEGION_TOOL_NAME,
+        arguments: {
+          op: "handoff_complete",
+          summary,
+          report,
+          task_report: {
+            run,
+            launch: 2,
+            binding_id: binding,
+            report_write_route: "reports",
+            after_receipt: afterReceipt,
+            phase: "reviewing",
+          },
+        },
+      }),
+    ).rejects.toThrow("Dispatch did not confirm the task report.")
+    expect(answered).toEqual([])
+
+    await first.close()
+    loseReply = false
+    const managedEnv = { ...dispatchEnv, [LAUNCHER_SOCKET_VARIABLE]: launcherSocket }
+    const restarted = await pane.connect(managedEnv)
+    await waitFor(
+      async () => ready().length === 2,
+      "the managed replacement pane to register",
+      restarted.output,
+    )
+
+    await new Promise((resolve) => setTimeout(resolve, 2_000))
+    expect(answered).toEqual([])
+  } finally {
+    for (const conn of launcherConnections) conn.destroy()
+    launcher.close()
+    dispatch.close()
+    dispatch.closeAllConnections()
     await pane.close()
   }
 })
