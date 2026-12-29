@@ -63,4 +63,5 @@ var (
 	NodeCheckFieldInvalid     = Condition{"check field value outside its choices"}
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
+	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
 )

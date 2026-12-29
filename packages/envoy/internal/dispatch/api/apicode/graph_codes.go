@@ -61,4 +61,5 @@ var (
 	NodeNotGone          = v2Only("NODE_NOT_GONE", http.StatusConflict)
 	DeleteNotPermitted   = v2Only("DELETE_NOT_PERMITTED", http.StatusForbidden)
 	RequirementHasChecks = both("REQUIREMENT_HAS_CHECKS", http.StatusConflict)
+	InformedByUnreadable = v2Only("INFORMED_BY_UNREADABLE", http.StatusBadRequest)
 )
