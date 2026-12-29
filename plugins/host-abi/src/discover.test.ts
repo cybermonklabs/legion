@@ -1,10 +1,10 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { discoverSocketPath } from "./discover";
+import { join, resolve } from "node:path";
+import { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 import { type HostAbiServer, startHostAbiServer } from "./server";
-import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "./types";
+import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "./types";
 
 describe("discoverSocketPath", () => {
   const savedEnv: Record<string, string | undefined> = {};
@@ -40,6 +40,36 @@ describe("discoverSocketPath", () => {
     await server.stop();
   });
 
+  test("rejects pointer file with leading-zero PID", async () => {
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
+    const dir = mkdtempSync(join(tmpdir(), "discover-leadzero-"));
+    const server = await startHostAbiServer({
+      hostPid: process.pid,
+      socketDir: mkdtempSync(join(tmpdir(), "discover-leadzero-sock-")),
+    });
+    const badName = `host-abi.0${process.pid}.pointer`;
+    writeFileSync(join(dir, badName), server.socketPath);
+
+    const result = await findHostAbiPointerFile(dir);
+    expect(result).toBeUndefined();
+    await server.stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("rejects pointer whose content is a regular file, not a socket", async () => {
+    delete process.env.HOST_ABI_SOCKET;
+    delete process.env.HOST_ABI_POINTER_FILE;
+    const dir = mkdtempSync(join(tmpdir(), "discover-notsock-"));
+    const regularFile = join(dir, "not-a-socket");
+    writeFileSync(regularFile, "");
+    writeFileSync(join(dir, hostAbiPointerFilename(process.pid)), regularFile);
+
+    const result = await findHostAbiPointerFile(dir);
+    expect(result).toBeUndefined();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   describe("two simultaneous hosts (Claude Code sessions)", () => {
     let serverA: HostAbiServer;
     let serverB: HostAbiServer;
@@ -56,7 +86,7 @@ describe("discoverSocketPath", () => {
       serverA = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-sockA-")),
-        pointerFile: join(dataDirA, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(dataDirA, hostAbiPointerFilename(process.pid)),
       });
       serverA.onMethod("whoami", async () => "host-A");
       serverA.register({ session: "sess-A", major: HOST_ABI_MAJOR, capabilities: [] });
@@ -64,7 +94,7 @@ describe("discoverSocketPath", () => {
       serverB = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-sockB-")),
-        pointerFile: join(dataDirB, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(dataDirB, hostAbiPointerFilename(process.pid)),
       });
       serverB.onMethod("whoami", async () => "host-B");
       serverB.register({ session: "sess-B", major: HOST_ABI_MAJOR, capabilities: [] });
@@ -112,6 +142,133 @@ describe("discoverSocketPath", () => {
     });
   });
 
+  describe("same directory, two hosts with different pids", () => {
+    const FIXTURE = resolve(import.meta.dir, "..", "test", "fixtures", "shared-dir-host.ts");
+    let sharedDir: string;
+
+    function startHost(dir: string) {
+      return Bun.spawn(["bun", "run", FIXTURE], {
+        env: { ...process.env, SHARED_DIR: dir },
+        stdout: "pipe",
+        stdin: "pipe",
+        stderr: "pipe",
+      });
+    }
+
+    type HostProc = ReturnType<typeof startHost>;
+
+    interface HostHandle {
+      proc: HostProc;
+      info: { pid: number; session: string; socketPath: string };
+      read: () => Promise<{ done: boolean; value: Uint8Array | undefined }>;
+      buf: string;
+    }
+
+    async function readLine(h: HostHandle): Promise<string> {
+      const decoder = new TextDecoder();
+      while (true) {
+        const nl = h.buf.indexOf("\n");
+        if (nl >= 0) {
+          const line = h.buf.slice(0, nl);
+          h.buf = h.buf.slice(nl + 1);
+          return line;
+        }
+        const { done, value } = await h.read();
+        if (done) throw new Error("process exited before producing a line");
+        h.buf += decoder.decode(value, { stream: true });
+      }
+    }
+
+    async function send(h: HostHandle, cmd: string): Promise<void> {
+      h.proc.stdin.write(`${cmd}\n`);
+      await h.proc.stdin.flush();
+    }
+
+    async function spawnHost(dir: string): Promise<HostHandle> {
+      const proc = startHost(dir);
+      const reader = proc.stdout.getReader();
+      const h: HostHandle = {
+        proc,
+        info: { pid: 0, session: "", socketPath: "" },
+        read: () => reader.read(),
+        buf: "",
+      };
+      try {
+        h.info = JSON.parse(await readLine(h));
+      } catch (err) {
+        proc.kill();
+        await proc.exited;
+        throw err;
+      }
+      return h;
+    }
+
+    let hostA: HostHandle;
+    let hostB: HostHandle;
+
+    beforeAll(async () => {
+      sharedDir = mkdtempSync(join(tmpdir(), "discover-shared-"));
+      hostA = await spawnHost(sharedDir);
+      hostB = await spawnHost(sharedDir);
+    });
+
+    afterAll(async () => {
+      for (const h of [hostA, hostB]) {
+        if (h == null) continue;
+        try {
+          if (!h.proc.killed && h.proc.exitCode === null) {
+            h.proc.stdin.write("stop\n");
+            await h.proc.stdin.flush();
+          }
+        } catch {}
+        await h.proc.exited;
+      }
+      if (sharedDir) {
+        try {
+          rmSync(sharedDir, { recursive: true, force: true });
+        } catch {}
+      }
+    });
+
+    test("each host discovers only its own socket", async () => {
+      await send(hostA, "discover");
+      const resultA = JSON.parse(await readLine(hostA));
+      expect(resultA.discovered).toBe(hostA.info.socketPath);
+
+      await send(hostB, "discover");
+      const resultB = JSON.parse(await readLine(hostB));
+      expect(resultB.discovered).toBe(hostB.info.socketPath);
+    });
+
+    test("each host can connect through its own discovered socket", async () => {
+      await send(hostA, "connect");
+      const connA = JSON.parse(await readLine(hostA));
+      expect(connA.connected).toBe(true);
+      expect(connA.result.hostPid).toBe(hostA.info.pid);
+
+      await send(hostB, "connect");
+      const connB = JSON.parse(await readLine(hostB));
+      expect(connB.connected).toBe(true);
+      expect(connB.result.hostPid).toBe(hostB.info.pid);
+    });
+
+    test("after host A stops, host B still discovers and connects to its own socket", async () => {
+      await send(hostA, "stop");
+      const stopResult = JSON.parse(await readLine(hostA));
+      expect(stopResult.stopped).toBe(true);
+      await hostA.proc.exited;
+
+      await send(hostB, "discover");
+      const resultB = JSON.parse(await readLine(hostB));
+      expect(resultB.discovered).toBe(hostB.info.socketPath);
+
+      await send(hostB, "connect");
+      const connB = JSON.parse(await readLine(hostB));
+      expect(connB.connected).toBe(true);
+      expect(connB.result.hostPid).toBe(hostB.info.pid);
+    });
+  });
+
   describe("Codex sibling directory walk", () => {
     let server: HostAbiServer;
     let pluginParent: string;
@@ -128,7 +285,7 @@ describe("discoverSocketPath", () => {
       server = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-codex-sock-")),
-        pointerFile: join(envoyDataDir, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(envoyDataDir, hostAbiPointerFilename(process.pid)),
       });
       server.onMethod("ping", async () => "pong");
       server.register({ session: "thread-1", major: HOST_ABI_MAJOR, capabilities: [] });
@@ -158,7 +315,7 @@ describe("discoverSocketPath", () => {
       const server2 = await startHostAbiServer({
         hostPid: process.pid,
         socketDir: mkdtempSync(join(tmpdir(), "discover-codex2-sock-")),
-        pointerFile: join(envoy2Dir, HOST_ABI_POINTER_FILENAME),
+        pointerFile: join(envoy2Dir, hostAbiPointerFilename(process.pid)),
       });
 
       const result1 = await discoverSocketPath(dispatchDataDir);

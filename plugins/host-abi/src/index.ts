@@ -1,6 +1,6 @@
 export type { HostAbiClientOptions } from "./client";
 export { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
-export { discoverSocketPath } from "./discover";
+export { discoverSocketPath, findHostAbiPointerFile } from "./discover";
 export { isDescendantOf, processExists, readPpid } from "./peer-check";
 export type { PeerCredentials } from "./peercred";
 export {
@@ -9,7 +9,7 @@ export {
   parseLinuxUcred,
 } from "./peercred";
 export type { HostAbiServer, HostAbiServerOptions } from "./server";
-export { startHostAbiServer } from "./server";
+export { socketFd, startHostAbiServer } from "./server";
 export type {
   HostAbiCapability,
   HostAbiDeliveryFailure,
@@ -27,4 +27,10 @@ export type {
   HostAbiRequest,
   HostAbiResponse,
 } from "./types";
-export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME, HostAbiDeliveryError } from "./types";
+export {
+  HOST_ABI_MAJOR,
+  HOST_ABI_POINTER_PREFIX,
+  HOST_ABI_POINTER_SUFFIX,
+  HostAbiDeliveryError,
+  hostAbiPointerFilename,
+} from "./types";

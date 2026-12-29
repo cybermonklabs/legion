@@ -12,13 +12,16 @@ _PACKAGE = glob(
     ],
 )
 
-_BUILD_SOURCES = _PACKAGE + [
+_HOST_ABI_SOURCES = [
+    "//plugins/host-abi:srcs",
+]
+
+_BUILD_SOURCES = _PACKAGE + _HOST_ABI_SOURCES + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
-    "//plugins/host-abi:srcs",
     "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
@@ -439,10 +442,9 @@ filegroup(
 
 filegroup(
     name = "channel_server",
-    srcs = _PACKAGE + [
+    srcs = _PACKAGE + _HOST_ABI_SOURCES + [
         "//packages/envoy-client:srcs",
         "//packages/pi-shared:srcs",
-        "//plugins/host-abi:srcs",
     ],
     visibility = [
         "//packages/envoy-client:__pkg__",
