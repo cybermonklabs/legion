@@ -14,6 +14,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { ActivityPane } from "./ActivityPane";
 import { ActivityPills } from "./ActivityPills";
 import { ranWords } from "./activity";
+import { SubagentOpener } from "./subagent-opener";
 import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 afterEach(cleanup);
@@ -209,6 +210,23 @@ describe("the subagents", () => {
     expect(ranWords({ state: "running" }, 1_000)).toBeUndefined();
     expect(ranWords({ startedAt: 0, state: "incomplete" }, 9_000)).toBeUndefined();
   });
+});
+
+test("a subagent whose transcript the session can send is a button that opens it, and one it cannot send stays a plain row", async () => {
+  const open = jest.fn();
+  const frame = subagentsOf([child("A", { transcriptCursor: "child.a" }), child("B")]);
+  render(
+    <SubagentOpener.Provider value={open}>
+      <ActivityPane id="pane" subagents={frame} />
+    </SubagentOpener.Provider>
+  );
+  expect(screen.getAllByTestId("agent-subagent")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: /Task B/u })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /Task A/u }));
+  expect(open.mock.calls.map(([subagent]) => subagent.id)).toEqual(["A"]);
+  cleanup();
+  render(<ActivityPane id="pane" subagents={frame} />);
+  expect(screen.queryByRole("button", { name: /Task A/u })).toBeNull();
 });
 
 test("what a frame left out is counted under its list", () => {
