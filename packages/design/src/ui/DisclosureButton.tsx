@@ -1,19 +1,28 @@
-import type { ComponentPropsWithRef } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
+import { CONTROL_TARGET } from "./control-size";
 
 export type DisclosureButtonProps = Omit<
   ComponentPropsWithRef<"button">,
   "aria-expanded" | "children" | "className" | "disabled" | "style" | "type"
 > & {
-  readonly children: string;
+  readonly children: ReactNode;
+  readonly dense?: boolean;
   readonly open: boolean;
+  readonly tone?: "quiet" | "inherit";
 };
 
-export function DisclosureButton({ children, open, ...props }: DisclosureButtonProps) {
+export function DisclosureButton({
+  children,
+  dense = false,
+  open,
+  tone = "quiet",
+  ...props
+}: DisclosureButtonProps) {
   return (
     <button
       {...props}
       aria-expanded={open}
-      className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-empty-state"
+      className={`group inline-flex min-w-0 max-w-full shrink-0 cursor-pointer select-none items-center gap-2 ${dense ? `${CONTROL_TARGET} min-h-7` : "min-h-11"} ${tone === "quiet" ? "text-sm text-empty-state" : ""}`}
       data-design-focus=""
       type="button"
     >

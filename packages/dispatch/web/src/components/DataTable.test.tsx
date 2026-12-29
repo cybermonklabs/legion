@@ -732,6 +732,19 @@ test("a group's heading names the caller's title, with the caller's slot beside 
   expect(listed(table)).toEqual(["d2"]);
 });
 
+test("a group's heading toggle is the shared disclosure, with its triangle before the title", async () => {
+  draw(<Deploys groupOrder={(_column, a, b) => a.localeCompare(b)} grouping={["region"]} />);
+
+  const table = await screen.findByRole("table", { name: "Deploys deploys" });
+  const toggle = within(table).getByRole("button", { name: "Collapse eu" });
+  expect(toggle).toHaveAttribute("data-design-focus", "");
+  expect(toggle).toHaveAttribute("data-list-group-toggle", "");
+  expect(toggle.className).not.toContain("bar-control");
+  expect(toggle.firstElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(toggle.firstElementChild?.classList.contains("rotate-90")).toBe(true);
+  expect(toggle.textContent).toBe("eu");
+});
+
 test("the pager counts in the caller's nouns and offers the caller's page sizes", async () => {
   const user = userEvent.setup();
   draw(

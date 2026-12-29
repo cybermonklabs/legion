@@ -71,7 +71,8 @@ test("the +N control is the shared button and keeps the mark a layout reading lo
     expect(more).toHaveAttribute("data-layout-more", "");
     expect(more.firstElementChild).toBeNull();
     expect(more.className).not.toContain("focus-visible:ring-2");
-    expect(more.className).toContain("min-h-6");
+    expect(more.className).toContain("min-h-11");
+    expect(more.className).toContain("sm:min-h-7");
   } finally {
     view.unmount();
   }

@@ -70,7 +70,7 @@ export function CappedGroup({
         }
         data-layout-more={list === undefined ? "" : undefined}
         onClick={() => setOpen(!open)}
-        variant="secondary-small"
+        variant="secondary-compact"
       >
         {open ? "Show fewer" : `+${hidden}`}
       </Button>

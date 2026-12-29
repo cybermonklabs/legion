@@ -778,7 +778,11 @@ html[data-issue-page-drawn] {
     touch-action: none;
   }
 
-  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+  :is(
+    .bar-control,
+    [data-control="control-row"] :is(button, a[href]),
+    [data-list-group-toggle]
+  ):not([hidden]) {
     --bar-control-target: 44px;
 
     min-width: var(--bar-control-target);
