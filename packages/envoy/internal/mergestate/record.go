@@ -69,6 +69,7 @@ type Record struct {
 	OwedSeq       uint64              `json:"owed_seq,omitempty"`
 	Resolved      bool                `json:"resolved,omitempty"`
 	Incarnation   string              `json:"incarnation,omitempty"`
+	Returned      []string            `json:"returned,omitempty"`
 	NextReadAt    int64               `json:"next_read_at,omitempty"`
 	Unknown       int                 `json:"unknown,omitempty"`
 	First         *FirstRead          `json:"first,omitempty"`

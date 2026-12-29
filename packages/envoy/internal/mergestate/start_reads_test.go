@@ -632,8 +632,9 @@ func TestAReadOwedAtTheStartListingDoesNotCoverTheStart(t *testing.T) {
 
 // A listener that loses its NATS connection and gets it back in the same process makes no
 // merge-state debt and asks GitHub nothing, also when the outage outlasted the leases of the
-// record and its topic record and the first write after the reconnect failed: a subscribed topic
-// record stays in the bucket, so the next scan does not take the session for one that returned.
+// record and its topic record and the first writes of both after the reconnect failed: a
+// subscribed topic record stays in the bucket, so the next scan does not take the session for one
+// that returned.
 func TestANATSReconnectOwesNoRead(t *testing.T) {
 	t.Parallel()
 	canonical := PullRequest{Owner: "acme", Repo: "widgets", Number: "7"}
@@ -650,7 +651,9 @@ func TestANATSReconnectOwesNoRead(t *testing.T) {
 		}
 	}
 	hooked.down = false
-	hooked.refuse[Key(canonical)] = 1
+	topic := canonical
+	topic.TopicOnly = true
+	hooked.refuse[Key(canonical)], hooked.refuse[Key(topic)] = 1, 1
 	r.runResolving(r.at()+ScanInterval, nil)
 	if err := listener.Scan(); err == nil {
 		t.Fatal("control: the bucket refused no write after the reconnect, so the scan did not fail")
