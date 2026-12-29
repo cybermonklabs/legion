@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -747,6 +748,8 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 			sessionpath.Login{Holder: holder, Told: sessionpath.Told{Problem: "try_again"}, Programs: bothPaths}, answer{"unknown", "try_again", "", nil}},
 		{"token_that_the_hub_takes_for_no_session", reads, storedPaths{stands: sessionpath.Standing{Path: "native", Problem: "program_too_old"}},
 			sessionpath.Login{Holder: "service:" + readService}, answer{path: "native"}},
+		{"such_a_token_and_an_unread_table", reads, storedPaths{err: errPathUnread},
+			sessionpath.Login{Holder: "service:" + readService}, answer{"unknown", "try_again", "", nil}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			paths = row.paths
@@ -785,6 +788,62 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 	})
 }
 
+func TestAListenersWordSaysWhetherTheHubTurnsTheTokenAway(t *testing.T) {
+	t.Parallel()
+	hub := identity.Account{Kind: "nats", Address: "auth"}
+	named := func(readers ...identity.Account) func(*oauthstore.MintedGrant) {
+		return func(g *oauthstore.MintedGrant) {
+			for _, reader := range readers {
+				g.Claims.Introspectors = append(g.Claims.Introspectors, string(reader.Kind)+":"+reader.Address)
+			}
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		token   func(*oauthstore.MintedGrant)
+		person  func(*holdDispatch)
+		ahead   time.Duration
+		refused bool
+	}{
+		{name: "bound_to_nobody", token: named()},
+		{name: "bound_to_the_listener_and_the_hub", token: named(testReader, hub)},
+		{name: "bound_to_the_listener_alone", token: named(testReader), refused: true},
+		{name: "a_name_that_is_no_subject_token", token: func(g *oauthstore.MintedGrant) { g.Session, g.Claims.Session = "ada.box", "ada.box" }, refused: true},
+		{name: "a_person_who_is_not_held", token: named(), person: func(*holdDispatch) {}},
+		{name: "a_held_person", token: named(), person: func(d *holdDispatch) { d.hold(person) }, refused: true},
+		{name: "a_passed_deadline", token: named(), person: func(d *holdDispatch) { d.standIn.SetNotHeldUntil(person, time.Now().Add(-time.Hour)) }, refused: true},
+		{name: "within_a_second_of_its_end", token: named(), ahead: time.Hour - 500*time.Millisecond, refused: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			served := storedPaths{stands: sessionpath.Standing{Path: "none", Place: new(int64(0)), Problem: "try_again"}}
+			f := newExchangeFixture(t, func(c *oauth.Config) {
+				c.Paths.Serves, c.Paths.Hub = served.stored, hub
+				c.IntrospectionNow = func() time.Time { return time.Now().Add(row.ahead) }
+				if row.person != nil {
+					d := newHoldDispatch(t, nil, person)
+					d.configure(c)
+					row.person(d)
+				}
+			})
+			grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+				Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
+			row.token(&grant)
+			token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+			if err != nil {
+				t.Fatalf("mint the token: %v", err)
+			}
+			answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
+			if err != nil || !answer.Active || answer.StoredPath != "none" || answer.PathProblem != "try_again" {
+				t.Fatalf("the listener is told %+v, %v; want a live token, no path and try_again", answer, err)
+			}
+			if len(served.asked) != 1 || served.asked[0].Refused != row.refused {
+				t.Errorf("the store is told of %+v, want one login that the hub turns away before the path: %t", served.asked, row.refused)
+			}
+		})
+	}
+}
+
 func TestAListenersWordReachesTheStoreForASessionsTokenAlone(t *testing.T) {
 	t.Parallel()
 	var asked, served storedPaths
@@ -802,6 +861,7 @@ func TestAListenersWordReachesTheStoreForASessionsTokenAlone(t *testing.T) {
 		{"no_answer_from_the_database", false, sessionpath.Standing{}, errPathUnread, "unknown", "try_again"},
 		{"a_token_that_only_reads_and_no_path", true, none, nil, "none", "try_again"},
 		{"a_token_that_only_reads_and_a_path", true, legacy, nil, "legacy", ""},
+		{"a_token_that_only_reads_and_no_answer_from_the_database", true, sessionpath.Standing{}, errPathUnread, "unknown", "try_again"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			asked, served = storedPaths{stands: row.stands, err: row.err}, storedPaths{stands: row.stands, err: row.err}

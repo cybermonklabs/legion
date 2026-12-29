@@ -1,0 +1,17 @@
+# nats-session-path-first-side-for-a-token-bound-elsewhere: a listener's word counts for a token whose entry the hub may not read.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordSaysWhetherTheHubTurnsTheTokenAway/bound_to_the_listener_alone
+# package: ./cmd/cipherd/
+# must fail: TestTheNATSAuthServiceAdmitsABoundTokenOnlyWhenItsBindingNamesIt/a_row_bound_to_listed_accounts_alone_is_refused_at_the_hub
+--- a/packages/envoy/internal/cipher/oauth/session_path.go
++++ b/packages/envoy/internal/cipher/oauth/session_path.go
+@@ -181,8 +181,7 @@
+ }
+ 
+ func (p *Provider) hubRefuses(answer oauthwire.Introspection, readers []string) bool {
+-	return readers != nil && !slices.Contains(readers, introspectorName(p.paths.Hub)) ||
+-		ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
++	return ciphertoken.HubRefusal(withValidity(answer, p.validityNow())) != nil
+ }
+ 
+ func (p *Provider) storedPath(ctx context.Context, answer oauthwire.Introspection, login sessionpath.Login, ask func(context.Context, sessionpath.Login) (sessionpath.Standing, error)) (stored sessionpath.Standing, differs []string) {
