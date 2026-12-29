@@ -158,6 +158,13 @@ func holders(reason rolenotice.Reason) []bool {
 	return []bool{false}
 }
 
+func holders(reason rolenotice.Reason) []bool {
+	if reason == rolenotice.Expired {
+		return []bool{false, true}
+	}
+	return []bool{false}
+}
+
 func letters(in inputs) []built {
 	var out []built
 	n := in.notice(rolenotice.Drop{})

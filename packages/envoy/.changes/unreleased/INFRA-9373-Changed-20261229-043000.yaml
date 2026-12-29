@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The listener of an edge, and of a hub with a private project, also passes a direct post whose
+  payload holds `reply_with`, the command by which an agent answers it. Dispatch does not send this
+  member yet. Before, such a frame was withheld from its session.
+time: 2026-12-29T04:30:00Z
+custom:
+  Issue: INFRA-9373
