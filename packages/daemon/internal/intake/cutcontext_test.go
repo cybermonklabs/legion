@@ -40,11 +40,12 @@ func (s *ignoredContextStep) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Resul
 		return Result{}, nil
 	}
 	deadline, hadDeadline := ctx.Deadline()
+	loggedBefore := len(s.logs.String())
 	s.sleepIgnoringTheCancelledContext()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.deadline, s.hadDeadline = deadline, hadDeadline
-	s.logsAtReturn = s.logs.String()
+	s.logsAtReturn = s.logs.String()[loggedBefore:]
 	s.returned = time.Now()
 	return Result{}, nil
 }
