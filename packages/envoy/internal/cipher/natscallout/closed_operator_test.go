@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const operatorToken = string(config.NATSOperator) + "-token"
@@ -326,6 +327,173 @@ func TestClosedOperatorCreatesAndUpdatesEachDestinationStore(t *testing.T) {
 	notifications := serving.operator(t, "JETSTREAM")
 	notifications.granted(t, "$JS.API.STREAM.CREATE."+bus.Stream, storeOf(bus.Stream, "memory"))
 	notifications.granted(t, "$JS.API.STREAM.UPDATE."+bus.Stream, storeOf(bus.Stream, "memory"))
+}
+
+// makeBarrierStores makes each of streams that takes the hold's barrier and returns the barrier of each.
+// A bucket has its declared settings, or the ones of a bucket that no row declares, and holds the message
+// "kept" on a key of its own.
+func makeBarrierStores(t *testing.T, observer *nats.Conn, streams []string) map[string]string {
+	t.Helper()
+	js, err := observer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	marks, err := topology.SessionMarks("fixture")
+	require.NoError(t, err)
+	declared := append(topology.Declared(), marks)
+	barriers := map[string]string{}
+	for _, stream := range streams {
+		barrier := holdBarrierOf(stream)
+		if barrier == "" {
+			continue
+		}
+		barriers[stream] = barrier
+		settings := nats.StreamConfig{Name: stream, Subjects: []string{barrier}}
+		bucket, isBucket := strings.CutPrefix(stream, "KV_")
+		if isBucket {
+			settings = nats.StreamConfig{Name: stream, Subjects: []string{"$KV." + bucket + ".>"}, MaxMsgsPerSubject: 1, DenyDelete: true}
+		}
+		if index := slices.IndexFunc(declared, func(store topology.Store) bool { return store.Name() == stream }); index >= 0 {
+			settings = declared[index].Config()
+		}
+		settings.Storage, settings.Replicas, settings.MaxBytes = nats.MemoryStorage, 1, -1
+		_, err := js.AddStream(&settings)
+		require.NoError(t, err, stream)
+		if isBucket {
+			_, err := js.Publish("$KV."+bucket+".kept", []byte("kept"))
+			require.NoError(t, err, stream)
+		}
+	}
+	return barriers
+}
+
+// putsAndRemovesBarriers puts the barriers of two holds, one after the other, on each store of barriers,
+// and takes the second away from each bucket. The acknowledgement of each put names the store and the
+// sequence at which the observer then reads that hold's id. The purge of the barrier's key, and in the
+// store of marks the delete of the message that the operator reads there, take the barrier alone. The
+// other call is refused to the operator, and to the observer, who may send it, by the bucket itself. A
+// stream that is no bucket refuses the operator both.
+func (o *operatorConn) putsAndRemovesBarriers(t *testing.T, observer *nats.Conn, barriers map[string]string) {
+	t.Helper()
+	js, err := observer.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	refusedByTheStore := func(subject string, body any, reason string) {
+		t.Helper()
+		answer := answered(t, observer, subject, body)
+		require.NotNil(t, answer.Error, "%s was answered: %s", subject, answer.raw)
+		require.Contains(t, answer.Error.Description, reason, subject)
+	}
+	for stream, barrier := range barriers {
+		var ack nats.PubAck
+		for _, hold := range []string{"hold-1", "hold-2"} {
+			before := ack.Sequence
+			require.NoError(t, json.Unmarshal(o.granted(t, barrier, []byte(hold)).raw, &ack))
+			require.Equal(t, stream, ack.Stream, barrier)
+			require.Greater(t, ack.Sequence, before, barrier)
+			stored, err := js.GetLastMsg(stream, barrier)
+			require.NoError(t, err, barrier)
+			require.Equal(t, ack.Sequence, stored.Sequence, barrier)
+			require.Equal(t, hold, string(stored.Data), barrier)
+		}
+		purge, remove := "$JS.API.STREAM.PURGE."+stream, "$JS.API.STREAM.MSG.DELETE."+stream
+		oneKey, oneMessage := map[string]any{"filter": barrier}, map[string]any{"seq": ack.Sequence}
+		switch {
+		case !strings.HasPrefix(stream, "KV_"):
+			o.refused(t, purge, oneKey)
+			o.refused(t, remove, oneMessage)
+			continue
+		case stream == "KV_envoy_session_marks":
+			o.refused(t, purge, oneKey)
+			refusedByTheStore(purge, oneKey, "stream purge not permitted")
+			var read struct {
+				Message struct {
+					Sequence uint64 `json:"seq"`
+					Data     []byte `json:"data"`
+				} `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal(o.granted(t, "$JS.API.STREAM.MSG.GET."+stream, map[string]any{"last_by_subj": barrier}).raw, &read))
+			require.Equal(t, ack.Sequence, read.Message.Sequence, barrier)
+			require.Equal(t, "hold-2", string(read.Message.Data), barrier)
+			o.granted(t, remove, map[string]any{"seq": read.Message.Sequence})
+		default:
+			o.refused(t, remove, oneMessage)
+			refusedByTheStore(remove, oneMessage, "message delete not permitted")
+			o.granted(t, purge, oneKey)
+		}
+		_, err := js.GetLastMsg(stream, barrier)
+		require.ErrorIs(t, err, nats.ErrMsgNotFound, "%s after its removal", barrier)
+		info, err := js.StreamInfo(stream)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, info.State.Msgs, "the messages of %s after the removal", stream)
+		kept, err := js.GetLastMsg(stream, strings.TrimSuffix(barrier, "hold.barrier")+"kept")
+		require.NoError(t, err)
+		require.Equal(t, "kept", string(kept.Data), stream)
+	}
+}
+
+// refusedBarriers requires the server to refuse o each barrier and each call that takes one away.
+func (o *operatorConn) refusedBarriers(t *testing.T, barriers map[string]string) {
+	t.Helper()
+	for stream, barrier := range barriers {
+		o.refused(t, barrier, []byte("hold-1"))
+		o.refused(t, "$JS.API.STREAM.PURGE."+stream, map[string]any{"filter": barrier})
+		o.refused(t, "$JS.API.STREAM.MSG.DELETE."+stream, map[string]any{"seq": 1})
+	}
+}
+
+// The held operator puts the hold's barrier on each store that takes one, the store acknowledges it, and
+// the operator takes it away from each bucket: on a closed hub before the hold and on a hub in use under
+// it, each account's user on the stores of its account, and on the old hub, whose one account holds every
+// store, the user service. The user of another account is refused each of these calls by name, and so is
+// the user service of the old hub before the hold and while one is prepared.
+func TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone(t *testing.T) {
+	t.Parallel()
+	accounts := declaredLayout(t, natslayout.StepContainment).StoreAccounts()
+	for _, row := range []struct {
+		name  string
+		phase natsgrant.OperatorPhase
+		tags  []string
+	}{
+		{"closed-hub", natsgrant.OperatorPhaseReleased, []string{containmentTag, closedTag}},
+		{"hub-in-use", natsgrant.OperatorPhaseHeld, []string{containmentTag}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPlacementRig(t, config.NATSOperator)
+			r.setPhase(t, row.phase)
+			hub := startStoreHub(t, row.tags...)
+			answeredBy(t, r, hub.url, hub.keys)
+			for index, account := range accounts {
+				observer := hub.observer(t, account.Name)
+				barriers := makeBarrierStores(t, observer, account.JetStream.Streams)
+				require.NotEmpty(t, barriers, account.Name)
+				hub.operator(t, account.Name).putsAndRemovesBarriers(t, observer, barriers)
+				hub.operator(t, accounts[(index+1)%len(accounts)].Name).refusedBarriers(t, barriers)
+			}
+		})
+	}
+	t.Run("old-hub", func(t *testing.T) {
+		t.Parallel()
+		r := newPlacementRig(t, config.NATSOperator)
+		keys := testnats.NewCalloutKeys(t)
+		seed, public := testnats.User(t)
+		url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: public, Publish: []string{">"}, Subscribe: []string{">"}})
+		answeredBy(t, r, url, keys)
+		observer, err := testnats.ConnectSeed(t, url, seed)
+		require.NoError(t, err)
+		t.Cleanup(observer.Close)
+		testnats.AwaitJetStream(t, observer)
+		var streams []string
+		for _, account := range accounts {
+			streams = append(streams, account.JetStream.Streams...)
+		}
+		barriers := makeBarrierStores(t, observer, streams)
+		for _, phase := range []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare} {
+			r.setPhase(t, phase)
+			operator := connectWith(t, url, nats.UserInfo(natscred.ServiceUser, operatorToken), natsgrant.OperatorInbox)
+			operator.refusedBarriers(t, barriers)
+		}
+		r.setPhase(t, natsgrant.OperatorPhaseHeld)
+		connectWith(t, url, nats.UserInfo(natscred.ServiceUser, operatorToken), natsgrant.OperatorInbox).putsAndRemovesBarriers(t, observer, barriers)
+	})
 }
 
 // Before the hold, on a closed hub, the operator makes a consumer of each mirrored stream at a

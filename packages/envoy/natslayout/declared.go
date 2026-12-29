@@ -726,6 +726,9 @@ func validate(l Layout) error {
 				if other, twice := held[stream]; twice {
 					return fmt.Errorf("natslayout: %s holds %s in both %s and %s", l.Step, stream, other, a.Name)
 				}
+				if _, _, err := natsgrant.HoldBarrier(stream); err != nil {
+					return fmt.Errorf("natslayout: %s holds %s in %s: %w", l.Step, stream, a.Name, err)
+				}
 				held[stream] = a.Name
 			}
 		}

@@ -1,0 +1,17 @@
+# nats-hold-barrier-in-every-account: each store account's operator user may put the barrier of every account's stores.
+# package: ./natsgrant/
+# must fail: TestOperatorHeldInNamesNoOtherAccountsStream
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachHoldBarrierIsOneOperatorUsersAlone
+# must fail: TestTheHeldOperatorPutsAndRemovesTheBarrierOfItsOwnStoresAlone/closed-hub
+--- a/packages/envoy/natsgrant/held_rows.go
++++ b/packages/envoy/natsgrant/held_rows.go
+@@ -175,7 +175,7 @@
+ 			return false
+ 		}
+ 		stream := heldEntryStream(entry)
+-		return stream == "" || !slices.Contains(streams, stream)
++		return !strings.HasSuffix(entry, ".hold.barrier") && (stream == "" || !slices.Contains(streams, stream))
+ 	})
+ 	return withRoleLeaseKeyDeny(WithFlowControlDeny(held), RoleLeaseKeys())
+ }
