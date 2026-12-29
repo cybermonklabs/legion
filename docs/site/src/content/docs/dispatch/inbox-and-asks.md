@@ -355,7 +355,7 @@ An ask's thread is the ask itself, so an ask you answered and whose thread you d
 The newest thing you did comes first.
 When two actions have the same timestamp, their ask or thread identifiers decide the order, in descending byte order.
 This is the same order the dismissed-thread pages use, independent of the browser's locale.
-Done draws its rows as the Inbox draws them. Its right column keeps the older head above the card: the owner line, **Open page**, the copy button and **Dismiss**.
+Done draws its rows and its right column as the Inbox draws them: the card's head band holds the item's controls.
 
 **Done** is a button at the end of the header line, after the search box.
 In the [drawer](#opening-the-inbox-as-a-drawer) it is in the header, before **Close**, and on a phone it is the first control of **Inbox options**, and the phone bar's title then reads **Done**.
