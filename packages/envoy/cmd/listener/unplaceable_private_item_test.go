@@ -1,13 +1,17 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func messageTo(t *testing.T, issue, sessionID, words string) string {
@@ -106,6 +110,49 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 				if len(copies) != wantWakes || strings.Contains(string(copies[0].data), words) {
 					t.Errorf("the stream holds %d wakes on %s, the first %s; want one, with no word of the item", len(copies), subject, copies[0].data)
 				}
+			}
+		})
+	}
+}
+
+func TestAnItemWhoseListIsUnreadKeepsItsTriesInAYoungTerm(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name             string
+		delivered        uint64
+		young, givenBack bool
+	}{
+		{"past the handler's tries in a young term", consumerMaxDeliver + 5, true, true},
+		{"past the handler's tries in an old term", consumerMaxDeliver + 5, false, false},
+		{"the server's last delivery in a young term", durableMaxDeliver, true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const consumer, target, seq = "listener-unread-list", "ses_unread_list", uint64(7)
+			harness := unplaceableHarness(t)
+			acks := watchHarnessAcks(t)
+			now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			cfg := harness.config
+			cfg.now = func() time.Time { return now }
+			cfg.privateProjects = newPrivateProjects(nil, logging.New("test"))
+			if row.young {
+				cfg.undecided.begin(0, 0, now)
+			}
+			item := listenerTestEnvelope(contracts.LegacyAgentSubject(target), "unread-list-item")
+			item.Source, item.Payload = "dispatch", messageTo(t, "INFRA-7", target, "the words of this message")
+
+			decideNoRecordAgentMessage(cfg, deliveryMessage{
+				mode: durableDelivery, subject: item.Topic, data: marshalListenerEnvelope(t, item), ctx: context.Background(),
+				msg:      ackedDelivery(ackBoundSubscription(t, testnats.URL(t)), consumer, seq, row.delivered),
+				metadata: &nats.MsgMetadata{NumDelivered: row.delivered, Timestamp: now, Sequence: nats.SequencePair{Stream: seq}},
+			}, item, target)
+
+			answer, wakes := acks.answer(t, consumer, seq, row.delivered), storedWakeCount(t, harness.client)
+			if row.givenBack && (!answer.waited(durableRetryDelay) || wakes != 0) {
+				t.Fatalf("the item was answered %s with %d wakes stored, want it given back for %s with no wake: a new term has tries left", answer, wakes, durableRetryDelay)
+			}
+			if !row.givenBack && (!answer.acknowledged() || wakes != 1) {
+				t.Fatalf("the item was answered %s with %d wakes stored, want an acknowledgement and one wake", answer, wakes)
 			}
 		})
 	}
