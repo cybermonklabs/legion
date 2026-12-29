@@ -2752,6 +2752,46 @@ test("Start next from the selection bar waits for the whole read before placing 
   }
 });
 
+test("Start next and Next say the issues could not be loaded once the whole read fails, and are busy again on Retry", async () => {
+  const user = userEvent.setup();
+  const advances = [{ id: "ship-it", inherited: false }];
+  const rows = Array.from({ length: 201 }, (_, index) => issue(`CORE-${index + 1}`, { advances }));
+  const again = Promise.withResolvers<IssueSummary[]>();
+  const { listing } = table(
+    rows,
+    "?size=25&page=8",
+    { whole: Promise.reject(new Error("offline")) },
+    { listing: { advances: "ship-it" } }
+  );
+  try {
+    await screen.findByRole("button", { name: "Retry loading issues" });
+    const mark = document.querySelector<HTMLElement>(`[${ISSUE_ROW_ATTRIBUTE}] input`);
+    if (mark === null) throw new Error("No issue row is drawn");
+    await user.click(mark);
+    const held = [
+      screen.getByRole("button", { name: /^Start next/ }),
+      screen.getByRole("button", { name: "Next ›" }),
+    ];
+    for (const button of held) {
+      expect(button).toHaveAttribute("aria-disabled", "true");
+      expect(button).not.toHaveAttribute("aria-busy");
+      expect(button).toHaveAccessibleDescription("Could not load issues.");
+    }
+    listing.mockImplementation(() => again.promise);
+    await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
+    for (const button of held) {
+      await waitFor(() => expect(button).toHaveAttribute("aria-busy", "true"));
+      expect(button).not.toHaveAccessibleDescription();
+    }
+    await act(async () => again.resolve(rows));
+    for (const button of held) {
+      await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    }
+  } finally {
+    await act(async () => again.resolve(rows));
+  }
+});
+
 test("a row's Start next stays held until the list read again takes it away, and its row keeps the focus", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockResolvedValue(savedIssue("CORE-2") as never);
@@ -4413,7 +4453,7 @@ const REGISTRY_OPENS = [
 ];
 
 const ticked = (name: string) =>
-  (screen.getByRole("checkbox", { name }) as HTMLInputElement).checked;
+  screen.getByRole("checkbox", { name }).getAttribute("aria-checked") === "true";
 
 test("a table given the columns it opens with shows those alone, with the row's checkbox, and offers every other one unticked", async () => {
   const user = userEvent.setup();

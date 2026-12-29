@@ -1178,31 +1178,36 @@ func TestAPostToOneAgentWhoseTextNamesAnotherIsThatAgentsMessageOnEveryRoute(t *
 		}
 	}
 
-	requireMessage := func(what string, answer *httptest.ResponseRecorder, status int, post string) {
+	requireMessage := func(path, post string) {
 		t.Helper()
+		answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice")
 		found := postNamed(decodeBody[any](t, answer), post)
-		if answer.Code != status || found == nil || found["target"] != target {
-			t.Errorf("%s: status=%d, message %v, want %d with %s as its target: %s", what, answer.Code, found, status, target, answer.Body.String())
+		if answer.Code != http.StatusOK || found == nil || found["target"] != target {
+			t.Errorf("GET %s: status=%d, message %v, want 200 with %s as its target: %s", path, answer.Code, found, target, answer.Body.String())
 			return
 		}
 		for _, attempt := range found["deliveries"].([]any) {
 			if session := attempt.(map[string]any)["session_id"]; session != directSession {
-				t.Errorf("%s holds an attempt to %v, want %s's alone", what, session, directSession)
+				t.Errorf("GET %s holds an attempt to %v, want %s's alone", path, session, directSession)
 			}
 		}
 	}
 	for _, path := range []string{
 		"/api/v1/messages/" + id, messages + "/" + id, messages, "/api/v2/messages/" + id, "/api/v2/issues/" + rig.issue + "/messages",
 	} {
-		requireMessage("GET "+path, dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK, id)
+		requireMessage(path, id)
 	}
 
 	reply := dispatchRequest(t, rig.handler, http.MethodPost, messages, map[string]any{"body": "And the slow checks.", "in_reply_to": id}, "alice")
-	requireMessage("a reply that names nobody", reply, http.StatusCreated, postID(t, reply))
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("a reply that names nobody: status=%d body=%s, want 201", reply.Code, reply.Body.String())
+	}
 	replied := decodeBody[model.Message](t, reply)
 	if len(replied.Deliveries) != 1 || replied.Deliveries[0].Delivery != "btw" {
 		t.Errorf("a reply that names nobody opens %#v, want one attempt in the thread's mode btw", replied.Deliveries)
 	}
+	awaitIntentsSettled(t, rig.database, replied.ID)
+	requireMessage("/api/v1/messages/"+replied.ID, replied.ID)
 
 	retry := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+id+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
 	if retry.Code != http.StatusCreated || decodeBody[model.MessageDelivery](t, retry).Attempt != 2 {

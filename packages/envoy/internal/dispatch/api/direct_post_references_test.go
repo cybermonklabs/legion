@@ -102,7 +102,7 @@ func TestBlockTextsLeavesOutADirectPostsBlock(t *testing.T) {
 			t.Fatalf("read the node of a block of comment %s: %v", comment, err)
 		}
 		target := refs.Target{Kind: refs.ItemComment.BlockKind(), ID: node}
-		texts, _, err := refs.BlockTexts(ctx, rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, []refs.Target{target})
+		texts, _, err := refs.BlockTexts(ctx, rig.database.Pool, recordedReader(t, rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}), []refs.Target{target})
 		if err != nil {
 			t.Fatalf("read the text of block %s: %v", node, err)
 		}

@@ -131,10 +131,13 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		table, column = "comments", "body"
 	}
 	var args queryArgs
-	documents := ""
+	documents, body := "", `item.`+column
 	if viewer.Documents {
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()[kind]
+	}
+	if kind == "comment" && !access.SeesEveryRow(viewer.Projects) {
+		body = StatusCommentBodySQL(body, "item.author", args.viewer(viewer.Projects))
 	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -152,7 +155,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		hidden = `(item.issue_key is null and item.artifact_id is null and not ` +
 			directPostParty("item", "false", args.param(viewer.Session), args.param(confirmedSuccessorsOf(ctx))) + `)`
 	}
-	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
+	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), `+body+`,
 		       `+ItemKind(kind).postMarkColumns("item")+`, `+hidden+documents+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
@@ -389,10 +392,14 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	if reads.All {
 		return ""
 	}
+	return ` and ` + clause(a.viewer(reads))
+}
+
+func (a *queryArgs) viewer(reads model.Viewer) string {
 	if a.reads == "" {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
-	return ` and ` + clause(a.reads)
+	return a.reads
 }
 
 func ownerlessCommentOr(kind, owned, viewerParam string) string {

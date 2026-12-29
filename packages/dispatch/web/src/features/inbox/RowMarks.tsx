@@ -1,3 +1,4 @@
+import { KindGlyph } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { ApprovalGateLine, ArtifactApproval } from "../../api/types";
@@ -8,14 +9,6 @@ import { gateStepLabel } from "../issue/gated-steps";
 import { type InboxRowType, inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
-const TYPE_GLYPHS: Record<InboxRowType, string> = {
-  agent: "✦",
-  approval: "✓",
-  comment: "❝",
-  decision: "◆",
-  question: "?",
-};
-
 export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   return (
     <span
@@ -24,7 +17,9 @@ export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
       data-inbox-kind={type}
       role="img"
     >
-      <span aria-hidden="true">{TYPE_GLYPHS[type]}</span>
+      <span aria-hidden="true">
+        <KindGlyph kind={type} />
+      </span>
     </span>
   );
 }

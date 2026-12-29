@@ -79,7 +79,7 @@ func MyRepliesPageRestFor(param string) string {
 	           else '/projects/' || ar.project_key || '/documents/' || ar.slug || '?comment=' || p.thread_id::text
 	         end
 	       end,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       i.key, i.title, i.status::text, ar.project_key, ar.slug, ar.name,
 	       coalesce(a.question, root.body, ''),
 	       root.edited_at, root.deleted_at, root.deleted_by,
 	       coalesce(p.last_reply_id, question_write.id)::text, coalesce(p.last_reply_id = a.id, false),

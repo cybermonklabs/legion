@@ -152,7 +152,7 @@ func (p *basePost) read(kind ItemKind, block string, revision int) blockReads {
 	}
 	reads.pinned = at.Text
 	target := Target{Kind: kind.BlockKind(), ID: node}
-	texts, _, err := BlockTexts(ctx, p.database.Pool, model.Actor{}, []Target{target})
+	texts, _, err := BlockTexts(ctx, p.database.Pool, model.Actor{Viewer: model.ServerViewer}, []Target{target})
 	if err != nil {
 		p.t.Fatalf("read the batched text of %s: %v", node, err)
 	}

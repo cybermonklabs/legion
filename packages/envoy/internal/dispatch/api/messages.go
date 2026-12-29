@@ -82,7 +82,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, input 
 		if !ok {
 			return
 		}
-		if actor, err := recordedActor(r, caller, human, input.Actor); err == nil && actor.Kind == "user" {
+		if actor, err := s.recordedActor(r, caller, human, input.Actor); err == nil && actor.Kind == "user" {
 			if target, delivery, err = s.threadDelivery(r.Context(), key, *input.InReplyTo); err != nil {
 				s.writeHandlerError(w, r, err)
 				return

@@ -112,7 +112,7 @@ func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 		t.Errorf("the message's block reads %q (%v); want its comment's block's text", text, err)
 	}
 	target := Target{Kind: ItemMessage.BlockKind(), ID: messageBlock}
-	if texts, _, err := BlockTexts(ctx, tx, model.Actor{}, []Target{target}); err != nil || texts[target] != "See dispatch://CORE-2." {
+	if texts, _, err := BlockTexts(ctx, tx, model.Actor{Viewer: model.ServerViewer}, []Target{target}); err != nil || texts[target] != "See dispatch://CORE-2." {
 		t.Errorf("the batched text of the message's block = %q (%v); want its comment's block's text", texts[target], err)
 	}
 }

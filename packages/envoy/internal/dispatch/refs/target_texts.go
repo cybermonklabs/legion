@@ -42,7 +42,7 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			return nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)
 		}
 	}
-	if err := itemBlockTexts(ctx, q, ids, texts); err != nil {
+	if err := itemBlockTexts(ctx, q, who, ids, texts); err != nil {
 		return nil, nil, err
 	}
 	if nodes := ids[graphstore.KindLensBlock]; len(nodes) > 0 {
@@ -87,7 +87,7 @@ func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 	return rows.Err()
 }
 
-func itemBlockTexts(ctx context.Context, q store.Queryer, ids map[string][]string, texts map[Target]string) error {
+func itemBlockTexts(ctx context.Context, q store.Queryer, who model.Actor, ids map[string][]string, texts map[Target]string) error {
 	for _, item := range []ItemKind{ItemComment, ItemAsk} {
 		tables, err := item.tables()
 		if err != nil {
@@ -110,15 +110,26 @@ func itemBlockTexts(ctx context.Context, q store.Queryer, ids map[string][]strin
 		if clause := item.andOwned("item"); clause != "" {
 			owned = ` and exists (select from ` + tables.items + ` item where item.id = b.` + tables.item + clause + `)`
 		}
+		shown, args := "held.text", []any{slices.Collect(maps.Keys(asked))}
+		if item == ItemComment {
+			viewer, err := readerArgument(binder(&args), who)
+			if err != nil {
+				return err
+			}
+			if viewer != nil {
+				author := `(select item.author from ` + tables.items + ` item where item.id = b.` + tables.item + `)`
+				shown = StatusCommentBodySQL("held.text", author, viewer())
+			}
+		}
 		rows, err := q.Query(ctx, `
-			select b.node_id, held.text
+			select b.node_id, `+shown+`
 			from `+tables.blocks+` b
 			join lateral (
 				select t.text from `+tables.texts+` t
 				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
 				order by t.revision desc limit 1
 			) held on true
-			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, slices.Collect(maps.Keys(asked)))
+			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, args...)
 		if err != nil {
 			return fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}
