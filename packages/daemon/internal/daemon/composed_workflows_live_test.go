@@ -194,8 +194,17 @@ func composedReaders(t *testing.T) {
 	status, answer := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 		GrantID: grant(), Issue: parent.Key, ArtifactID: artifact, Version: 1,
 	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), reference) {
-		t.Fatalf("unsupported declaration executed or disappeared: %d %s", status, answer)
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), "one role") {
+		t.Fatalf("registering the retained steps declaration = %d %s; want a refusal requiring a role", status, answer)
+	}
+	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
+	native := r.uploadDocument(parent.Key, "native-binding.md", ":::plan_task{#child role=\"implementer\" merges=\"true\" issue=\""+reference+"\"}\nBuild the parser.\n:::\n")
+	status, answer = r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
+		GrantID: grant(), Issue: parent.Key, ArtifactID: native, Version: 1,
+	}, false)
+	if status != http.StatusConflict || !strings.Contains(string(answer), "PLAN_REFUSED") || !strings.Contains(string(answer), child.Key) ||
+		!strings.Contains(string(answer), "separate merge") {
+		t.Fatalf("registering the native delegated task with a separate merge = %d %s; want a child-specific refusal", status, answer)
 	}
 	after := r.d.state()
 	if after.Issues[parent.Key].Phase != phase.Admitted {
@@ -204,7 +213,7 @@ func composedReaders(t *testing.T) {
 	if _, exists := after.Issues[child.Key]; exists {
 		t.Fatal("refused binding started the child")
 	}
-	composedCapture(t, "readers-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
+	composedCapture(t, "readers-native-registration-refused.json", map[string]any{"status": status, "body": json.RawMessage(answer)})
 
 	served, rendering := map[string]string{}, ""
 	for _, block := range version.Blocks {
