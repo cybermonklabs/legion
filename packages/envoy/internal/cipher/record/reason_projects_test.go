@@ -12,7 +12,6 @@ import (
 	"time"
 )
 
-// reasonNaming is a reason whose issue keys name n distinct projects, P00 to P(n-1).
 func reasonNaming(n int) string {
 	keys := make([]string, n)
 	for i := range keys {
@@ -21,12 +20,6 @@ func reasonNaming(n int) string {
 	return strings.Join(keys, " ")
 }
 
-// TestANewRequestsReasonNamesAtMostSixteenProjects is round 4's B9 on cybermonklabs/legion#4135:
-// a new request's reason may name the issues of at most MaxReasonProjects projects, counted as
-// the person rule counts them (ReasonProjects), and one past that is refused as
-// ErrRequestInvalid naming the bound. The rule is a creation rule: a request signed with such a
-// reason still verifies (VerifyRequestObject), so one stored before the rule existed is read
-// again as it always was.
 func TestANewRequestsReasonNamesAtMostSixteenProjects(t *testing.T) {
 	if got, want := ReasonProjects("INFRA-12 and INFRA-13, then SHA-256 and CORE-1"), []string{"INFRA", "SHA", "CORE"}; !slices.Equal(got, want) {
 		t.Errorf("ReasonProjects = %v; want %v: each project once, in the order the reason first names it", got, want)
@@ -54,8 +47,6 @@ func TestANewRequestsReasonNamesAtMostSixteenProjects(t *testing.T) {
 	}
 }
 
-// TestIssueKeysInReason: a request's visibility reads every key its reason names, in order, so a
-// key-shaped word such as SHA-256 before a private project's issue key cannot hide that project.
 func TestIssueKeysInReason(t *testing.T) {
 	for _, c := range []struct {
 		reason string

@@ -1,33 +1,21 @@
--- 0113_repo_projects_default_and_issue_repo.up.sql — a project's default repository and an issue's own.
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:1d2e48919696b2f869f6363ac5a1f5c43fd96fb8cceaa7ffb8237b5f02c08bc1
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:639bf55a3122813650c267b3824c6d25104485ecff6a4f11124fa6f7d47f5860
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:42860b1e475b759d2ab3af7540f558595cfc01da413e28f535d4991cabce2079
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:5d59d49c63bbb3e94ccd21f5dbfbd6fcdb3e8506fdcbf04e9ccc1df9f92e9739
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:352dc33bdf8f1a8f4ca320077baaf254face624e3173d811461d3e4750fe8c81
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:c9ca2bb463bf7a6073cbe3627d4e5a838312e4c4b3ef807dc6eef9d4fda9d6f6
+-- `0113` was deployed with no server of the earlier release running. Do not start a release older
+-- than `0113` over it again. This was `0113`'s own instruction, not the rule for the migrations
+-- from `0114` onward: once `0113` was applied in production, later releases whose migrations
+-- followed the rolling-release rule in `internal/dispatch/store/README.md` could roll.
+-- The `0113` deploy stopped or scaled the earlier release to zero before the new release booted
+-- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
+-- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
+-- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
+-- reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members
+-- reads, which only direct SQL can write, needs a database repair:
 --
--- A project maps many repositories (0005) and names at most one of them its default, which an issue
--- with no repository of its own and none on its parent chain resolves to. An issue's own repository
--- must be a mapping of its project: the composite foreign key makes that a database invariant, so a
--- mapping an issue names cannot be deleted or moved to another project (23503, which the API answers
--- REPO_PROJECT_IN_USE). Resolution through the parent chain is computed on read
--- (refs.IssueRepoTerms), as component attachments are (0038).
---
--- An issue sits at most 32 links below its root (parentDepthCap, api/issue_parent.go). A release
--- before this one let a create build a chain of any depth; this one refuses to build one and fails
--- every read of an issue past the cap. So the migration first refuses while any issue sits deeper,
--- or in a parent loop, naming up to 20 of them and the repair, and applies nothing. Its census
--- counts the same issues, so the pre-deploy census refuses first.
---
--- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
--- so no earlier release's write commits between the count and the ALTERs: a create that commits
--- while this waits for the lock is in the count. ACCESS EXCLUSIVE, not EXCLUSIVE, because
--- the ALTER TABLEs below take it anyway, and taking it later would be an upgrade an old server's
--- read-then-write transaction on issues can deadlock with (the read granted beside EXCLUSIVE, the
--- write then queued behind it). repo_projects first, as the earlier release's mapping writes touch
--- it alone and its one read of it outside them holds no transaction. Reads of both tables queue for
--- as long as the count and the ALTERs take; the runner's lock_timeout (pgmigrate.LockTimeout, 5 s)
--- bounds the wait for the lock, and fails the boot past it.
---
--- Only this release's API holds the cap; nothing here does. An earlier release serving once this
--- commits, left running or started again by a rollback, could build a chain past it again, so the
--- earlier release stops before this one boots and a failed deploy recovers forward
--- (cmd/dispatch/README.md, "Database migrations"). A chain built anyway, or by direct SQL, fails the
--- reads of its issues (500) until it is repaired as that README says.
+--     update issues set parent_key = null where key = '<a member>';
 lock table repo_projects, issues in access exclusive mode;
 
 do $$

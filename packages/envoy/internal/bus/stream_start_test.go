@@ -8,15 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Two starts at once on a fresh three-server cluster, each through a member of its own, both find
-// no stream and create it at three copies: one create lands, and the metadata group refuses the
-// other "stream name already in use", since its configuration carries another id. The refused
-// start's read of the stream then takes the first answer of any member, and while the new
-// stream's group has no leader, the group's preferred member answers, and answers "stream not
-// found" until it has created its copy (nats-server v2.15.1 server/jetstream_api.go,
-// jsStreamInfoRequest). That start reads again until a member answers with the stream, so both
-// starts succeed, and each client reads the one stream the first start created, under the id it
-// was created with.
 func TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)

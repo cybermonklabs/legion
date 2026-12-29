@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// partiesNamedBy is the read of whom a post's body names: the delivering parties the shared
-// reader finds in it, as a comment's create reads them (commentPartiesOf over text.ExtractAt).
 func partiesNamedBy(t *testing.T, body string) []string {
 	t.Helper()
 	parties, err := commentPartiesOf(commentInput{}, text.ExtractAt(body, testOrigins))
@@ -34,8 +32,6 @@ func partiesNamedBy(t *testing.T, body string) []string {
 	return parties.targets
 }
 
-// mentionLedger is a comment's delivery ledger as the store holds it: each comment_mentions row,
-// as its target and its mode, and every attempt of comment_deliveries.
 type mentionLedger struct {
 	mentions []string
 	attempts []model.CommentDelivery
@@ -58,13 +54,10 @@ func readMentionLedger(t *testing.T, database *store.Store, commentID string) me
 	return mentionLedger{mentions: mentions, attempts: attempts}
 }
 
-// projectDocumentRef is the dispatch:// reference a text writes for a project document.
 func projectDocumentRef(document model.Artifact) string {
 	return "dispatch://TEST/artifact/" + document.Slug
 }
 
-// citedDocuments is what the post ref names cites, as GET /api/v1/references?from= lists its
-// mentions edges: each edge's other end, by its reference, sorted.
 func citedDocuments(t *testing.T, handler http.Handler, ref string) []string {
 	t.Helper()
 	var cited []string
@@ -75,8 +68,6 @@ func citedDocuments(t *testing.T, handler http.Handler, ref string) []string {
 	return cited
 }
 
-// citedFrom reports whether GET /api/v1/references?to= of the document documentRef names lists
-// an edge from post kind/id: the post itself or a block of it.
 func citedFrom(t *testing.T, handler http.Handler, documentRef, kind, id string) bool {
 	t.Helper()
 	for _, edge := range graphEdges(t, handler, url.Values{"to": {documentRef}, "kind": {"mentions"}}).Edges {
@@ -88,8 +79,6 @@ func citedFrom(t *testing.T, handler http.Handler, documentRef, kind, id string)
 	return false
 }
 
-// referencedBy reports whether the Referenced-by read of document documentID
-// (GET /api/v1/artifacts/{id}/references) lists post kind/id.
 func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id string) bool {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+documentID+"/references", nil, "alice")
@@ -104,8 +93,6 @@ func referencedBy(t *testing.T, handler http.Handler, documentID, kind, id strin
 	return false
 }
 
-// editMentionedComment edits the comment as alice, its author, and answers the comment the edit
-// answers with, its ledger as a read of it lists it.
 func editMentionedComment(t *testing.T, handler http.Handler, id, body string) mentionedCommentRead {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": body}, "alice")
@@ -175,6 +162,48 @@ func TestACommentEditThatKeepsAPartyReferenceStillNamesItAndSendsNothing(t *test
 	}
 }
 
+// An edit whose body adds a party reference that is no delivery target - one the reference
+// grammar reads, whose route model.ParseRoute cannot take - stores it and delivers nothing. An
+// edit refuses nothing for the parties its body names, as it never has: R4's two refusals are
+// the create's (TestCommentBodyTargetOfNoRouteFormIsRefused), and this change adds only that the
+// edit commits an intent for each delivery target it adds (R1). So the reference is stored as
+// text, no mention row and no attempt is written for it, no delivery intent is committed, and
+// nothing is sent. The edit that adds a target a delivery route does take commits its attempt
+// and its intent, which TestEveryWriterOfADeliveryCommitsItsIntentsInItsOwnTransaction holds.
+func TestACommentEditThatAddsAReferenceThatIsNoDeliveryTargetStoresItAndSendsNothing(t *testing.T) {
+	t.Parallel()
+	listener, sends := partyListener(t)
+	defer listener.Close()
+	handler, database := newTargetedMessageHandler(t, listener.URL)
+	issue := createInteractionIssue(t, handler, "TEST", "An edit adds a reference that is no target", "before")
+	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
+		"body": "Text before the edit.",
+	}))
+	before := readMentionLedger(t, database, created.ID)
+
+	body := "Ask [w](dispatch://agent/a(b)c)tail to re-run it."
+	if _, err := commentPartiesOf(commentInput{}, text.ExtractAt(body, testOrigins)); err == nil {
+		t.Fatalf("the body %q names only parties a delivery route takes; this row needs one no route takes", body)
+	}
+	edited := editMentionedComment(t, handler, created.ID, body)
+
+	if edited.Body != body {
+		t.Fatalf("the stored body = %q, want the text the edit sent: %q", edited.Body, body)
+	}
+	if len(edited.Mentions) != 0 || len(edited.Deliveries) != 0 {
+		t.Fatalf("the edit's ledger = %#v / %#v, want no mention and no attempt", edited.Mentions, edited.Deliveries)
+	}
+	if after := readMentionLedger(t, database, created.ID); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the ledger after the edit = %#v, want it as the create left it: %#v", after, before)
+	}
+	if intents := intentsOf(t, database, created.ID); len(intents) != 0 {
+		t.Fatalf("the edit committed %d delivery intents, want none: %#v", len(intents), intents)
+	}
+	if len(sends()) != 0 {
+		t.Fatalf("sends after the edit = %#v, want none: the body names no delivery target", sends())
+	}
+}
+
 // An edit that takes the party reference out of the body, and the record reference beside it:
 // the edited body names nobody, the edit sends nothing new, the ledger stands as the create left
 // it, and the record's edge is gone from both ends of the graph and from the document's
@@ -199,8 +228,6 @@ func TestACommentEditThatRemovesAPartyReferenceNamesNobodyAndDropsTheRecordEdge(
 	before := readMentionLedger(t, database, created.ID)
 	message := createSessionIssueMessage(t, handler, issue.Key, "Please read "+designRef+".")
 	messageRef := "dispatch://" + issue.Key + "/message/" + message.ID
-	// The control: before the edits each post cites the document at both ends of the graph and
-	// in its Referenced-by read, so an absence below is the edit's doing.
 	for _, post := range []struct{ kind, id, ref string }{{"comment", created.ID, commentRef}, {"message", message.ID, messageRef}} {
 		if cited := citedDocuments(t, handler, post.ref); !slices.Equal(cited, []string{designRef}) ||
 			!citedFrom(t, handler, designRef, post.kind, post.id) || !referencedBy(t, handler, design.ID, post.kind, post.id) {

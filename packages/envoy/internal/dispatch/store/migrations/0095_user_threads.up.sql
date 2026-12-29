@@ -1,22 +1,6 @@
--- 0095_user_threads.up.sql
--- LEGION-687: the Replies page. One row per person per thread they wrote in (an ask's thread, a
--- comment thread by its root, or an issue message thread by its root), holding how far they have
--- read it (read_through) and the newest write anyone else made there (replied_at, last_reply_id).
--- A row is unread while someone else wrote after the person's read mark; the stored flag and its
--- partial index let the page and its count read only a person's unread rows.
---
--- Triggers keep the rows, so no read scans comments: a write by anyone else (a comment, an issue
--- message, an answer) moves every other participant's replied_at, and a person's own write moves
--- their read_through. Only an insert or an answer counts (an edit, a resolution or an anchor
--- refresh changes nothing), authorship is the author's kind and id (a session writing under a
--- person's own token is still a session), and a write whose owner has no project (an agent
--- conversation's file, which no route comments on) makes no row, since it has no page to open.
---
--- This migration creates the table and the comment trigger, and defines the login normalizer and
--- the message trigger's function, which 0097 attaches; 0096 adds the asks trigger, 0098 seeds the
--- rows from history and 0099 catches up the writes that committed while 0098 ran.
--- Each trigger is its own migration so its transaction holds that table's lock alone, for
--- milliseconds (0075's precedent); this one locks comments alone.
+-- replaces: 0095_user_threads.up.sql sha256:48962aced5778c690fd414e428eb6cc3faeb1d3873e2d449fae64a716109c248
+-- replaces: 0095_user_threads.up.sql sha256:a704d186a9b6bf1db5f0c0f040c6527bf2d958b2b477cc319850e5422b03861f
+-- replaces: 0095_user_threads.up.sql sha256:66d7a06bef6f88040ab722c3c233ec37297e2481fecd5d78a5f303ac155cdcb0
 create table user_threads (
   login         text not null,
   thread_id     uuid not null,

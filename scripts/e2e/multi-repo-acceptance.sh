@@ -1,76 +1,4 @@
 #!/usr/bin/env bash
-# The acceptance observer for LEGION-1986's live multi-repository run, the operator's.
-# It never starts a daemon, Dispatch, or any agent of its own, and it writes nothing remote: every
-# admission, push, pull request and Dispatch write in the spec's acceptance checklist is the
-# operator's and the agents' own.
-#
-# Every judgment reads a structured source: the daemon's state JSON (GET /legion/v1/state),
-# Dispatch's own JSON API (GET /api/v1/issues/<key> and /events, the same routes the dashboard
-# reads — not `dispatch read`'s human prose, which truncates and has no stable grammar), GitHub's
-# API (`gh api ... --jq`), and `kubectl get`/`logs`/`exec` as the operator, with `exec` run as the
-# role itself (below), never as the bare pod shell. The one exception is a daemon message whose
-# exact format the daemon itself produces (quoted below with its file:line): those are matched as
-# the complete literal sentence, with the repository names Dispatch itself resolved substituted in,
-# from a session actor named legion-daemon:<PROJECT> and carrying the daemon's outbox marker, never
-# a loose substring over any author's messages. Dispatch takes a bearer session's id from the
-# request body (packages/envoy/internal/dispatch/api/server.go, bearerSessionActor), so that actor
-# id is the message's claimed author: whoever holds the project's Dispatch bearer can post the same
-# text. The note shows what Dispatch holds, never who posted it; what shows the daemon declined an
-# issue is its own state read.
-#
-# Usage:
-#   bash scripts/e2e/multi-repo-acceptance.sh record-head <T>
-#   bash scripts/e2e/multi-repo-acceptance.sh children <parent KEY>
-#   bash scripts/e2e/multi-repo-acceptance.sh branch-base <T child KEY>
-#   bash scripts/e2e/multi-repo-acceptance.sh pin <C> <T merge sha>
-#   bash scripts/e2e/multi-repo-acceptance.sh done <KEY>...
-#   bash scripts/e2e/multi-repo-acceptance.sh second-owner <O child KEY> <pod> [role]
-#   bash scripts/e2e/multi-repo-acceptance.sh cache <issue KEY> <pod> [container]
-#   bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x before <T child KEY>
-#   bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x after <run id> <T child KEY>
-#   bash scripts/e2e/multi-repo-acceptance.sh negative no-repo <KEY>
-#   bash scripts/e2e/multi-repo-acceptance.sh negative repo-edit before <child KEY>
-#   bash scripts/e2e/multi-repo-acceptance.sh negative repo-edit after <run id> <child KEY>
-#
-# `negative pr-in-x` and `negative repo-edit` are explicit two-call protocols. `before` mints a
-# fresh run id, captures a baseline exclusively under its own per-run directory (never shared with
-# another run, so two overlapping captures can never overwrite each other), and prints
-# `BASELINE <name>: captured` — never PASS, since capturing a baseline is not an acceptance
-# judgment. `after` takes that exact run id back (validated: no `/`, no `..`), refuses a missing,
-# foreign (another issue, operation, project, daemon, or a generation that moved since the
-# baseline), or stale (more than 24 hours old) baseline, and PASSes only once GitHub's own
-# pull-request-number cursor or Dispatch's own event sequence — never a wall-clock comparison,
-# which clock skew between the operator, Dispatch and GitHub could fool — shows the negative
-# control's operation demonstrably happened after the baseline, and that the daemon's own side was
-# unaffected by it.
-#
-# `negative repo-edit` has a precondition: LEGION_E2E_REPO_X is a repository Legion does not serve
-# for the project, because a GitHub App is not installed on it. When both Apps are installed on X,
-# the daemon moves the record onto X, and the control fails.
-#
-# Required inputs (every one an operator input; the script refuses to start without any of
-# them, naming the first missing one, and never carries a literal of its own):
-#   LEGION_E2E_REPO_T       the toolchain repository, owner/name
-#   LEGION_E2E_REPO_C       the consumer repository, owner/name
-#   LEGION_E2E_PIN_FILE     C's pin file path (the path inside C that names T's pinned commit)
-#   LEGION_E2E_REPO_X       the negative control's repository, owner/name
-#   LEGION_E2E_REPO_O       the second owner's repository, owner/name
-#   LEGION_E2E_DAEMON_URL   the daemon's API root (GET /legion/v1/state, GET /healthz)
-#   LEGION_E2E_DAEMON_TOKEN_FILE  a bearer the daemon's state route admits: its operator_token_file
-#                           or its state_token_file (daemon API contract entry 20261130025255)
-#   DISPATCH_URL            Dispatch's own API root (GET /api/v1/issues/<key>[/events])
-#   DISPATCH_TOKEN_FILE     the Dispatch bearer token file
-#   MULTIREPO_EVIDENCE_DIR  where each observation's evidence file is kept
-#
-# Optional, test seams only: `second-owner` takes three inputs a hermetic test replaces.
-# MULTIREPO_PROC_ROOT is the `/proc`-shaped directory `as-role.py` scans for the role's own process
-# (a pod always scans its own real `/proc`; a test builds a fake tree, since a shared devbox's own
-# live panes would pollute the host's); MULTIREPO_TRUSTED_ROOT is the directory the image's
-# absolute paths (`/opt/legion/bin/legion`, `/opt/legion/bin/gh`, `/var/run/legion/gh`) resolve
-# under (empty in a pod); MULTIREPO_GITHUB_URL is GitHub's base URL (https://github.com in a pod).
-# Each is refused unless MULTIREPO_TEST_SEAM=1 is set alongside it (an operator shell never sets
-# any), and `second-owner`'s evidence names the value used, so a stray or malicious variable in a
-# live run can neither redirect a probe nor be mistaken for a real result.
 set -Eeuo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
@@ -98,9 +26,6 @@ usage() {
   exit 2
 }
 
-# validate_argv checks $1.. names a known observation with the right shape, before anything reads
-# an environment variable, a tool, or the network: an absent or malformed observation is a usage
-# error, not a dependency failure.
 validate_argv() {
   [ "$#" -ge 1 ] || usage
   case "$1" in
@@ -125,8 +50,6 @@ validate_argv() {
       ;;
     *) usage ;;
   esac
-  # Every issue key goes into an evidence file name and an API path, so each is shaped like one
-  # (PROJECT-123) before anything else happens. A key is the last argument of every negative form.
   local keys=() arg
   case "$1" in
     children | branch-base | second-owner | cache) keys=("$2") ;;
@@ -158,16 +81,11 @@ require_env DISPATCH_URL "Dispatch's own API root"
 require_env DISPATCH_TOKEN_FILE "the Dispatch bearer token file"
 require_env MULTIREPO_EVIDENCE_DIR "where this run's observation evidence is kept"
 
-# repo_shape_re is a GitHub owner/name pair, conservatively: letters, digits, dot, dash,
-# underscore, exactly one slash. Nothing stricter than GitHub's own rules, but enough to reject
-# shell metacharacters and a bare owner or name before the value reaches gh, jq, or a URL.
 repo_shape_re='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
 for name in LEGION_E2E_REPO_T LEGION_E2E_REPO_C LEGION_E2E_REPO_X LEGION_E2E_REPO_O; do
   [[ ${!name} =~ $repo_shape_re ]] || fail "$name is $(printf '%q' "${!name}"), not an owner/name repository"
 done
 
-# lower lowercases its argument (ASCII): GitHub owner and repository names are case-insensitive,
-# so every comparison below folds case before comparing, never after.
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 repo_t=$(lower "$LEGION_E2E_REPO_T") repo_c=$(lower "$LEGION_E2E_REPO_C")
@@ -190,18 +108,10 @@ done
 
 mkdir -p "$MULTIREPO_EVIDENCE_DIR"
 
-# The health probe's own temporary file is allocated under the evidence directory (operator-owned,
-# created just above) with mktemp, never a predictable /tmp path: mktemp refuses to create over an
-# existing path (including a symlink), so a pre-placed link at a guessed name cannot redirect the
-# write.
 healthz_file=$(mktemp "$MULTIREPO_EVIDENCE_DIR/healthz.XXXXXX")
 healthz_status=$(curl -sS -o "$healthz_file" -w '%{http_code}' --max-time 15 "$LEGION_E2E_DAEMON_URL/healthz" 2>/dev/null) || healthz_status=000
 healthz_body=$(cat "$healthz_file" 2>/dev/null || true)
 rm -f "$healthz_file"
-# The body is typed (`api.Health`: `status` and `project`), and the daemon adds a key to it as the
-# contract grows, so the check reads `.status` alone and not the whole body. `jq -e` exits non-zero
-# for a body that is not JSON, for an object that holds no `status`, and for any `status` but `ok`,
-# so a URL that answers something which is not a health body still fails the run.
 if [ "$healthz_status" = 200 ] && printf '%s' "$healthz_body" | jq -e '.status == "ok"' >/dev/null 2>&1; then
   :
 else
@@ -210,22 +120,14 @@ fi
 
 dispatch_token=$(cat "$DISPATCH_TOKEN_FILE") || fail "could not read DISPATCH_TOKEN_FILE"
 [ -n "$dispatch_token" ] || fail "DISPATCH_TOKEN_FILE is empty"
-# Both bearers are read before either curl config below exists, so a refusal here leaves no file.
 daemon_token=$(cat "$LEGION_E2E_DAEMON_TOKEN_FILE") || fail "could not read LEGION_E2E_DAEMON_TOKEN_FILE"
 [ -n "$daemon_token" ] || fail "LEGION_E2E_DAEMON_TOKEN_FILE is empty"
 
-# arm_signal_traps installs the script's standing INT/TERM handlers: clean up, then exit with the
-# shell's conventional 128+signal code, so an interrupted run both cleans up and actually stops —
-# a bare `cleanup` with no `exit` would let the run press on after a SIGTERM into the
-# next, unrelated read, which would then fail for the wrong reason instead of the script stopping at
-# 143. raw_fetch below re-arms these once its own local traps are no longer needed.
 arm_signal_traps() {
   trap 'cleanup; exit 130' INT
   trap 'cleanup; exit 143' TERM
 }
 
-# cleanup removes the two curl configs. Each name is empty until its mktemp below, and the traps are
-# armed first, so a failed write or a signal between the two configs leaves neither bearer in $TMPDIR.
 dispatch_curl_config='' daemon_curl_config=''
 cleanup() {
   rm -f -- ${dispatch_curl_config:+"$dispatch_curl_config"} ${daemon_curl_config:+"$daemon_curl_config"}
@@ -233,40 +135,14 @@ cleanup() {
 trap cleanup EXIT
 arm_signal_traps
 
-# The Dispatch bearer never reaches argv (never a curl -H argument, which /proc/<curl>/cmdline and
-# any echoed command line would then carry): it is written once, owner-only, into a curl config
-# file every Dispatch read passes with -K, and removed on exit, interrupt or termination.
 dispatch_curl_config=$(mktemp)
 chmod 600 "$dispatch_curl_config"
 printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" >"$dispatch_curl_config"
 
-# The daemon's bearer, which every state read presents (the daemon's state route admits the
-# operator's bearer and its read-only state_token_file bearer), kept off argv the same way in a
-# curl config file of its own.
 daemon_curl_config=$(mktemp)
 chmod 600 "$daemon_curl_config"
 printf 'header = "Authorization: Bearer %s"\n' "$daemon_token" >"$daemon_curl_config"
 
-# raw_fetch <evidence file> <label> <command...> runs command with its stdout redirected straight
-# to a fresh, uniquely-named temporary file (byte for byte, trailing bytes included — never through
-# $(...), which strips trailing newlines and would leave the pin evidence short of the file's bytes),
-# then renames it onto <evidence file> — a same-filesystem rename is atomic, so a second
-# invocation of this script against the same evidence directory at the same time never leaves a
-# reader mid-read of a truncated or interleaved file. A nonzero exit (the command's, or a failed
-# rename — checked explicitly, since errexit alone does not catch it inside every caller's own
-# $(...)) fails the whole observation, naming only <label> — never the command's own argv, which
-# for a Dispatch read would otherwise print the bearer `-H` carries; curl's own
-# stderr (a URL and a status, no credential) still reaches the terminal. The caller then reads
-# <evidence file> itself, with jq's own filename argument, never a second `cat`/`$(...)` round trip.
-#
-# Most callers run inside a command-substitution subshell (`file=$(state_raw ...)`): a signal that
-# reaches that subshell directly (a foreground Ctrl-C delivered to the whole process group) would
-# otherwise leave its own temp file behind, since a plain variable the subshell sets never reaches
-# the parent's trap. raw_fetch instead arms its own local INT/TERM traps around the fetch and the
-# rename — whichever shell actually runs it, the main shell or a `$(...)` subshell — naming this
-# call's own temp file literally (baked into the trap string with `printf %q` at set time, not
-# looked up by name at signal time), then restores the script's standing handlers before
-# returning, so a signal after this call behaves exactly as it did before it.
 raw_fetch() {
   local file=$1 label=$2
   shift 2
@@ -275,7 +151,6 @@ raw_fetch() {
   local quoted_tmp
   quoted_tmp=$(printf '%q' "$tmp")
   # shellcheck disable=SC2064 # intentional: $quoted_tmp must bake in now, not re-resolve at the
-  # signal, since another raw_fetch call may have changed or unset it by the time one fires.
   trap "rm -f $quoted_tmp; cleanup; exit 130" INT
   # shellcheck disable=SC2064
   trap "rm -f $quoted_tmp; cleanup; exit 143" TERM
@@ -298,10 +173,6 @@ raw_fetch() {
   esac
 }
 
-# state_raw <observation> refreshes $MULTIREPO_EVIDENCE_DIR/<observation>-state.raw from
-# GET /legion/v1/state with the daemon's bearer (the same bytes `legion state --json` prints) and
-# prints its path. Named per observation (never a bare state.raw every observation shares), so
-# a later observation's read never overwrites another observation's evidence.
 state_raw() {
   local observation=$1
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-state.raw"
@@ -309,11 +180,6 @@ state_raw() {
   printf '%s' "$file"
 }
 
-# dispatch_issue_raw <observation> <KEY> refreshes
-# $MULTIREPO_EVIDENCE_DIR/<observation>-dispatch-issue-<KEY>.raw from Dispatch's own
-# GET /api/v1/issues/<KEY> (the same JSON the dashboard reads, carrying .repo, .resolved_repo,
-# .status, .generation and .children[] structurally — never `dispatch read`'s human prose) and
-# prints its path.
 dispatch_issue_raw() {
   local observation=$1 key=$2
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-issue-$key.raw"
@@ -321,11 +187,6 @@ dispatch_issue_raw() {
   printf '%s' "$file"
 }
 
-# dispatch_events_raw <observation> <KEY> refreshes
-# $MULTIREPO_EVIDENCE_DIR/<observation>-dispatch-events-<KEY>.raw from Dispatch's own
-# GET /api/v1/issues/<KEY>/events (newest first, up to 200): each event's .type, .seq, .actor and,
-# for message.created, the complete .payload.body (never truncated, unlike `dispatch read`'s event
-# summaries). Prints its path.
 dispatch_events_raw() {
   local observation=$1 key=$2
   local file="$MULTIREPO_EVIDENCE_DIR/$observation-dispatch-events-$key.raw"
@@ -334,15 +195,8 @@ dispatch_events_raw() {
   printf '%s' "$file"
 }
 
-# issue_project <KEY> is the Dispatch project prefix of an issue key (DaemonSession's own
-# derivation, internal/dispatch/client.go:287-289: the text before the first '-'), used both to
-# bind a baseline to its project and to name the daemon's own actor id, legion-daemon:<PROJECT>.
 issue_project() { printf '%s' "${1%%-*}"; }
 
-# summary <name> <text> writes an observation's own computed summary to its evidence file
-# (<name>.txt) and prints it back — the fields it judged and what it found, never the sole record
-# of a structured read: every structured source this script reads also keeps its own
-# <observation>-<source>.raw file beside it, written byte for byte by raw_fetch.
 summary() {
   local name=$1 text=$2
   printf '%s' "$text" >"$MULTIREPO_EVIDENCE_DIR/$name.txt"
@@ -359,18 +213,12 @@ check() {
   fi
 }
 
-# sha_re matches a full Git commit object id (40 lowercase hex digits): what every comparison
-# below that claims to have a commit requires, so an empty or truncated value never passes as one.
 sha_re='^[0-9a-f]{40}$'
 
-# urlpath <value> percent-encodes value for a GitHub API path or query, keeping its slashes: a
-# branch name such as release/v7.1 is legal, and so are characters (? # % space) that would end or
-# change the request if they went in raw.
 urlpath() {
   jq -rn --arg v "$1" '$v | @uri | gsub("%2F"; "/")'
 }
 
-# default_branch <owner/repo> is GitHub's own default branch name for it, required nonempty.
 default_branch() {
   local repo=$1 branch
   branch=$(gh api "repos/$repo" --jq .default_branch) || fail "gh api repos/$repo failed"
@@ -378,8 +226,6 @@ default_branch() {
   printf '%s' "$branch"
 }
 
-# record-head <T>: the commit at T's default branch head, read now (run when T's child is
-# recorded), stored for branch-base to compare the child branch's first commit's parent against.
 record_head() {
   local repo=$1 default sha ok=1
   [ "$(lower "$repo")" = "$repo_t" ] || fail "record-head's repository argument $repo is not LEGION_E2E_REPO_T ($LEGION_E2E_REPO_T)"
@@ -394,13 +240,6 @@ head: $sha
   check record-head "$ok"
 }
 
-# children <parent KEY>: one child resolves to T and one to C, structurally, in both Dispatch's own
-# record (.resolved_repo) and the daemon's state (.issues[<key>].repo). The daemon's state is read
-# once, before any child's judgment, and that one read is what every child is judged against and
-# what the kept evidence holds — never a fresh read per child, which could judge an early child
-# against one state and a later child against another the daemon moved to meanwhile, while the
-# evidence (one state.raw file per observation) could only ever hold the last of those reads,
-# contradicting the judgment of any child read before it.
 children() {
   local parent=$1 parent_file keys key child_file d_repo state_file s_repo saw_t=0 saw_c=0 mismatch=0 out=""
   parent_file=$(dispatch_issue_raw children "$parent")
@@ -423,8 +262,6 @@ children() {
   check children "$([ "$mismatch" = 0 ] && [ "$saw_t" = 1 ] && [ "$saw_c" = 1 ] && echo 1 || echo 0)"
 }
 
-# branch-base <T child KEY>: legion/<child>'s first commit's first parent on GitHub equals the
-# stored record-head, exactly (both required to be full commit ids).
 branch_base() {
   local child=$1 default stored_head first_commit parent_sha ok=0
   [ -s "$MULTIREPO_EVIDENCE_DIR/record-head.txt" ] || fail "branch-base: run record-head first"
@@ -445,12 +282,6 @@ record-head: $stored_head
   check branch-base "$ok"
 }
 
-# pin <C> <T merge sha>: C's pin file, on C's default branch, pins exactly the merge sha: the one
-# run of 40 or more hex digits it holds, compared whole, is the sha. A mention elsewhere (a comment,
-# a "previous" line) beside a pin that names another commit, or a longer hex string the sha is only
-# part of, never passes. Both arguments are validated before anything is fetched, and the file's own
-# bytes go straight to evidence/pin.txt by redirection, never through a $(...) capture that would
-# strip its trailing bytes.
 pin() {
   local repo=$1 sha=$2 default content_file="$MULTIREPO_EVIDENCE_DIR/pin.txt" ok=0 pinned
   [ "$(lower "$repo")" = "$repo_c" ] || fail "pin's repository argument $repo is not LEGION_E2E_REPO_C ($LEGION_E2E_REPO_C)"
@@ -466,7 +297,6 @@ pin() {
   check pin "$ok"
 }
 
-# done <KEY>...: every named issue's Dispatch status (.status, structurally) is done.
 done_check() {
   local key file out="" ok=1 status
   [ "$#" -gt 0 ] || fail "done: name at least one issue key"
@@ -487,38 +317,20 @@ done_check() {
   check "done" "$ok"
 }
 
-# pod_issue_label <pod> is the pod's legion.dev/issue label, or a failure naming why it could not
-# be read.
 pod_issue_label() {
   local pod=$1
   kubectl get pod "$pod" -o 'jsonpath={.metadata.labels.legion\.dev/issue}' 2>/dev/null ||
     fail "kubectl get pod $pod failed: cannot confirm whose pod it is"
 }
 
-# require_pod_for_issue <pod> <issue> refuses when pod's legion.dev/issue label does not name
-# issue: an operator's pod argument always names the pod, never implies it.
 require_pod_for_issue() {
   local pod=$1 issue=$2 label
   label=$(pod_issue_label "$pod")
   [ "$label" = "$issue" ] || fail "pod $pod's legion.dev/issue label is $(printf '%q' "$label"), not $issue: this is not that issue's pod"
 }
 
-# ---- running as the role, not the bare pod shell -------------------------------------------------
-#
-# `kubectl exec` carries none of a role's own variables, and an issue pod's one `roles` container
-# holds every role's directories while each role sees only its own, so a probe run in the bare
-# container cannot be the role's. role_enter_sh (below) takes the probe from the `roles` container
-# into the role's own namespaces, and lib/as-role.py resolves the role's agent process there and
-# runs the credential probes under that process's own environment; its header says how the agent
-# is told apart from the shim's other children and why the probes are built as they are. It is
-# streamed to `python3 -I -` over `kubectl exec -i` and prints one JSON object, which this script
-# keeps byte for byte as evidence and judges with jq. python3 is the pod's own: the pod's image is
-# checked for it at boot (internal/capabilities/image.go).
 as_role_script="$script_dir/lib/as-role.py"
 
-# resolve_proc_root prints the /proc root as-role.py scans: the pod's own, except in a test, which
-# must set MULTIREPO_TEST_SEAM=1 to redirect it to MULTIREPO_PROC_ROOT. MULTIREPO_PROC_ROOT alone is
-# refused, so a stray or malicious variable in a live run never quietly redirects the scan.
 resolve_proc_root() {
   if [ -n "${MULTIREPO_PROC_ROOT:-}" ]; then
     [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
@@ -529,9 +341,6 @@ resolve_proc_root() {
   printf '%s' /proc
 }
 
-# resolve_github_url prints the base URL as-role.py asks about push access: https://github.com,
-# except in a test, which must set MULTIREPO_TEST_SEAM=1 to point it at a stub with
-# MULTIREPO_GITHUB_URL (refused without the marker, as MULTIREPO_PROC_ROOT is).
 resolve_github_url() {
   if [ -n "${MULTIREPO_GITHUB_URL:-}" ]; then
     [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
@@ -542,9 +351,6 @@ resolve_github_url() {
   printf '%s' https://github.com
 }
 
-# resolve_trusted_root prints the directory the image's absolute paths (/opt/legion/bin/legion,
-# /opt/legion/bin/gh, /usr/local/bin/gh, /var/run/legion/gh) resolve under in as-role.py: empty in a
-# pod; a test lays out fakes under MULTIREPO_TRUSTED_ROOT (refused without MULTIREPO_TEST_SEAM=1).
 resolve_trusted_root() {
   if [ -n "${MULTIREPO_TRUSTED_ROOT:-}" ]; then
     [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
@@ -553,45 +359,15 @@ resolve_trusted_root() {
   fi
 }
 
-# role_enter_sh (lib/role-namespaces.sh) runs its arguments, after the role, inside that role of
-# the issue pod's one container: it finds the role's `legion launcher role-init` by its argv,
-# refusing a role that runs none or two; enters that role-init's user, mount, PID and IPC
-# namespaces, where /proc is the role's own and role-init its PID 1; and from there the user
-# namespace of its worker-shim (role-init's child whose argv[1] is worker-shim), so the command
-# runs as the role's own user with the role's own mounts.
 # shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
 . "$script_dir/lib/role-namespaces.sh"
 
-# as_role_probe <pod> <role> <proc root> <github url> <trusted root> runs lib/as-role.py inside the
-# role (role_enter_sh) of the pod's `roles` container with that file as stdin, and prints its JSON
-# object.
 as_role_probe() {
   local pod=$1 role=$2 proc_root=$3 github_url=$4 trusted_root=$5
   kubectl exec -i "$pod" -c roles -- sh -c "$role_enter_sh" role-enter "$role" python3 -I - \
     "$proc_root" "$LEGION_E2E_REPO_T" "$LEGION_E2E_REPO_O" "$o_owner" "$github_url" "$trusted_root" <"$as_role_script"
 }
 
-# second-owner <O child KEY> <pod> [role]: its pull request is in O (structurally,
-# .pullRequest.repo) and GitHub confirms it merged there (gh api .../pulls/<n> --jq .merged; the
-# daemon's `verifying` or `done` phase, where a merged issue waits for its checks and then stands
-# once they pass, is never merge proof by itself);
-# the pod is bound to the issue by its legion.dev/issue label, as
-# `cache` binds it. The credential evidence is lib/as-role.py's, run once under one resolved agent
-# process: the agent's LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR and LEGION_GH_PATH are the image's own
-# (a difference fails: the pod is not the shape this check is about, or the agent rewrote its
-# environment); `gh api repos/<T> --jq .full_name` reads T and says T; and GitHub's answer, with the
-# credential the image's own `legion git-credential` hands out, to the request a `git push` opens
-# with (`GET <repo>.git/info/refs?service=git-receive-pack`): 200 and a receive-pack
-# advertisement for O, the issue's own repository, and the same for T, a repository of another
-# owner. What a role reaches is the accounts its App is installed on, whichever owner's
-# repository its issue names, which is the property, so the observation shows reach across
-# owners. O's answer stays the control that the network, the helper and the token are sound, so
-# T's 200 is reach and not a rig that answers anything. The request writes nothing: it is the
-# read a push opens with, where a push would leave
-# a branch on a repository every run shares. The prober runs no git (git reads
-# ~/.netrc, config files and the GIT_* variables, all of which the agent's uid can write) and takes
-# no executable, search path or credential directory from the agent's environment, which its own
-# code can rewrite in place: see the prober's header.
 second_owner() {
   local child=$1 pod=$2 role=${3:-implementer} pr_repo pr_number phase merged ok=1
   command -v kubectl >/dev/null || fail "second-owner: kubectl is required and is not on PATH"
@@ -645,11 +421,6 @@ second_owner() {
 
   [ "$env_match" = true ] || ok=0
   [ "$read_status" = 0 ] && [ "$(lower "$read_out")" = "$repo_t" ] || ok=0
-  # Both answers are the receive-pack advertisement GitHub serves a token that may write: O's,
-  # the issue's own repository, is the control that the network, the helper and the token are
-  # sound, and T's is the reach itself, a repository of another owner the role's App is installed
-  # on. Any other status (a 403 for a token that may not write, a 404, a 5xx, 0 for no answer) or
-  # any other content type is a FAIL.
   local answer
   for answer in "$push_o_status $push_o_type" "$push_t_status $push_t_type"; do
     case "$(lower "$answer")" in
@@ -677,9 +448,6 @@ $push_t_body
   check second-owner "$ok"
 }
 
-# cache <issue KEY> <pod> [container]: the named pod's legion.dev/issue label matches the issue,
-# its `workspace-init` log carries the producer's exact, anchored cache-stream-with-delta success
-# line, and the daemon's state shows that issue's repository cache ready.
 cache_success_re='^workspace-init: [0-9,]+ bytes from the repository cache .+ in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$'
 cache_check() {
   local key=$1 pod=$2 container=${3:-workspace-init} repo ready logs_file ok=1
@@ -704,12 +472,7 @@ $(cat "$logs_file")
   check cache "$ok"
 }
 
-# ---- the two-call baseline protocol (negative pr-in-x, negative repo-edit) ------------------
 
-# run_id_re is what a run id may look like: safe to use as one path component. It rejects a `/`
-# outright and a leading `.` (so `.` and `..` are both refused as whole components, and `..`
-# cannot appear as a path-traversal substring of a longer id either, since every character after
-# the first must still match this class and the dedicated `..` check below catches it there).
 run_id_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 validate_run_id() {
   local run_id=$1
@@ -719,20 +482,10 @@ validate_run_id() {
   esac
 }
 
-# baseline_dir <run id> is the per-run directory a baseline lives under: unique per invocation of
-# `before`, so two overlapping captures can never collide or overwrite each other. run_id is
-# validated by every caller before this is used in a path.
 baseline_dir() {
   printf '%s/runs/%s' "$MULTIREPO_EVIDENCE_DIR" "$1"
 }
 
-# baseline_capture <operation> <issue> <extra JSON object> mints a fresh run id, creates its
-# directory and its baseline file exclusively (mkdir, then `set -o noclobber`, both of which fail
-# loudly rather than overwrite), and prints the run id and a BASELINE line — never PASS: capturing
-# a baseline observes nothing about the negative control yet. The baseline is bound to the
-# project (the issue key's own prefix) and the issue's current generation (extra's own
-# `.generation`, when it carries one), so a hand-over or re-admission between `before` and `after`
-# is caught as a foreign baseline rather than compared across two different issue lifetimes.
 baseline_capture() {
   local operation=$1 issue=$2 extra=$3
   local run_id project generation dir started_at payload
@@ -755,13 +508,6 @@ baseline_capture() {
   echo "BASELINE $operation-$issue: captured"
 }
 
-# baseline_verify <observation> <operation> <issue> <run id> reads and validates the baseline: a
-# safe id, present, not foreign (operation, issue, project and daemon URL all match this call's,
-# and the issue's current generation still equals the baseline's — a hand-over or re-admission
-# since `before` invalidates the comparison), and not older than 24 hours (a negative control's
-# operator action is expected to complete well within one working day; a much older file is a
-# stale leftover from another session, never evidence for this one). Prints the baseline JSON on
-# success.
 baseline_verify() {
   local observation=$1 operation=$2 issue=$3 run_id=$4
   validate_run_id "$run_id"
@@ -792,9 +538,6 @@ baseline_verify() {
   printf '%s' "$baseline"
 }
 
-# negative_issue_repo_of <observation> <control> <issue> requires issue already recorded on T or
-# C, in the daemon's own state (.issues[<key>].repo), and returns it: the control needs a real
-# recorded child to mean anything.
 negative_issue_repo_of() {
   local observation=$1 control=$2 issue=$3 repo state_file
   state_file=$(state_raw "$observation")
@@ -804,13 +547,6 @@ negative_issue_repo_of() {
   printf '%s' "$repo"
 }
 
-# negative pr-in-x before|after <run id>? <T child KEY>: `before` captures the issue's daemon
-# record (repo, pullRequest, generation) and GitHub's own highest pull-request number in X at that
-# moment, the cursor `after` compares against — never a wall-clock timestamp, which skew between
-# the operator and GitHub could fool. `after` PASSes only when (1) GitHub shows a pull request on
-# `legion/<child>` in X, closed, whose number is above that cursor — proof the operation happened,
-# not merely that nothing is open now — and (2) the daemon's own side is unaffected: the child is
-# still recorded on the baseline's repository, and its pull request never names X.
 negative_pr_in_x() {
   local phase=$1
   if [ "$phase" = before ]; then
@@ -860,15 +596,6 @@ $(cat "$prs_file")
   check "negative-pr-in-x-$child" "$ok"
 }
 
-# negative no-repo <KEY>: the daemon never recorded it (.issues has no such key — refusing the
-# whole check, never a vacuous PASS, when .issues is not even an object, which `has` on `null`
-# would otherwise answer `false` to), Dispatch itself still resolves it to no repository
-# (.resolved_repo is null), and the latest repository note among the messages claiming the
-# daemon's actor (actor {kind:"session", id:"legion-daemon:<PROJECT>"}; the id is caller-named, see
-# the header) is the exact no-repository admission refusal, word for word, with the daemon's outbox
-# marker (RefuseRecording, in internal/workflow/repository.go; messageSeparator, messageMarkerOpen
-# and messageMarkerClose, in internal/record/outbox_messages.go:
-# body = note + "\n\n<!-- legion-outbox:<id> -->").
 negative_no_repo() {
   local key=$1 ok=1 has
   local state_file
@@ -887,8 +614,6 @@ negative_no_repo() {
   project=$(issue_project "$key")
   daemon_actor="legion-daemon:$project"
   local none_note="Legion did not admit this issue: its repository resolves to none. Set its repository (the issue header's Repository picker, or dispatch issue-update --repo owner/name), or the default repository of project $project, in Dispatch, and move it to todo again."
-  # lib/multi-repo-none-note.jq: the daemon's latest repository note is the none-note, and a message
-  # its author deleted is no note.
   local latest_is_none
   latest_is_none=$(jq --arg actor "$daemon_actor" --arg none "$none_note" -f "$script_dir/lib/multi-repo-none-note.jq" "$events_file")
   [ "$latest_is_none" = "true" ] || ok=0
@@ -901,26 +626,6 @@ latest daemon repository note is the none-note: $latest_is_none
   check "negative-no-repo-$key" "$ok"
 }
 
-# negative repo-edit before|after <run id>? <child KEY>: `before` captures the daemon's own
-# recorded repository and refuses outright if Dispatch already resolves the issue to X (the
-# control needs a real not-yet-edited baseline). `after` PASSes only when (1) the daemon's record
-# is unchanged from the baseline, (2) Dispatch's own `.repo` for the issue now reads X — confirming
-# the edit really happened there — (3) an `issue.updated` event's `.seq` is above the baseline's
-# own last-seen `.seq` with `.payload.repo` equal to X (Dispatch's own sequence cursor, never a
-# wall-clock comparison, and never merely "any issue.updated", which the daemon's own routine
-# status writes also emit), and (4) the daemon's own message about the repository it keeps
-# (noteRepositoryChangeWaits, in internal/workflow/repository.go) appears among its messages,
-# with the daemon's claimed actor id and outbox marker. That message names why X is not served and
-# what a person can do, which differs with the refusal (the App or Apps not installed on X), and
-# ends with when Legion moves the issue itself. So the check matches, word for word, the opening
-# every variant shares, "Legion did not move this issue off <repo>: ", with the baseline's own
-# repository spelling, and, just before the outbox marker, the closing sentence "Legion moves the
-# issue at its next event or at Legion's next boot, once both Legion Apps are installed on <X>.",
-# whose <X> is matched against LEGION_E2E_REPO_X case-insensitively, since the daemon writes
-# Dispatch's spelling of it. Since dispatch://INFRA-4401 (#4493) the daemon reads no repository
-# mapping, so a mapped X is told the same closing as any other. A rerun needs no second message:
-# `noteOnce` posts that note once per resolution (noteOnce, in the same file), so check (3) is this
-# protocol's primary proof and (4) is the format checked, not required fresh.
 negative_repo_edit() {
   local phase=$1
   if [ "$phase" = before ]; then
@@ -968,15 +673,8 @@ negative_repo_edit() {
   local project daemon_actor opening lead has_note
   project=$(issue_project "$child")
   daemon_actor="legion-daemon:$project"
-  # The daemon's own words for a change it cannot apply yet (noteRepositoryChangeWaits, in
-  # internal/workflow/repository.go): the opening every variant shares, with the baseline's own
-  # spelling of the kept repository, and the closing sentence. What lies between names the
-  # refusal, which depends on why the deployment does not serve X. The closing is `lead`, X and a
-  # full stop, where X is Dispatch's spelling, so only X is compared case-insensitively.
   opening="Legion did not move this issue off $b_repo: "
   lead=" Legion moves the issue at its next event or at Legion's next boot, once both Legion Apps are installed on "
-  # lib/multi-repo-kept-note.jq: the daemon posted the note, and a message its author deleted is no
-  # note.
   has_note=$(jq --arg actor "$daemon_actor" --arg opening "$opening" --arg lead "$lead" --arg x "$repo_x" \
     -f "$script_dir/lib/multi-repo-kept-note.jq" "$events_file")
   [ "$has_note" = "true" ] || ok=0

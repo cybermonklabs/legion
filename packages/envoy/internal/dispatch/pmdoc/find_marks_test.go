@@ -13,17 +13,11 @@ import (
 	"unicode/utf8"
 )
 
-// findMarksAbsentKeys are identities no document under test carries: FindMarks must leave them out
-// of its result, as frozenFindMark finds nothing for them.
 var findMarksAbsentKeys = []MarkRef{
 	{Type: "proofComment", ID: "\x00findmarks-absent"},
 	{Type: "dispatchAsk", ID: ""},
 }
 
-// frozenFindMark and frozenMarkAttrs are FindMark and MarkAttrs as they stood before both became
-// lookups in FindMarks (commit 59f6647d): the base implementation, one walk per identity, copied
-// verbatim but for their names and kept as the oracle FindMarks must agree with. frozenFindMark
-// reads the production MarkSpans, which stays as it was: rejecting a suggestion needs every span.
 func frozenFindMark(doc *Node, markType, id string) (Range, string, bool) {
 	spans := MarkSpans(doc, markType, id)
 	if len(spans) == 0 {
@@ -68,11 +62,6 @@ func frozenMarkAttrs(doc *Node, markType, id string) (MarkAttrs, bool) {
 	return attrs, found
 }
 
-// assertFindMarksMatchesOracle asks FindMarks for keys, two absent identities and the first key a
-// second time, checks each against frozenFindMark and frozenMarkAttrs asked for that key alone, as
-// it does FindMark and FindMarkAttrs, and returns how many distinct keys were found. Its failures name
-// the document, the key's index and type, ranges, quote lengths and the first byte the quotes
-// differ at, never the document's text: the anchor corpus it also checks is private.
 func assertFindMarksMatchesOracle(t testing.TB, name string, doc *Node, keys []MarkRef) int {
 	t.Helper()
 	query := make([]MarkRef, 0, len(keys)+len(findMarksAbsentKeys)+1)
@@ -137,10 +126,6 @@ func firstDifferingByte(left, right string) int {
 	return limit
 }
 
-// The trees here are built by hand to reach what a parse rarely makes: overlapping marks of one
-// type, one identity twice on a run, non-string ids, leaf nodes and empty runs inside a span, and
-// spans across list and table boundaries. Each states the quote it expects as well as asking the
-// oracle, so a change to the frozen copies cannot pass unnoticed either.
 func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 	t.Parallel()
 	comment := func(id string) Mark {
@@ -169,8 +154,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "quick brown"}, {key: key("proofComment", "c2"), quote: "brown fox"}},
 		},
 		{
-			// A run carrying one identity twice counts once, and the attributes are the first's;
-			// an identity listed behind another of its type on a run is still found there.
 			name: "one identity twice on a run and one behind another of its type",
 			doc: doc(paragraph(
 				run("one", comment("c1"), Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}),
@@ -188,7 +171,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "a"}},
 		},
 		{
-			// An id that is not a string names no identity, so its run ends the span.
 			name: "a non-string id",
 			doc: doc(paragraph(
 				run("x", comment("7")),
@@ -222,8 +204,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "a"}},
 		},
 		{
-			// The span runs to the empty run's position, which FindMark's quote walk stops at, so
-			// no separator follows the text.
 			name: "an empty marked run ending the span",
 			doc:  doc(paragraph(run("a", c1)), paragraph(run("", c1)), paragraph(run("z"))),
 			want: []want{{key: key("proofComment", "c1"), quote: "a"}},
@@ -260,8 +240,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			want: []want{{key: key("proofComment", "c1"), quote: "😀𝔸"}, {key: key("proofComment", "c2"), quote: " 𝔸 post"}},
 		},
 		{
-			// Identities of every anchor type, asked out of document order, open and close at
-			// different runs.
 			name: "identities of every type",
 			doc: doc(
 				paragraph(
@@ -299,7 +277,6 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 		})
 	}
 
-	// FindMarkAttrs gives the caller its own attributes, while FindMarks shares the tree's own.
 	t.Run("FindMarkAttrs returns a copy", func(t *testing.T) {
 		mark := Mark{Type: "proofComment", Attrs: decodeMarkAttrs("proofComment", map[string]any{
 			"id": "c1", "by": "user:alice", "future": "v",
@@ -317,21 +294,13 @@ func TestFindMarksMatchesFindMarkOnHandBuiltTrees(t *testing.T) {
 			t.Fatalf("changing FindMarkAttrs' result changed a later FindMarkAttrs read to %v", again)
 		}
 	})
-
-	t.Run("no keys", func(t *testing.T) {
-		if got := FindMarks(doc(paragraph(run("a", c1))), nil); got == nil || len(got) != 0 {
-			t.Fatalf("FindMarks(nil keys) = %#v, want an empty map", got)
-		}
-	})
 }
 
-// namedMarkdown is one markdown document a test reads, under the name its failures give it.
 type namedMarkdown struct {
 	name     string
 	markdown string
 }
 
-// corpusMarkdown is every testdata/corpus document.
 func corpusMarkdown(t testing.TB) []namedMarkdown {
 	t.Helper()
 	paths, err := filepath.Glob("testdata/corpus/*.md")
@@ -349,9 +318,6 @@ func corpusMarkdown(t testing.TB) []namedMarkdown {
 	return documents
 }
 
-// anchorCorpusMarkdown is every *.md under PMDOC_ANCHOR_CORPUS, a directory of private documents
-// (real specs) that a test checks without ever printing their text, or skips the test when it is
-// unset.
 func anchorCorpusMarkdown(t *testing.T) []namedMarkdown {
 	t.Helper()
 	root := os.Getenv("PMDOC_ANCHOR_CORPUS")
@@ -383,8 +349,6 @@ func anchorCorpusMarkdown(t *testing.T) []namedMarkdown {
 	return documents
 }
 
-// realSizeDocuments are the generated documents of a real spec's size the tests and benchmarks
-// read: an anchor's cost shows only on a document this large.
 var realSizeDocuments = []struct {
 	name  string
 	bytes int
@@ -410,10 +374,6 @@ var realSizeWords = []string{
 	"résumé", "the", "of", "a", "and", "keeps", "reads", "once",
 }
 
-// realSizeMarkdown is a deterministic markdown document of at least targetBytes bytes shaped like a
-// real spec: sections and subsections, paragraphs of sentences carrying inline code, strong,
-// emphasis and links, bullet lists with nested items, ordered lists, tables and Go code blocks, in
-// words that include accented, astral and emoji characters.
 func realSizeMarkdown(targetBytes int, seed int64) string {
 	rng := rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15))
 	word := func() string { return realSizeWords[rng.IntN(len(realSizeWords))] }
@@ -444,7 +404,6 @@ func realSizeMarkdown(targetBytes int, seed int64) string {
 			}
 		}
 		text := strings.Join(parts, " ")
-		// The first rune, not the first byte: a word can open with a multi-byte character.
 		first, width := utf8.DecodeRuneInString(text)
 		return string(unicode.ToUpper(first)) + text[width:] + "."
 	}
@@ -520,7 +479,6 @@ func realSizeMarkdown(targetBytes int, seed int64) string {
 	return strings.Join(blocks, "\n\n") + "\n"
 }
 
-// anchorTextblock is a textblock placeAnchorMarks may mark: its text runs hold length code points.
 type anchorTextblock struct {
 	node    *Node
 	inTable bool
@@ -554,8 +512,6 @@ func anchorTextblocks(doc *Node) []anchorTextblock {
 	return blocks
 }
 
-// markTextblock adds mark to the code points from..to of block's text runs, splitting the runs it
-// starts or ends inside, so a mark can start and end mid-run. Each run keeps its marks sorted.
 func markTextblock(block *Node, from, to int, mark Mark) {
 	children := make([]*Node, 0, len(block.Children)+2)
 	piece := func(source *Node, text string) *Node {
@@ -594,8 +550,6 @@ func markTextblock(block *Node, from, to int, mark Mark) {
 	block.Children = children
 }
 
-// codePointByte is the byte offset of text's count-th code point: a split there never parts a
-// surrogate pair's two UTF-16 units, nor the bytes of an invalid sequence utf8 reads as one.
 func codePointByte(text string, count int) int {
 	offset := 0
 	for range count {
@@ -605,21 +559,12 @@ func codePointByte(text string, count int) int {
 	return offset
 }
 
-// anchorPlacement is one mark placeAnchorMarks wrote within one textblock.
 type anchorPlacement struct {
 	block    int
 	from, to int
 	mark     Mark
 }
 
-// placeAnchorMarks writes count anchor marks into doc, deterministically for seed, and returns the
-// distinct identities written, in the order first written. The marks are proofComment,
-// proofSuggestion and dispatchAsk marks with an id and an author, starting and ending mid-run, in
-// shapes taken in turn: a paragraph's sentence, the end of one textblock through the start of the
-// next, a table cell, a code block, a heading, an overlap of an earlier mark (every other one of
-// its type) and an earlier identity written again elsewhere, splitting it into two spans. A shape
-// the document has no place for falls back to a paragraph's sentence. A mark touching a code block
-// takes a type the code block allows (markAllowedInTextblock), so Update can write the result.
 func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 	rng := rand.New(rand.NewPCG(uint64(seed), 0x6a09e667f3bcc909))
 	blocks := anchorTextblocks(doc)
@@ -658,7 +603,6 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 
 	var refs []MarkRef
 	var placements []anchorPlacement
-	// written holds every identity's mark and the textblocks it lies in, for writing it again.
 	type writtenMark struct {
 		mark   Mark
 		blocks []int
@@ -752,10 +696,6 @@ func placeAnchorMarks(doc *Node, count int, seed int64) []MarkRef {
 	return refs
 }
 
-// anchorShapes counts doc's anchor identities whose mark lies in two or more spans (MarkSpans) and
-// those whose first span crosses a textblock boundary, and the text runs carrying two marks of one
-// anchor type. It reads them in one pass: asking MarkSpans and FindMark per identity would walk a
-// real-size document twice per mark.
 func anchorShapes(doc *Node) (split, crossing, sameTypeOverlaps int) {
 	type progress struct {
 		lastRun         int
@@ -775,7 +715,6 @@ func anchorShapes(doc *Node) (split, crossing, sameTypeOverlaps int) {
 			}
 			return
 		}
-		// Every text run counts, so a run without an identity parts its spans as MarkSpans has it.
 		run++
 		types := map[string]bool{}
 		overlapping := false

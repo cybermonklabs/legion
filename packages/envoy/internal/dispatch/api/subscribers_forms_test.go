@@ -8,18 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
-// A session that follows an issue in the form naming the issue's project
-// (notifications.dispatch.issue.TEST.TEST-1.>) receives that issue's events: the listener filters
-// its consumer on both forms of each topic (bus.SessionConsumerFilters), and its subscribe route
-// answers every old-form registration with a warning telling the session to register this form.
-// Dispatch's subscriber list is a reader of the same interest names, so it must show such a
-// session as the issue's subscriber, and as one a person can remove (Removable: its topic is
-// scoped to this issue alone), exactly as it shows a session following the old form.
-//
-// Seen live on the serve stack of scripts/e2e/envoy-session-delivery.sh at f565979e50: GET
-// /api/v1/issues/LIVE-1/subscribers listed the old-form follower and not the new-form one, and
-// DELETE /api/v1/issues/LIVE-1/subscribers/<new-form follower> answered 404 SUBSCRIBER_NOT_FOUND
-// while that session still followed LIVE-1.
 func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -27,10 +15,8 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 		newForm = "notifications.dispatch.issue.TEST.TEST-1.>"
 	)
 	envoyURL, _ := newFakeListener(t, map[string][]string{
-		"old-form": {oldForm},
-		"new-form": {newForm},
-		// Neither form of another issue, nor the new form under a project that is not the key's,
-		// follows TEST-1: these stay off the list.
+		"old-form":      {oldForm},
+		"new-form":      {newForm},
 		"other-issue":   {"notifications.dispatch.issue.TEST.TEST-2.>"},
 		"wrong-project": {"notifications.dispatch.issue.OTHER.TEST-1.>"},
 	}, []map[string]any{
@@ -40,11 +26,10 @@ func TestASubscriberFollowingTheNewIssueFormIsListedAndRemovable(t *testing.T) {
 	s := &server{deps: Deps{Envoy: envoy.New(envoyURL)}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
-	if response.Code != http.StatusOK {
+	rows, ok := s.subscribersOf(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	if !ok {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	rows := decodeBody[[]subscriber](t, response)
 	got := make(map[string]subscriber, len(rows))
 	for _, row := range rows {
 		got[row.SessionID] = row

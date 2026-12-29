@@ -1,14 +1,18 @@
-# golangci-lint's configuration for the quality report (tools/quality): the standard profile,
-# with no cap on the findings it lists.
 version: "2"
 run:
-  # Paths in findings are relative to the module directory the report runs in, not to this file,
-  # which the report reads from a copy of the base.
   relative-path-mode: wd
 linters:
   default: standard
+  enable:
+    - paralleltest
+    - nolintlint
+  settings:
+    paralleltest:
+      ignore-missing-subtests: true
+    nolintlint:
+      require-explanation: true
+      allow-no-explanation: [staticcheck]
 issues:
-  # A capped list reads as fewer findings than the code holds.
   max-issues-per-linter: 0
   max-same-issues: 0
   uniq-by-line: false

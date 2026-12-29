@@ -20,7 +20,7 @@ go_test(
         "rename_test.go",
         "rolefile_test.go",
     ],
-    deadline = 900,  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/rolefile/rolefile_test.tsv",
     embed = [":rolefile"],
     tags = ["x86_64"],
     deps = [

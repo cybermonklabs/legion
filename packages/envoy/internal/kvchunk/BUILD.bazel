@@ -10,6 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/kvchunk",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/kvwatch",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -19,6 +20,7 @@ go_library(
 
 go_test(
     name = "kvchunk_test",
+    size = "small",  # keep
     srcs = [
         "callers_loss_recovery_test.go",
         "kvchunk_handshake_test.go",

@@ -16,13 +16,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// lineConn takes its first limit lines whole and refuses every later one, as a connection whose
-// peer has hung up does. The outbox writes each line with one Write (shimwire.Writer).
 type lineConn struct {
-	net.Conn // nil: the outbox calls Write and Close alone
-	limit    int
-	lines    []string
-	closed   bool
+	net.Conn
+	limit  int
+	lines  []string
+	closed bool
 }
 
 func (c *lineConn) Write(p []byte) (int, error) {
@@ -38,28 +36,35 @@ func (c *lineConn) Close() error {
 	return nil
 }
 
-// outboxShim needs no process setup: the pump's totals, dedupe and locks can start at zero,
-// and without a WarmCodegraph callback the pump's first line starts no warm-up.
 func outboxShim() *shim {
 	s := &shim{log: log.New(io.Discard, "", 0)}
 	s.out.log = s.log
 	return s
 }
 
-// attachConn attaches a connection that breaks after limit lines, as connect attaches it after
-// the daemon acknowledges its hello.
 func attachConn(s *shim, limit int) *lineConn {
 	conn := &lineConn{limit: limit}
-	s.out.attach(conn, shimwire.NewWriter(conn))
+	s.out.attach(conn, shimwire.NewWriter(conn), true)
 	return conn
 }
 
-// plain is one of Oh My Pi's frames, which the pump forwards as one line.
+func TestTaskScopeEndFrameFromWorkerOutputIsDiscarded(t *testing.T) {
+	t.Parallel()
+	s := outboxShim()
+	conn := attachConn(s, 4)
+	stdout, pumped := pumpOf(t, s)
+	writeStdout(t, stdout, []byte(shimwire.TaskScopeEndedJSON), plain(1))
+	_ = stdout.Close()
+	testwait.Receive(t, "the pump to finish", pumped)
+	if len(conn.lines) != 1 || conn.lines[0] != string(plain(1)) {
+		t.Fatalf("the worker's scope end frame reached the daemon or ordinary output was lost: %q", conn.lines)
+	}
+}
+
 func plain(n int) []byte {
 	return fmt.Appendf(nil, `{"type":"fake_frame","n":%d}`, n)
 }
 
-// reassembled reads a single sequence from its chunk 0 and in order, as the daemon's reader does.
 func reassembled(t *testing.T, lines []string) []byte {
 	t.Helper()
 	var r shimwire.Reassembler
@@ -87,13 +92,12 @@ func reassembled(t *testing.T, lines []string) []byte {
 	return nil
 }
 
-// ompSequence returns a long turn's agent_end and the rpc_chunk lines Oh My Pi writes for it.
 func ompSequence(t *testing.T, id string) (frame []byte, lines [][]byte) {
 	t.Helper()
-	frame = fmt.Appendf(nil, `{"type":"agent_end","messages":[{"role":"assistant","content":%q}]}`, strings.Repeat("x", 3<<20))
+	frame = fmt.Appendf(nil, `{"type":"tool_execution_end","toolCallId":"toolu_1","toolName":"bash","result":{"content":%q}}`, strings.Repeat("x", 3<<20))
 	chunks, err := shimwire.SplitChunks(id, frame)
 	if err != nil {
-		t.Fatalf("chunk Oh My Pi's agent_end: %v", err)
+		t.Fatalf("chunk Oh My Pi's tool_execution_end: %v", err)
 	}
 	for _, chunk := range chunks {
 		line, err := json.Marshal(chunk)
@@ -105,8 +109,6 @@ func ompSequence(t *testing.T, id string) (frame []byte, lines [][]byte) {
 	return frame, lines
 }
 
-// pumpOf runs the pump on a pipe that stands in for Oh My Pi's stdout. The pump closes done
-// after it finishes forwarding the lines that the test wrote.
 func pumpOf(t *testing.T, s *shim) (*os.File, <-chan struct{}) {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -122,7 +124,6 @@ func pumpOf(t *testing.T, s *shim) (*os.File, <-chan struct{}) {
 	return w, done
 }
 
-// writeStdout writes lines to Oh My Pi's stdout, one line each.
 func writeStdout(t *testing.T, stdout *os.File, lines ...[]byte) {
 	t.Helper()
 	w := shimwire.NewWriter(stdout)
@@ -133,12 +134,10 @@ func writeStdout(t *testing.T, stdout *os.File, lines ...[]byte) {
 	}
 }
 
-// The pump hands the sequence to the outbox as one frame. A connection that breaks under it
-// leaves the whole sequence, from its chunk 0, for the next connection, in order with the lines
-// around it.
 func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *testing.T) {
+	t.Parallel()
 	s := outboxShim()
-	frame, sequence := ompSequence(t, "omp-agent-end")
+	frame, sequence := ompSequence(t, "omp-tool-end")
 
 	first := attachConn(s, 3)
 	stdout, pumped := pumpOf(t, s)
@@ -167,29 +166,28 @@ func TestASequenceOhMyPiWritesIsReplayedWholeFromItsFirstChunkAfterABreak(t *tes
 		t.Fatalf("the replay is %d lines (closed: %t), want %d on an open connection: the sequence and the plain line behind it", got, second.closed, len(sequence)+1)
 	}
 	if got := reassembled(t, second.lines[:len(sequence)]); !bytes.Equal(got, frame) {
-		t.Fatalf("the replayed sequence carries %d bytes, want the %d of Oh My Pi's agent_end", len(got), len(frame))
+		t.Fatalf("the replayed sequence carries %d bytes, want the %d of Oh My Pi's tool_execution_end", len(got), len(frame))
 	}
 	if got := second.lines[len(sequence)]; got != string(plain(2)) {
 		t.Fatalf("the replay ends with %.80s, want the plain line written after the sequence", got)
 	}
 }
 
-// A chunk 0 ends an unfinished sequence without joining the new chunk to the abandoned lines.
 func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T) {
+	t.Parallel()
 	s := outboxShim()
 	_, abandoned := ompSequence(t, "omp-abandoned")
-	frame, sequence := ompSequence(t, "omp-agent-end")
+	frame, sequence := ompSequence(t, "omp-tool-end")
 	stdout, pumped := pumpOf(t, s)
 	writeStdout(t, stdout, abandoned[:2]...)
 	writeStdout(t, stdout, sequence...)
 	_ = stdout.Close()
 	testwait.Receive(t, "the pump to finish", pumped)
 
-	// Wire order alone cannot show whether a broken replay would split the second sequence.
 	if got := len(s.out.backlog); got != 2 {
 		t.Fatalf("the backlog holds %d frames, want the abandoned prefix and the whole second sequence", got)
 	}
-	if first, second := len(s.out.backlog[0]), len(s.out.backlog[1]); first != 2 || second != len(sequence) {
+	if first, second := len(s.out.backlog[0].lines), len(s.out.backlog[1].lines); first != 2 || second != len(sequence) {
 		t.Fatalf("the backlog frames hold %d and %d lines, want 2 and %d", first, second, len(sequence))
 	}
 	conn := attachConn(s, 2+len(sequence))
@@ -202,6 +200,25 @@ func TestAChunkZeroSendsTheAbandonedLinesBeforeItsOwnWholeSequence(t *testing.T)
 		}
 	}
 	if got := reassembled(t, conn.lines[2:]); !bytes.Equal(got, frame) {
-		t.Fatalf("the second sequence carries %d bytes, want the %d of Oh My Pi's agent_end", len(got), len(frame))
+		t.Fatalf("the second sequence carries %d bytes, want the %d of Oh My Pi's tool_execution_end", len(got), len(frame))
+	}
+}
+
+func TestATurnEndTheBacklogOverflowedWithIsStillSentAfterTheReconnect(t *testing.T) {
+	t.Parallel()
+	s := outboxShim()
+	s.out.sendTurnEnd(4, []byte(`{"type":"agent_end","turnEnd":4}`))
+	for i := range backlogLimit * 2 {
+		s.out.send([][]byte{plain(i)})
+	}
+	conn := attachConn(s, backlogLimit*3)
+	ends := 0
+	for _, line := range conn.lines {
+		if strings.Contains(line, `"agent_end"`) {
+			ends++
+		}
+	}
+	if ends != 1 {
+		t.Fatalf("agent_end lines after the reconnect = %d, want the one the backlog overflowed with: %d lines waited", ends, len(conn.lines))
 	}
 }

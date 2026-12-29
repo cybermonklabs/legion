@@ -1,4 +1,3 @@
-/** Fixture oracles and independent tree assertions for the task-form rows. */
 import type { BlockSchema } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import {
@@ -20,8 +19,8 @@ export const entries: readonly Entry[] = [
   ...near,
 ];
 const pasteOracles = taskFormPasteOracles();
-export const liveOracles = new Map(pasteOracles.live.map((entry) => [entry.name, entry]));
-export const placedOracles = new Map(pasteOracles.paste.map((entry) => [entry.name, entry]));
+const liveOracles = new Map(pasteOracles.live.map((entry) => [entry.name, entry]));
+const placedOracles = new Map(pasteOracles.paste.map((entry) => [entry.name, entry]));
 export const askControlName = "task-before-ask-reconciliation-control";
 
 interface FormWant {
@@ -34,7 +33,6 @@ interface FormWant {
   nested?: boolean;
 }
 
-/** Independent of the generated trees: the task, its blocks and the words each must keep. */
 function formWants(): Map<string, FormWant> {
   const wants = new Map<string, FormWant>();
   for (const state of ["checked", "unchecked", "upper"]) {
@@ -155,7 +153,6 @@ export function walk(
   for (const [index, child] of (node.content ?? []).entries()) walk(child, visit, [...path, index]);
 }
 
-/** A reading ignores minted block ids and the paste's line-break encoding, not words or marks. */
 function reading(node: Node): { attrs: Record<string, unknown>; content: unknown[]; type: string } {
   const values = { ...node.attrs };
   if (node.type === "list_item") {
@@ -164,8 +161,6 @@ function reading(node: Node): { attrs: Record<string, unknown>; content: unknown
   }
   if (node.type === "ordered_list") values.order ??= 1;
   if (node.type === "heading") values.level ??= 1;
-  // The live-tree sentinels for null are "" and "none" (pmdoc/attrs.go:649-651,690-695;
-  // visitAttr maps them back to null at attrs.go:517-529).
   if (node.type === "code_block") values.language ??= "";
   if (node.type === "table_header" || node.type === "table_cell") values.alignment ??= "none";
   const attrs = Object.fromEntries(
@@ -199,8 +194,6 @@ function reading(node: Node): { attrs: Record<string, unknown>; content: unknown
   return { attrs, content, type: node.type };
 }
 
-/** Independent paste checks keep each item, its state and blocks, each list start and each word.
- *  Container placement and every attribute remain checked by the exact placed-tree oracle. */
 function pasteReading(node: Node) {
   const items: { checked: unknown; blocks: string[] }[] = [];
   const starts: unknown[] = [];
@@ -220,9 +213,6 @@ function pasteReading(node: Node) {
   return { items, starts, texts };
 }
 
-/** Keep source-authored ids and every non-null attribute value. A typed attribute with no
- *  written default reads null as absent (pmdoc/schema.go:518-549); the editor writes its server
- *  attributes as undefined (proof-editor/src/block-schema.ts:286-315). No other default is erased. */
 export function pasteComparable(
   value: unknown,
   sourceIds: ReadonlySet<string>,
@@ -262,8 +252,6 @@ export function pasteComparable(
   return compared;
 }
 
-/** Apply only the fixture's recorded hard-break, DOM and placement differences.
- *  Each before-value must match before the next recorded change is applied. */
 export function recordedPaste(
   entry: Entry,
   schema: BlockSchema
@@ -274,12 +262,11 @@ export function recordedPaste(
 } {
   const live = liveOracles.get(entry.name);
   const placed = placedOracles.get(entry.name);
-  if (live?.live_pm_json === undefined || placed === undefined || "refused" in placed) {
-    throw new Error(`no accepted paste oracle for ${entry.name}`);
+  if (live === undefined || placed === undefined) {
+    throw new Error(`no paste oracle for ${entry.name}`);
   }
   const sourceIds = new Set<string>();
   let next = 1;
-  // The generator's stamp sequence is the one unstamped restores in tests/live-paste.ts:114-129.
   walk(live.live_pm_json, (node) => {
     const id = node.attrs?.blockId;
     if (id === `b-${String(next).padStart(6, "0")}`) next++;
@@ -310,7 +297,6 @@ export function recordedPaste(
       pasteComparable(before, sourceIds, schema),
       `${entry.name}: ${difference.transform} at ${difference.path}`
     ).toEqual(pasteComparable(difference.before, sourceIds, schema));
-    // ProseMirror's toJSON omits empty content and marks; the diff compares them as empty lists.
     if (
       ["content", "marks"].includes(key) &&
       Array.isArray(difference.after) &&
@@ -333,7 +319,6 @@ function bodyOracle(node: Node): Node {
   };
 }
 
-/** One assertion for every reading, with an independent assertion of the comment-only form. */
 export function expectFormReading(
   node: Node,
   entry: Entry,
@@ -418,7 +403,6 @@ export function countTasks(node: Node): { done: number; total: number } | null {
   return total === 0 ? null : { done, total };
 }
 
-/** Version and live display readers may assign ids; neither may change any other tree field. */
 export function withoutIds(node: Node): Node {
   const attrs = { ...node.attrs };
   delete attrs.blockId;

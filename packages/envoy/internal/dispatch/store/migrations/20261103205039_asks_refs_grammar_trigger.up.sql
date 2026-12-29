@@ -1,27 +1,7 @@
--- 20261103205039_asks_refs_grammar_trigger.up.sql
--- An ask any build writes is owed an index with the whole grammar (20261103205037's
--- refs_grammar_owed) on every write of what the index reads, as the comments trigger before it is
--- and for the same reason: no SQL predicate finds a bare issue key, a `#id` or a short id. What
--- the index reads is the question and the document a `#id` in it resolves against (refs.ScopeOf,
--- refs.askScope): the document the ask's block is on, else the anchor's artifact_id, else the
--- document that owns it, else its issue, whose spec it belongs to then.
--- The update is a trigger of its own with a WHEN of its own, as the comments trigger's is, because
--- `update of ... anchor` fires on every anchor write and the anchor writes a settlement makes
--- change no edge: docs/marks.go rewrites anchor.quote and anchor.orphaned as a quote moves, and
--- docs/anchor_blocks.go writes anchor.block_id. Neither calls refs.replaceRefs, so without the
--- WHEN each such row stays owed until a drain re-indexes a text that has not changed. Only the
--- anchor's artifact_id is read, so only that part of it is compared. The insert is a trigger of
--- its own because a WHEN clause of an insert trigger may not name OLD.
--- block_id is read by no scope: it keys the question map of the document the block is on
--- (refs.QuestionMap), which is what the two triggers below owe that document's scope for, and the
--- drain of that scope re-indexes this ask with every other source of it.
---
--- The last two triggers owe that document's whole scope rather than the ask: an ask that gains or
--- changes its block is the settlement of a question block, and every `#id` naming that block,
--- written anywhere in the document's scope before it settled, resolves from then on. They are two
--- triggers for the reason the pair above is.
--- All four ride in one migration: they are triggers of one table, so one transaction holds asks'
--- lock once (0124's precedent, whose rule is one table's lock per migration).
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:8193f3bc1eb114d1dfa583c5703046d50f4cc07b272e1fdc33bd66a2f2a40871
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:412afd1c0cf016dc859814971a1af9e97bb9abcab712abaf5e56e710609a37b1
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:d1429be2f3b1072676ee9e895168772916dcae9cea7dc0365dfc378e266785be
+-- replaces: 20261103205039_asks_refs_grammar_trigger.up.sql sha256:a53bcd9cfaf08787ead06272a8cfc1a1146050b6ac9fe8e22ace13523bf87ddb
 create trigger asks_refs_grammar_owed_insert after insert on asks
   for each row execute function refs_grammar_owe('ask');
 create trigger asks_refs_grammar_owed_update

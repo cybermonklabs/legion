@@ -54,10 +54,6 @@ func (s *testSessionStore) generation(login string) int64 {
 	return s.generations[login]
 }
 
-// testPeopleStore is auth.PeopleStore in memory. A sign-in under another subject than the one it
-// holds for the address ends the address's sessions in sessions, as peoplestore.PgPeopleStore does. now
-// stands in for the database's clock: it dates each sign-in and confirmation, and Membership
-// answers a confirmation's age by it; nil is time.Now.
 type testPeopleStore struct {
 	mu       sync.Mutex
 	people   map[string]testPerson
@@ -65,8 +61,6 @@ type testPeopleStore struct {
 	now      func() time.Time
 }
 
-// testPerson is one person's row in testPeopleStore: ConfirmedAt is the store clock's time of
-// the last confirmation, zero for none.
 type testPerson struct {
 	RefreshToken string
 	Subject      string
@@ -128,25 +122,16 @@ func (s *testPeopleStore) Membership(_ context.Context, email string) (auth.Pers
 	return membership, found, nil
 }
 
-func (s *testPeopleStore) Confirm(_ context.Context, email, refreshToken string) error {
+func (s *testPeopleStore) ConfirmJudged(_ context.Context, email string, judged auth.PersonMembership, refreshToken string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	person := s.people[email]
-	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
-	s.people[email] = person
-	return nil
-}
-
-func (s *testPeopleStore) ConfirmSubject(_ context.Context, email, subject, refreshToken string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	person := s.people[email]
-	if person.Subject != subject {
-		return nil
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken || person.Subject != judged.Subject {
+		return false, nil
 	}
 	person.RefreshToken, person.ConfirmedAt = refreshToken, s.clock()
 	s.people[email] = person
-	return nil
+	return true, nil
 }
 
 func (s *testPeopleStore) End(_ context.Context, email string) error {
@@ -165,7 +150,6 @@ func (s *testPeopleStore) get(email string) (testPerson, bool) {
 	return person, found
 }
 
-// testSigningKey is the one-key set the package's session cookies are signed with.
 var testSigningKey = auth.SingleSigningKey("signing-key")
 
 func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
@@ -180,8 +164,6 @@ func cookieRequest(t *testing.T, email string, generation int64) *http.Request {
 	return request
 }
 
-// A test or local harness header names a person by email; Dispatch's form of it is lowercased,
-// and the person is recorded as having signed in, which is what makes them assignable.
 func TestHeaderIdentityNamesThePersonLowercasedAndRecordsThem(t *testing.T) {
 	people := newTestPeopleStore(nil)
 	identity := HeaderIdentity{People: people}
@@ -274,8 +256,6 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"SIGNIN_UNAVAILABLE"`) || !strings.Contains(w.Body.String(), "try again in a minute") {
 		t.Errorf("sign-in issuer unreachable: status %d body %s, want 503 SIGNIN_UNAVAILABLE", w.Code, w.Body.String())
 	}
-	// An issuer outage that is not the sign-in's (a service-account token's issuer) is not
-	// SIGNIN_UNAVAILABLE: only ErrSignInUnavailable answers that, whatever else the error carries.
 	w = httptest.NewRecorder()
 	WriteError(w, fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "SIGNIN_UNAVAILABLE") {
@@ -288,11 +268,11 @@ func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
 	}
 }
 
-func (s *testPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
+func (s *testPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	person, found := s.people[email]
-	if !found || person.Subject != subject {
+	person := s.people[email]
+	if person.RefreshToken == "" || person.RefreshToken != judged.RefreshToken {
 		return false, nil
 	}
 	if err := s.sessions.RevokeSessions(ctx, email); err != nil {

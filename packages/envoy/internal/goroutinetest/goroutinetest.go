@@ -1,5 +1,3 @@
-// Package goroutinetest reads the goroutine dump, for a test that waits on what another goroutine
-// is doing at a point the code under test neither logs nor signals.
 package goroutinetest
 
 import (
@@ -10,8 +8,6 @@ import (
 	"strings"
 )
 
-// Traces returns the trace of every goroutine in the process, read from one dump of them all. Each
-// trace opens with its header line, "goroutine <id> [<state>]:".
 func Traces() []string {
 	dump := make([]byte, 1<<20)
 	for {
@@ -23,20 +19,45 @@ func Traces() []string {
 	}
 }
 
-// ID returns the calling goroutine's id, which the runtime gives no other goroutine.
 func ID() uint64 {
-	header := make([]byte, 64)
-	header = header[:runtime.Stack(header, false)]
-	// The trace opens with "goroutine <id> ".
-	id, err := strconv.ParseUint(strings.Fields(string(header))[1], 10, 64)
+	buf := make([]byte, 64)
+	header := string(buf[:runtime.Stack(buf, false)])
+	return parseID(strings.Fields(header)[1], header)
+}
+
+func parseID(token, trace string) uint64 {
+	id, err := strconv.ParseUint(token, 10, 64)
 	if err != nil {
-		panic(fmt.Sprintf("read the goroutine id from %q: %v", header, err))
+		panic(fmt.Sprintf("read the goroutine id from %q: %v", trace, err))
 	}
 	return id
 }
 
-// Live reports whether the goroutine with the id ID returned has yet to return.
 func Live(id uint64) bool {
+	_, live := Trace(id)
+	return live
+}
+
+func Trace(id uint64) (string, bool) {
 	header := fmt.Sprintf("goroutine %d ", id)
-	return slices.ContainsFunc(Traces(), func(trace string) bool { return strings.HasPrefix(trace, header) })
+	traces := Traces()
+	if index := slices.IndexFunc(traces, func(trace string) bool { return strings.HasPrefix(trace, header) }); index >= 0 {
+		return traces[index], true
+	}
+	return header + "has returned", false
+}
+
+func Running(frame string) []uint64 {
+	var ids []uint64
+	for _, trace := range Traces() {
+		if !strings.Contains(trace, frame) {
+			continue
+		}
+		fields := strings.Fields(trace)
+		if len(fields) < 2 {
+			continue
+		}
+		ids = append(ids, parseID(fields[1], trace))
+	}
+	return ids
 }

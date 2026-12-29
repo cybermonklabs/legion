@@ -6,14 +6,12 @@ import {
   type IssueTab,
   issueTabForRoute,
   parseIssuePath,
+  threadsTabOn,
+  threadsTabRoute,
+  unknownToShell,
 } from "./page-routes";
 import { buildDispatchReference, parseDispatchReference, referenceRouteFromHref } from "./routes";
 
-// Threads' addresses (dispatch://INFRA-5704/spec#b-r-addresses, R12): `/issues/<KEY>/threads` is
-// the list, and `/issues/<KEY>/threads/<id>` a record of it. Both are pages of the new issue page
-// alone, which no reader of text reads as a reference, and no tab of today's page.
-
-/** A record's id as the server writes one. */
 const RECORD = "0b6f3c1e-58a4-4d6e-9c41-7f2d8e1a9b30";
 
 test("/issues/<KEY>/threads is the Threads route, and names no record", () => {
@@ -26,7 +24,6 @@ test("/issues/<KEY>/threads/<id> is the Threads route of that record, as the add
     kind: "threads",
     record: RECORD,
   });
-  // The id is the address's own, decoded; the view says whether it names a record (R12).
   expect(parseIssuePath("/issues/ACME-1/threads/not%20a%20uuid")).toEqual({
     key: "ACME-1",
     kind: "threads",
@@ -49,8 +46,6 @@ test("the Threads route builds its own path back, with and without a record", ()
 });
 
 test("dispatch://<KEY>/threads and Threads' pages read in text as no reference", () => {
-  // The server's `text` indexes neither form, so neither cites anything here, as Dashboard's
-  // page cites nothing.
   for (const reference of ["dispatch://ACME-1/threads", `dispatch://ACME-1/threads/${RECORD}`]) {
     expect(parseDispatchReference(reference), reference).toBeUndefined();
   }
@@ -69,15 +64,13 @@ test("the Threads route's own reference is the issue", () => {
   );
 });
 
-// R18: each address today's page answers keeps the tab it opened, so the threads route changes
-// nothing that today's page draws for them.
 test("each address of today's page opens the tab it opened before the Threads route", () => {
   const tabs: readonly (readonly [string, IssueTab])[] = [
     ["/issues/ACME-1", "spec"],
     ["/issues/ACME-1/spec", "spec"],
     ["/issues/ACME-1/verification", "verification"],
     ["/issues/ACME-1/plan", "plan"],
-    ["/issues/ACME-1/steps", "steps"],
+    ["/issues/ACME-1/steps", "plan"],
     ["/issues/ACME-1/activity", "activity"],
     ["/issues/ACME-1/children", "children"],
     ["/issues/ACME-1/artifacts", "artifacts"],
@@ -95,4 +88,27 @@ test("each address of today's page opens the tab it opened before the Threads ro
     if (route === undefined) throw new Error(`${path} names no route`);
     expect(issueTabForRoute(route, undefined), path).toBe(tab);
   }
+});
+
+test("the Threads route opens the Threads tab", () => {
+  for (const path of ["/issues/ACME-1/threads", `/issues/ACME-1/threads/${RECORD}`]) {
+    const route = parseIssuePath(path);
+    if (route === undefined) throw new Error(`${path} names no route`);
+    expect(issueTabForRoute(route, undefined), path).toBe("threads");
+  }
+});
+
+test("today's page knows the Threads route only behind ?threads=1", () => {
+  const path = `/issues/ACME-1/threads/${RECORD}`;
+  expect(unknownToShell(path)).toBe(true);
+  expect(unknownToShell(path, false, "?threads=0")).toBe(true);
+  expect(unknownToShell(path, false, "?threads=1")).toBe(false);
+  expect(unknownToShell(path, false, "?q=x&threads=1")).toBe(false);
+  expect(unknownToShell(path, true)).toBe(false);
+  expect(unknownToShell("/issues/ACME-1/conversation", false, "")).toBe(false);
+  expect(threadsTabOn("?threads=1")).toBe(true);
+  expect(threadsTabOn("?threads=true")).toBe(false);
+  expect(threadsTabRoute(path, "?threads=1")).toBe(true);
+  expect(threadsTabRoute("/issues/ACME-1/conversation", "?threads=1")).toBe(false);
+  expect(threadsTabRoute(path, "")).toBe(false);
 });

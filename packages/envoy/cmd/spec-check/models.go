@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 )
 
-// modelCode finds the caller's repository only when specgraph looks up a models selector.
 type modelCode struct {
 	dir     string
 	code    specgraph.ModelCode
@@ -30,7 +29,6 @@ func (m *modelCode) Find(t specgraph.Test) (int, error) {
 }
 
 func modelRepoRoot(dir string) (string, error) {
-	// The standard layout identifies the caller's root, even inside another Git work tree.
 	parent := filepath.Dir(dir)
 	if filepath.Base(dir) == "spec" && filepath.Base(parent) == ".dispatch" {
 		return filepath.Dir(parent), nil

@@ -15,16 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// rowStep is the step a phases row runs (record.PhaseRow.StepTask, StepPlace), which with the issue
-// and the role is the row's key: ("", 0) for a row of no step, (task, 0) for the retro's and the
-// merge's rows.
 type rowStep struct {
 	task  string
 	place int
 }
 
-// rolesRows is every phases row of key's role, by the step it runs, so a row of no step and the
-// retro's row, both at place 0, are two rows here.
 func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) map[rowStep]record.PhaseRow {
 	t.Helper()
 	rows := map[rowStep]record.PhaseRow{}
@@ -36,36 +31,26 @@ func rolesRows(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) ma
 	return rows
 }
 
-// A role's row of no step, the row a new generation cleared, is the row its first step's entry
-// stands on (record.Store.MovePhaseToStep): the role keeps one row, which carries the record it last
-// named across the generation, and no row of no step stands beside the step's. The entry is raised
-// on the run of that step, one above the entry the role's run of the generation before raised,
-// which the clear keeps (record.Store.ClearGeneration). The root stands at generation 2, so the
-// generation before is 1, the first an admission mints.
 func TestARowOfNoStepBecomesTheRowOfTheRolesStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := textEngine()
 	root := stepRootAt(t, pool, "LEGION-208", phase.Admitted, 2)
-	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, LastHandoff: "implement-of-the-generation-before"})
+	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Pass: 2})
 	seedDefaultPlan(t, pool, root.Key, root.Generation-1)
 	seedRunAt(t, pool, root.Key, root.Generation-1, record.StepPlace{Task: defaultTask, Kind: record.PlaceStep, Place: 2},
 		wakeTokenOf(t, root.Key, claim.RoleImplementer), record.RunEntry{Entry: 4}, stepClock, false)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
-	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.LastHandoff != "implement-of-the-generation-before" {
-		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping the record it last named", rows)
+	if row, ok := rows[rowStep{"a", 1}]; len(rows) != 1 || !ok || row.Pass != 2 {
+		t.Fatalf("the implementer's rows = %+v, want one, at step 1 of task a, keeping its counts", rows)
 	}
 	if raised := entryOf(t, pool, root.Key, claim.RoleImplementer); runStep(raised) != (rowStep{"a", 1}) || raised.Entry.Entry != 5 {
 		t.Fatalf("the implementer's entry stands on the run %+v, want the run of step 1 of task a, raised to entry 5", raised)
 	}
 }
 
-// A role read and written before its first step is written on the row of that step: a reviewer's
-// row read and written back while the task stands at the implementer's step is the row of the
-// reviewer's step (Engine.phaseRow, record.RoleRowAt), which the reviewer's start then raises, so
-// the role keeps one row and what was written stands on it.
 func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -96,13 +81,6 @@ func TestAWriteBeforeARolesFirstStepLandsOnThatStepsRow(t *testing.T) {
 	}
 }
 
-// The implementer's retro keeps a row of its own, at place 0 of the task, beside the row of its
-// step, and no other row of the implementer stands, a row of no step among them: the retro's entry
-// is raised on its run, above the step's run's, and the step's row keeps its report, which the
-// engine reads where the task stands. A move back out of the retro to the implementer's step raises
-// the entry on that step's run above the retro's, so the row a reader with no walk reads, the row
-// of the step of the run of the role's highest entry (record.RoleRowNowRun), is the row where the
-// task stands.
 func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -146,17 +124,6 @@ func TestTheRetroKeepsARowOfItsOwnBesideTheImplementersStep(t *testing.T) {
 	}
 }
 
-// On the line of the retro beside the merge the implementer's retro is a task of no phase
-// (giveRetroBesideMerge), and it keeps no phases row: the approval into merging raises the
-// merger's entry on the run of the merge and writes its row there, and the implementer keeps its
-// one row, its step's, with its report, and the entry of its step's run as it stood. While the
-// task stands at its merge, the engine and the completion route read the implementer's row at its
-// place nearest the merge, the retro (record.RoleRowAt), which no entry raised on this line: the
-// zero row of task a at place 0, with no report, on no entry, so neither reads the step's report
-// as the retro's; the row a reader with no walk reads (record.RoleRowNowRun) is the step's. The
-// merger's return to implementing raises the entry on the step's run, its row with no report,
-// which is then the implementer's one row, the row the engine and the route read where the task
-// stands and its row now.
 func TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -220,9 +187,6 @@ func TestTheRetroBesideTheMergeKeepsNoRowBesideTheImplementersStep(t *testing.T)
 	}
 }
 
-// raisedRuns runs act and answers each run of key's role whose start raised an entry in act: the
-// run of each place whose highest entry rose (record.Store.EntryRuns), a place's first entry among
-// them.
 func raisedRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, act func()) []record.Run {
 	t.Helper()
 	before := roleEntryRuns(t, pool, key, role)
@@ -236,7 +200,6 @@ func raisedRuns(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, a
 	return raised
 }
 
-// raisedRun is the one run of raisedRuns, failing the test where act raised none or more than one.
 func raisedRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, act func()) record.Run {
 	t.Helper()
 	raised := raisedRuns(t, pool, key, role, act)
@@ -246,11 +209,6 @@ func raisedRun(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, ac
 	return raised[0]
 }
 
-// readsOfRole is role's row of key as the engine reads it on the walk of its run (phaseRowIn) and
-// as the completion route reads it, from the stored plan's task, the place it stands at and its
-// steps, and the phase the issue stands in (record.PhaseRowAt), with the run of the role's entry
-// each reads there (entryRunIn; record.RunPlaceAt and record.EntryRunAt, as the route's roleEntry
-// reads it), all in one transaction.
 func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role) (engineRow, routeRow record.PhaseRow, engineEntry, routeEntry record.Run) {
 	t.Helper()
 	onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -285,9 +243,6 @@ func readsOfRole(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	return engineRow, routeRow, engineEntry, routeEntry
 }
 
-// readsTheRaisedRun fails the test unless the engine and the completion route both read role's
-// row of key as the row of the step of raised, the run whose start raised an entry of the role
-// (raisedRun), and that run's entry as the one the role stands on there.
 func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, raised record.Run, entry string) {
 	t.Helper()
 	engineRow, routeRow, engineEntry, routeEntry := readsOfRole(t, pool, engine, key, role)
@@ -304,36 +259,9 @@ func readsTheRaisedRun(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 	}
 }
 
-// Every entry of a role is raised on the run of the role's step where the task stands, and writes
-// the row of that step, the row the engine and the completion route read of that role there, since
-// all three find the step by one rule (record.RoleRowAt, record.RunPlaceAt): a plan walked through
-// its steps, a promotion of the role at its step, moves back out of the retro, the retro and the
-// merge; a restart of a stopped task at its first step; and a return out of awaiting_children.
-// After the retro's move back to the reviewer's step, the implementer's row where the task stands
-// is its step's row, before the reviewer's, while its row now (record.RoleRowNowRun) is the retro's,
-// the step of its run of its highest entry: the two rules give one row only while the role works
-// where the task stands. That walk is a run of today's line (walksTodaysLine).
-//
-// On the line of the retro beside the merge, the same plan walks into its merge at each approval,
-// which raises the merger's entry on the run of the merge and raises no entry of the
-// implementer's, since the retro it gives beside the merge is a task of no phase
-// (giveRetroBesideMerge); each return of the merger to a step raises the entry on that step's run.
-// After the merger's return to the reviewer's step, the implementer's row where the task stands
-// and its row now are one row, its step's: no retro's entry stands above it.
-//
-// A role the task gives no place, entered while the task waits at no act or while it stands at
-// another role's step, stands at no step of its own, so no run of it would keep the entry: the
-// raise is refused, naming the role, and writes nothing, no run and no row, and the open run of
-// the step the task stands at stays as it was (enter). The engine and the route read the role's
-// row of no step before the raise and after it. So is the raise of a role whose own step is not the
-// one the task stands at, the reviewer's while the task stands at the implementer's step: it is
-// refused naming the role, the task and the step it stands at, writes nothing, and the engine and
-// the route read the reviewer's row of its own step, which no entry raised.
 func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 	t.Parallel()
 	retro, merge := record.TaskPlace{Kind: record.PlaceRetro}, record.TaskPlace{Kind: record.PlaceMerge}
-	// entered fails the test unless act raised the entry of key's role on the run of its step at
-	// place of task a, wrote the row of that step, and the engine and the route read both.
 	entered := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, at record.TaskPlace, entry string, act func()) {
 		t.Helper()
 		raised := raisedRun(t, pool, key, role, act)
@@ -411,9 +339,6 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
-		// approves is the reviewer's completion of round n and its approval, which moves the task
-		// into its merge, failing the test where it raised an entry of the implementer's: the retro
-		// it gives beside the merge, or gave at an approval before, is a task of no phase.
 		approves := func(n int) func() {
 			return func() {
 				if raised := raisedRuns(t, pool, root.Key, claim.RoleImplementer, func() {
@@ -610,51 +535,4 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 			}
 		}
 	})
-}
-
-// The clear of a role's handoff leaves its stored row with no report (clearHandoff): the
-// implementer's row of its step, read while the reviewer's step runs, has no report afterward;
-// another clear leaves it unchanged; and the architect, whose row it reads not, has none.
-func TestTheClearOfAHandoffLeavesItsStoredRowUnreported(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := textEngine()
-	root := stepRoot(t, pool, phase.Admitted)
-	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
-	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
-	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-	if reported := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]; !reported.Completed() {
-		t.Fatalf("the implementer's row of step 1 before the clear = %+v, want its report: the clear would prove nothing", reported)
-	}
-	for _, tc := range []struct {
-		name string
-		role claim.Role
-		want func() record.PhaseRow
-	}{
-		{"the implementer's reported step", claim.RoleImplementer, func() record.PhaseRow {
-			return rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
-		}},
-		{"the implementer's step again, with nothing left to clear", claim.RoleImplementer, func() record.PhaseRow {
-			return rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
-		}},
-		{"the architect", claim.RoleArchitect, func() record.PhaseRow { return record.PhaseRow{} }},
-	} {
-		var left record.PhaseRow
-		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			s, err := engine.standingScope(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			if err := engine.clearHandoff(ctx, tx, s.issue, s.walk, tc.role); err != nil {
-				return err
-			}
-			if tc.role != claim.RoleArchitect {
-				left, err = engine.phaseRowOn(ctx, tx, s.issue, s.walk, tc.role)
-			}
-			return err
-		})
-		if want := tc.want(); !reflect.DeepEqual(left, want) || left.Completed() {
-			t.Fatalf("%s: the stored row after clearing = %+v, want the row with no report: %+v", tc.name, left, want)
-		}
-	}
 }

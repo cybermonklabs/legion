@@ -22,7 +22,6 @@ func TestMeaningVectorProjectRecreateAfterReset(t *testing.T) {
 		}
 	}
 	exec(`insert into projects (key,name,default_assignee) values ('MVRESET','Reset','alice@example.test')`)
-	// A partition outlives resetDatabase's truncation, regardless of who created it.
 	exec(`create table if not exists public.meaning_vectors_p_mvreset partition of public.meaning_vectors for values in ('MVRESET')`)
 	exec(`truncate public.projects cascade`)
 	exec(`insert into projects (key,name,default_assignee) values ('MVRESET','Reset','alice@example.test')`)
@@ -124,8 +123,8 @@ func TestMeaningVectorOrphanPartitionDoesNotStopOtherBuilds(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process-wide logger to check per-project errors.
 func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T) {
-	// Not parallel: it replaces the process-wide logger to check per-project errors.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -166,8 +165,8 @@ func TestMeaningVectorPartitionFailureDoesNotStopLaterAttachOrBuild(t *testing.T
 	}
 }
 
+//nolint:paralleltest // it replaces the process-wide logger to check the lock-timeout level.
 func TestMeaningVectorPartitionLockTimeoutIsInformational(t *testing.T) {
-	// Not parallel: it replaces the process-wide logger to check the lock-timeout level.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
@@ -217,8 +216,8 @@ func (w *cancelOnPartitionLog) Write(p []byte) (int, error) {
 	return n, err
 }
 
+//nolint:paralleltest // it replaces the process-wide logger to cancel after the first failure.
 func TestMeaningVectorPartitionCancellationStopsLaterProjects(t *testing.T) {
-	// Not parallel: it replaces the process-wide logger to cancel after the first failure.
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {

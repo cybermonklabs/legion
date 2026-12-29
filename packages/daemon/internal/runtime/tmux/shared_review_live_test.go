@@ -2,13 +2,6 @@
 
 package tmux
 
-// The tmux arm uses the real private server, Spawn and Resume. Every observation command runs
-// through sharedReviewCommand with the pane agent's captured cwd/environment. The pod arm runs
-// the same fixture and verifier through as_role; neither arm has a separate acceptance rule.
-// The resume-directory arm runs the pinned Oh My Pi in its panes instead of the stand-in, and
-// reads where each resumed session runs from that agent's own bash command and from /proc
-// (resumeDirectoryProof).
-
 import (
 	"bytes"
 	"encoding/json"
@@ -23,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
@@ -57,11 +52,9 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		p.observe("fresh", first, registration.SessionID, "local-edit")
 		p.verify("round", "fresh")
 
-		// The scratch-worktree observation has already proved the issue edit survived. Only now
-		// replace the test-owned program and commit B normally, moving the actual checkout HEAD.
 		moved := p.workflow("advance").stdout
 		moved = strings.TrimSpace(moved)
-		if err := p.r.rt.Suspend(testwait.Context(t), loc); err != nil {
+		if err := p.r.rt.Stop(testwait.Context(t), loc); err != nil {
 			t.Fatal(err)
 		}
 		awaitGone(t, p.r.rt, loc, "the reviewer's suspend")
@@ -81,8 +74,6 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		p.verify("relaunch", "resumed", filepath.Join(p.evidence, "fresh"))
 	})
 
-	// Isolated, real reviewer launches reproduce the old launch/tool behavior. A control passes
-	// only if the identical verifier reports its intended diagnostic and no other failed check.
 	for _, control := range []struct{ name, diagnostic string }{
 		{"neutral-cwd", "C53_CWD"},
 		{"reviewer-git-filter", "C53_EXTERNAL_DIFF"},
@@ -92,7 +83,7 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		t.Run(control.name, func(t *testing.T) {
 			p := newSharedReviewProof(t, fixture, filepath.Join(evidence, control.name), source, control.name)
 			if control.name == "actual-B-recorded-A" {
-				p.workflow("advance") // Keep p.head/task at A; move the real fixture checkout to B.
+				p.workflow("advance")
 			}
 			launch, _, registration := p.spawn()
 			attribution := "local-edit"
@@ -104,11 +95,6 @@ func TestSharedReviewerInTmuxLive(t *testing.T) {
 		})
 	}
 
-	// The pinned Oh My Pi itself, in real worker-shim panes and with no stand-in agent: a reviewer
-	// session recorded in a directory that still exists, resumed from the issue workspace through
-	// the runtime's Resume, runs in LEGION_WORKSPACE at the recorded commit, and the control whose
-	// launch prefix takes --resume-in-cwd out of the same launch runs in the recorded directory.
-	// Each recorded directory has a rig of its own (resumeDirectoryProof).
 	t.Run("real-omp-resume-directory", func(t *testing.T) {
 		omp := testbin.OMP(t)
 		for _, recorded := range []string{resumeDirectoryRetiredClone, resumeDirectoryFormerWorkspace} {
@@ -123,6 +109,7 @@ type sharedReviewProof struct {
 	t                       *testing.T
 	r                       *rig
 	fixture, evidence       string
+	python                  string
 	source, git, base, head string
 	ws                      workspace.Workspace
 	f                       fixturegit.Runner
@@ -139,19 +126,18 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
 		})
 	}
-	// The reviewer-git-filter control puts the old reviewer's git filter where an operator puts a
-	// directory of their own on every pane's PATH: the `runtime.tmux.pane_env` PATH, right behind
-	// the launcher directory, so the pane's git wrapper runs the filter as the first git it finds
-	// after itself.
+	pythonLinkDir, python := hosttool.LinkDir(t, "python3")
+	paneDirs := []string{pythonLinkDir, rigPathMarker}
 	filter := ""
 	if control == "reviewer-git-filter" {
 		filter = filepath.Join(evidence, "fixture-reviewer-filter")
-		adjust = append(adjust, func(opts *Options) {
-			opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, filter, rigPathMarker)}
-		})
+		paneDirs = slices.Insert(paneDirs, 0, filter)
 	}
+	adjust = append(adjust, func(opts *Options) {
+		opts.PaneEnv = map[string]string{"PATH": rigPaneEnvPath(opts.StateDir, paneDirs...)}
+	})
 	r := newRig(t, adjust...)
-	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, source: source,
+	p := &sharedReviewProof{t: t, r: r, fixture: fixture, evidence: evidence, python: python, source: source,
 		git: fixturegit.CompiledGit(t), f: fixturegit.Isolated(t, t.TempDir()), control: control}
 	var err error
 	p.ws, err = workspace.Location(r.stateDir, ghrepo.MustParse("acme/widgets"), "LEGION-15")
@@ -202,8 +188,6 @@ func (p *sharedReviewProof) spec(head string) runtime.SpawnSpec {
 func (p *sharedReviewProof) spawn() (sharedReviewLaunch, runtime.Locator, claim.RegisterRequest) {
 	p.t.Helper()
 	spec := p.spec(p.head)
-	// The launcher directory's wrappers are installed over the PATH the reviewer's pane gets, so
-	// the git wrapper runs the first git that PATH holds after them, as the pane's own does.
 	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.r.rt.paneLaunchPath(), paneuser.Modes{}); err != nil {
 		p.t.Fatal(err)
 	}
@@ -222,7 +206,6 @@ func (p *sharedReviewProof) capture(loc runtime.Locator, registration claim.Regi
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	// Keep the stand-in's actual session/argv, including --resume, beside the role observations.
 	report, err := os.ReadFile(filepath.Join(cwd, fmt.Sprintf("standin-%d.json", pid)))
 	if err != nil {
 		p.t.Fatal(err)
@@ -266,7 +249,7 @@ func (p *sharedReviewProof) observe(stage string, launch sharedReviewLaunch, ses
 
 func (p *sharedReviewProof) verify(mode, stage string, args ...string) {
 	p.t.Helper()
-	argv := append([]string{"python3", filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
+	argv := append([]string{p.python, filepath.Join(p.fixture, "verify.py"), mode, filepath.Join(p.evidence, stage)}, args...)
 	result := sharedReviewCommand(p.t, p.ws.Dir, p.f.Env, argv...)
 	if err := os.WriteFile(filepath.Join(p.evidence, stage+"-verifier.log"), []byte(result.stdout+result.stderr), 0o644); err != nil {
 		p.t.Fatal(err)
@@ -303,8 +286,6 @@ func (r sharedReviewRun) ok(t *testing.T, what string) sharedReviewRun {
 	return r
 }
 
-// sharedReviewCommand runs argv in dir under env alone, in a process group killed at the test's
-// deadline. In particular, it never substitutes the test harness environment for the agent's.
 func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string) sharedReviewRun {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -317,7 +298,7 @@ func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	if ctx.Err() != nil {
-		t.Fatalf("%q in %s did not return before the test's deadline: %s", argv, dir, stderr.String())
+		t.Fatalf("%q in %s did not return before its testwait bound expired: %s", argv, dir, stderr.String())
 	}
 	code := 0
 	if err != nil {
@@ -330,43 +311,25 @@ func sharedReviewCommand(t *testing.T, dir string, env []string, argv ...string)
 	return sharedReviewRun{stdout: stdout.String(), stderr: stderr.String(), code: code}
 }
 
-// The two directories a reviewer session is recorded in before its resume (resumeDirectoryProof):
-// the retired review clone an earlier build kept for the issue (workspace.ReviewLocation), and the
-// ordinary workspace of the same issue under another owner and repository (workspace.Location on
-// resumeDirectoryFormer), which a launch of the issue on that repository works in.
 const (
 	resumeDirectoryRetiredClone    = "retired-review-clone"
 	resumeDirectoryFormerWorkspace = "former-workspace"
 )
 
-// resumeDirectoryFormer is the other owner and repository of the former workspace.
 var resumeDirectoryFormer = ghrepo.MustParse("acme-former/gadgets")
 
-// dropResumeInCWD is the control's launch prefix: it takes every --resume-in-cwd word out of the
-// command the runtime builds and runs the rest in its place, so the pane runs the Oh My Pi the
-// runtime launched, less that option.
 var dropResumeInCWD = []string{"/bin/sh", "-c", `for word do shift; [ "$word" = --resume-in-cwd ] || set -- "$@" "$word"; done; exec "$@"`, "drop-resume-in-cwd"}
 
-// recordSession is the recording launch's prefix, setup and no evidence: it starts the pane's Oh
-// My Pi in dir, under `--session-id id` before the runtime's own arguments. The runtime's fresh
-// launch names no session, and an Oh My Pi started so writes no session file before its session
-// holds a message, which this arm never sends, having no prompt for it; one started under
-// --session-id writes the file, its header naming its directory, as it starts. So the resumes
-// after it have a recorded file to resume, by the file and by the id.
 func recordSession(dir, id string) []string {
 	return []string{"/bin/sh", "-c", `cd "$1" && id=$2 && shift 2 && agent=$1 && shift && exec "$agent" --session-id "$id" "$@"`, "record-session", dir, id}
 }
 
-// newSessionID is a fresh session id in the form --session-id takes: a lowercase UUID, here a
-// random one of version 4.
 func newSessionID(t *testing.T) string {
 	t.Helper()
 	h := randomHex(t, 16)
 	return h[0:8] + "-" + h[8:12] + "-4" + h[13:16] + "-8" + h[17:20] + "-" + h[20:32]
 }
 
-// realOmp has a rig's runtime launch the pinned Oh My Pi at omp behind prefix, its panes under the
-// `legion` profile of the rig's HOME: the runtime's own Oh My Pi launch, with no stand-in.
 func realOmp(omp string, prefix []string) func(*Options) {
 	return func(opts *Options) {
 		opts.Launchers[runtime.BackendOmp] = NewOmpLauncher(prefix, shellprefix.Word(omp))
@@ -376,24 +339,6 @@ func realOmp(omp string, prefix []string) func(*Options) {
 	}
 }
 
-// resumeDirectoryProof is one recorded directory's arm of real-omp-resume-directory. The issue
-// workspace W, LEGION_WORKSPACE, is at the recorded commit A, and the recorded directory, a
-// detached worktree of the same clone at A, stays for the whole arm. A real reviewer pane records
-// its session there, through a test-owned launch prefix (recordSession), which is setup and no
-// evidence: it starts the pane's Oh My Pi in the recorded directory, as an earlier build's
-// reviewer ran in the retired review clone, and names a session id the test made. The former
-// workspace's pane is also a launch on the other repository, whose workspace it is, so the
-// runtime starts that pane there itself. Its directory and its session come from the agent's own
-// answers over the stream, a bash command and get_state, never from a registration, which a real
-// Oh My Pi with no plugin makes none of; then its pane is suspended and gone, and the session file
-// must name the recorded directory. Three resumes from W follow, each of the pane before it, with
-// no recording prefix: the control, through a runtime whose launch prefix drops --resume-in-cwd
-// (dropResumeInCWD), by the recorded file, which must run in the recorded directory; then the
-// runtime's own Resume by the recorded file and by the session's id, which must run in W at A in
-// the same session, with the recorded directory still there and the agent's /proc command line
-// holding the resume and --resume-in-cwd after it. The control runs first, so it reads the
-// session as it was recorded. Each launch's answers are an evidence file under evidence, and each
-// passed resume logs its PASS line for the script.
 func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded string) {
 	p := newSharedReviewProof(t, fixture, evidence, source, "", realOmp(omp, nil))
 	home := ""
@@ -403,7 +348,6 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 		}
 	}
 	testbin.OMPHome(t, omp, home)
-	// A provider nothing listens on: the arm sends no prompt, so no model is asked anything.
 	testbin.WriteOMPProfile(t, home,
 		"providers:\n  operator:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n"+
 			"    apiKey: unused\n    models:\n      - id: resume-test\n        name: Resume test\n",
@@ -499,10 +443,6 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 	}
 }
 
-// realOmpSpec is the reviewer's launch at the recorded commit as spec builds it, also told
-// AWS_EC2_METADATA_DISABLED, as testbin.OMPEnviron tells every real-binary run: a pane holds it
-// only where the daemon's environment does, which here is this test process's own, and without it
-// a real Oh My Pi may ask an instance metadata service for a credential.
 func (p *sharedReviewProof) realOmpSpec() runtime.SpawnSpec {
 	p.t.Helper()
 	spec := p.spec(p.head)
@@ -510,8 +450,6 @@ func (p *sharedReviewProof) realOmpSpec() runtime.SpawnSpec {
 	return spec
 }
 
-// resumeDirectoryAnswer is what one real pane's Oh My Pi answered over the stream, and what /proc
-// says of it, as the arm's evidence file records it.
 type resumeDirectoryAnswer struct {
 	Stage           string   `json:"stage"`
 	Recorded        string   `json:"recordedDirectory"`
@@ -530,10 +468,6 @@ type resumeDirectoryAnswer struct {
 	sequence        uint64
 }
 
-// askOmp asks the Oh My Pi of loc's pane, once its shim has connected after the connection
-// numbered after, to run `pwd -P; git rev-parse HEAD` with its own bash command, and then for its
-// state, and reads its process's cwd, command line and LEGION_WORKSPACE from /proc and those of its
-// pane's command. It writes the answer to <stage>.json under the proof's evidence directory.
 func (p *sharedReviewProof) askOmp(loc runtime.Locator, after uint64, stage, recorded, omp string) resumeDirectoryAnswer {
 	t := p.t
 	t.Helper()
@@ -604,16 +538,14 @@ func (p *sharedReviewProof) askOmp(loc runtime.Locator, after uint64, stage, rec
 	return answer
 }
 
-// suspend stops loc's pane through rt, the runtime that launched it, and waits until it is gone.
 func (p *sharedReviewProof) suspend(rt *Runtime, loc runtime.Locator, what string) {
 	p.t.Helper()
-	if err := rt.Suspend(testwait.Context(p.t), loc); err != nil {
-		p.t.Fatalf("Suspend %s: %v", what, err)
+	if err := rt.Stop(testwait.Context(p.t), loc); err != nil {
+		p.t.Fatalf("Stop %s: %v", what, err)
 	}
 	awaitGone(p.t, rt, loc, what+"'s suspend")
 }
 
-// sessionHeaderCwd is the directory the session header of an Oh My Pi session file names.
 func sessionHeaderCwd(t *testing.T, file string) string {
 	t.Helper()
 	raw, err := os.ReadFile(file)
@@ -633,7 +565,6 @@ func sessionHeaderCwd(t *testing.T, file string) string {
 	return ""
 }
 
-// physicalDir is dir with every link resolved, as `pwd -P` and /proc name a working directory.
 func physicalDir(t *testing.T, dir string) string {
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(dir)

@@ -1,38 +1,17 @@
-// The one read of a session's replay that session-settings-browser.ts makes through Dispatch's live
-// socket. It runs in the page (`page.evaluate`), as the page's own person, so it is self-contained:
-// it imports nothing and reads nothing of this module's scope.
-
-/** Where `readAgentReplay` subscribes, and how long it waits. */
 export interface AgentReplayRead {
-  /** Dispatch's live socket, `ws://` or `wss://` `<host>/ws/live`. */
   readonly url: string;
-  /** The session whose agent view is read. */
   readonly sessionId: string;
-  /** How long a replay may still follow Dispatch's verdict that the session is responding.
-   *  Dispatch sends the replay right after that verdict, and sends none when the session's history
-   *  is empty, so a replay that has not come by then is not coming. */
   readonly emptyAfterMs: number;
-  /** How long to wait for the replay at all: a session that did not answer Dispatch's replay
-   *  request may answer one of Dispatch's re-arms within it. */
   readonly timeoutMs: number;
 }
 
-/**
- * Subscribes `read.sessionId`'s agent view and resolves with the session's replay as Dispatch
- * relays it. Otherwise it rejects with an error that says which way it ended: Dispatch refused the
- * view, or ended it, the session answered with an empty replay, the session never answered
- * Dispatch's replay request, Dispatch sent nothing for the view, or the socket closed first.
- */
 export function readAgentReplay(read: AgentReplayRead): Promise<unknown> {
   const result = Promise.withResolvers<unknown>();
   const sub = "agent-replay";
   const seconds = read.timeoutMs / 1_000;
   const socket = new WebSocket(read.url);
-  // Dispatch's last verdict on whether the session answers on its control subject, null before
-  // its first.
   let responding: boolean | null = null;
   let settled = false;
-  // Cancels the wait for a replay after a responding verdict, while one runs.
   let cancelEmpty: (() => void) | undefined;
   const settle = (outcome: { readonly replay: unknown } | Error) => {
     if (settled) return;
@@ -72,7 +51,6 @@ export function readAgentReplay(read: AgentReplayRead): Promise<unknown> {
       return;
     }
     if (typeof frame !== "object" || frame === null || !("type" in frame)) return;
-    // A refusal names the subscription it refuses, or none for a frame Dispatch could not read.
     if (frame.type === "error" && (!("sub" in frame) || frame.sub === sub)) {
       const code = "code" in frame ? String(frame.code) : "";
       const reason = "message" in frame ? String(frame.message) : "";

@@ -2,6 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -10,25 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
-// Dispatch's runner judges what schema_migrations records of each version against the set's file
-// of that version before it applies anything, by the rule pgmigratetest.RunIdentityChecks holds it
-// to.
+//nolint:paralleltest // pgmigratetest.RunIdentityChecks swaps the default logger (logtest.SetDefault) to count the records pgmigrate logs through it.
 func TestMigrateJudgesTheRecordedIdentityOfEveryVersion(t *testing.T) {
-	// Not parallel: pgmigratetest.RunIdentityChecks swaps the default logger (logtest.SetDefault) to count the records pgmigrate logs through it.
 	pgmigratetest.RunIdentityChecks(t, versionTable, func(t *testing.T) (pgmigratetest.Database, pgmigratetest.Migrate) {
 		store := openEmptyTestStore(t)
 		return store.Pool, store.migrate
 	})
 }
 
-// The table main's runner from before identities leaves, as every production row is today,
-// records a version for every file of the shipped set and no name: the first boot of this runner
-// fills every row and refuses none (pgmigratetest.CheckVersionsOfAnEarlierRunner, which simulates
-// that table's shape with this runner and does not run main's). The check is the one
-// `envoy-dispatch versions` runs. The database is a copy of the newest template, whose every row
-// this runner recorded as it applied the set (openMigratedTestStore), so the check's first boot
-// applies nothing and the whole history is applied once per test binary, not again here;
-// TestMigrateCreatesEmptySchemaAndIsIdempotent is the boot that applies it to an empty database.
 func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 	t.Parallel()
 	store := openMigratedTestStore(t, latestVersion)
@@ -38,18 +30,6 @@ func TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated(t *testing.T) {
 		func(ctx context.Context) (*pgmigrate.VersionCheck, error) { return CheckVersions(ctx, databaseURL) }, files)
 }
 
-// Dispatch's runner gives its advisory key back between its first judgment of schema_migrations
-// (prepareVersionTable) and each migration, so another boot can record any version in between.
-// Before it applies a migration, the runner judges every row again against its whole set, so it
-// applies nothing while the table records a version under an identity the set refuses: here a
-// boot carrying 0001, 0002 and 0003 prepares, another boot then records version 3 under another
-// file, and the first boot's application of the pending 0002 is refused and leaves nothing, in
-// either apply mode. The control is the same sequence without the other boot's row, which applies
-// 0002.
-//
-// Control of the check itself: make pgmigrate.RecheckRecorded answer "not applied" without the
-// whole-table judgment when the version has no row, as it did when it read that version alone,
-// and the refused rows fail: 0002 is applied beside a version 3 the set refuses.
 func TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -109,5 +89,147 @@ func TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion(t *test
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // A failed isolation check can temporarily mutate shared migration metadata through a returned refusal.
+func TestVersionReaderRefusalsDoNotChangeLaterChecks(t *testing.T) {
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `create table schema_migrations (
+		version bigint primary key, name text, checksum text, applied_checksum text
+	)`); err != nil {
+		t.Fatalf("create the version table: %v", err)
+	}
+	databaseURL := store.Pool.Config().ConnString()
+	var ordinary, baseline pgmigrate.Migration
+	for _, migration := range shippedMigrations(t) {
+		if ordinary.Name == "" && migration.Baseline == nil && len(migration.Replaces) > 0 {
+			ordinary = migration
+		}
+		if migration.Baseline != nil {
+			baseline = migration
+		}
+	}
+	if ordinary.Name == "" || baseline.Name == "" || !slices.ContainsFunc(baseline.Baseline.Covers, func(c pgmigrate.Covered) bool {
+		return deferredIndexVersion(c.Version)
+	}) {
+		t.Fatal("the shipped set must hold an ordinary replacement and a baseline covering an optional index")
+	}
+	for _, reader := range []struct {
+		name            string
+		check           func(context.Context, string) (*pgmigrate.VersionCheck, error)
+		baselinePending bool
+	}{
+		{"CheckVersions", CheckVersions, true},
+		{"CheckRequiredVersions", CheckRequiredVersions, false},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			for _, textMismatch := range []bool{false, true} {
+				reason := "recorded identity"
+				if textMismatch {
+					reason = "applied text"
+				}
+				t.Run(reason, func(t *testing.T) {
+					for _, file := range []struct {
+						name      string
+						migration pgmigrate.Migration
+					}{
+						{"ordinary replacement", ordinary},
+						{"baseline", baseline},
+					} {
+						t.Run(file.name, func(t *testing.T) {
+							migration := file.migration
+							recorded := pgmigrate.Recorded{Version: migration.Version, Identity: migration.Identity()}
+							if textMismatch {
+								recorded.Applied = strings.Repeat("0", 64)
+							} else {
+								recorded.Identity.Checksum = strings.Repeat("0", 64)
+							}
+							if _, err := store.Pool.Exec(ctx, "delete from schema_migrations"); err != nil {
+								t.Fatalf("clear the version table: %v", err)
+							}
+							if _, err := store.Pool.Exec(ctx, `insert into schema_migrations (version, name, checksum, applied_checksum)
+								values ($1::bigint, $2, $3, nullif($4::text, ''))`,
+								recorded.Version, recorded.Identity.Name, recorded.Identity.Checksum, recorded.Applied); err != nil {
+								t.Fatalf("record the conflicting version: %v", err)
+							}
+							read := func() *pgmigrate.Refusal {
+								t.Helper()
+								check, err := reader.check(ctx, databaseURL)
+								if err != nil {
+									t.Fatalf("read the recorded version: %v", err)
+								}
+								if check.OK() || check.Recorded != 1 || len(check.Refusals) != 1 {
+									t.Fatalf("version check: OK %t, recorded %d, refusals %v; want one refused version",
+										check.OK(), check.Recorded, check.Refusals)
+								}
+								var refusal *pgmigrate.Refusal
+								if !errors.As(check.Refusals[0], &refusal) {
+									t.Fatalf("refusal type = %T; want *pgmigrate.Refusal", check.Refusals[0])
+								}
+								if refusal.Recorded != recorded || refusal.Text != textMismatch || refusal.File.Identity() != migration.Identity() {
+									t.Fatalf("refusal = %+v; want recorded %+v, text mismatch %t, file %s",
+										refusal, recorded, textMismatch, migration.Identity())
+								}
+								return refusal
+							}
+							refusal := read()
+							want := pgmigrate.Refusal{Recorded: recorded, File: migration, Text: textMismatch}
+							message := refusal.Error()
+							unchanged := func() {
+								t.Helper()
+								later := read()
+								if !reflect.DeepEqual(*later, want) {
+									t.Error("mutating a returned refusal changed a later refusal's recorded identity or file metadata")
+								}
+								if got := later.Error(); got != message {
+									t.Errorf("later diagnostic = %q; want %q", got, message)
+								}
+							}
+							if migration.Baseline == nil {
+								replaces := refusal.File.Replaces
+								saved := slices.Clone(replaces)
+								t.Cleanup(func() { copy(replaces, saved) })
+								replacement := recorded.Identity
+								if textMismatch {
+									replacement.Checksum = recorded.Applied
+								}
+								replaces[0] = replacement
+								unchanged()
+								return
+							}
+							returnedBaseline := refusal.File.Baseline
+							original := *returnedBaseline
+							savedCovers := slices.Clone(original.Covers)
+							t.Cleanup(func() {
+								copy(original.Covers, savedCovers)
+								*returnedBaseline = original
+							})
+							returnedBaseline.Covers[0] = pgmigrate.Covered{Version: migration.Version, Identity: recorded.Identity, Applied: recorded.Applied}
+							unchanged()
+							returnedBaseline.From = strings.Repeat("0", 40)
+							returnedBaseline.Release = strings.Repeat("0", 40)
+							returnedBaseline.Covers = nil
+							unchanged()
+							if _, err := store.Pool.Exec(ctx, "delete from schema_migrations"); err != nil {
+								t.Fatalf("remove the baseline's recorded row: %v", err)
+							}
+							check, err := reader.check(ctx, databaseURL)
+							if err != nil {
+								t.Fatalf("read after removing the baseline's row: %v", err)
+							}
+							if check.Recorded != 0 || len(check.Refusals) != 0 {
+								t.Errorf("after removing the row: recorded %d, refusals %v; want neither", check.Recorded, check.Refusals)
+							}
+							if pending := slices.Contains(check.Pending, migration.Name); pending != reader.baselinePending {
+								t.Errorf("baseline pending = %t; want %t after removing its row, with covered optional indexes still missing",
+									pending, reader.baselinePending)
+							}
+						})
+					}
+				})
+			}
+		})
 	}
 }

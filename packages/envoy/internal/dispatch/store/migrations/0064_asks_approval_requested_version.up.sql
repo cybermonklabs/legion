@@ -1,20 +1,6 @@
--- 0064_asks_approval_requested_version.up.sql
--- An approval request follows a document's current version while requested_version records the
--- version the agent last handed to a human. Every pre-0064 approval ask was shown at its stored
--- version, so the backfill preserves that fact before the stricter shape takes effect.
---
--- 0053 already guarantees the remaining fields on every approval row. Rebuilding the check after
--- the backfill makes every approval ask decodable by model.AskApproval and preserves the stored
--- ordering invariant that a request can never name a version after the document's current one.
---
--- handed_back_reply_id is the thread reply that was newest when the agent last handed the request
--- back, read under the owner lock every reply also takes. The request waits on the human until a
--- newer reply decides its turn. No pre-0064 request was ever handed back, so it starts null, which
--- leaves every existing thread's turn where its newest reply put it.
---
--- This migration locks asks alone. The column's foreign key to comments is 0066's: a key added
--- here would hold asks ACCESS EXCLUSIVE while it waited for comments, and a comment write that
--- then read asks would deadlock with it.
+-- replaces: 0064_asks_approval_requested_version.up.sql sha256:7db64afc252c3e21ecc32c2a9ab827ea0fa541bc636d68564ab0a95999899528
+-- replaces: 0064_asks_approval_requested_version.up.sql sha256:0caeb5c03c23612147ba611a7e4e22459ad1beed80baa5f5d400489bfe34a8f9
+-- replaces: 0064_asks_approval_requested_version.up.sql sha256:edf8d0278aac8816d061f87244fd372d9e65603148821d611ff10f41af3fd8b7
 alter table asks drop constraint asks_approval_kind_check;
 
 update asks

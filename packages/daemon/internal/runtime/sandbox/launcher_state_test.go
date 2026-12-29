@@ -52,7 +52,7 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	if err := writer.WriteFrame(shimwire.LauncherStartResult{ID: "start-7", OK: true, RunningGeneration: 7}); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-started; err != nil {
+	if err := testwait.Receive(t, "the start", started); err != nil {
 		t.Fatal(err)
 	}
 	state, connected := launchers.state(workerToken, "pod")
@@ -61,11 +61,62 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	}
 }
 
-// A launcher that never connects is the launch's own failure, not a leak-check refusal: the claim
-// carries no leakCheckCause, on a deployment that names no check as on one that names one, and the
-// error is still the deadline it ran out on, which relaunch's boundRanOut notes as the try's bound.
-// No digest or record is prepared before the exact launcher session that will receive the first
-// slice exists: a caller that decided one before that session connected fails the configured row.
+func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
+	t.Parallel()
+	r := &Runtime{launchers: testLaunchers(), bootTimeout: 5 * time.Second, terminationGrace: time.Second}
+	session := r.launchers.accept(rootToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	if err := peer.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
+		t.Fatal(err)
+	}
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
+	if err := writer.WriteFrame(launcherFirstState(7)); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	retry := r.retryIssuedStop(rootToken, "root", "pod", 7)
+	cached := map[string]shimwire.LauncherStopResult{}
+	for attempt := 1; attempt <= 3; attempt++ {
+		stopped := make(chan error, 1)
+		go func() {
+			if attempt == 1 {
+				stopped <- r.stopIssuedChild(ctx, rootToken, "pod", 7, errors.New("lost Start reply"))
+				return
+			}
+			stopped <- retry(ctx)
+		}()
+		line, err := reader.ReadLine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame, err := shimwire.Decode(line)
+		stop, ok := frame.(shimwire.LauncherStop)
+		if err != nil || !ok || stop.Generation != 7 || stop.GraceMs != 1000 || stop.ID == "" {
+			t.Fatalf("attempt %d sent %+v, %v, want a stop of generation 7", attempt, frame, err)
+		}
+		reply, seen := cached[stop.ID]
+		if !seen {
+			reply = shimwire.LauncherStopResult{ID: stop.ID, OK: attempt == 3}
+			if !reply.OK {
+				reply.Error = "the generation did not exit"
+			}
+			cached[stop.ID] = reply
+		}
+		if err := writer.WriteFrame(reply); err != nil {
+			t.Fatal(err)
+		}
+		if err := testwait.Receive(t, "the generation stop", stopped); (err == nil) != (attempt == 3) || seen {
+			t.Fatalf("attempt %d returned %v, reused a cached refusal %t", attempt, err, seen)
+		}
+	}
+	state, connected := r.launchers.state(rootToken, "pod")
+	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
+		t.Fatalf("launcher state after the confirmed stop = %+v, connected %t", state, connected)
+	}
+}
+
 func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -98,11 +149,6 @@ func TestServeLeakCheckWithoutALauncherIsNoLeakCheckRefusal(t *testing.T) {
 	}
 }
 
-// A replacement launcher cannot receive a start that was prepared for its predecessor. This is
-// the restart control for serveLeakCheck: the predecessor's served checker was either installed
-// before it died, or the launch refuses and the next attempt prepares and pushes for the new
-// session. The replacement is connected and ready, so a start routed by token rather than by the
-// prepared session would reach it; the row fails if it receives any frame.
 func TestStartPreparedForAReplacedLauncherSessionRefuses(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -203,14 +249,6 @@ func TestLauncherCommandWriteHonorsItsDeadline(t *testing.T) {
 	}
 }
 
-// A launcher of an earlier release reports, unasked, the restore of a released pod's saved work
-// it ran, on every connection until one carries it, and such a launcher goes on running in a pod
-// an earlier daemon started. This daemon keeps no saved work, and a frame its launcher loop has
-// no case for closes the connection (ServeLauncher's `default: return`), so each report is read,
-// logged in one line — a failed restore's at WARN — and dropped, and the connection stays open:
-// the state frame after the reports is read and the session answers as connected. The negative
-// control is ServeLauncher with no launcher_restored case, where the first report falls to the
-// default and the state read below finds nothing connected.
 func TestAnEarlierLaunchersRestoreReportIsDroppedAndLeavesTheConnection(t *testing.T) {
 	t.Parallel()
 	logs := &bytes.Buffer{}

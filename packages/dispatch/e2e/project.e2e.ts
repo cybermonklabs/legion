@@ -8,6 +8,7 @@ import {
   getIssue,
   patchIssue,
   putIssueState,
+  putProjectAccessPerson,
   putProjectDefaultRepository,
 } from "./api";
 import { filterPicker, listOf, openFilterPanel, pickFilterOption, pickFromList } from "./filters";
@@ -30,15 +31,8 @@ import {
   watchShown,
 } from "./pick-writes";
 import { navigateInApp } from "./sends";
-import { expect, test } from "./test";
+import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
-
-/**
- * The project page's one walk: nine issues across eight statuses, the table over them, eight
- * filter presses, and the Documents tab down to a document created in its editor. What the
- * page draws over one fixed answer - its fit on a phone, its long search, its reference
- * closure, its status groups and its rows - is in `project.stub.e2e.ts`.
- */
 
 const session = { actor: { id: "e2e-project", kind: "session" as const }, as: "agent" as const };
 
@@ -68,12 +62,9 @@ test("project table filters narrow issues; documents stay scoped to the project"
   await patchIssue(child.key, { status: "testing" });
   await patchIssue(done.key, { status: "done" });
   await createAsk(needsYou.key, { question: "Does this need review?" }, session);
-  // The negative control for the header's pill: another person's question in this same project.
   const bobs = await createIssue({ project: "CORE", title: "Bob's work" }, { login: "bob" });
   await patchIssue(bobs.key, { status: "in_progress" });
   await createAsk(bobs.key, { question: "Does Bob need to answer this?" }, session);
-  // Seven read marks, one round of round trips: the rows differ, the writes do not wait on
-  // each other.
   await Promise.all(
     [triage, icebox, backlog, parent, needsYou, child, done].map(async (issue) => {
       const latest = await getIssue(issue.key);
@@ -89,7 +80,6 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await page.goto("/projects/CORE");
     await expect(page).toHaveTitle("CORE · Core · Dispatch");
     await expect(page.getByRole("heading", { name: "Core" })).toBeVisible();
-    // The pill counts this project's questions waiting on the signed-in reader.
     await expect(
       page
         .locator(`[data-issue-row="${child.key}"]`)
@@ -102,9 +92,7 @@ test("project table filters narrow issues; documents stay scoped to the project"
     const main = page.getByTestId("main-content");
     await expect(blockedOnYou).toBeVisible();
     await expect(main).toBeVisible();
-    // The waits above drew the pill and the main column, and a drawn element has a box.
     const blockerBox = await blockedOnYou.boundingBox();
-    // The main column was waited for above too, so its box is there as the pill's is.
     const mainBox = await main.boundingBox();
     if (blockerBox === null || mainBox === null) {
       throw new Error("project header is not visible");
@@ -114,8 +102,6 @@ test("project table filters narrow issues; documents stay scoped to the project"
       "aria-selected",
       "true"
     );
-    // Closed issues load when the Status filter lets Done through; the bar's own Done cell,
-    // which only exists once they are loaded, then narrows to them.
     await pickFilterOption(page, "Status", "Done");
     await page.getByRole("button", { name: "Done 1", exact: true }).click();
     await expect(page.getByText("Done work", { exact: true })).toBeVisible();
@@ -142,7 +128,6 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await expect(page.getByText("Backlog work", { exact: true })).toBeVisible();
     await expect(page.getByText("Child work", { exact: true })).toHaveCount(0);
     await search.clear();
-    // Needs you is one of the chips in the panel the row's one Filters trigger opens.
     const flags = await openFilterPanel(page);
     await flags.getByRole("button", { name: "Needs you", exact: true }).click();
     await page.keyboard.press("Escape");
@@ -155,8 +140,6 @@ test("project table filters narrow issues; documents stay scoped to the project"
     await page.getByRole("textbox", { name: "Title" }).fill("Design notes");
     await page.getByRole("button", { name: "Create" }).click();
     await expect(page).toHaveURL("/projects/CORE/documents/design-notes");
-    // The document opens empty, under the title the person typed: the title is the page's
-    // heading, and the editor holds nothing until the person writes in it.
     await expect(page.getByRole("heading", { name: "Design notes" })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Document editor" })).toHaveText("");
     await navigateInApp(page, "/projects/CORE/documents");
@@ -168,15 +151,6 @@ test("project table filters narrow issues; documents stay scoped to the project"
   }
 });
 
-// The rows of dispatch://INFRA-299 on the issue page of an issue of the project: each pick of a
-// priority or a repository is the page's write store's from its press, on the issue's line
-// (`issue:<KEY>`), so the server stores the newest pick last, and while a pick is live the page
-// shows it over every answer of a read. Each save is held by Playwright's route control at least
-// `PICK_HOLD_MS` (`holdIssuePatches`), what the server received is read from the issue's own
-// events (`storedValues`), and the value stored from a fresh read once every save has ended.
-
-/** A project, and an issue of it at P3, which the server keeps while the row holds its saves:
- *  a value that reaches the screen from the server shows as P3, never one of the row's picks. */
 async function issueAtP3(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Priority under a held save" });
@@ -200,7 +174,6 @@ test("picker keeps the newest pick: a reload before the saves end sends both pic
 
     await pickFromList(picker, "P1");
     await expect.poll(() => held.sent.length).toBe(1);
-    // P1 is out, held: P2 waits its turn in the store's line, kept for a reload.
     await pickFromList(picker, "P2");
     await expect(picker).toHaveAccessibleName(`Priority of ${key} P2`);
     await page.reload();
@@ -239,8 +212,6 @@ test("picker keeps the newest pick: a pick made after leaving and coming back is
     await pickFromList(picker, "P1");
     await expect(picker).toHaveAccessibleName(`Priority of ${key} P1`);
 
-    // Another issue and back: the picker that made P1 is gone, and P2 is made on the one the
-    // return mounts, while P0 is still out.
     await navigateInApp(page, `/issues/${other.key}`);
     await expect(pagePicker(page, `Priority of ${other.key}`)).toBeVisible();
     await navigateInApp(page, `/issues/${key}`);
@@ -265,9 +236,6 @@ test("picker keeps the newest pick: a pick made after leaving and coming back is
   }
 });
 
-// Two picks made while one save is out are one request, the newest, and the badge shows the
-// newest pick from each pick until every save has ended - through the moment the first save ends
-// while the newest is still out.
 // SLOW(>=2s): two saves each held three seconds.
 test("picker keeps the newest pick: two picks made while a save is out send only the newest, which the badge shows until every save ends", async ({
   browser,
@@ -285,8 +253,6 @@ test("picker keeps the newest pick: two picks made while a save is out send only
     await expect.poll(() => shown.values.at(-1)).toBe("P3");
     const fromFirst = shown.values.length;
 
-    // Each pick shows before the next is made, so the badge's record from the first pick on is
-    // the newest pick at each moment, and nothing else.
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     await expect.poll(() => held.sent.length).toBe(1);
@@ -337,8 +303,6 @@ test("picker keeps a pick on screen: the priority on the issue page, over a read
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A rename of the issue, straight to the server: its live event has the page read the issue
-    // again, and the answer, carrying P3, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
     await expect(page.getByRole("heading", { name: renamed })).toBeVisible();
@@ -374,21 +338,15 @@ test("picker keeps a pick on screen: the repository on the issue page, over a re
     const reads = logReads(page, detailRead(issue.key));
     const picker = pagePicker(page, `Repository of ${issue.key}`);
     await page.goto(`/issues/${issue.key}`);
-    // The repository is in `main` on the issue page with the sidebar, and in Details on that of
-    // dispatch://INFRA-1196, which the reader opens to reach it.
     await revealPagePicker(page, `Repository of ${issue.key}`);
     await expect(picker).toHaveAccessibleName(`Repository of ${issue.key} acme/widgets`);
 
-    // The list suggests Inherit, the project's default and the issue's own repository alone, so
-    // the reader types acme/gadgets into its text box and takes it with the row that takes it.
     await picker.click();
     await listOf(picker).getByRole("combobox").fill("acme/gadgets");
     await listOf(picker).getByRole("option", { exact: true, name: 'Use "acme/gadgets"' }).click();
     await expect.poll(() => shown.values.at(-1)).toBe("acme/gadgets");
     const fromPick = shown.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
-    // A rename of the issue, straight to the server: its live event has the page read the issue
-    // again, and the answer, carrying acme/widgets, lands while the pick's save is held.
     const renamedAt = Date.now();
     await patchIssue(issue.key, { title: renamed });
     await expect(page.getByRole("heading", { name: renamed })).toBeVisible();
@@ -433,8 +391,6 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
     held.release();
     await savesEnded(page, held);
 
-    // The reloaded page's first read of the issue was answered while the P1 it sent again was
-    // held: that answer, carrying P3, landed under the newest pick.
     const timeline = JSON.stringify({ reads, reloadedAt, saves: held.sent });
     const resent = held.sent.find(
       (patch) =>
@@ -452,8 +408,6 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
       `the first read of the issue after the reload was answered while the resent P1 was held: ${timeline}`
     ).toBe(true);
 
-    // From the reloaded document's first frame: no picker until the page draws one, and then P2
-    // alone, the pick the store sends last.
     expect(
       [...new Set(shown.values.slice(beforeReload).filter((value) => value !== "(none)"))],
       `every value the badge showed from the reload on: ${JSON.stringify(shown.values.slice(beforeReload))}`
@@ -465,14 +419,7 @@ test("picker keeps a pick on screen: a reload shows the newest pick from its fir
   }
 });
 
-// A pick Dispatch keeps answering `503` passes the write store's deadline and is still tried,
-// under its key, each second: it is late, and the shell offers Stop trying for it. A late pick is
-// as live as one within its deadline, so a read of the issue answered while it is late, carrying
-// P3, never reaches the badge, and the pick is stored once a save of it gets through. The page's
-// own clock runs the pick past its deadline (`SEND_DEADLINE_MS`), and runs on at the wall clock's
-// pace around that jump.
 // SLOW(>=2s): the store waits a second between attempts (`Retry-After: 1`), and the row waits for
-// one attempt after the read is answered and for the first one after `admit`.
 test("a pick that is late and still being tried stays on screen over a read, and is stored once a save gets through", async ({
   browser,
 }) => {
@@ -494,15 +441,12 @@ test("a pick that is late and still being tried stays on screen over a read, and
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
     const fromPick = shown.values.length - 1;
-    // The store has tried the pick, so its deadline runs: the page's clock jumps past it.
     await expect.poll(() => busy.refused.length, "the store tried the pick").toBeGreaterThan(0);
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     await expect(
       late,
       "the shell offers Stop trying once the pick is past its deadline"
     ).toBeVisible();
-    // A rename of the issue, straight to the server: its live event has the page read the issue
-    // again, and the answer, carrying P3, lands while the pick is late.
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
     await expect(page.getByRole("heading", { name: renamed })).toBeVisible();
@@ -514,7 +458,6 @@ test("a pick that is late and still being tried stays on screen over a read, and
     await expect
       .poll(() => busy.refused.some((at) => at >= answeredBy), "the store still tries the pick")
       .toBe(true);
-    // The answer is drawn by now, and the badge read at the frames after it.
     await nextFrames(page);
     expect(
       shown.values.slice(fromPick),
@@ -536,4 +479,87 @@ test("a pick that is late and still being tried stays on screen over a read, and
   } finally {
     await context.close();
   }
+});
+
+const LONG_ADDRESS =
+  "maximiliana.featherstonehaugh-cholmondeley.infrastructure-and-reliability@research-partners.example.com";
+
+// SLOW(>=2s): three people sign in first, and one is added through the page.
+test("on a phone the list of people shows a long address in whole, and stays in place while a name lands above it @phone @phone-only", async ({
+  browser,
+  page,
+}) => {
+  for (const person of ["bea@example.com", "xia@example.com", "yan@example.com"]) {
+    await (await asUser(browser, person)).close();
+  }
+  await createProject({ key: "CORE", name: "Core" });
+  await putProjectAccessPerson("CORE", LONG_ADDRESS);
+  await page.goto("/projects/CORE/access");
+  const button = page.getByRole("button", { exact: true, name: "Add people" });
+  await button.click();
+  const list = listOf(button);
+  const words = list
+    .getByRole("option", { exact: true, name: LONG_ADDRESS })
+    .getByText(LONG_ADDRESS);
+  await expect(words).toBeInViewport({ ratio: 1 });
+  expect(
+    await words.evaluate((node) => {
+      const drawn = document.createRange();
+      drawn.selectNodeContents(node);
+      const { left, right } = drawn.getBoundingClientRect();
+      const panel = node.closest("[data-anchored-panel]")?.getBoundingClientRect();
+      return panel !== undefined && left >= panel.left && right <= panel.right;
+    })
+  ).toBe(true);
+  const search = await list.evaluate((node) => {
+    const panel = node.closest("[data-anchored-panel]");
+    const field = panel?.querySelector("label");
+    if (panel === null || field === null || field === undefined) return null;
+    panel.scrollTop = 72;
+    const edge = panel.getBoundingClientRect().top + panel.clientTop;
+    return {
+      above: Math.round(field.getBoundingClientRect().top - edge),
+      scrolled: panel.scrollTop,
+    };
+  });
+  expect(search?.scrolled, "the list has a scrolled row").toBeGreaterThan(0);
+  expect(search?.above, "the search field leaves no gap above it for a scrolled row").toBe(0);
+
+  const at = async (what: Locator) => (await what.boundingBox())?.y;
+  const [buttonAt, listAt] = [await at(button), await at(list)];
+  await list.getByRole("option", { exact: true, name: "bea@example.com" }).click();
+  await expect(
+    page.getByRole("button", { exact: true, name: "Remove bea@example.com" })
+  ).toHaveCount(1);
+  await nextFrames(page);
+  expect(await at(button), "the name moved nothing below it").toBeGreaterThan(buttonAt ?? 0);
+  expect(await at(list)).toBe(listAt);
+});
+
+// SLOW(>=2s): a person signs in first, and the issue page draws a question.
+test("on a phone an issue and its question that wait on a long address keep to the screen's width @phone @phone-only", async ({
+  browser,
+  page,
+}) => {
+  await (await asUser(browser, LONG_ADDRESS)).close();
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Brass sextant" }, session);
+  await patchIssue(issue.key, { assignee: LONG_ADDRESS }, session);
+  await createAsk(issue.key, { question: "Which flag?" }, session);
+  await page.goto(`/issues/${issue.key}/conversation`);
+  const main = page.getByTestId("main-content");
+  const waiting = main.getByText(`Waiting on ${LONG_ADDRESS}`);
+  await expect(waiting).toBeVisible();
+  await expect(main.getByText(LONG_ADDRESS, { exact: true })).toBeVisible();
+  const {
+    drawn,
+    page: whole,
+    screen,
+  } = await waiting.evaluate((node) => ({
+    drawn: node.scrollWidth,
+    page: document.documentElement.scrollWidth,
+    screen: document.documentElement.clientWidth,
+  }));
+  expect(whole, "nothing makes the page scroll sideways").toBe(screen);
+  expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });

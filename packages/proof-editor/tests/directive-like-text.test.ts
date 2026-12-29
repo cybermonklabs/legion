@@ -10,23 +10,6 @@ import {
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
 
-/**
- * pmdoc's testdata/directive-like-text.json, which Go's writer and reader are held to as well
- * (packages/envoy/internal/dispatch/pmdoc/directive_like_text_test.go). Each row puts a text in a
- * block - its context's markdown with the word `PLACE` read and replaced by the text - and gives
- * the bytes each writer writes for that document, so each language reads the other writer's bytes
- * as well as its own.
- *
- * Both readers refuse a paragraph line that, past the whitespace it opens with, reads as a
- * directive: a colon, a character a directive's name can start with and a `{` on the line, a leaf
- * directive, or three colons that open no typed block; Go's reader refuses such a line of a setext
- * heading as well. A text that would be written as such a line is written with that colon
- * escaped, wherever the line starts: a block's first line, a line after a hard break, a line after
- * a no-break space, a line whose `{` stands in a code span after it. A text that reads back as
- * written keeps the bytes it always had: `10:30`, `ratio 3:2`, `at 10:30 {x}`, a line `:30 min`,
- * a quote's later line after a no-break space, a task item's first line, which both readers read
- * from its checkbox (`rejectUnsupportedDirectiveSyntax` in ../src/block-schema.ts).
- */
 interface Fixture {
   readonly contexts: Readonly<Record<string, string>>;
   readonly rows: readonly {
@@ -53,7 +36,6 @@ const fixture: Fixture = JSON.parse(
 
 const PLACE = "PLACE";
 
-/** `json` with `text` in place of `PLACE` in each text node that holds it, and how many it changed. */
 function placed(json: DocumentJSON, text: string): { json: DocumentJSON; count: number } {
   if (json.type === "text" && json.text?.includes(PLACE)) {
     return { json: { ...json, text: json.text.replace(PLACE, text) }, count: 1 };
@@ -67,7 +49,6 @@ function placed(json: DocumentJSON, text: string): { json: DocumentJSON; count: 
   return { json: content === undefined ? json : { ...json, content }, count };
 }
 
-/** `json` without its block ids, which each parse mints anew. */
 function withoutBlockIds(json: DocumentJSON): DocumentJSON {
   const { [BLOCK_ID_ATTR]: _, ...attrs } = json.attrs ?? {};
   return {
@@ -77,7 +58,6 @@ function withoutBlockIds(json: DocumentJSON): DocumentJSON {
   };
 }
 
-/** Each row's document: its context read by the engine, with the row's text in place of `PLACE`. */
 function rowDocuments(engine: HeadlessProofEditor): ProseMirrorNode[] {
   return fixture.rows.map(({ context, text }) => {
     const markdown = fixture.contexts[context];

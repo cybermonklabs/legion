@@ -16,21 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
-// HasCommit reads `GET /repos/{owner}/{repo}/commits/{sha}` for the smallest answer GitHub
-// sends and proves the repository holds no such commit from one answer alone: the 422 whose
-// message begins "No commit found for SHA". GitHub answers the same status for a validation
-// failure and for an endpoint it has throttled, so every other 422 is the error that says
-// Dispatch cannot tell, as a refusal, a rate limit, a repository the App cannot see and a
-// failure of GitHub's own are.
 func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		status int
-		header map[string]string
-		body   string
-		// held is the answer HasCommit must give; errorText, unreadable and limited say which
-		// error must come with it, and an empty errorText with neither flag wants no error.
-		// errorEnd, when set, is the text that failed read's error must end with.
+		name       string
+		status     int
+		header     map[string]string
+		body       string
 		held       bool
 		unreadable bool
 		limited    bool
@@ -86,7 +77,6 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 			errorText: "status 500",
 		},
 		{
-			// StatusError's text ends at the status when GitHub answers no body (StatusText).
 			name:      "GitHub failed with no body",
 			status:    http.StatusInternalServerError,
 			errorText: "status 500",
@@ -140,21 +130,14 @@ func TestHasCommitProvesAbsenceFromGitHubsNoCommitMessageAlone(t *testing.T) {
 		})
 	}
 
-	// A deployment holding no App key has no client, and the read says so rather than that the
-	// repository does not hold the commit.
 	var none *Client
 	if held, err := none.HasCommit(context.Background(), "ghs_installation", "legion", "arch", mainCommit); held || !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("HasCommit without a client = %v, %v; want false and ErrNoAppKey", held, err)
 	}
 }
 
-// TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit: GitHub sends a comparison's
-// changed files on its first page alone, so the read asks for the second page, which holds the
-// status and no files. Against a read of the first page alone, each case fails with the client's
-// 1 MiB limit.
 func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T) {
 	const baseCommit = "1111111111111111111111111111111111111111"
-	// Three hundred files whose patches are 4 KiB each put page 1 over the client's 1 MiB limit.
 	file := `{"patch":"` + strings.Repeat("x", 4096) + `"},`
 	files := strings.TrimSuffix(strings.Repeat(file, 300), ",")
 	if len(files) <= responseLimit {
@@ -207,18 +190,7 @@ func TestCommitOnBranchReadsAComparisonWhoseFirstPagePassesTheLimit(t *testing.T
 	}
 }
 
-// TestCommitOnBranchTellsTheComparesNotFoundFromARefusal: GitHub's 404 on the compare, which it
-// answers for a pair it cannot compare as for a repository the installation cannot see, is
-// ErrCompareNotFound and ErrRepositoryUnreadable both; GitHub's 422 whose message begins `No commit
-// found` is ErrCompareNotFound and GitHub's 422 both; GitHub's 422 whose errors name the Comparison
-// `not_available` (internal/githubtest/testdata/compare-not-available.json) is no failure but the
-// answer that the branch does not hold the commit, false with no error; any other 422 (a
-// validation failure, an endpoint GitHub has throttled) is GitHub's 422 alone; a 403 that is no
-// rate limit is ErrRepositoryUnreadable alone; and a rate limit is none of them.
 func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
-	// The fixture holds GitHub's body alone, as it sent it for google/material-design-icons's
-	// compare 3.0.2...4.0.0 (page 2 of one commit), as every compare-*.json holds its body alone;
-	// the 422 GitHub sent it with is no part of the file, so the row sends it.
 	notAvailable := githubtest.ReadFixture(t, "compare-not-available.json")
 	for _, tc := range []struct {
 		name                 string
@@ -226,14 +198,14 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 		header               http.Header
 		body                 string
 		notFound, unreadable bool
-		// answered is a row CommitOnBranch answers "does not hold": false with no error.
-		answered bool
+		answered             bool
 	}{
 		{name: "NotFound", status: http.StatusNotFound, body: `{"message":"Not Found"}`, notFound: true, unreadable: true},
 		{name: "Forbidden", status: http.StatusForbidden, body: `{"message":"Resource not accessible by integration"}`, unreadable: true},
 		{name: "RateLimited", status: http.StatusForbidden, header: http.Header{"X-Ratelimit-Remaining": {"0"}}, body: `{"message":"API rate limit exceeded"}`},
 		{name: "NoCommitFound", status: http.StatusUnprocessableEntity, body: `{"message":"No commit found for SHA: ` + mainCommit + `"}`, notFound: true},
 		{name: "NotAvailable", status: http.StatusUnprocessableEntity, body: string(notAvailable), answered: true},
+		{name: "UnrelatedHistories", status: http.StatusNotFound, body: `{"message":"No common ancestor between main and ` + mainCommit + `."}`, answered: true},
 		{name: "Unprocessable", status: http.StatusUnprocessableEntity, body: `{"message":"Validation Failed"}`},
 		{name: "Spammed", status: http.StatusUnprocessableEntity, body: `{"message":"Validation failed, or the endpoint has been spammed."}`},
 	} {
@@ -248,7 +220,7 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 			held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit)
 			if tc.answered {
 				if held || err != nil {
-					t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and no error: GitHub cannot build the diff only where the branch does not hold the commit", tc.status, held, err)
+					t.Fatalf("CommitOnBranch answered %d = %v, %v; want false and no error: GitHub answers this only where the branch does not hold the commit", tc.status, held, err)
 				}
 				return
 			}
@@ -273,12 +245,6 @@ func TestCommitOnBranchTellsTheComparesNotFoundFromARefusal(t *testing.T) {
 	}
 }
 
-// TestTheCompareReadNeverAsksForPageOne: a deploy is attributed by whether its commit holds a
-// pull request's merge commit, read from GitHub's compare of the two.
-// Over the four answers GitHub gave for cybermonklabs/legion
-// (internal/githubtest/testdata/compare-behind.json, -identical, -ahead and -diverged, each
-// captured as page 2 of one commit), behind and identical hold the merge, ahead and diverged do
-// not, and every request asks for page 2 with one commit, so no answer carries page 1's files.
 func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 	for _, tc := range []struct {
 		fixture string
@@ -323,5 +289,166 @@ func TestTheCompareReadNeverAsksForPageOne(t *testing.T) {
 				t.Fatalf("GitHub was asked %v, want one request for page 2 of one commit", asked)
 			}
 		})
+	}
+}
+
+func TestJoinedComponentPreserved(t *testing.T) {
+	const (
+		mergeBase = 1 + iota
+		protected
+		reviewed
+		join
+		baseRoot
+		reviewedRoot
+		joinRoot
+		baseDocs
+		reviewedDocs
+		joinDocs
+		unchangedTree
+		reviewedReplacement
+		joinReplacement
+		baseRemoved
+		joinRemoved
+		oldBlob
+		newBlob
+		unrelatedBlob
+		oldGitlink
+		newGitlink
+	)
+	const repoPath = "/repos/legion/arch"
+	sha := func(id int) string { return fmt.Sprintf("%040x", id) }
+	comparePath := func(left, right int) string {
+		return repoPath + "/compare/" + sha(left) + "..." + sha(right) + "?per_page=1&page=2"
+	}
+	compare := func(status string, ancestor int) string {
+		return fmt.Sprintf(`{"status":%q,"merge_base_commit":{"sha":%q}}`, status, sha(ancestor))
+	}
+	commitPath := func(id int) string { return repoPath + "/git/commits/" + sha(id) }
+	commit := func(id, root int, parents ...int) string {
+		parentObjects := make([]string, 0, len(parents))
+		for _, parent := range parents {
+			parentObjects = append(parentObjects, fmt.Sprintf(`{"sha":%q}`, sha(parent)))
+		}
+		return fmt.Sprintf(`{"sha":%q,"tree":{"sha":%q},"parents":[%s]}`, sha(id), sha(root), strings.Join(parentObjects, ","))
+	}
+	treePath := func(id int) string { return repoPath + "/git/trees/" + sha(id) }
+	tree := func(id int, entries ...string) string {
+		return fmt.Sprintf(`{"sha":%q,"tree":[%s],"truncated":false}`, sha(id), strings.Join(entries, ","))
+	}
+	entry := func(path, mode, kind string, id int) string {
+		return fmt.Sprintf(`{"path":%q,"mode":%q,"type":%q,"sha":%q}`, path, mode, kind, sha(id))
+	}
+	dir := func(path string, id int) string { return entry(path, "040000", "tree", id) }
+	blob := func(path string, id int) string { return entry(path, "100644", "blob", id) }
+	docs := func(body, script, module string, extra ...string) string {
+		return tree(joinDocs, append([]string{body, script, module, blob("independent", unrelatedBlob)}, extra...)...)
+	}
+
+	reviewedBody := blob("body.md", newBlob)
+	reviewedScript := entry("script", "100755", "blob", oldBlob)
+	reviewedModule := entry("module", "160000", "commit", newGitlink)
+	joinedDocs := docs(reviewedBody, reviewedScript, reviewedModule)
+	joinTree := func(replacement, nowFile string) string {
+		return tree(joinRoot, dir("docs", joinDocs), dir("stable", unchangedTree), replacement,
+			dir("removed", joinRemoved), nowFile, blob("joined-only", unrelatedBlob))
+	}
+	joinedReplacement := dir("replacement", joinReplacement)
+	reviewedFile := blob("now-file", newBlob)
+	ancestryPath := comparePath(join, reviewed)
+	scopePath := comparePath(protected, reviewed)
+	responses := map[string]string{
+		ancestryPath:          compare("behind", reviewed),
+		scopePath:             compare("diverged", mergeBase),
+		commitPath(mergeBase): commit(mergeBase, baseRoot),
+		commitPath(reviewed):  commit(reviewed, reviewedRoot, mergeBase),
+		commitPath(join):      commit(join, joinRoot, protected, reviewed),
+		treePath(baseRoot): tree(baseRoot,
+			dir("docs", baseDocs), dir("stable", unchangedTree), blob("replacement", oldBlob),
+			dir("removed", baseRemoved), dir("now-file", baseRemoved)),
+		treePath(reviewedRoot): tree(reviewedRoot,
+			dir("docs", reviewedDocs), dir("stable", unchangedTree), dir("replacement", reviewedReplacement),
+			blob("now-file", newBlob)),
+		treePath(joinRoot): joinTree(joinedReplacement, reviewedFile),
+		treePath(baseDocs): tree(baseDocs,
+			blob("body.md", oldBlob), blob("script", oldBlob), entry("module", "160000", "commit", oldGitlink),
+			blob("retired", oldBlob)),
+		treePath(reviewedDocs):        tree(reviewedDocs, reviewedBody, reviewedScript, reviewedModule),
+		treePath(joinDocs):            joinedDocs,
+		treePath(reviewedReplacement): tree(reviewedReplacement, blob("added", newBlob)),
+		treePath(joinReplacement):     tree(joinReplacement, blob("added", newBlob), blob("independent", unrelatedBlob)),
+		treePath(baseRemoved):         tree(baseRemoved, blob("deleted", oldBlob)),
+		treePath(joinRemoved):         tree(joinRemoved, blob("independent", unrelatedBlob)),
+	}
+
+	for _, tc := range []struct {
+		name, route, body string
+		status            int
+		compareOnly       bool
+		want              bool
+		wantError         bool
+		wantCause         error
+	}{
+		{name: "contained and preserved", want: true},
+		{name: "contained with a file changed", route: treePath(joinDocs), body: docs(blob("body.md", unrelatedBlob), reviewedScript, reviewedModule)},
+		{name: "contained with a file reverted", route: treePath(joinDocs), body: docs(blob("body.md", oldBlob), reviewedScript, reviewedModule)},
+		{name: "contained with a mode reverted", route: treePath(joinDocs), body: docs(reviewedBody, blob("script", oldBlob), reviewedModule)},
+		{name: "contained with a gitlink reverted", route: treePath(joinDocs), body: docs(reviewedBody, reviewedScript, entry("module", "160000", "commit", oldGitlink))},
+		{name: "contained with a replaced tree restored", route: treePath(joinRoot), body: joinTree(joinedReplacement, dir("now-file", baseRemoved))},
+		{name: "contained with a replaced file restored", route: treePath(joinRoot), body: joinTree(blob("replacement", oldBlob), reviewedFile)},
+		{name: "contained with a type change", route: treePath(joinDocs), body: docs(reviewedBody, entry("script", "120000", "blob", oldBlob), reviewedModule)},
+		{name: "contained with a deleted file restored", route: treePath(joinDocs), body: docs(reviewedBody, reviewedScript, reviewedModule, blob("retired", oldBlob))},
+		{name: "contained with an added file dropped", route: treePath(joinReplacement), body: tree(joinReplacement, blob("independent", unrelatedBlob))},
+		{name: "contained with a deleted directory entry restored", route: treePath(joinRemoved), body: tree(joinRemoved, blob("deleted", oldBlob))},
+		{name: "missing ancestry", route: ancestryPath, body: compare("diverged", mergeBase), compareOnly: true},
+		{name: "ancestry response lacks a merge base", route: ancestryPath, body: `{"status":"behind"}`, compareOnly: true, wantError: true},
+		{name: "ancestry response disagrees with the status", route: ancestryPath, body: compare("behind", mergeBase), compareOnly: true, wantError: true},
+		{name: "scope response lacks a merge base", route: scopePath, body: `{"status":"diverged"}`, compareOnly: true, wantError: true},
+		{name: "scope response disagrees with the status", route: scopePath, body: compare("behind", mergeBase), compareOnly: true, wantError: true},
+		{name: "reviewed commit already on protected branch", route: scopePath, body: compare("behind", reviewed), compareOnly: true},
+		{name: "a commit has a zero root tree", route: commitPath(join), body: commit(join, 0, protected, reviewed), wantError: true},
+		{name: "a tree is truncated", route: treePath(joinDocs), body: strings.Replace(joinedDocs, `"truncated":false`, `"truncated":true`, 1), wantError: true, wantCause: ErrTreeTruncated},
+		{name: "a tree has no completeness flag", route: treePath(joinDocs), body: strings.TrimSuffix(joinedDocs, `,"truncated":false}`) + "}", wantError: true},
+		{name: "a tree has no entries field", route: treePath(joinRemoved), body: fmt.Sprintf(`{"sha":%q,"truncated":false}`, sha(joinRemoved)), wantError: true},
+		{name: "a tree answers another object", route: treePath(joinDocs), body: tree(reviewedDocs, reviewedBody, reviewedScript, reviewedModule), wantError: true},
+		{name: "a tree answers an unknown entry mode", route: treePath(joinDocs), body: docs(reviewedBody, entry("script", "100700", "blob", oldBlob), reviewedModule), wantError: true},
+		{name: "a nonrecursive tree answers a nested path", route: treePath(joinDocs), body: docs(blob("nested/body.md", newBlob), reviewedScript, reviewedModule), wantError: true},
+		{name: "a tree is unreadable", route: treePath(joinDocs), status: http.StatusNotFound, body: `{"message":"Not Found"}`, wantError: true, wantCause: ErrRepositoryUnreadable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				target := r.URL.RequestURI()
+				body, known := responses[target]
+				if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer ghs_installation" ||
+					!known || tc.compareOnly && target != ancestryPath && target != tc.route {
+					t.Errorf("unexpected GitHub request: %s %s, authorization %q", r.Method, target, r.Header.Get("Authorization"))
+					http.NotFound(w, r)
+					return
+				}
+				if target == tc.route {
+					body = tc.body
+					if tc.status != 0 {
+						w.WriteHeader(tc.status)
+					}
+				}
+				fmt.Fprint(w, body)
+			})
+			got, err := client.JoinedComponentPreserved(t.Context(), "ghs_installation", "legion", "arch", sha(protected), sha(reviewed), sha(join))
+			if got != tc.want || (err != nil) != tc.wantError {
+				t.Fatalf("JoinedComponentPreserved = %v, %v, want %v (error: %v)", got, err, tc.want, tc.wantError)
+			}
+			if tc.wantCause != nil && !errors.Is(err, tc.wantCause) {
+				t.Fatalf("JoinedComponentPreserved error = %v, want %v", err, tc.wantCause)
+			}
+		})
+	}
+}
+
+func TestCommitOnBranchLeavesAnUnknownComparisonUndecided(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`{}`, `{"status":"unknown"}`} {
+		client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) { _, _ = fmt.Fprint(w, body) })
+		if held, err := client.CommitOnBranch(t.Context(), "ghs_installation", "legion", "arch", "main", mainCommit); held || err == nil {
+			t.Errorf("CommitOnBranch after GitHub answered %s = %t, %v, want no verdict and an error", body, held, err)
+		}
 	}
 }

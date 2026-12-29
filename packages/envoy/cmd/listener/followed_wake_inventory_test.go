@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestNoPrivateStreamSubjectRaisesAFollowedWake tests a concrete subject under every private
-// pattern, with earlier wildcard registrations and a public subject as the positive control.
 func TestNoPrivateStreamSubjectRaisesAFollowedWake(t *testing.T) {
 	t.Parallel()
 	var subjects []string
@@ -28,8 +26,6 @@ func TestNoPrivateStreamSubjectRaisesAFollowedWake(t *testing.T) {
 	assertOnlyPublicTopicWakesFollowers(t, subjects)
 }
 
-// TestAnEdgeListenerRaisesNoFollowedWake checks both the durable's pre-decode decision and
-// delivery's edge guard when an owned row makes the message reach the fan-out anyway.
 func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -96,8 +92,6 @@ func TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow(t *testing.T) {
 	}
 }
 
-// TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval counts core publishes separately
-// from stored reports, so JetStream deduplication cannot hide repeated publishes.
 func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -141,9 +135,6 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	check(now, 2)
 }
 
-// TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack runs the real durable against a
-// listener grant that refuses wake publishes, then either gives the grant back or keeps it
-// denied through the final delivery. An unparseable delivery count cannot request redelivery.
 func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	t.Parallel()
 	const warn = "listener followed-topic wake not stored"
@@ -155,7 +146,8 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, bus.WithReplicas(1))
+			uri = asListenerUser(t, uri)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
@@ -167,6 +159,7 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 			handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
 			seen := make(chan *natsgo.MsgMetadata, 2)
 			item := listenerTestEnvelope(followedTeamTopic, "followed-grant")
+			acks := watchAcks(t, uri)
 			run := startEnvelopeDeliveryThrough(t, harness, func(msg *natsgo.Msg) {
 				meta, err := msg.Metadata()
 				if err != nil {
@@ -194,9 +187,14 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				if first.NumDelivered != 1 || info.NumAckPending != 1 {
 					t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
 				}
+				sentBack := acks.answer(t, run.consumer, first.Sequence.Stream, 1)
+				if !sentBack.waited(durableRetryDelay) {
+					t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait %s", sentBack, durableRetryDelay)
+				}
 				if err := server.Reload(t, listenerGrant()); err != nil {
 					t.Fatalf("give the listener its wake grant: %v", err)
 				}
+				acks.redeliverNow(t, sentBack)
 				second := testwait.Receive(t, "the handler to settle the redelivery", seen)
 				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
 					t.Errorf("redelivery = %+v, want the second delivery of stream seq %d", second, first.Sequence.Stream)

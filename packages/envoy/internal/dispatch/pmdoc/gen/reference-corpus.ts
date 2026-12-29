@@ -1,18 +1,3 @@
-// reference-corpus.ts - a corpus of backslash escapes and character references for the pmdoc
-// differential (differential.sh).
-//
-//   bun reference-corpus.ts <out.jsonl> [count]
-// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
-//
-// Writes count (default 8000) distinct short documents as {"id", "md"} lines, each a text built
-// from a character before it, a backslash escape or character reference, a piece of text, a second
-// escape or reference and a character after it. The references are named (known, unknown, with a
-// name only its start makes known as `&notit;`, in the wrong case, missing their `;`), decimal and
-// hexadecimal (padded, over-long, controls, surrogates, noncharacters, past U+10FFFF, a line feed),
-// and escaped once or twice. The text is placed in a paragraph, a heading, bold, right after a bare
-// URL, in a link's text, address or title, in an image's alt, address or title, in a footnote's
-// label at its reference and its definition, in a table cell, or before a line ending. The same
-// arguments write the same file.
 import { writeFileSync } from "node:fs";
 import { parseScriptArgs } from "./args.ts";
 

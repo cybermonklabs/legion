@@ -26,11 +26,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// keepingListener is a listener stand-in for a role nobody holds whose project states no
-// answering: a role read gets the no-holder 404 with no answering field, and a role publish is kept
-// for the role's first holder as the listener's publish route keeps Dispatch's delivery of a post
-// (bus.KeptCopyDispatchDelivery): the copy is stored on the role's kept lane on the real bus, under
-// the message id the listener keeps it under (bus.KeptMsgID), and answered 202 with its envelope.
 type keepingListener struct {
 	*httptest.Server
 	mu   sync.Mutex
@@ -91,7 +86,6 @@ func newKeepingListener(t *testing.T, client *bus.Client) *keepingListener {
 	return listener
 }
 
-// copies is every copy the stand-in kept, in order.
 func (l *keepingListener) copies() []bus.StoredMessage {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -106,8 +100,9 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 // delivery of the comment (publishForRole), and the attempt reads queued under the kept copy's
 // envelope, naming no session. When that keep ends with no holder, the listener's expiry notice
 // settles the attempt failed through the kept delivery's expiry settlement
-// (settleKeptDelivery), clearing its envelope and appending the comment.delivery receipt, so the
-// person who wrote the comment sees it failed and can retry it. With the kept form taken away,
+// (settleKeptDelivery), clearing its envelope, appending the comment.delivery receipt and telling
+// of the end in one comment on the issue, so the person who wrote the comment sees it failed and
+// can retry it. With the kept form taken away,
 // the attempt fails at once with the listener's no-holder answer and nothing is published; with
 // the settlement taken away, the attempt stays queued.
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
@@ -119,14 +114,28 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 	testcleanup.Add(t, func() { bustest.Close(t, client) })
 	listener := newKeepingListener(t, client)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	holders := roles.NewBuckets(client, roles.Windows{})
+	go func() {
+		defer close(stopped)
+		outbox.New(outbox.Deps{
+			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			RoleClaims: holders, Sessions: holders, KeptLanes: client,
+			Intents: served.background().RelayIntent, QueueUndelivered: served.background().QueueUndelivered,
+		}).Run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		cancel()
+		<-stopped
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "A future reviewer", "before")
 	role := legionclaim.RoleToken("test", issue.Key, "reviewer")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Review this change.", "mentions": []map[string]any{{"target": "role:" + role}},
 	}))
 
-	// The mention's attempt settles once its send reports, so the copy the send kept is read after.
 	deliveries := settledCommentDeliveries(t, database, comment.ID)
 	copies := listener.copies()
 	if len(copies) != 1 {
@@ -147,7 +156,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 			deliveries, item.EventID)
 	}
 
-	// The keep ends with no holder: the listener's walk stores the copy's expiry notice.
 	stored := copies[0]
 	if err := client.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
@@ -157,20 +165,6 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}); err != nil {
 		t.Fatalf("store the expiry notice of the kept copy: %v", err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	holders := roles.NewBuckets(client, roles.Windows{})
-	go func() {
-		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
-			RoleClaims: holders, Sessions: holders, KeptLanes: client,
-		}).Run(ctx)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		<-stopped
-	})
 	failure := model.KeptDeliveryExpiredError(false)
 	testwait.Until(t, "the outbox to settle the mention's attempt failed at its copy's expiry", func() ([]model.CommentDelivery, bool) {
 		settled := settledCommentDeliveries(t, database, comment.ID)
@@ -185,5 +179,8 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 	if receipts != 1 {
 		t.Fatalf("comment %s has %d failed comment.delivery receipts, want the settlement's one", comment.ID, receipts)
+	}
+	if comments := undeliveredComments(t, database); len(comments) != 1 || !strings.Contains(comments[0], role) {
+		t.Fatalf("the undelivered comments are %q, want one that names %s", comments, role)
 	}
 }

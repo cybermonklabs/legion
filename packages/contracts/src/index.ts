@@ -1,5 +1,6 @@
 export * from "./actor-label";
 export * from "./agent-stream";
+export * from "./assignee-acceptance";
 export * from "./block-schema.generated";
 export * from "./check-results-words";
 export * from "./claim-holds";
@@ -32,3 +33,4 @@ export * from "./step-answers";
 export * from "./subject";
 export * from "./subject-project";
 export * from "./tool-schema";
+export * from "./transcript-sources";

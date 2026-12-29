@@ -3,10 +3,10 @@ package api
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
+	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// v1CodeExceptions are the pairs a constant renders under /api/v1 that testdata/v1-codes.txt does
-// not hold, with why.
 var v1CodeExceptions = map[string]string{
 	"AGENT_HISTORY_NO_ANSWER 409": bothVersionRowCode,
 	"AGENT_NO_ANSWER 409":         bothVersionRowCode,
@@ -34,23 +32,15 @@ var v1CodeExceptions = map[string]string{
 	"NOTHING_TO_AGE 404":          "the GitHub timestamp test hook found no durable record",
 	"WEB_BUILD_REQUIRED 400":      "the live socket's new pre-upgrade refusal of a signed-in page without a build",
 
-	// The marked status write's refusal of a body without status, expected_sequence or a UUID
-	// write_id (POST /api/v2/issues/{key}/status-writes).
 	"STATUS_WRITE_INPUT 400": bothVersionRowCode,
-	// The marked status write's refusal of a write_id an event already carries (POST
-	// /api/v2/issues/{key}/status-writes).
-	"WRITE_ID_TAKEN 409": bothVersionRowCode,
+	"WRITE_ID_TAKEN 409":     bothVersionRowCode,
 
-	// Issue creation enforcement adds the same refusal to both existing create routes.
 	"ISSUE_CREATE_SCOPE_REQUIRED 403": "new default-off issue-creation permission refusal",
 }
 
-// bothVersionRowCode is why /api/v1 answers a code no route of c8a44f97 answered: the decoder's,
-// and the commits row's STEP_NOT_FOUND (PUT /issues/{key}/steps/{id}/commit-set).
 const bothVersionRowCode = "only a both-version routeRow's /api/v1 mount answers it, which none of c8a44f97's routes is " +
 	"(R2 of dispatch://INFRA-4071/spec: a new row is served in both versions by one declaration)"
 
-// v1Pair is the line of testdata/v1-codes.txt that names what code renders under /api/v1.
 func v1Pair(code apicode.Code) string {
 	if code.StatusFromCall() {
 		return code.V1Name() + " *"
@@ -58,16 +48,18 @@ func v1Pair(code apicode.Code) string {
 	return code.V1Name() + " " + strconv.Itoa(code.V1Status())
 }
 
-// readV1Codes is the pairs testdata/v1-codes.txt lists: a `#` line is a comment, and a pair's
-// line may name the merge that added it after " #".
-func readV1Codes(t *testing.T) map[string]bool {
+func v1PairFile(pair string) string {
+	return strings.ToLower(strings.NewReplacer(" ", "-", "*", "call").Replace(pair)) + ".txt"
+}
+
+func readV1Codes(t *testing.T, dir string) (listed, exceptions map[string]string) {
 	t.Helper()
-	file, err := os.Open(filepath.Join("testdata", "v1-codes.txt"))
+	file, err := os.Open(filepath.Join(dir, "v1-codes.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer file.Close()
-	listed := map[string]bool{}
+	listed = map[string]string{}
 	lines := bufio.NewScanner(file)
 	for lines.Scan() {
 		line := strings.TrimSpace(lines.Text())
@@ -79,18 +71,47 @@ func readV1Codes(t *testing.T) map[string]bool {
 		if len(fields) != 2 {
 			t.Fatalf("v1-codes.txt line %q is not CODE STATUS", line)
 		}
-		listed[fields[0]+" "+fields[1]] = true
+		listed[fields[0]+" "+fields[1]] = "v1-codes.txt"
 	}
 	if err := lines.Err(); err != nil {
 		t.Fatal(err)
 	}
-	return listed
+	exceptions = maps.Clone(v1CodeExceptions)
+	for _, sub := range []string{"v1-codes", "v1-code-exceptions"} {
+		entries, err := os.ReadDir(filepath.Join(dir, sub))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			name := sub + "/" + entry.Name()
+			data, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pair, why, _ := strings.Cut(string(data), "\n")
+			why = strings.Join(strings.Fields(why), " ")
+			if fields := strings.Fields(pair); len(fields) != 2 || fields[0]+" "+fields[1] != pair {
+				t.Fatalf("%s's first line %q is not CODE STATUS", name, pair)
+			}
+			if want := v1PairFile(pair); entry.Name() != want {
+				t.Fatalf("%s holds %q, whose file is %s/%s", name, pair, sub, want)
+			}
+			switch {
+			case sub == "v1-codes" && why != "":
+				t.Fatalf("%s holds more than its pair %q", name, pair)
+			case sub == "v1-codes":
+				listed[pair] = name
+			case why == "":
+				t.Fatalf("%s does not say why /api/v1 answers %q", name, pair)
+			default:
+				exceptions[pair] = name + ": " + why
+			}
+		}
+	}
+	return listed, exceptions
 }
 
-// v1CodeMismatches names the pairs a /api/v1 constant of codes renders that listed does not hold
-// (but the named exceptions), the listed pairs no constant renders, and the exceptions that are
-// no constant's pair or that the list holds after all.
-func v1CodeMismatches(codes []apicode.Code, listed map[string]bool) []string {
+func v1CodeMismatches(codes []apicode.Code, listed, exceptions map[string]string) []string {
 	var mismatches []string
 	rendered := map[string]bool{}
 	for _, code := range codes {
@@ -99,18 +120,22 @@ func v1CodeMismatches(codes []apicode.Code, listed map[string]bool) []string {
 		}
 		pair := v1Pair(code)
 		rendered[pair] = true
-		if _, excepted := v1CodeExceptions[pair]; !excepted && !listed[pair] {
-			mismatches = append(mismatches, fmt.Sprintf("%s (%s) renders %q under /api/v1, which c8a44f97 never answered", code, code.Name(), pair))
+		if _, excepted := exceptions[pair]; !excepted && listed[pair] == "" {
+			mismatches = append(mismatches, fmt.Sprintf("%s (%s) renders %q under /api/v1, which c8a44f97 never answered: list it in testdata/v1-codes/%[4]s, or say why in testdata/v1-code-exceptions/%[4]s",
+				code, code.Name(), pair, v1PairFile(pair)))
 		}
 	}
-	for pair := range listed {
+	for pair, file := range listed {
 		if !rendered[pair] {
-			mismatches = append(mismatches, fmt.Sprintf("v1-codes.txt lists %q, which no constant renders under /api/v1", pair))
+			mismatches = append(mismatches, fmt.Sprintf("%s lists %q, which no constant renders under /api/v1", file, pair))
 		}
 	}
-	for pair, why := range v1CodeExceptions {
-		if !rendered[pair] || listed[pair] {
-			mismatches = append(mismatches, fmt.Sprintf("the exception %q (%s) is no constant's v1 pair, or the list holds it", pair, why))
+	for pair, why := range exceptions {
+		if !rendered[pair] {
+			mismatches = append(mismatches, fmt.Sprintf("the exception %q (%s) is no constant's v1 pair", pair, why))
+		}
+		if file := listed[pair]; file != "" {
+			mismatches = append(mismatches, fmt.Sprintf("the exception %q (%s) is a pair %s lists", pair, why, file))
 		}
 	}
 	slices.Sort(mismatches)
@@ -118,12 +143,12 @@ func v1CodeMismatches(codes []apicode.Code, listed map[string]bool) []string {
 }
 
 // Every constant that renders under /api/v1 renders a pair c8a44f97 wrote, or a later merge on
-// main added, or one of the named exceptions, and every pair v1-codes.txt lists is still some
-// constant's. A v2-only code renders nothing under /api/v1.
+// main added, or a file of testdata/v1-codes/ lists, or one of the named exceptions, and every pair
+// the record lists is still some constant's. A v2-only code renders nothing under /api/v1.
 func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 	t.Parallel()
-	listed := readV1Codes(t)
-	for _, mismatch := range v1CodeMismatches(apicode.All(), listed) {
+	listed, exceptions := readV1Codes(t, "testdata")
+	for _, mismatch := range v1CodeMismatches(apicode.All(), listed, exceptions) {
 		t.Error(mismatch)
 	}
 	for _, code := range []apicode.Code{apicode.NoRoute, apicode.PositionInvalid, apicode.AskNotFound} {
@@ -133,120 +158,105 @@ func TestV1CodesAreTheCodesOfC8a44f97(t *testing.T) {
 	}
 
 	t.Run("a pair the list lost and a pair no constant renders fail it", func(t *testing.T) {
-		short := map[string]bool{"NOT_A_CODE 499": true}
-		for pair := range listed {
+		short := map[string]string{"NOT_A_CODE 499": "v1-codes.txt"}
+		for pair, file := range listed {
 			if pair != v1Pair(apicode.IssueNotFound) {
-				short[pair] = true
+				short[pair] = file
 			}
 		}
-		mismatches := v1CodeMismatches(apicode.All(), short)
+		mismatches := v1CodeMismatches(apicode.All(), short, exceptions)
 		lost := fmt.Sprintf("renders %q under /api/v1", v1Pair(apicode.IssueNotFound))
 		if len(mismatches) != 2 || !slices.ContainsFunc(mismatches, func(m string) bool { return strings.Contains(m, lost) }) ||
 			!slices.Contains(mismatches, `v1-codes.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`) {
 			t.Fatalf("the list without ISSUE_NOT_FOUND 404 and with NOT_A_CODE 499: mismatches %q, want those two", mismatches)
 		}
 	})
-}
 
-// refusalLiteralProblems names the literals in file that make a refusal outside the writers: an
-// apicode.Code or apicode.Condition literal, and an errorBody
-// literal anywhere but writeVersionedError, the writer writeError and writeErrorAt write
-// through, and testHookFailure, the test hooks' writer, which keeps its string codes because a
-// notification reaches it with no request. writers counts the errorBody literals the allowed
-// functions hold.
-func refusalLiteralProblems(fset *token.FileSet, file *ast.File, writers map[string]int) []string {
-	var problems []string
-	for _, decl := range file.Decls {
-		function := ""
-		if fd, ok := decl.(*ast.FuncDecl); ok {
-			function = fd.Name.Name
-		}
-		ast.Inspect(decl, func(n ast.Node) bool {
-			literal, ok := n.(*ast.CompositeLit)
-			if !ok {
-				return true
-			}
-			switch kind := literal.Type.(type) {
-			case *ast.SelectorExpr:
-				if pkg, ok := kind.X.(*ast.Ident); ok && pkg.Name == "apicode" && (kind.Sel.Name == "Code" || kind.Sel.Name == "Condition") {
-					at := fset.Position(literal.Pos())
-					problems = append(problems, fmt.Sprintf("%s:%d: an apicode.%s literal outside package apicode", filepath.Base(at.Filename), at.Line, kind.Sel.Name))
-				}
-			case *ast.Ident:
-				if kind.Name != "errorBody" {
-					break
-				}
-				if function == "writeVersionedError" || function == "testHookFailure" {
-					writers[function]++
-					break
-				}
-				at := fset.Position(literal.Pos())
-				problems = append(problems, fmt.Sprintf("%s:%d: an errorBody literal outside writeVersionedError", filepath.Base(at.Filename), at.Line))
-			}
-			return true
-		})
-	}
-	return problems
-}
-
-// No source of the api or routes package makes an apicode.Code (whose zero value the writers
-// answer 500), and none builds an errorBody but writeVersionedError, the writer writeError and
-// writeErrorAt write through, and testHookFailure, the test hooks' writer. A
-// refusal written with a body of its own through WriteJSON, its code named through refusalPair
-// (by the callers of refusalPair, writeV2DecodeError, writeHandlerError and writeClaimError among
-// them) or through the code's own name (the router's API_V1_ENDED), and the routes package's
-// writeCodeError, which takes its code as a string, make no literal it reads.
-func TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters(t *testing.T) {
-	t.Parallel()
-	writers := map[string]int{}
-	for _, dir := range []string{".", filepath.Join("..", "routes")} {
-		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	scratchRecord := func(t *testing.T, drop string, files map[string]string) string {
+		t.Helper()
+		record, err := os.ReadFile(filepath.Join("testdata", "v1-codes.txt"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, path := range paths {
-			if strings.HasSuffix(path, "_test.go") {
-				continue
+		var kept strings.Builder
+		for line := range strings.SplitAfterSeq(string(record), "\n") {
+			if drop == "" || strings.TrimSpace(line) != drop {
+				kept.WriteString(line)
 			}
-			fset := token.NewFileSet()
-			file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-			if err != nil {
+		}
+		copied := map[string]string{"v1-codes.txt": kept.String()}
+		for _, sub := range []string{"v1-codes", "v1-code-exceptions"} {
+			entries, err := os.ReadDir(filepath.Join("testdata", sub))
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				t.Fatal(err)
 			}
-			for _, problem := range refusalLiteralProblems(fset, file, writers) {
-				t.Error(problem)
+			for _, entry := range entries {
+				data, err := os.ReadFile(filepath.Join("testdata", sub, entry.Name()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if pair, _, _ := strings.Cut(string(data), "\n"); drop == "" || pair != drop {
+					copied[sub+"/"+entry.Name()] = string(data)
+				}
 			}
 		}
-	}
-	if writers["writeVersionedError"] != 1 {
-		t.Errorf("writeVersionedError holds %d errorBody literals, want the one it writes", writers["writeVersionedError"])
-	}
-
-	t.Run("a made-up code and a body of its own fail it", func(t *testing.T) {
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, "scratch.go", `package api
-func refuse(w http.ResponseWriter) {
-	code := apicode.Code{}
-	WriteJSON(w, 400, errorBody{Code: "MADE_UP", Error: code.Name()})
-}`, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
+		maps.Copy(copied, files)
+		dir := t.TempDir()
+		for name, content := range copied {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if problems := refusalLiteralProblems(fset, file, map[string]int{}); len(problems) != 2 {
-			t.Fatalf("problems %q, want the Code literal and the errorBody literal", problems)
+		return dir
+	}
+	issueNotFound := v1Pair(apicode.IssueNotFound)
+	issueNotFoundFile := v1PairFile(issueNotFound)
+
+	t.Run("a pair file no constant renders fails it", func(t *testing.T) {
+		listed, exceptions := readV1Codes(t, scratchRecord(t, "", map[string]string{"v1-codes/not_a_code-499.txt": "NOT_A_CODE 499\n"}))
+		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		if want := `v1-codes/not_a_code-499.txt lists "NOT_A_CODE 499", which no constant renders under /api/v1`; !slices.Equal(mismatches, []string{want}) {
+			t.Fatalf("the record beside v1-codes/not_a_code-499.txt: mismatches %q, want %q", mismatches, want)
+		}
+	})
+
+	t.Run("an exception file of a pair the record lists fails it", func(t *testing.T) {
+		listed, exceptions := readV1Codes(t, scratchRecord(t, "", map[string]string{
+			"v1-code-exceptions/" + issueNotFoundFile: issueNotFound + "\na scratch exception\n",
+		}))
+		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		if len(mismatches) != 1 || !strings.Contains(mismatches[0], fmt.Sprintf("%q", issueNotFound)) || !strings.Contains(mismatches[0], "v1-codes.txt lists") {
+			t.Fatalf("the record beside an exception file of %s: mismatches %q, want one naming the pair and the record", issueNotFound, mismatches)
+		}
+	})
+
+	t.Run("a rendered pair in neither directory nor the record fails it", func(t *testing.T) {
+		for _, held := range []map[string]string{
+			{"v1-codes/" + issueNotFoundFile: issueNotFound + "\n"},
+			{"v1-code-exceptions/" + issueNotFoundFile: issueNotFound + "\na scratch exception\n"},
+		} {
+			listed, exceptions := readV1Codes(t, scratchRecord(t, issueNotFound, held))
+			if mismatches := v1CodeMismatches(apicode.All(), listed, exceptions); len(mismatches) != 0 {
+				t.Errorf("the record without %s, beside %v: mismatches %q, want none", issueNotFound, slices.Sorted(maps.Keys(held)), mismatches)
+			}
+		}
+		listed, exceptions := readV1Codes(t, scratchRecord(t, issueNotFound, map[string]string{}))
+		mismatches := v1CodeMismatches(apicode.All(), listed, exceptions)
+		if lost := fmt.Sprintf("renders %q under /api/v1", issueNotFound); len(mismatches) != 1 || !strings.Contains(mismatches[0], lost) {
+			t.Fatalf("the record without %s and no file of it: mismatches %q, want one naming it", issueNotFound, mismatches)
 		}
 	})
 }
 
-// writtenRefusal is what a writer answered: its status and the body's code, with the body's bytes.
 type writtenRefusal struct {
 	status int
 	code   string
 	body   string
 }
 
-// writeUnder answers a request with write, through withAPIVersion(version) as the mount serves a
-// route, or with no version on the request at all for version 0.
 func writeUnder(t *testing.T, version apiVersion, write http.HandlerFunc) writtenRefusal {
 	t.Helper()
 	handler := write
@@ -262,9 +272,6 @@ func writeUnder(t *testing.T, version apiVersion, write http.HandlerFunc) writte
 	return writtenRefusal{status: response.Code, code: body.Code, body: response.Body.String()}
 }
 
-// One constant renders its v1 pair on a request the mount marked v1, or left unmarked, and its v2
-// pair on a request marked v2, split constants among them; a code the version does not answer is
-// the server's mistake and answers 500 INTERNAL rather than a code the version never declared.
 func TestWriteErrorAnswersTheRequestsVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

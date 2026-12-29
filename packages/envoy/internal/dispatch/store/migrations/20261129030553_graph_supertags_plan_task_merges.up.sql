@@ -1,22 +1,5 @@
--- 20261129030553_graph_supertags_plan_task_merges.up.sql
---
--- Move the stored block schema from 8 to 11. Open changes claim version 9 (#4259) and
--- version 10 (#4984). In version 11 Dispatch reads plan_task.merges, an enum of "true"
--- and "false", but cannot create it until version 12.
--- Apply 20261128205540_graph_supertags_plan_task_owner first. Version 8 already creates
--- plan_task.parent. This move makes plan_task.owner creatable without changing its node,
--- so the release follows a deployed release that reads owner.
--- The server installs its schema from the store, so the attribute and version move together.
---
--- Like 20261127114415, this migration uses bounded writes after the graph backfill and
--- requires 20261125125703_btree_gin to be applied first. The runner applies the file once
--- in one transaction, and the type-node triggers announce the change at commit. A second
--- manual application stops at the attribute node's primary key and writes nothing.
---
--- Rollback changes the image alone. The older build installs the newer store at its own
--- version. A document holding an attribute that build does not read answers DOC_NEWER_CONTENT.
--- Returning to this build finds the migration already recorded.
-
+-- replaces: 20261129030553_graph_supertags_plan_task_merges.up.sql sha256:0c196ced25490536ee5e2c851d847ad93cbe3d2aba7555deb19c352f552c6ddc
+-- replaces: 20261129030553_graph_supertags_plan_task_merges.up.sql sha256:42def8fdccdf2924cec4d1d3980deeeae99f07a82c6216dd63487c63458987b2
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/merges', 'attribute', 'project', 'live',
         '{"kind": "enum", "choices": ["true", "false"], "since": 11, "creatable_since": 12, "name": "merges", "store_name": "merges", "position": 5}'::jsonb,

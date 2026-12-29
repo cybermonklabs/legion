@@ -11,7 +11,7 @@ func TestTheListingJudgesExpiryAfterItsSnapshot(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	m, enrollment, key, _ := newFixture(t)
-	old, err := m.Create(ctx, enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
+	old, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
 	if err != nil || old.GrantID == nil {
 		t.Fatalf("initial grant = %+v, %v", old, err)
 	}
@@ -33,7 +33,7 @@ func TestTheListingJudgesExpiryAfterItsSnapshot(t *testing.T) {
 	if !transactionAt.Before(oldEnd) {
 		t.Fatalf("listing transaction started at %s, want before the old grant's end %s", transactionAt, oldEnd)
 	}
-	successor, err := m.Create(ctx, enrollment, signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
+	successor, err := m.Create(ctx, fixturePrincipal(t, m, enrollment), signRequestFor(t, m, key, 3600, "AUTO_TOKEN"), "")
 	if err != nil || successor.GrantID == nil || *successor.GrantID == *old.GrantID {
 		t.Fatalf("grant after the old one ended = %+v, %v, want a successor", successor, err)
 	}
@@ -50,15 +50,11 @@ func TestTheListingJudgesExpiryAfterItsSnapshot(t *testing.T) {
 			oldEnd, successorAt, beforeListing, oldUnrevoked)
 	}
 
-	rows, err := tx.Query(ctx, liveGrantsQuery, enrollment)
-	if err != nil {
-		t.Fatalf("list grants in the earlier transaction: %v", err)
-	}
-	grants, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Grant])
+	grants, pending, err := readEnrollmentRequests(ctx, tx, enrollment)
 	if err != nil {
 		t.Fatalf("read the listing: %v", err)
 	}
-	if len(grants) != 1 || grants[0].ID != *successor.GrantID || grants[0].RequestID != successor.ID {
-		t.Fatalf("listing = %+v, want only successor grant %s, not expired grant %s", grants, *successor.GrantID, *old.GrantID)
+	if len(pending) != 0 || len(grants) != 1 || grants[0].ID != *successor.GrantID || grants[0].RequestID != successor.ID {
+		t.Fatalf("listing = %+v, pending %+v; want only successor grant %s, not expired grant %s", grants, pending, *successor.GrantID, *old.GrantID)
 	}
 }

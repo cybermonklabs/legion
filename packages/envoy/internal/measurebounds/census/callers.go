@@ -9,34 +9,20 @@ import (
 	"strings"
 )
 
-// busPackage is the package of the request helpers.
 const busPackage = "github.com/sjawhar/envoy/internal/bus"
 
-// helper is one request helper whose calls -callers prints.
 type helper struct {
-	// pkg is the import path of the helper's package.
-	pkg string
-	// recv is the base type of the helper's receiver for a method, and "" for a function.
-	recv string
-	// name is the helper's name.
-	name string
-	// label is the helper as a CALL line prints it.
-	label string
-	// place is whether the helper is one of the places the routed requests go through, whose
-	// calls in a function of leftAlone are printed LEFT.
-	place bool
-	// stands is the interface method, as funcKey keys it, whose calls are calls of the helper: a
-	// caller that keeps the helper's receiver as that interface calls the helper through it.
+	pkg    string
+	recv   string
+	name   string
+	label  string
+	place  bool
 	stands string
 }
 
-// requestHelpers are the helpers that bind a request to its connection: each call of one of them
-// outside them is a caller whose recovery callers.json gives. The helpers that the routed sites go
-// through join the list as they are written, one line each.
 var requestHelpers = []helper{
 	{pkg: busPackage, recv: "Client", name: "requestConfirmed", label: "requestConfirmed"},
 	{pkg: busPackage, recv: "Client", name: "requestConfirmedOn", label: "requestConfirmedOn"},
-	// requestConfirmed sends through these, so a call inside them is the helper's own.
 	{pkg: busPackage, recv: "Client", name: "requestConfirmedMsg", label: "requestConfirmedMsg"},
 	{pkg: busPackage, recv: "Client", name: "requestGated", label: "requestGated"},
 	{pkg: busPackage, recv: "Client", name: "request", label: "Client.request"},
@@ -45,15 +31,9 @@ var requestHelpers = []helper{
 	{pkg: busPackage, name: "BoundedOnConnection", label: "BoundedOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnectionWithoutWait", label: "RequestOnConnectionWithoutWait"},
-	// The helpers I1's routed sites go through: the form for a connection no bus client owns,
-	// which the records copy (internal/bus/kvrecords) and the key list of a KeyValue no client
-	// owns ask through, and the room request, whose wait the routing ends at a replacement or a
-	// close of its running client's connection.
 	{pkg: busPackage, name: "RequestConfirmedOnConn", label: "RequestConfirmedOnConn"},
 	{pkg: busPackage, name: "RequestConfirmedMsgOnConn", label: "RequestConfirmedMsgOnConn"},
 	{pkg: busPackage, recv: "Rooms", name: "Request", label: "Rooms.Request"},
-	// The concrete places of Decision 14, matched by their callee as the helpers above are: the
-	// bus.KeyValue methods, through their owner client.
 	{pkg: busPackage, recv: "KeyValue", name: "Get", label: "KeyValue.Get", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "GetRevision", label: "KeyValue.GetRevision", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "Put", label: "KeyValue.Put", place: true},
@@ -70,26 +50,13 @@ var requestHelpers = []helper{
 	{pkg: busPackage, recv: "KeyValue", name: "PutWithin", label: "KeyValue.PutWithin", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "DeleteWithin", label: "KeyValue.DeleteWithin", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "tooLarge", label: "KeyValue.tooLarge", place: true},
-	// The Stop of the bus's own watcher type, which KeyValue.WatchKeys, WatchFilteredKeys and
-	// watchRefused return in place of jetstream.KeyWatcher, and which their callers keep as that.
 	{pkg: busPackage, recv: "KeyWatcher", name: "Stop", label: "KeyWatcher.Stop", place: true, stands: keyOf(natsModule+"/jetstream", "KeyWatcher", "Stop")},
-	// The role lane's forward: its publish and its reply wait.
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredTo", label: "Client.StartRequestStoredTo", place: true},
 	{pkg: busPackage, recv: "Client", name: "StartRequestStoredWithin", label: "Client.StartRequestStoredWithin", place: true},
 	{pkg: busPackage, recv: "PendingForward", name: "Wait", label: "PendingForward.Wait", place: true},
-	// The KeyValue's open of its bucket.
 	{pkg: busPackage, name: "wrapKeyValue", label: "wrapKeyValue", place: true},
 }
 
-// The wrappers, the place of Decision 14 that the bus's legacy JetStream contexts are: every
-// such context the bus builds is a namedRequests (JetStreamOn), or a refusalReads over one, and
-// sends each JetStream API request of the methods they declare through the connection's watch.
-// Their callers call no method of theirs by name: they call a method of nats.go's
-// JetStreamContext, or of an interface it embeds (legacyContext), on a context the bus built. So
-// -callers prints each REQ line of such a method, in a package the census keeps, as a call of the
-// wrappers, wrappersLabel, when a wrapper declares the method; a method neither declares is the
-// one the embedded nats.go context promotes, which sends with no watch. The calls in the wrappers'
-// own methods are the wrappers' own.
 const (
 	legacyContext = "JetStreamContext"
 	wrappersLabel = "bus.namedRequests"
@@ -100,12 +67,6 @@ var wrapperTypes = []struct{ pkg, recv string }{
 	{busPackage, "refusalReads"},
 }
 
-// leftAlone are the calls of the places that the route leaves alone: a call of a place in a
-// function an entry names is printed LEFT with the entry's reason, and has no row of callers.json.
-// An entry's pkg is the package's directory relative to the module root, "dir/..." for it and
-// each package under it; its function is the function as CALL lines name it, "Recv.*" for each
-// method of Recv and "*" for each function of the package. A call of a helper that is no place is
-// never left alone: it is a caller with its row.
 var leftAlone = []struct{ pkg, function, reason string }{
 	{"internal/bus", "bind", "the durable bind's Subscribe, one of R3's five: it answers at its bound, not at the drop"},
 	{"internal/bus", "purgeLegacyRoleMessages", streamEnsure},
@@ -125,8 +86,6 @@ const (
 	ownRead      = "RequestOnConnection's own read, which RequestOnConnection bounds: its context carries the marker the places leave alone"
 )
 
-// leftAloneReason is the reason leftAlone gives a call of a place in function, of the package at
-// dir, and whether it names one.
 func leftAloneReason(dir, function string) (string, bool) {
 	recv, _, isMethod := strings.Cut(function, ".")
 	for _, entry := range leftAlone {
@@ -141,9 +100,6 @@ func leftAloneReason(dir, function string) (string, bool) {
 	return "", false
 }
 
-// callers writes the CALL, LEFT and UNWATCHED lines: each call of a request helper in a non-test
-// file of any package of the module, and each REQ call of a method of legacyContext in one of a
-// package the census keeps. It returns how many UNWATCHED lines it wrote.
 func (c *census) callers(stdout, stderr io.Writer) int {
 	requests := c.requestSet()
 	if _, ok := c.exports[natsModule]; ok && len(c.legacy) == 0 {
@@ -196,11 +152,6 @@ func (c *census) callers(stdout, stderr io.Writer) int {
 	return unwatched
 }
 
-// helperCalls are the CALL and LEFT lines of checked's calls of the request helpers, each a call
-// or a value of one, but for those in a helper's or a wrapper's own body: a call of a place in a
-// function leftAlone names is printed LEFT with its reason. When kept, it also gives the REQ calls
-// of a method of legacyContext, whose lines wait for the wrappers' declared methods. Each use of a
-// function names it by an identifier, so the identifiers are the calls.
 func (c *census) helperCalls(checked *checked, requests map[string]string, kept bool) ([]site, []legacyCall) {
 	var sites []site
 	var legacy []legacyCall
@@ -249,16 +200,11 @@ func (c *census) helperCalls(checked *checked, requests map[string]string, kept 
 	return sites, legacy
 }
 
-// legacyCall is a REQ call of a method of legacyContext in a package the census keeps. Its text
-// is its LEFT line when leftAlone names its function; else it waits for wrapperLines.
 type legacyCall struct {
 	site
 	function, method, callee string
 }
 
-// wrapperLines are calls' lines: a call of a method that one of wrapperTypes declares, in wrapped,
-// is a call of the wrappers; a call of any other method reaches the method that the wrapper's
-// embedded nats.go context promotes, which no watch ends at the drop, and prints UNWATCHED.
 func wrapperLines(calls []legacyCall, wrapped map[string]bool) []site {
 	sites := make([]site, 0, len(calls))
 	for _, call := range calls {
@@ -274,8 +220,6 @@ func wrapperLines(calls []legacyCall, wrapped map[string]bool) []site {
 	return sites
 }
 
-// legacyRequest is fn's REQ name when fn, a call's callee, is a method of legacyContext, or of an
-// interface it embeds, that is in the REQ set.
 func (c *census) legacyRequest(fn *types.Func, requests map[string]string) (string, bool) {
 	fn = fn.Origin()
 	if fn.Pkg() == nil || fn.Pkg().Path() != natsModule {
@@ -286,7 +230,6 @@ func (c *census) legacyRequest(fn *types.Func, requests map[string]string) (stri
 	return label, isRequest && c.legacy[recv]
 }
 
-// isWrapperMethod reports whether fn is a method of one of wrapperTypes.
 func isWrapperMethod(fn *types.Func) bool {
 	fn = fn.Origin()
 	if fn.Pkg() == nil {
@@ -301,9 +244,6 @@ func isWrapperMethod(fn *types.Func) bool {
 	return false
 }
 
-// legacyInterfaces are the names of legacyContext, an interface of nats, the package of
-// natsModule's root, and of each interface of nats it embeds, at any depth: the interfaces whose
-// methods a legacy JetStream context of nats.go answers.
 func legacyInterfaces(nats *types.Package) map[string]bool {
 	names := map[string]bool{}
 	var add func(t types.Type)
@@ -327,9 +267,6 @@ func legacyInterfaces(nats *types.Package) map[string]bool {
 	return names
 }
 
-// declaredHelpers marks found each request helper that pkg, the package at path, declares, and
-// foundWrappers each of wrapperTypes, by its package and name, and adds to wrapped the name of
-// each method a wrapper declares itself, not one its embedded context promotes.
 func (c *census) declaredHelpers(path string, pkg *types.Package, found map[*helper]bool, foundWrappers, wrapped map[string]bool) {
 	if pkg == nil {
 		return
@@ -364,7 +301,6 @@ func (c *census) declaredHelpers(path string, pkg *types.Package, found map[*hel
 	}
 }
 
-// helperOf is the request helper fn is, or stands for (helper.stands), or nil.
 func helperOf(fn *types.Func) *helper {
 	fn = fn.Origin()
 	if fn.Pkg() == nil {
@@ -380,7 +316,6 @@ func helperOf(fn *types.Func) *helper {
 	return nil
 }
 
-// qualified is h's name with its receiver's type, Recv.Name, or its name for a function.
 func (h *helper) qualified() string {
 	if h.recv != "" {
 		return h.recv + "." + h.name
@@ -388,8 +323,6 @@ func (h *helper) qualified() string {
 	return h.name
 }
 
-// declName is the name of decl as a CALL line prints it: Recv.Method for a method, the base
-// type of its receiver without pointer or type parameters, and the function's name otherwise.
 func declName(decl *ast.FuncDecl) string {
 	if decl.Recv == nil || len(decl.Recv.List) == 0 {
 		return decl.Name.Name

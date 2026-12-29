@@ -113,8 +113,6 @@ func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 	h.Pass()
 	h.Evaluator = replica(h.Evaluator)
 	seedMints := h.GitHub.CheckMints(mergewindowtest.Repo)
-	// Print subscribes through these hooks, but cannot hold a usable judgement
-	// until the window's check-token mint succeeds.
 	h.Evaluator.WantsJudgement = func(string) bool { return true }
 	delivered := 0
 	h.Evaluator.OnEvaluation = func(context.Context, string, mergewindow.Snapshot, mergewindow.Evaluation) { delivered++ }

@@ -2,27 +2,38 @@ package topology
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// CreateOnly makes, through conn, store's stream when the hub lacks it, and each consumer the row
-// declares that the hub lacks under its declared name, each with exactly its row's configuration,
-// and returns a change for each it made. A stream or a consumer the hub holds it reads and compares
-// with its row as Check does, returns the differences, and leaves as it is: it sends no update and
-// no delete, so a store some operator changed keeps that change. It sends the info request of each,
-// and the create of each it found missing; a request the server refuses, or answers with an error,
-// ends it with that error and the changes it made so far.
-//
-// A "not found" answer is not taken as final: a member that has not applied the store's create
-// gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that
-// exists at other settings with JSStreamNameExistErr or JSConsumerAlreadyExists). A create the
-// server refuses with either is followed by a second read, and the store that read finds is
-// compared as any held store.
+type UnansweredCreate struct {
+	Change Change
+	err    error
+}
+
+func (e *UnansweredCreate) Error() string { return e.err.Error() }
+
+func (e *UnansweredCreate) Unwrap() error { return e.err }
+
+func unanswered(change Change, err error) error {
+	var answer *APIError
+	if errors.As(err, &answer) && !answer.momentary() ||
+		bus.RequestUnsent(err) || errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, nats.ErrNoResponders) {
+		return err
+	}
+	return &UnansweredCreate{Change: change, err: err}
+}
+
 func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Change, []Difference, error) {
 	name := store.Name()
-	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
+	eventline.APIErrorCode("CreateOnly", "STREAM.INFO", code)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -33,11 +44,13 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		case err == nil:
 			changes = append(changes, Change{Stream: name})
 		case isAPIError(err, errCodeStreamNameExists):
-			if held, found, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err); err != nil {
+			held, found, code, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
+			eventline.APIErrorCode("CreateOnly", "STREAM.INFO", code)
+			if err != nil {
 				return nil, nil, err
 			}
 		default:
-			return nil, nil, err
+			return nil, nil, unanswered(Change{Stream: name}, err)
 		}
 	}
 	var differences []Difference
@@ -53,7 +66,8 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	for _, consumer := range store.Consumers {
 		durable := consumer.Config.Durable
 		subject := consumerInfoSubject(name, durable)
-		held, found, err := readConfig(ctx, conn, subject, errCodeConsumerNotFound)
+		held, found, code, err := readConfig(ctx, conn, subject, errCodeConsumerNotFound)
+		eventline.APIErrorCode("CreateOnly", "CONSUMER.INFO", code)
 		if err != nil {
 			return changes, differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 		}
@@ -64,11 +78,13 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				changes = append(changes, change)
 				continue
 			case isAPIError(err, errCodeConsumerExists):
-				if held, _, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err); err != nil {
+				held, _, code, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err)
+				eventline.APIErrorCode("CreateOnly", "CONSUMER.INFO", code)
+				if err != nil {
 					return changes, differences, err
 				}
 			default:
-				return changes, differences, err
+				return changes, differences, unanswered(Change{Stream: name, Consumer: durable}, err)
 			}
 		}
 		compared, err := compareConsumer(consumer, held, replicas)
@@ -80,15 +96,13 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	return changes, differences, nil
 }
 
-func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, error) {
-	held, found, err := readConfig(ctx, conn, subject, missing)
+func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, int, error) {
+	held, found, code, err := readConfig(ctx, conn, subject, missing)
 	if err != nil {
-		return nil, false, fmt.Errorf("read %s again after its create: %w", what, err)
+		return nil, false, code, fmt.Errorf("read %s again after its create: %w", what, err)
 	}
 	if !found {
-		// Not the server's refusal, so not wrapped as one: the hub holds the store, and a member
-		// that still lags answers a later read.
-		return nil, false, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
+		return nil, false, code, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
 	}
-	return held, true, nil
+	return held, true, code, nil
 }

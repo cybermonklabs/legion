@@ -19,8 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+//nolint:paralleltest // production owns the process-wide GitHub REST transport.
 func TestNativeReceiptDaemonLifecycle(t *testing.T) {
-	// Not parallel: production owns the process-wide GitHub REST transport.
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
 	fixture := filepath.Join("..", "..", "..", "envoy", "githubrate", "testdata", "native")
 	var manifest githubrate.NativeManifest
@@ -38,7 +38,7 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 	read("pass.json", &manifest)
 	read("membership.json", &membership)
 	var logs testlog.Buffer
-	t.Run("boot_and_stop", func(t *testing.T) {
+	if !runOrSkip(t, "boot_and_stop", "no daemon ran whose receipts this test reads", func(t *testing.T) {
 		github := rateStandInFor(t, map[string][]rateInstallation{
 			"1": {{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
 			"2": {{id: "87", owner: "acme", repository: "acme/widgets", coreAhead: time.Hour}},
@@ -49,8 +49,6 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			Implement: config.GitHubApp{AppID: "1", PrivateKey: github.key},
 			Review:    config.GitHubApp{AppID: "2", PrivateKey: github.key},
 		}
-		// The project's live record names acme/widgets, which the sampled reader's read lease on
-		// acme names; held, its task stopped, so no role works it.
 		live := runningRoot(cfg.Project+"-1", phase.Held)
 		live.Hold = &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}
 		putPreviousRun(t, cfg, previousRun{issues: []record.Issue{live}})
@@ -58,8 +56,9 @@ func TestNativeReceiptDaemonLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 		testwait.Eventually(t, "the daemon's initial sampled pass to finish", func() bool { return len(rateLines(t, logs.String())) >= 2 })
-	})
-	// The subtest's boot helper has drained and stopped the actual workflow.
+	}) {
+		t.Fatalf("the subtest boot_and_stop failed; the daemon's log:\n%s", logs.String())
+	}
 	raw := logs.String()
 	var opened, closed githubrate.Receipt
 	for _, line := range strings.Split(raw, "\n") {

@@ -1,0 +1,5 @@
+kind: Fixed
+body: A queued Dispatch check no longer holds an approved review round open. Other running checks and pending commit statuses still hold the round, and GitHub still enforces every required check at merge.
+time: 2026-12-21T08:29:27.058131897Z
+custom:
+    Issue: INFRA-3570

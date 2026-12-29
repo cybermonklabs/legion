@@ -1,6 +1,5 @@
--- 0009_project_artifacts.up.sql
--- Artifact references are derived from source text. Invalid targets are removed
--- during migration and re-derived when their source is next written.
+-- replaces: 0009_project_artifacts.up.sql sha256:d518e82f7a8e38dec26be79b4f7b3785f207cfd2225f6d704ab0f9a104a1ba25
+-- replaces: 0009_project_artifacts.up.sql sha256:dff9f8c475c8696cc5ec808465efbe42712a024251ad01175baee5a9e10c6ae3
 do $$
 declare
   bad record;

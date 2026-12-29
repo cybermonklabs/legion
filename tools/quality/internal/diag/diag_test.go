@@ -1,8 +1,6 @@
 package diag_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -32,17 +30,8 @@ func TestCompareRenamedFileKeepsItsFindingsUnchanged(t *testing.T) {
 }
 
 func TestCompareLinesInsertedAboveKeepAFindingUnchanged(t *testing.T) {
-	baseRoot, headRoot := t.TempDir(), t.TempDir()
-	write(t, baseRoot, "run.sh", "echo $1\n")
-	write(t, headRoot, "run.sh", strings.Repeat("# a comment above\n", 10)+"  echo $1\n")
-	baseAnchor, err := diag.AnchorAt(baseRoot, "run.sh", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	headAnchor, err := diag.AnchorAt(headRoot, "run.sh", 11)
-	if err != nil {
-		t.Fatal(err)
-	}
+	baseAnchor := diag.AnchorIn([]byte("echo $1\n"), 1)
+	headAnchor := diag.AnchorIn([]byte(strings.Repeat("# a comment above\n", 10)+"  echo $1\n"), 11)
 	d := diag.Compare([]diag.Finding{finding("run.sh", 1, baseAnchor)}, []diag.Finding{finding("run.sh", 11, headAnchor)}, nil)
 	if got, want := counts(d), [3]int{0, 0, 1}; got != want {
 		t.Fatalf("new, fixed, unchanged = %v, want %v (%+v)", got, want, d)
@@ -75,7 +64,6 @@ func TestCompareDeletedFileCountsItsFindingsFixedAndTagsThem(t *testing.T) {
 	if d.Fixed[0] != gone1 || d.Fixed[1] != gone2 {
 		t.Fatalf("Fixed = %+v, want the base's findings on gone.sh first", d.Fixed)
 	}
-	// The row names the deleted path, and the summary tags each fixed finding on it.
 	summary := report.Markdown(report.Report{Rows: []run.Row{{Tool: "shellcheck", Status: run.StatusRan, Delta: d, Deleted: []string{"gone.sh"}}}}, report.SummaryLimit)
 	for _, want := range []string{"`gone.sh:3` SC2086", "`gone.sh:9` SC2086"} {
 		line := lineHolding(summary, want)
@@ -108,7 +96,6 @@ func TestKeyIgnoresLine(t *testing.T) {
 			t.Errorf("two findings that differ in %s have one key", name)
 		}
 	}
-	// The fields are joined with NUL, so moving text from one field to the next is another key.
 	a := diag.Finding{Rule: "ab", Path: "c"}
 	b := diag.Finding{Rule: "a", Path: "bc"}
 	if a.Key() == b.Key() {
@@ -116,37 +103,16 @@ func TestKeyIgnoresLine(t *testing.T) {
 	}
 }
 
-func TestAnchorAtTrimsTheFlaggedLine(t *testing.T) {
-	root := t.TempDir()
-	write(t, root, "dir/a b.sh", "first\n\t  echo $1  \r\nlast")
+func TestAnchorInTrimsTheFlaggedLine(t *testing.T) {
+	content := []byte("first\n\t  echo $1  \r\nlast")
 	for _, c := range []struct {
 		line int
 		want string
 	}{{1, "first"}, {2, "echo $1"}, {3, "last"}, {4, ""}, {0, ""}} {
-		got, err := diag.AnchorAt(root, "dir/a b.sh", c.line)
-		if err != nil {
-			t.Fatal(err)
-		}
+		got := diag.AnchorIn(content, c.line)
 		if got != c.want {
-			t.Errorf("AnchorAt line %d = %q, want %q", c.line, got, c.want)
+			t.Errorf("AnchorIn line %d = %q, want %q", c.line, got, c.want)
 		}
-	}
-	if got, err := diag.AnchorAt(root, "absent.sh", 0); err != nil || got != "" {
-		t.Errorf("AnchorAt line 0 of an absent file = %q, %v; want \"\" and no read", got, err)
-	}
-	if _, err := diag.AnchorAt(root, "absent.sh", 1); err == nil {
-		t.Error("AnchorAt line 1 of an absent file returned no error")
-	}
-}
-
-func write(t *testing.T, root, path, content string) {
-	t.Helper()
-	full := filepath.Join(root, filepath.FromSlash(path))
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
 	}
 }
 

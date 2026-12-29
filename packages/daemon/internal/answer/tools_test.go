@@ -4,38 +4,51 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatchtool"
 	"github.com/sjawhar/legion/daemon/internal/omprpc"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/websearch"
 )
 
-// mcpServerVariable makes the test binary an MCP server over its stdin and stdout (TestMain), the
-// server a test places in the engine's configuration directory.
 const mcpServerVariable = "LEGION_ANSWER_TEST_MCP_SERVER"
 
-// addedTool is the name of the tool an extension or MCP server in the configuration directory
-// adds.
+const servingMCPServer = "1"
+
+const silentMCPServer = "silent"
+
+const mcpAskedVariable = "LEGION_ANSWER_TEST_MCP_ASKED"
+
 const addedTool = "added_probe"
 
 func TestMain(m *testing.M) {
-	if os.Getenv(mcpServerVariable) == "1" {
+	switch os.Getenv(mcpServerVariable) {
+	case servingMCPServer:
 		serveMCP()
+		return
+	case silentMCPServer:
+		serveSilentMCP()
 		return
 	}
 	if mode := os.Getenv(peerVariable); mode != "" {
 		peer(mode)
 		return
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
-// serveMCP is a stdio MCP server whose one tool is addedTool.
 func serveMCP() {
 	scanner := bufio.NewScanner(os.Stdin)
 	scanner.Buffer(make([]byte, 0, 1<<16), 1<<22)
@@ -73,7 +86,30 @@ func serveMCP() {
 	}
 }
 
-// fakeDispatch and fakeSearch are tools a request offers that no test's stand-in calls.
+func serveSilentMCP() {
+	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 1<<16), 1<<22)
+	if !scanner.Scan() {
+		return
+	}
+	client := &http.Client{Transport: &http.Transport{}}
+	if response, err := client.Post(os.Getenv(mcpAskedVariable), "text/plain", nil); err == nil {
+		_ = response.Body.Close()
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func mcpAsked(t *testing.T) (string, <-chan struct{}) {
+	t.Helper()
+	asked := make(chan struct{})
+	var once sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		once.Do(func() { close(asked) })
+	}))
+	t.Cleanup(server.Close)
+	return server.URL, asked
+}
+
 type fakeDispatch struct{}
 
 func (fakeDispatch) Run(context.Context, dispatchtool.Call) dispatchtool.Result {
@@ -86,11 +122,8 @@ func (fakeSearch) Run(context.Context, websearch.Call) websearch.Result {
 	return websearch.Result{Output: "found"}
 }
 
-// TestAnswerOffersTheLoopToolsAndNoOther runs the pinned Oh My Pi with a stand-in Anthropic endpoint
-// that captures each request: every request of an answer offering every tool lists reply, gh,
-// dispatch and web_search and no other, and every request of an answer on the same session that
-// offers no web_search lists reply, gh and dispatch alone.
 func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	for _, tc := range []struct {
 		name      string
@@ -125,23 +158,17 @@ func TestAnswerOffersTheLoopToolsAndNoOther(t *testing.T) {
 	}
 }
 
-// TestAnswerRefusesAToolAddedInTheConfigurationDirectory places, in the engine's configuration
-// directory, a custom tool module and an MCP server, each of which adds a tool that --no-tools and
-// --no-extensions do not keep out. The engine reads the added tool in get_state's list and sends no
-// prompt: the stand-in gets no model call, the reply is the tool_list fault naming the tool with
-// no text to post, and the session holds no question. That the loop then posts nothing and passes
-// the question to the controller is internal/answerloop's to show
-// (TestTheReplyKindDecidesWhatIsPostedAndPassedOn, its case "the tool list refused").
 func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
+	t.Parallel()
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name  string
-		place func(agentDir string)
+		place func(t *testing.T, agentDir string)
 	}{
-		{name: "custom tool module", place: func(agentDir string) {
+		{name: "custom tool module", place: func(t *testing.T, agentDir string) {
 			writeFile(t, filepath.Join(agentDir, "tools", addedTool+".js"), `export default function () {
   return {
     name: "`+addedTool+`",
@@ -154,16 +181,17 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 }
 `)
 		}},
-		{name: "MCP server", place: func(agentDir string) {
-			config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
-				"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: "1"},
+		{name: "MCP server", place: func(t *testing.T, agentDir string) {
+			servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
+				"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: servingMCPServer},
 			}}})
-			writeFile(t, filepath.Join(agentDir, "mcp.json"), string(config))
+			writeFile(t, filepath.Join(agentDir, "mcp.json"), string(servers))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages)
-			tc.place(r.engine.agentDir())
+			tc.place(t, r.engine.agentDir())
 			before := len(r.stand.requests())
 			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 			reply := r.answer(r.request())
@@ -182,21 +210,74 @@ func TestAnswerRefusesAToolAddedInTheConfigurationDirectory(t *testing.T) {
 	}
 }
 
-// TestAnswerLoadsNoMCPServerOfTheAgentsProject places a .mcp.json naming an MCP server, which
-// adds a tool, in the session's recorded working directory: Oh My Pi resumes into that directory
-// when it can enter it, and reads it as its project. The engine's settings load no project's MCP
-// servers (mcp.enableProjectConfig false), so the answer's Oh My Pi offers the loop's tools alone,
-// and the answer is made, with no tool_list fault.
+func TestAnswerSendsNoPromptWhileAnMCPServerConnects(t *testing.T) {
+	t.Parallel()
+	testBinary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		timeoutMS int
+	}{
+		{name: "slower than the start window"},
+		{name: "slower than its own connect timeout", timeoutMS: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const bound = 10 * time.Second
+			r := newRig(t, anthropicMessages, withBounds(func(b *config.AnswerBounds) { b.Answer = bound }))
+			reaped := make(chan struct{})
+			var reap sync.Once
+			start := r.engine.start
+			r.engine.start = func(cmd *exec.Cmd) (func(), error) {
+				done, err := start(cmd)
+				return func() { done(); reap.Do(func() { close(reaped) }) }, err
+			}
+			address, asked := mcpAsked(t)
+			server := map[string]any{
+				"command": testBinary, "args": []string{"-test.run=^$"},
+				"env": map[string]string{mcpServerVariable: silentMCPServer, mcpAskedVariable: address},
+			}
+			if tc.timeoutMS != 0 {
+				server["timeout"] = tc.timeoutMS
+			}
+			servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": server}})
+			writeFile(t, filepath.Join(r.engine.agentDir(), "mcp.json"), string(servers))
+			before := len(r.stand.requests())
+			r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
+			reply := r.answer(r.request())
+			if requests := r.stand.requests()[before:]; len(requests) != 0 {
+				t.Fatalf("the stand-in got %d model requests while the MCP server had not connected, the first offering %v; want none", len(requests), toolNames(t, requests[0].body))
+			}
+			select {
+			case <-asked:
+			default:
+				t.Fatal("Oh My Pi never sent the MCP server its first request, so nothing shows the answer waited on it")
+			}
+			if reply.Fault != AnswerSeconds || reply.Kind != NotAnswered || reply.Text != "" || !strings.Contains(reply.Detail, "before Oh My Pi answered start") {
+				t.Fatalf("reply = %+v; want the answer_seconds fault before Oh My Pi was ready, and nothing to post", reply)
+			}
+			select {
+			case <-reaped:
+			default:
+				t.Error("the answer's Oh My Pi was not waited for and reaped once the answer ended")
+			}
+		})
+	}
+}
+
 func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
+	t.Parallel()
 	testBinary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	r := newRig(t, anthropicMessages)
-	config, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
-		"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: "1"},
+	servers, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"added": map[string]any{
+		"command": testBinary, "args": []string{"-test.run=^$"}, "env": map[string]string{mcpServerVariable: servingMCPServer},
 	}}})
-	writeFile(t, filepath.Join(r.dir, "agent-work", ".mcp.json"), string(config))
+	writeFile(t, filepath.Join(r.dir, "agent-work", ".mcp.json"), string(servers))
 	before := len(r.stand.requests())
 	r.stand.then(step{body: anthropicMessages.calls(standInUsage, firstReply)})
 	reply := r.answer(r.request())
@@ -212,25 +293,23 @@ func TestAnswerLoadsNoMCPServerOfTheAgentsProject(t *testing.T) {
 	}
 }
 
-// TestAnswerRefusesASecondAnswerOnTheSameSession starts an answer whose model call the stand-in
-// holds, and asks the engine for another answer on the same session meanwhile: the second is
-// refused at once, with no process of its own, and the first goes on to its reply.
 func TestAnswerRefusesASecondAnswerOnTheSameSession(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, anthropicMessages)
 	held := make(chan struct{})
 	release := make(chan struct{})
 	r.stand.then(step{during: func() { close(held); <-release }, body: anthropicMessages.calls(standInUsage, firstReply)})
 	first := make(chan Reply, 1)
 	go func() { first <- r.answer(r.request()) }()
-	<-held
+	testwait.Receive(t, "the stand-in to hold the first answer's model call", held)
 	second := r.request()
 	second.Question.ID = "q-2"
-	_, err := r.engine.Answer(context.Background(), second)
+	_, err := r.engine.Answer(testwait.Context(t), second)
 	close(release)
 	if err == nil || !strings.Contains(err.Error(), "being answered already") {
 		t.Fatalf("the second answer's error = %v; want a refusal of a session being answered", err)
 	}
-	if reply := <-first; reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
+	if reply := testwait.Receive(t, "the first answer's reply", first); reply.Fault != "" || !strings.HasPrefix(reply.Text, "FIRST:") {
 		t.Fatalf("the first answer = %+v", reply)
 	}
 	if n := len(processesResuming(t, r.session)); n != 0 {
@@ -238,10 +317,8 @@ func TestAnswerRefusesASecondAnswerOnTheSameSession(t *testing.T) {
 	}
 }
 
-// TestAnswerRouteVariantsDeclareOnlyCurrentTools covers explicit model compatibility taking
-// precedence over provider defaults and the generated override of a priced, unlisted built-in.
-// The unrelated requiresToolResultId setting must still change the actual tool-result payload.
 func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, modelOverride, providerResultID string
 	}{
@@ -249,6 +326,7 @@ func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
 		{name: "priced unlisted built-in", providerResultID: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newRig(t, anthropicMessages, withRoutes(func(api apiCase, baseURL string) string {
 				return builtInRoutes(api, baseURL) +
 					"    compat:\n      supportsMidConversationToolChanges: true\n      requiresToolResultId: " + tc.providerResultID + "\n      supportsThinkingBindingControls: false\n" +
@@ -326,11 +404,8 @@ func TestAnswerRouteVariantsDeclareOnlyCurrentTools(t *testing.T) {
 	}
 }
 
-// TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools exercises the unlisted, unpriced fallback
-// target directly through the pinned host using the engine's generated routes. No engine abort
-// races these two captured requests. The subsequent real fallback must still end no_price,
-// whether or not its HTTP request beats the abort.
 func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, openaiResponses, withSecondProvider(anthropicMessages, nil), func(r *rig) {
 		writeFile(t, r.answers.RoutesFile, agentRoutes(openaiResponses, r.stand.baseURL())+
 			strings.TrimPrefix(builtInRoutes(anthropicMessages, r.second.baseURL()), "providers:\n"))
@@ -385,13 +460,8 @@ func TestAnswerRoutesKeepAnUnpricedFallbacksCurrentTools(t *testing.T) {
 	}
 }
 
-// TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject checks New refuses a present compat that
-// is not an object with string keys at each route level. It also checks model, modelOverrides and
-// headers mappings with keys that are not strings.
-// The error names the file, provider and model (when applicable).
-// No model request is sent.
-// Valid compat maps are covered by TestAnswerRouteVariantsDeclareOnlyCurrentTools.
 func TestAnswerRefusesARoutesFileWhoseCompatIsNotAnObject(t *testing.T) {
+	t.Parallel()
 	const listed = "answer-compat-validation"
 	api := anthropicMessages
 	r := newRig(t, api, withRoutes(builtInRoutes))

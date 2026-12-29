@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -20,12 +21,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// TestDeliveryRankReaderRetriesTheBootAsk starts the loop with no wake, as if the
-// boot's wake had already passed. The next attempt waits out the real reader's backoff. The first
-// read fails with no answer, which starts nothing: a missing route would start the line in the
-// order before the reader release (record.RankReasonNoRoute) and change the retry's ask.
 func TestDeliveryRankReaderRetriesTheBootAsk(t *testing.T) {
 	t.Parallel()
 	w := rankReaderAtBoot(t)
@@ -84,7 +82,7 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 			const key, q = "RANK-1", "Q"
 			firstAt := time.Now().UTC().Truncate(time.Microsecond)
 			secondAt := firstAt.Add(time.Microsecond)
-			var calls []string // Written only by the reader.
+			var calls []string
 			reads := 0
 			second := make(chan []string, 1)
 			release := make(chan struct{})
@@ -155,6 +153,29 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 	}
 }
 
+func TestDeliveryRankReaderAsksAgainWhenAHiddenAnswerExpires(t *testing.T) {
+	t.Parallel()
+	w := rankReaderAtBoot(t)
+	clock := clocktest.New(time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC))
+	w.rankClock = clock
+	w.admission.UseClock(clock.Now)
+	reads := make(chan struct{}, 8)
+	w.dispatch = rankReaderDispatch{read: func(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+		decision := fixtureRank(project, returned, starting, holding, waiting, nil)
+		decision.HiddenInputs = true
+		reads <- struct{}{}
+		return dispatch.DeliveryRankAnswer{Decision: decision}, nil
+	}}
+	startFixtureRankReader(t, w)
+	testwait.Receive(t, "the first rank read", reads)
+	clock.AwaitArmedAt(t, "the hidden answer's expiry", clock.Now().Add(record.HiddenRankTTL))
+	if len(reads) != 0 {
+		t.Fatal("the reader asked again before the answer expired")
+	}
+	clock.Advance(record.HiddenRankTTL)
+	testwait.Receive(t, "the rank read after the expiry", reads)
+}
+
 func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
 	t.Parallel()
 	ask := intake.RankAsk{Project: "RANK", Starting: []string{"RANK-1"}, Holding: []string{"RANK-2"}, Waiting: []string{"RANK-1"}}
@@ -193,7 +214,7 @@ func rankReaderAtBoot(t *testing.T) *workflowRuntime {
 	records := record.NewStore()
 	const project, key = "RANK", "RANK-1"
 	log := quietLogger()
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, log, workflowtest.Core)
 	a := admit.New(records, engine, 1, project, log)
 	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: key, Tree: key, Project: project, Repo: "acme/widgets", DefaultBranch: "main",

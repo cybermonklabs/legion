@@ -1,11 +1,8 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { borderDefault, linkHoverText, linkText } from "../theme/shell-classes";
 import { heldPress } from "./held-press";
 
-/** The button at the foot of an offset-paged list: it reads the next page and says so while that
- *  read is in flight. A list with no next page renders none, so a caller hands it the infinite
- *  query's own two flags and its fetcher and writes no condition of its own. */
 export function ShowMore({
   fetching,
   hasMore,
@@ -19,12 +16,10 @@ export function ShowMore({
     return null;
   }
   return (
-    <button
-      className={`mt-4 min-h-11 rounded-lg border px-3 py-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-      {...heldPress(fetching, onFetch)}
-      type="button"
-    >
-      {fetching ? "Loading…" : "Show more"}
-    </button>
+    <div className="mt-4">
+      <Button onClick={heldPress(fetching, onFetch).onClick} pending={fetching}>
+        {fetching ? "Loading…" : "Show more"}
+      </Button>
+    </div>
   );
 }

@@ -11,14 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While a fresh delivery-rank read is due, admission orders the line by the last decision and
-// starts the issues it ranks (blockers.JudgeLine, record.LineFacts.RankRanked), so each member
-// reads its place from that same decision: the place, its part's length and its band's priority
-// are the ones a current decision gives. A member that decision does not rank waits behind the
-// ones it ranks until the next decision, and says so. The control is the same decision current.
-//
-// The line: a P0 root that has not started; a root whose design gate opened and
-// which holds its slot; that root's child, which has not started.
 func TestARankedLineWithAFreshReadDueReadsItsPlacesFromTheLastDecision(t *testing.T) {
 	t.Parallel()
 	opened := projectedAt.Add(-3 * time.Hour)

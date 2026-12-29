@@ -1,15 +1,6 @@
--- 0057_issues_search_trigger.up.sql
--- LEGION-465 part 2 of 7: issues.search is filled by a trigger, not generated.
---
--- The generated column cannot take the new expression in place on Postgres 16 (SET EXPRESSION is
--- Postgres 17), and dropping and re-adding one rewrites the table under ACCESS EXCLUSIVE for as
--- long as every row's vector takes (29 s per 100 MB of text). DROP EXPRESSION is a catalog change
--- that keeps every value, so the column becomes a plain one that this BEFORE trigger fills on every
--- insert and on every update of the text it reads, exactly as the generated expression did
--- (setweight(to_tsvector('english', key), 'A') || setweight(to_tsvector('english', title), 'A'))
--- with search_text applied. No application code writes search. Its own migration, so the
--- transaction holds this table's ACCESS EXCLUSIVE lock alone, for milliseconds, and never while
--- waiting for another table's; 0062 re-indexes the rows the new expression changes.
+-- replaces: 0057_issues_search_trigger.up.sql sha256:e17c8f5080413992c47e9edc1651fcbe0b01daf0239e08c6b5f17b111f70b1c6
+-- replaces: 0057_issues_search_trigger.up.sql sha256:2b53ddb4ec5dd44490da92f842bde20b9fe79b6414884ed82ed8c36811b45f89
+-- replaces: 0057_issues_search_trigger.up.sql sha256:c44cc7f79c3672056080b43b2cecc260114f479ee039c45fe4eae23bd91f0662
 alter table issues alter column search drop expression;
 create function issues_search() returns trigger language plpgsql as $$
 begin

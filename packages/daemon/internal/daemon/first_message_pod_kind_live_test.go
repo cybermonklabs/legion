@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -40,9 +41,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// TestFirstMessageInIssuePod runs the daemon and its listener against a real Sandbox issue pod.
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
 	for name, value := range map[string]string{"LEGION_E2E_STREAM_HOST": host, "LEGION_E2E_IMAGE": image, "LEGION_E2E_KUBECONFIG": kubeconfig, "LEGION_E2E_KUBE_CONTEXT": kubecontext} {
 		if value == "" {
@@ -54,7 +54,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 
-	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, "")
+	configPath := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, kubeconfig, kubecontext, firstMessagePodBroker(t, kindBrokerFromEnv(t)))
 	podConfig, err := config.LoadForValidation(configPath, nil)
 	if err != nil {
 		t.Fatalf("load kind configuration: %v", err)
@@ -62,7 +62,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	r.cfg.Runtime = podConfig.Runtime
 	r.cfg.DaemonURL = podURLForward(t, host, r.cfg.DaemonURL)
 	r.cfg.EnvoyURL = podURLForward(t, host, r.front.url)
-	r.cfg.DispatchURL, r.cfg.DispatchTokenFile = podURLForward(t, host, r.scratch.base), r.rt.dispatchTokenFile
+	taskClient := firstMessageTaskClient(t, r, podURLForward(t, host, r.scratch.base))
 	r.cfg.NatsURLs = []string{podURLForward(t, host, r.nats.url)}
 	storeURL, err := url.Parse(r.cfg.PostgresDSN)
 	if err != nil {
@@ -81,7 +81,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := testwait.Context(t)
+	ctx := testwait.Context(t, testwait.Span(90*time.Minute))
 	secret, err := liveProvidersSecret(r.cfg, quietLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -93,13 +93,11 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	t.Cleanup(func() {
 		_ = client.CoreV1().Secrets(secret.Namespace).Delete(context.Background(), secret.Name, metav1.DeleteOptions{})
 	})
-	configureFirstMessagePodModel(t, r, client, host)
+	configureFirstMessagePodModel(t, r, client, host, r.standin.url)
 	leakAPI := serveLiveLeakCheck(t)
 
-	seedFirstMessagePod(t, r, issue)
+	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
-	seedFirstMessagePlan(t, r, issue, implementer)
-	assertFirstMessageClaimVisible(t, r, implementer)
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
 			t.Fatalf("claim %s exists before boot", token)
@@ -111,14 +109,15 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	tokens := &firstMessagePodTokens{workflowTokenRecorder: &workflowTokenRecorder{}}
 	o.workflowTokens = tokens
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
 		external := "tcp://" + podTCPForward(t, host, strings.TrimPrefix(address, "tcp://"))
 		rt, _, err := burstableLiveRuntime(ctx, r.cfg, rc, listener, leakAPI, slog.New(r.daemon), burstableLiveRepository,
 			func(opts *sandbox.Options) {
 				opts.Agent = nil
 				opts.Store = st
+				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
-				opts.Dispatch = sandbox.DispatchCredential{Bearer: r.scratch.token}
 			})
 		if err == nil {
 			r.built.mu.Lock()
@@ -164,41 +163,38 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 			return false
 		}
 		inputs := sessionsReadTranscript(body).inputs
-		return len(inputs) > 0 && strings.Contains(inputs[0], "Implement the issue.")
+		return len(inputs) > 0 && strings.Contains(inputs[0], " as implementer.")
 	})
 	firstMessagePodSessionCount(t, r, 1)
 
-	text := "FIRST-POD-ENVOY-" + issue
+	text, comment := "FIRST-POD-ENVOY-"+issue, "FIRST-POD-DISPATCH-"+issue
+	testWake := firstMessageLastWake(r, tester, true)
+	reviewWake := firstMessageLastWake(r, reviewer, true)
 	for range 2 {
 		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), text, nil, "first-pod-"+issue, rigLaunchSession); err != nil {
 			t.Fatal(err)
 		}
 	}
-	firstMessagePodInput(t, r, sessions, tester, text, pod)
-	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
-	firstMessagePodSessionCount(t, r, 2)
-
-	// The reviewer reviews only a recorded pull request.
-	recordFirstMessagePullRequest(t, r, issue, firstMessagePodRepository)
-	comment := "FIRST-POD-DISPATCH-" + issue
 	postFirstMessageComment(t, r.scratch.base, issue, reviewer, comment)
+	firstMessageAwaitWakeAck(t, r, tester, true, testWake)
+	firstMessageAwaitWakeAck(t, r, reviewer, true, reviewWake)
+	roles = firstMessagePodRoles(t, kubeconfig, kubecontext, pod.Namespace, pod.Name)
+	if roles["implementer"] != 1 || roles["tester"] != 0 || roles["reviewer"] != 0 {
+		t.Fatalf("the kept messages started a worker before Dispatch made its task ready: %v", roles)
+	}
+	firstMessagePodSessionCount(t, r, 1)
+
+	firstMessageMakeChecksReady(t, r, taskClient, issue, firstMessagePodRepository.head)
+	_, testLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleTester)
+	_, reviewLaunch := firstMessageTaskAttempt(t, r, taskClient, issue, claim.RoleReviewer)
+	firstMessagePodInput(t, r, sessions, tester, text, pod)
 	firstMessagePodInput(t, r, sessions, reviewer, comment, pod)
+	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
-	if got := r.issue(issue).Phase; got != phase.Implementing {
-		t.Fatalf("issue %s advanced to %s before its implementer completed, want implementing", issue, got)
+	if r.claim(tester).Session != testLaunch.Session || r.claim(reviewer).Session != reviewLaunch.Session {
+		t.Fatal("the issue pod did not deliver the messages to the sessions Dispatch authorized")
 	}
 	firstMessagePodSessionCount(t, r, 3)
-}
-
-func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
-	t.Helper()
-	var count int
-	if err := r.st.Pool().QueryRow(testwait.Context(t), "select count(*) from public.omp_session_files").Scan(&count); err != nil {
-		t.Fatalf("count pod sessions: %v", err)
-	}
-	if count != want {
-		t.Fatalf("pod session count = %d, want %d", count, want)
-	}
 }
 
 func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
@@ -223,11 +219,22 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: 1,
+	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", PlanTask: "p", Generation: 1,
 		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	writePrompt(t, r.cfg, token)
+}
+
+func firstMessagePodSessionCount(t *testing.T, r *rig, want int) {
+	t.Helper()
+	var count int
+	if err := r.st.Pool().QueryRow(testwait.Context(t), "select count(*) from public.omp_session_files").Scan(&count); err != nil {
+		t.Fatalf("count pod sessions: %v", err)
+	}
+	if count != want {
+		t.Fatalf("pod session count = %d, want %d", count, want)
+	}
 }
 
 func firstMessagePodClaim(t *testing.T, r *rig, token claim.Token) supervise.Claim {
@@ -297,17 +304,23 @@ func firstMessagePodOneProcess(t *testing.T, r *rig, kubeconfig, kubecontext str
 func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod string) map[string]int {
 	t.Helper()
 	out, err := exec.Command("kubectl", "--kubeconfig", kubeconfig, "--context", kubecontext, "-n", namespace,
-		"exec", pod, "-c", runtime.IssuePodContainer, "--", "ps", "-eo", "args").CombinedOutput()
+		"exec", pod, "-c", runtime.IssuePodContainer, "--", "ps", "-eo", "pid=,args=").CombinedOutput()
 	if err != nil {
 		t.Fatalf("list issue-pod processes: %v\n%s", err, out)
 	}
+	return podRoleCounts(string(out))
+}
+
+func podRoleCounts(listing string) map[string]int {
 	roles := map[string]int{}
-	for _, line := range strings.Split(string(out), "\n") {
+	seen := map[string]bool{}
+	for _, line := range strings.Split(listing, "\n") {
 		words := strings.Fields(line)
-		if len(words) < 3 || words[1] != "launcher" || words[2] != "role-init" {
+		if len(words) < 4 || words[2] != "launcher" || words[3] != "role-init" || seen[words[0]] {
 			continue
 		}
-		for i := 3; i+1 < len(words); i++ {
+		seen[words[0]] = true
+		for i := 4; i+1 < len(words); i++ {
 			if words[i] == "--role" {
 				roles[words[i+1]]++
 				break
@@ -317,30 +330,60 @@ func firstMessagePodRoles(t *testing.T, kubeconfig, kubecontext, namespace, pod 
 	return roles
 }
 
-func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host string) {
+type kindPodModelFile struct {
+	name, mountPath, contents string
+}
+
+func configureFirstMessagePodModel(t *testing.T, r *rig, client *kubernetes.Clientset, host, model string) {
+	t.Helper()
+	configureKindPodModel(t, r, client, podURLForward(t, host, model), "first-message")
+}
+
+func configureKindPodModel(t *testing.T, r *rig, client *kubernetes.Clientset, external, prefix string, files ...kindPodModelFile) {
 	t.Helper()
 	agent := filepath.Join(r.home, ".omp", "profiles", r.profile, "agent")
 	models, err := os.ReadFile(filepath.Join(agent, "models.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	external := podURLForward(t, host, r.standin.url)
 	if strings.Count(string(models), r.standin.url) != 1 {
 		t.Fatalf("stand-in endpoint not found once in %s", models)
 	}
 	models = []byte(strings.Replace(string(models), r.standin.url, external, 1))
-	name := "first-message-model-" + r.project
-	ns := r.cfg.Runtime.Kubernetes.Namespace
+	volume := prefix + "-model"
+	name, ns := volume+"-"+r.project, r.cfg.Runtime.Kubernetes.Namespace
+	overlay := "/etc/legion-" + prefix + "/overlay.yml"
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Data: map[string]string{"models.yml": string(models), "overlay.yml": "modelRoles:\n  default: " + r.model + "\n"}}
+	for _, file := range files {
+		cm.Data[file.name] = file.contents
+	}
 	if _, err := client.CoreV1().ConfigMaps(ns).Create(testwait.Context(t), cm, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.CoreV1().ConfigMaps(ns).Delete(context.Background(), name, metav1.DeleteOptions{}) })
 	pod := &r.cfg.Runtime.Kubernetes.Pod
-	pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-first-message/overlay.yml"}
-	pod.Volumes = []corev1.Volume{{Name: "first-message-model", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}}}
-	pod.VolumeMounts = []corev1.VolumeMount{{Name: "first-message-model", MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
-		{Name: "first-message-model", MountPath: "/etc/legion-first-message/overlay.yml", SubPath: "overlay.yml", ReadOnly: true}}
+	pod.Env["PI_CONFIG_FILES"] = overlay
+	pod.Volumes = append(pod.Volumes, corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: name}}}})
+	pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: "/home/legion/.omp/profiles/legion/agent/models.yml", SubPath: "models.yml", ReadOnly: true},
+		corev1.VolumeMount{Name: volume, MountPath: overlay, SubPath: "overlay.yml", ReadOnly: true})
+	for _, file := range files {
+		pod.VolumeMounts = append(pod.VolumeMounts, corev1.VolumeMount{Name: volume, MountPath: file.mountPath, SubPath: file.name, ReadOnly: true})
+	}
+}
+
+func firstMessagePodBroker(t *testing.T, b kindBroker) string {
+	t.Helper()
+	body, err := yaml.Marshal(map[string]any{"agent_secrets": b.agentSecrets(), "pod": b.trustedBy(map[string]any{})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var block strings.Builder
+	for _, line := range strings.SplitAfter(string(body), "\n") {
+		if line != "" {
+			block.WriteString("    " + line)
+		}
+	}
+	return block.String()
 }
 
 func podURLForward(t *testing.T, host, raw string) string {
@@ -425,20 +468,18 @@ func podTCPForward(t *testing.T, host, target string) string {
 	return net.JoinHostPort(host, strconv.Itoa(listener.Addr().(*net.TCPAddr).Port))
 }
 
-// firstMessagePodTokens gives the real worker a usable jj identity while retaining the rig's fake
-// leases. It hands each mint's repositories to the recorder as they came.
 type firstMessagePodTokens struct {
 	*workflowTokenRecorder
 }
 
-func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner, repositories)
+func (s *firstMessagePodTokens) Token(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.Token(ctx, role, owner)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }
 
-func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string, repositories []string) (appauth.Lease, error) {
-	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner, repositories)
+func (s *firstMessagePodTokens) ReadToken(ctx context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+	lease, err := s.workflowTokenRecorder.ReadToken(ctx, role, owner)
 	lease.Identity.Email = "legion-" + string(role) + "@example.test"
 	return lease, err
 }

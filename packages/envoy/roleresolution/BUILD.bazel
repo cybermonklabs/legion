@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "roleresolution",
+    srcs = ["roleresolution.go"],
+    importpath = "github.com/sjawhar/envoy/roleresolution",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/envconf",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+    ],
+)

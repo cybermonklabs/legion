@@ -1,10 +1,5 @@
--- 0032_refs_provenance.up.sql
--- Every mention edge carries its provenance: the edge type (only 'mentions' is derived from
--- text today), the moment the (from, to) pair first appeared, and the events.id of the write
--- that introduced it. source_seq is the global bigserial events.id, not the per-owner
--- events.seq: it orders edges across issues and documents, and ?since= on the read API
--- compares against it. refs.Replacement reconciles instead of rewriting, so a surviving edge
--- keeps created_at and source_seq; the columns are stamped after the source's event is appended.
+-- replaces: 0032_refs_provenance.up.sql sha256:1e96a164e62962f4a0b151c0920cc7842cf93cdf1f5c7ad9e7b3dbcb1641977b
+-- replaces: 0032_refs_provenance.up.sql sha256:32d7f01fc244b47da6dc16c3eb53b92ac603bcbc82672f4c92a7e8bfb761ba1e
 alter table refs
   add column kind text not null default 'mentions',
   add column created_at timestamptz not null default now(),

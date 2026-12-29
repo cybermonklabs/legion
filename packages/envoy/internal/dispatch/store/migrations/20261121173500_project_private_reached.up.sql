@@ -1,26 +1,5 @@
--- 20261121173500_project_private_reached.up.sql — a project made private stays reached.
---
--- The live agent view relays a session's transcript, and a session's files and messages are read
--- by the same rule (access.SessionContentClause), which judges the session's people by what they
--- see now. A switch of a project from public to private takes it from every full member its list
--- does not name, while the transcripts of their sessions keep what those sessions read of it while
--- it was public. So this trigger records, at the commit of the transaction that made the switch, a
--- (session, project) pair in session_reached_projects, which the content rule reads as a project
--- the session acted in: for every session tied to a person (session_owners) who saw the project
--- before the switch and does not after it, and for every session whose stored listener list names
--- the project (route_roster_session_projects). It fires for the switch the server makes
--- (access.SetVisibility) and for one an SQL statement makes alone.
---
--- Its body is access.projectMadePrivateFunctionBody as that renders it:
--- access.TestTheMadePrivateTriggerIsTheBodyGoRenders fails while the function a migrated database
--- holds differs from that text. It takes each person's session-owner lock, exclusive, in login
--- order, as store.RecordReachedProjects does, and the trigger is deferred to commit, so those
--- locks are the last the switch takes. It names every table by its schema and sets no search_path.
--- A pair is written only where no row holds it, and nothing removes one.
---
--- This creates a function and a trigger. It neither rewrites nor refuses any existing row, and the
--- census answers 0. The release before this one makes no pair at a switch; rollback is an image
--- rollback, which leaves the trigger writing pairs that release does not read.
+-- replaces: 20261121173500_project_private_reached.up.sql sha256:7135ed83a778dcb8c29a363c4d6381bcf84912501de81b8ef2604b4edeeb8e27
+-- replaces: 20261121173500_project_private_reached.up.sql sha256:e28fe7a1e217ea30153db20f462f2a8560f818f0e4aad7a32974f01db33c41c7
 create function public.record_project_made_private() returns trigger language plpgsql as $$
 
 begin

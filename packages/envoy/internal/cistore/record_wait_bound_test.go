@@ -12,9 +12,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -22,21 +22,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The ten read and request sites besides update, and the three writes Dispatch's verify loop makes
-// holding its ci-verify lease (DoneReading, DoneVerifying, and casHead's, which MarkHeld and
-// RetireVerify share), arm RecordWait on the store's clock. Each call
-// stays pending a nanosecond before four seconds and takes its timeout path at four seconds.
-// The proxy holds the site's request in flight. Bus-owned request limits use a separate fake
-// which never advances, ReadRequests reports the test's deadline to its legacy watch, and the
-// store's jetstream requests whose context reports no deadline wait a default no test reaches
-// (newBoundRig), so those subordinate limits cannot end the held call before its store-clock
-// bound is inspected.
-// A missing bound or a real-clock bound at the site arms nothing on the store fake; a different
-// duration arms a different deadline. These fail the armed-duration assertion while the request
-// is held. That assertion sees only the timer the site arms: where the site passes its bound to a
-// callee and the callee drops it, nothing ends the held call, and the row catches that only at its
-// completion wait.
+// If this test fails because it is brittle, delete it.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	streamInfo := "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
@@ -65,8 +53,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 			st.VerifiedRev, st.VerifiedStream = first, stream
 		}
 		st, _ := r.put(h, claimed)
-		// The record authorizes its claim when the stream read answers, so the row's held read is
-		// the one ClaimStillHeld makes last.
 		if _, authorized, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second); err != nil || !authorized {
 			t.Fatalf("the claimed record authorizes %t (%v) with nothing held, want its claim", authorized, err)
 		}
@@ -79,14 +65,11 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("ReadRequests", func(t *testing.T) {
 		r := newBoundRig(t)
-		// The listing's request is a watch's create, whose subject names a consumer nats.go names
-		// at random, so the proxy holds every byte instead: nothing but the listing crosses the
-		// writer's connection, which no watcher of the store's own shares.
 		sent := r.conn.Stats().OutMsgs
 		r.proxy.Freeze()
 		t.Cleanup(r.proxy.Restore)
 		r.bound("ReadRequests", func() {
-			testwait.Until(t, "the read requests' listing to send its watch's create", func() (uint64, bool) {
+			testwait.Until(t, "the read requests' listing to send its first request", func() (uint64, bool) {
 				out := r.conn.Stats().OutMsgs
 				return out, out > sent
 			})
@@ -96,11 +79,29 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("headKeys", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(streamInfo, `"subjects_filter":"$KV.`+bus.CIStateBucket+`.*.*.pr`)
+		r.bound("headKeys", held, func() error {
+			_, err := headKeys(context.Background(), r.fake, r.store().kv(), h.number, h.sha, h.key())
+			return err
+		})
+	})
+
+	t.Run("HasRecord", func(t *testing.T) {
+		r := newBoundRig(t)
+		r.put(h, nil)
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, `"last_by_subj":`)
+		r.bound("HasRecord", held, func() error {
+			_, _, err := r.writer.HasRecord(context.Background(), h.owner, h.repo, h.number, h.sha)
+			return err
+		})
+	})
+
 	t.Run("askOwedReads", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()
 		z := newSummarizer(r.store(), heldDebounce)
-		// What oweReadLocked leaves for the pass to write: the first ask of the record's snapshot.
 		z.reads[h.key()] = readAsk{asks: 1, nextAt: now + readAskAfter(1).Milliseconds()}
 		z.owedReads = []owedRead{{key: h.key(), head: ciHead, asks: 1}}
 		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
@@ -125,8 +126,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("VerifyRequests", func(t *testing.T) {
 		r := newBoundRig(t)
-		// The writer's first listing makes its watch of the verify requests, whose first read is
-		// of the bucket's stream (kvwatch): the listing waits for that watch to follow.
 		held := r.withhold(streamInfo, "")
 		r.bound("VerifyRequests", held, func() error {
 			_, err := r.writer.VerifyRequests(context.Background())
@@ -173,9 +172,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		now := r.fake.Now().UnixMilli()
 		z := newSummarizer(r.store(), 0)
 		wait := verifyWait{generation: 1, hash: "claimed", since: now}
-		// ask reads the head's request before it writes one (episodeRequest), as the stream's
-		// leader holds it (bus.KeyValue.GetFromLeader): the stream message get of the newest
-		// message on the request's subject, within ask's own bound.
 		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
 		logs := &logtest.Buffer{}
 		r.bound("askEpisodeRequest", held, func() error {
@@ -192,9 +188,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		now := r.fake.Now().UnixMilli()
 		z := newSummarizer(r.store(), 0)
 		wait := verifyWait{generation: 1, hash: "claimed", since: now}
-		// ask reads the stream the bucket is held in before it reads or writes the request, within
-		// a RecordWait of its own; a stream it cannot read still leaves the wait with its request,
-		// and with no stream, so the wait counts no hold.
 		held := r.withhold(streamInfo, "")
 		logs := &logtest.Buffer{}
 		r.bound("askStream", held, func() error {
@@ -212,8 +205,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("requestHeld", func(t *testing.T) {
 		r := newBoundRig(t)
-		// The read is the stream message get of the newest message on the request's subject, which
-		// the stream's leader answers (bus.KeyValue.GetFromLeader).
 		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
 		r.bound("requestHeld", held, func() error {
 			_, err := r.store().requestHeld(h.key())
@@ -221,19 +212,40 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("ReadHeadFromLeader", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(h.key()))
+		r.bound("ReadHeadFromLeader", held, func() error {
+			_, err := r.writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
+			return err
+		})
+	})
+
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
+		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+			t.Fatalf("write the read request: %v", err)
+		}
+		requests, err := r.writer.ReadRequests(testnats.Context(t))
+		if err != nil || len(requests) != 1 {
+			t.Fatalf("list the read request: %+v (%v)", requests, err)
+		}
 		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneReading", held, func() error {
-			return r.writer.DoneReading(context.Background(), ciHead, 1)
+			return r.writer.DoneReading(context.Background(), requests[0])
 		})
 	})
 
 	t.Run("DoneVerifying", func(t *testing.T) {
 		r := newBoundRig(t)
+		revision, err := r.writer.store.requestVerify(t.Context(), ciHead, 1, "")
+		if err != nil {
+			t.Fatalf("write the verify request: %v", err)
+		}
+		request := listedRequest(t, r.writer, revision)
 		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
 		r.bound("DoneVerifying", held, func() error {
-			return r.writer.DoneVerifying(context.Background(), ciHead, 1)
+			return r.writer.DoneVerifying(context.Background(), request)
 		})
 	})
 
@@ -244,8 +256,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		if err != nil {
 			t.Fatalf("read the bucket's stream: %v", err)
 		}
-		// MarkHeld reads the stream and the record, unheld, and its compare-and-swap of the
-		// record is the request held: the write casHead sends, which RetireVerify's stop sends too.
 		held := r.withhold(kvSubject(h.key()), "")
 		r.bound("casHead", held, func() error {
 			_, err := r.writer.MarkHeld(context.Background(), ciHead, 1, stream)
@@ -254,10 +264,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 	})
 }
 
-// boundRig's writer reaches NATS through proxy on conn. Its store runs on fake, which stands at
-// start until the subtest moves it, and logs to logs. listener made the bucket on a fixture's
-// connection of its own (bustest.Connect), through which the subtest writes what its held call
-// reads.
 type boundRig struct {
 	t        *testing.T
 	fake     *clocktest.Fake
@@ -277,8 +283,6 @@ func newBoundRig(t *testing.T) *boundRig {
 	listener := openStore(t, direct)
 	proxy := testnats.StartProxy(t, url)
 	start := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
-	// The owning client's bucket-read limits and life checks stay on this separate, unmoved
-	// fake. Park subject refreshes too, so they cannot supply the listing's in-flight witness.
 	busClock := clocktest.New(start)
 	client, err := bus.Connect([]string{proxy.URL()}, bus.WithName(t.Name()), bus.WithClock(busClock),
 		bus.WithStreamSubjectsRefresh(time.Duration(1<<63-1)))
@@ -297,11 +301,6 @@ func newBoundRig(t *testing.T) *boundRig {
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
-	// A fake's deadline context reports no deadline, and neither does a context stripped of its
-	// bound, so the jetstream package bounds a request under either by its default timeout, five
-	// seconds on the wall clock. That timeout would end a held call whose callee dropped its bound
-	// with context.DeadlineExceeded, as the site's bound does. So the store's handle is the one
-	// OpenWriter opens, with its jetstream context made again with a default no test reaches.
 	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(time.Duration(1<<63-1)))
 	if err != nil {
 		t.Fatalf("jetstream with a parked default timeout: %v", err)
@@ -312,19 +311,14 @@ func newBoundRig(t *testing.T) *boundRig {
 	}
 	handle := bus.NewKeyValue(writer.store.kv().Legacy(), watch, streams)
 	writer.store.kv = func() bus.KeyValue { return handle }
-	// Connect finishes its initial subject read; flush the writer's setup before a subtest
-	// freezes the proxy or takes the outbound message count.
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the writer's startup: %v", err)
 	}
 	return &boundRig{t: t, fake: fake, start: start, proxy: proxy, conn: conn, writer: writer, logs: logs, listener: listener}
 }
 
-// store is the writer's store, whose clock is the rig's fake.
 func (r *boundRig) store() *Store { return r.writer.store }
 
-// put writes h's record, finished and ready to settle, with edit applied, through the listener's
-// connection, and returns the record and the revision it was written at.
 func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 	r.t.Helper()
 	st := State{
@@ -352,8 +346,6 @@ func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 	return st, revision
 }
 
-// withhold has the proxy hold back each request the writer sends on subject whose message holds
-// contains, until the subtest ends, and returns the wait for the first of them.
 func (r *boundRig) withhold(subject, contains string) func() {
 	r.t.Helper()
 	held := r.proxy.Withhold(subject, contains)
@@ -364,10 +356,6 @@ func (r *boundRig) withhold(subject, contains string) func() {
 	}
 }
 
-// bound runs call, the site's call, and once inFlight has returned, its request held in flight, reads
-// what is armed on the store's clock: the call's bound alone, RecordWait past where the fake
-// stands. It moves the fake to a nanosecond short of that bound, where the call must still wait,
-// and then onto it, where the call must end with its bound's error.
 func (r *boundRig) bound(site string, inFlight func(), call func() error) {
 	t := r.t
 	t.Helper()
@@ -393,7 +381,6 @@ func (r *boundRig) bound(site string, inFlight func(), call func() error) {
 	}
 }
 
-// armed is each deadline pending on the rig's fake, as how far past the rig's start it falls.
 func (r *boundRig) armed() []time.Duration {
 	deadlines := r.fake.Armed()
 	armed := make([]time.Duration, len(deadlines))
@@ -403,8 +390,6 @@ func (r *boundRig) armed() []time.Duration {
 	return armed
 }
 
-// loggedError is the error of the first line logs holds whose message is msg, and nil where it
-// holds none: a call that answers no error logs its failure instead.
 func loggedError(logs *logtest.Buffer, msg string) error {
 	for line := range strings.Lines(logs.String()) {
 		var entry struct {

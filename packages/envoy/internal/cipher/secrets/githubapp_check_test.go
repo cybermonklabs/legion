@@ -14,13 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 )
 
-// gitHubCheckStand is the GitHub a check is driven against: the stand-in of
-// internal/cipher/proxyrules/proxyrulestest, on a plain (http) service of its own, with the App
-// installed on acme-org (1) and ada (2). It is that stand-in rather than this package's own
-// profileGitHub because it serves the read a released token is spent at and its revoke route
-// forgets the token it revoked, so a read made with a token afterwards is refused as any other
-// credential of nobody's: that is how a check's promise to hold no token past GitHub's answer is
-// read below, rather than from the revoke call alone.
 func gitHubCheckStand(t *testing.T) (*proxyrulestest.Service, *proxyrulestest.GitHubStand) {
 	t.Helper()
 	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 1, "ada": 2}})
@@ -33,9 +26,6 @@ func gitHubCheckStand(t *testing.T) (*proxyrulestest.Service, *proxyrulestest.Gi
 	return service, stand
 }
 
-// reachesWith is the status the stand-in answers a read of ada's lean repository made with
-// token, as the caller a release hands a token to makes it: 200 for a token it minted that
-// reaches the repository, and 401 once that token was revoked.
 func reachesWith(t *testing.T, service *proxyrulestest.Service, token string) int {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, service.URL()+"/repos/ada/lean", nil)
@@ -52,9 +42,6 @@ func reachesWith(t *testing.T, service *proxyrulestest.Service, token string) in
 	return response.StatusCode
 }
 
-// errorText is what a check and the release it stands for are compared by: the error's text, and
-// "" for no error. It is named for its answer rather than `answered`, which retry_test.go's own
-// helper of that name takes in this package's tests.
 func errorText(err error) string {
 	if err == nil {
 		return ""
@@ -62,21 +49,6 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-// TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken: secrets.MintRequest.Check is what
-// the broker asks this minter before anybody is asked to approve a request for a github-app
-// profile, and it promises the release's verdict without the release. For each answer GitHub
-// gives a profile's scope, of named repositories or of every repository the installation
-// reaches, it makes the calls the release makes, in the same order, and adds the revoke of every
-// token GitHub answered with: a scope of every repository is minted and revoked too, since every
-// token request names the profile's permissions and GitHub's answer can refuse them. It hands
-// back no value at all, nor the entries the cut left out, and the error it answers is the one the
-// release answered. A token a check minted is dead by the time it returns: the stand-in forgets
-// a token it revoked, so the read a released token is spent at is refused with it. A scope whose
-// account the App has no installation on, and one whose permissions the installation holds none
-// of but metadata, are refused from the installations listing alone, before any token request,
-// as the two refusals the broker refuses a request for besides GitHub's 422
-// (secrets.ErrMintNoInstallation and secrets.ErrMintEmptyCut). A check that carries no scope is
-// a programming error, refused before GitHub is asked anything.
 func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -87,13 +59,9 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 	value := githubAppValue(t, "123456", key)
 	lean := readScope("ada")
 	lean.Repositories = []string{"ada/lean"}
-	// leanWithIssues asks for issues too, which the stand-in's installation does not hold, so the
-	// cut leaves it out and the release names it.
 	leanWithIssues := readScope("ada")
 	leanWithIssues.Repositories = []string{"ada/lean"}
 	leanWithIssues.Permissions = map[string]string{"contents": "read", "issues": "write", "metadata": "read"}
-	// administration is a permission the stand-in's installation does not hold at all, so the cut
-	// keeps metadata alone, which every installation holds: an empty cut.
 	noneHeld := readScope("ada")
 	noneHeld.Permissions = map[string]string{"administration": "write", "metadata": "read"}
 	const (
@@ -103,19 +71,14 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 	)
 
 	for _, tc := range []struct {
-		name  string
-		scope *secrets.GitHubScope
-		// answer is what the stand-in answers each token request with while this row runs.
-		answer proxyrulestest.GitHubAnswer
-		class  string // the class of the error the release answers, "" where it serves the scope
-		// wraps is the one of the two refusals the broker refuses a request for before GitHub
-		// is asked for a token (secrets.ErrMintNoInstallation, secrets.ErrMintEmptyCut) that
-		// error wraps, and nil for neither.
-		wraps error
-		// leftOut is what the release says the cut left out.
+		name         string
+		scope        *secrets.GitHubScope
+		answer       proxyrulestest.GitHubAnswer
+		class        string
+		wraps        error
 		leftOut      map[string][]string
-		releaseCalls []string // the calls the release makes to GitHub
-		checkCalls   []string // the calls the check makes
+		releaseCalls []string
+		checkCalls   []string
 	}{
 		{
 			name:         "a scope GitHub serves",
@@ -125,30 +88,24 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			name:  "a scope GitHub refuses",
-			scope: lean,
-			// The one token request is refused, so neither run holds a token and neither revokes
-			// one.
+			name:         "a scope GitHub refuses",
+			scope:        lean,
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefused},
 			class:        "narrowing",
 			releaseCalls: []string{installations, tokenRequest},
 			checkCalls:   []string{installations, tokenRequest},
 		},
 		{
-			name:  "a token GitHub mints wider than the scope",
-			scope: lean,
-			// The release revokes the token it will not hand over, and the check revokes the
-			// same token before it judges it, so the two make the same calls.
+			name:         "a token GitHub mints wider than the scope",
+			scope:        lean,
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensWider},
 			class:        "upstream",
 			releaseCalls: []string{installations, tokenRequest, revoke},
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			name:  "a scope of every repository of an account the App is installed on",
-			scope: readScope("ada"),
-			// The check asks for the token as the release does, with the profile's permissions,
-			// and revokes it: GitHub's answer to that request can refuse the permissions.
+			name:         "a scope of every repository of an account the App is installed on",
+			scope:        readScope("ada"),
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensOrdinary},
 			releaseCalls: []string{installations, tokenRequest},
 			checkCalls:   []string{installations, tokenRequest, revoke},
@@ -162,7 +119,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			checkCalls:   []string{installations, tokenRequest, revoke},
 		},
 		{
-			// grace is an account the App is not installed on.
 			name:         "a scope of an account the App is not installed on",
 			scope:        readScope("grace"),
 			answer:       proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensOrdinary},
@@ -193,8 +149,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 				seen = len(requests)
 				return made
 			}
-			// wrapsAsWanted is whether err wraps the refusal the row names of the two, and not
-			// the other.
 			wrapsAsWanted := func(err error) bool {
 				for _, refusal := range []error{secrets.ErrMintNoInstallation, secrets.ErrMintEmptyCut} {
 					if errors.Is(err, refusal) != (tc.wraps == refusal) {
@@ -218,8 +172,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			if made := callsSince(); !reflect.DeepEqual(made, tc.releaseCalls) {
 				t.Fatalf("the release made the calls %v, want %v", made, tc.releaseCalls)
 			}
-			// The token the release handed over, which the check mints again below: a read made
-			// with it is what says whether the check left it live.
 			var token string
 			if releaseErr == nil {
 				var handed mintedGitHubApp
@@ -243,8 +195,6 @@ func TestAGitHubAppCheckOfAProfileBeforeApprovalReleasesNoToken(t *testing.T) {
 			if made := callsSince(); !reflect.DeepEqual(made, tc.checkCalls) {
 				t.Fatalf("the check made the calls %v, want %v", made, tc.checkCalls)
 			}
-			// A check that asked for no token minted none to read with, and the token the
-			// release handed over is the release's own.
 			if token == "" || !slices.Contains(tc.checkCalls, tokenRequest) {
 				return
 			}

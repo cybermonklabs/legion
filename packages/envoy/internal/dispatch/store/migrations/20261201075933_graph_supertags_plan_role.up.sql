@@ -1,78 +1,8 @@
--- 20261201075933_graph_supertags_plan_role.up.sql
---
--- The block schema moves from version 12 to 13. `pmdoc/schema/blocks.json` gives the schema an
--- eighth typed block type, `plan_role`, declared last, after `reading`, whose content is `block+`
--- and whose two attributes are the strings `type` and `model`, each with the default "", a type a
--- build reads from version 13 and creates from version 14, and declares version 13. A
--- `plan_role` block is a role an owner's plan defines: the block's id is the role's name, `type`
--- the type of its step, `model` its model and its text its prompt. A build of this release reads a
--- document that holds one and refuses to put one into a document that holds none (pmdoc's
--- refuseUncreatable); the next release creates it.
---
--- The raise keeps uncreatable the elements 20261129151022_graph_supertags_decision_reading
--- stages: the block types `decision` and `reading`, `decision`'s eight attributes (`uncertainty`,
--- `uncertainty_reason`, `shaped`, `from_ask`, `replaced`, `decided_by`, `kept_by` and
--- `kept_text_sum`) and `ask`'s `shaped`, each read from version 12. A raise of the version by a
--- change that is not an element's writer sets that element's `creatable_since` to the new version
--- plus one where it was the new version or less, so none of them is created before the release
--- that holds the pass that writes their nodes. This migration moves the `creatable_since` of each
--- of their nodes from 13 to 14 and leaves its `since` at 12: a store at version 13 whose nodes
--- kept 13 would have every build of this release create them.
---
--- A type is a node of the store, and the server installs the schema it builds from those nodes,
--- not the file, so the change reaches a store only as a migration, in the release of the binary
--- that handles its version (20261109051232): without this one a binary built for version 13
--- installs version 12, which declares no `plan_role`. This migration sorts above 20261129151022,
--- which moves every block type to 12, so the runner, which applies the pending migrations in
--- ascending order, runs it after that one on every store, and it moves them from 12 to 13.
---
--- It is written after the store's backfill, as 20261123080000 is, and in the same shape: the
--- migration census admits a write of graph_nodes or graph_tuples above its table limit only as a
--- bounded write, so this migration writes each node and its tuples as literal rows, with no `on
--- conflict`, and each type or attribute node it changes by an update of its primary key to a
--- literal. It needs the census's size exemptions, which a pending `create extension` takes from
--- every later pending migration, so, as 20261127114415 does, it sorts above
--- 20261125125703_btree_gin, whose release note requires its release to be applied before any
--- release that holds a later migration. It also sorts above
--- 20261129073743_pull_request_window_facts, whose `create sequence`, a statement of a kind off the
--- census's keep-on list, takes the same exemptions from every later pending migration while it is
--- pending. Over a store where 20261129073743 is pending, the census therefore refuses this
--- migration where graph_nodes or graph_tuples is above its limit, so this migration's release note
--- requires legion-envoy-v35.69.0, the first release that holds 20261129073743, to be applied
--- first. The rows are stated here rather than read from the file, since a migration states what
--- the database held at one version and must not change when the file does;
--- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds what it leaves to the file.
--- cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs this file
--- after a backfill, with the census at a one-byte limit, and
--- TestThePlanRoleTypeMigrationOverTheReleaseBeforeLeavesTheFilesSchema runs it over a
--- backfilled store of the release before (releaseBeforePlanRole in
--- cmd/dispatch/supertag_nodes_test.go), where it is the one pending type migration. The runner
--- applies the file once, in one transaction, and the triggers of 20261109051232 announce the
--- change at its commit; its inserts are not repeatable, so it joins no second run (typeMigrations
--- in cmd/dispatch/supertag_nodes_test.go), and a run by hand stops at its first insert, on
--- graph_nodes' primary key (kind, id), and writes nothing. Every row carries the transaction's
--- time, the `source_event` sentinel 0, since the migration records no event, and a writer of its
--- own, so a reader of the store can tell its rows from the seed's and from the earlier type
--- migrations'.
---
--- The way back is the image alone, and the store stays as it is. A build of the release before
--- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),
--- and installs a store schema above its own version at its own version (pmdoc.Install's
--- asOfVersion), so it serves its own version, 12, which leaves `plan_role` out, and keeps serving.
--- No build of this release puts `plan_role` into a document that holds none, so a document holds
--- one only where a build that creates it, at version 14 or later, wrote it. The release before
--- reads such a document as holding an element it does not know (pmdoc.ErrUnknownElement), which
--- the document routes answer 409 DOC_NEWER_CONTENT. It reads `decision`, `reading`, their
--- attributes and `ask`'s `shaped` from version 12 and creates none of them at 12, whether their
--- nodes hold `creatable_since` 13 or 14. A later return to this release finds the migration
--- recorded and runs nothing.
-
--- The type node. Its attributes are what the seed builds for a type of the file, with what
--- 20261115130000 adds for a type that says from which version a build reads and creates it:
--- `block_type`, its content and its render, the schema's version, 13, its position among the
--- file's types counted from 0 (callout, ask, requirement, plan_task and check hold 0 to 4, and
--- 20261129151022 gives decision 5 and reading 6, so plan_role holds 7), its `since`, 13, and its
--- `creatable_since`, 14.
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:de1fcf5c1e8dd0b683c085cf48a98a88396baadceba41fb4b4d94f35ff9dcc3a
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:0f2a971b7207506d42078f7ddf5f633fd3c7495bd5bb046dea57f7ad8d1cee0c
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:021303c354bdbc00931b34df4341a67f70b489676b10f23037179bcf66f1dccb
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:994e293c2f81ed259c92bdae569b632578ab76ffc41cb261aa643797bfcd3611
+-- replaces: 20261201075933_graph_supertags_plan_role.up.sql sha256:d395625903596822b65fc94d5a40898d0b7b120022dbaa989b6364228d0e7754
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('supertag', 'plan_role', 'supertag', 'project', 'live',
         '{"block_type": true, "content": "block+", "render": "host", "version": 13, "position": 7, "since": 13, "creatable_since": 14}'::jsonb,

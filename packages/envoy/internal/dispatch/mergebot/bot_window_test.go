@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -17,24 +17,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// botWindow is the merge window end to end (mergewindowtest.Harness) with the merge bot set as its
-// evaluator's hook, counted: #1, of issue ACME-1 at P2, opened on main at head, approved there,
-// its checks settled clean and GitHub answering it MERGEABLE, so the window frees it and every
-// readiness fact holds at its head. The bot records on the harness's database, reads GitHub
-// through gh, and reads every issue's results from results, which passes until a test fails it.
 type botWindow struct {
-	h       *mergewindowtest.Harness
-	bot     *mergebot.Bot
-	store   *mergebotstore.Store
-	gh      *fakeReads
-	head    string
-	hooked  atomic.Int32
-	mu      sync.Mutex
-	failing bool
-	asked   int
+	h         *mergewindowtest.Harness
+	bot       *mergebot.Bot
+	store     *mergebotstore.Store
+	gh        *fakeReads
+	head      string
+	hooked    atomic.Int32
+	mu        sync.Mutex
+	failing   bool
+	undecided bool
+	records   []string
+	asked     int
 }
 
-func newBotWindow(t *testing.T, mode string) *botWindow {
+func newBotWindow(t *testing.T, mode string, lacks ...string) *botWindow {
 	t.Helper()
 	requireDatabaseInCI(t)
 	database := storetest.Open(t)
@@ -42,21 +39,30 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	w := &botWindow{h: h, store: mergebotstore.New(database.Pool), gh: newFakeReads(t)}
 	w.head = h.Commit(h.Origin.SHA("main"), "p edits p", map[string]string{"p.txt": "p\n"})
 	h.Issue("ACME-1", "ACME", 2, "M")
-	h.Open(1, "ACME-1", w.head, "b1", "main")
+	h.Exec(`insert into design_gate_publications (issue, published_at, open, open_present) values ('ACME-1', now(), true, true)`)
+	h.OpenLinked(1, "ACME-1", w.head, "b1", "main")
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = "MERGEABLE" })
 	h.Approve(1, w.head)
 	h.CI.Failed(w.head, "pr-title", "private-names")
-	h.Settle(1, w.head)
+	if len(lacks) > 0 {
+		h.CI.Lacks(w.head, lacks...)
+		h.SettleAsRecorded(1, w.head)
+	} else {
+		h.Settle(1, w.head)
+	}
 	h.Reconcile()
 	w.bot = &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mode}, GroupSizes: mergebot.GroupSizes{mergewindowtest.Repo: 4}, Store: w.store, GitHub: w.gh, Now: h.Clock.Now,
 		Results: func(_ context.Context, issue, head, _, _ string, _ int) (mergebot.IssueResults, error) {
 			w.mu.Lock()
 			defer w.mu.Unlock()
 			w.asked++
-			if w.failing {
-				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}}, nil
+			if w.undecided {
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordUndecided: []string{"c-ready"}, RecordKeys: w.records}, nil
 			}
-			return mergebot.IssueResults{Read: true}, nil
+			if w.failing {
+				return mergebot.IssueResults{Read: true, Failing: []string{"c-ready"}, RecordKeys: w.records}, nil
+			}
+			return mergebot.IssueResults{Read: true, RecordKeys: w.records}, nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement
@@ -67,7 +73,6 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 	return w
 }
 
-// groups is every group the bot recorded of the harness's repository today, oldest first.
 func (w *botWindow) groups(t *testing.T) []mergebot.Group {
 	t.Helper()
 	var day time.Time
@@ -81,8 +86,6 @@ func (w *botWindow) groups(t *testing.T) []mergebot.Group {
 	return groups
 }
 
-// requireHooked fails t unless the window has called the bot's hook n times: each a pass that
-// judged the repository.
 func (w *botWindow) requireHooked(t *testing.T, step string, n int32) {
 	t.Helper()
 	if got := w.hooked.Load(); got != n {
@@ -90,9 +93,6 @@ func (w *botWindow) requireHooked(t *testing.T, step string, n int32) {
 	}
 }
 
-// A pass of the window that judges the repository records one group: #1 at its head, in print
-// mode, on main's head, at the configured size N. A bot whose hook is not set by
-// the pass, or that records nothing at its step, fails.
 func TestMergeBotRecordsOneGroupForAPassThatJudges(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -132,9 +132,6 @@ func TestMergeBotReadsResultsForTheAdmittedPullRequest(t *testing.T) {
 	}
 }
 
-// A second pass that judges the repository again with the same inputs, as the first pass of a
-// new release does (mergewindow.Evaluator.Build), builds the same group and records none. A bot
-// that records each group it builds fails.
 func TestMergeBotRecordsNoGroupForARepeatPassWithTheSameInputs(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -152,7 +149,6 @@ func TestMergeBotRecordsNoGroupForARepeatPassWithTheSameInputs(t *testing.T) {
 	}
 }
 
-// A change to issue results re-decides the group even when the window has no new judgement.
 func TestMergeBotRecordsChangedResultsWithoutANewWindowJudgement(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -174,8 +170,6 @@ func TestMergeBotRecordsChangedResultsWithoutANewWindowJudgement(t *testing.T) {
 	}
 }
 
-// With the repository's mode off, a pass that judges it records nothing, reads no issue's results
-// and reads nothing of GitHub. A bot that keeps an evaluation of a repository in mode off fails.
 func TestMergeBotRecordsNothingInModeOff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -196,11 +190,6 @@ func TestMergeBotRecordsNothingInModeOff(t *testing.T) {
 	}
 }
 
-// The bot's hook only keeps the evaluation: its loop reads GitHub outside the pass, so no pass
-// waits for those reads. Here a queue read held #9 and the next did not, so the bot's step reads
-// #9 of GitHub, and GitHub holds that read. While it is held, a second pass that judges the
-// repository calls the hook and returns. A hook that runs the bot's step itself holds the first
-// pass on the read, and the test runs out of its deadline.
 func TestTheMergeBotsHookHoldsNoPassWhileItsGitHubReadsWait(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

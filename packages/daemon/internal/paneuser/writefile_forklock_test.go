@@ -10,19 +10,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A write holds the fork lock only for a program, and only while the program is open for
-// writing. Linux refuses to run a file another process holds open for writing, and every fork of
-// the daemon holds a copy of each descriptor it has open until the child's own exec, so a write of
-// a launcher wrapper keeps every fork out of its open-to-close span
-// (syscall.ForkLock's read side, which each fork takes for writing). No process runs a secret
-// file, a gh file, an MCP configuration or a system prompt, so a write of one keeps no fork
-// waiting, not even through the sync of its content to the disk: a fork that takes the lock in
-// the middle of that sync goes on at once.
+//nolint:paralleltest // it sets atSync, which every write of this package's other tests would call.
 func TestAWriteHoldsTheForkLockOnlyWhileAProgramIsOpen(t *testing.T) {
-	// Not parallel: it sets atSync, which every write of this package's other tests would call.
 	t.Cleanup(func() { atSync = nil })
-	// The pane user's group is this process's own: a process may give a path only to a group it
-	// is in, and this pod has one user.
 	paneUser := ModesFor(Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: "/var/lib/legion-pane"})
 	for _, modes := range []struct {
 		name  string
@@ -42,9 +32,6 @@ func TestAWriteHoldsTheForkLockOnlyWhileAProgramIsOpen(t *testing.T) {
 				atSync = func(string) {
 					synced = true
 					if file.program {
-						// TryLock fails while any reader holds the lock, as this write does, so a
-						// fork elsewhere in this binary can only make the row read a hold where
-						// there is one.
 						if held = !syscall.ForkLock.TryLock(); !held {
 							syscall.ForkLock.Unlock()
 						}

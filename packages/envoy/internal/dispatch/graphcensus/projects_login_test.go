@@ -10,13 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The census names a message's author party in SQL (authorParty), and the writer names it in Go
-// (graphstore.AuthorOf, through model.CanonicalLogin). The two must give one party for every
-// actor a row can store, or the census reads a message written by that person as differing from
-// its own node. CanonicalLogin trims every Unicode white space and lowers the ASCII letters and
-// nothing else, so the logins here are the ones a Unicode lower() or a space-only trim would
-// spell otherwise: a KELVIN SIGN, a dotted capital I, a no-break space, an ideographic space, a
-// tab and a plain mixed case, as a person's login, as a personal token's owner and as a session.
 func TestTheCensusNamesAnAuthorAsTheWriterDoes(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()

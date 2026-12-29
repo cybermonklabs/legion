@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# Writes Legion's CLI reference, <content dir>/legion/reference/cli.md, from the `legion` binary on
-# PATH (docs/site/scripts/build-binaries.sh builds the Legion daemon's Go CLI and puts it there).
-# `legion --help` lists the commands a person runs under "Available Commands:"; each command's
-# `--help` is its section, and a command whose help lists commands of its own gets one section per
-# command, from that command's own `--help`, at any depth. Nothing here names a command: a command
-# added to the binary appears in the reference on the next build. cobra's own `help` and
-# `completion` are left out, and so is every command only a program runs, which the binary hides
-# from its help.
-#
-#   docs/site/generators/legion-cli.sh <content dir>
-#
-# Every help is run with a scrubbed environment (no LEGION_* variable, a scratch HOME, stdin from
-# /dev/null), so no command can find a grant, a daemon or a workspace to act on. A help that exits
-# with anything but 0 or holds no usage line for its own command (`  legion <command>…` under
-# `Usage:`), or a `legion` whose --help lists no commands, fails the build: no page is published
-# from a binary it cannot read, and none shows a panic or an error.
 set -euo pipefail
-# bash 5.2 reads `&` in a ${var//pattern/replacement} as the match; escape() needs it literal.
 shopt -u patsub_replacement 2>/dev/null || true
 # shellcheck source=SCRIPTDIR/lib/fence.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/fence.sh"
@@ -33,7 +16,7 @@ fail() {
 }
 content=$1
 [ -d "$content" ] || fail "$content is not a directory"
-legion=$(command -v legion) || fail "no legion on PATH; build it first (docs/site/scripts/build-binaries.sh)"
+legion=$(command -v legion) || fail "no legion on PATH; run bun run generate in docs/site"
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/legion-cli-reference.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
@@ -84,7 +67,6 @@ commands() {
   done <<<"$(under 'Available Commands:' "$1")"
 }
 
-# escape makes text safe in a Markdown paragraph or table cell: `<team>` would be read as HTML.
 escape() {
   local text=$1
   text=${text//&/&amp;}
@@ -112,9 +94,6 @@ out=$content/legion/reference
 mkdir -p "$out"
 page=$out/cli.md
 
-# section writes the section of `legion <path…>` at heading <level>, then its commands' one level
-# down. Each level's help lists the commands of the next, so the recursion ends where the binary's
-# commands do.
 section() {
   local level=$1
   shift

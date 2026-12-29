@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -24,7 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -48,13 +52,14 @@ const (
 
 // writersRig is the Dispatch API as cmd/dispatch builds it (api.NewDeps, api.Register) over a
 // database of its own and the document service beside it (docs.New), with a stand-in Envoy
-// listener, and the rows its drives leave for the drives after them. The document service settles
-// nothing on a timer of its own (Settle is an hour): the one settlement a drive runs, it asks for
-// (docs.Service.SettleNow).
+// listener, the outbox's relay of the delivery intents the API's writes commit, and the rows its
+// drives leave for the drives after them. The document service settles nothing on a timer of its
+// own (Settle is an hour): the one settlement a drive runs, it asks for (docs.Service.SettleNow).
 type writersRig struct {
 	database  *store.Store
 	documents *docs.Service
 	handler   http.Handler
+	daemon    *ciphertokentest.Caller
 	// arrived is signalled once the held mention's send reaches the listener, and release lets it
 	// answer.
 	arrived chan struct{}
@@ -156,10 +161,29 @@ func newWritersRig(t *testing.T) *writersRig {
 	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
+	rig.daemon = ciphertokentest.NewCaller(t)
+	tokenBroker := ciphertokentest.NewStubBroker(t)
+	tokenBroker.Says(sizingDaemonToken, ciphertoken.Introspection{
+		Active: true, Session: ciphertoken.LegionDaemonSessionPrefix + "SIZE", Person: "alice",
+		ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"SIZE"},
+		Scope: ciphertoken.ScopeLegionStatus, ClientID: ciphertoken.ExchangeClientID,
+		ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)), Thumbprint: rig.daemon.JKT(),
+	})
+	verifier, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: tokenBroker.Server.URL,
+		Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", accountToken),
+		Origins:   []string{writersServerURL},
+		Replay:    dpopreplay.NewDPoPProofs(rig.database.Pool),
+		Address:   auth.ForwardedAddress,
+	})
+	if err != nil {
+		t.Fatalf("build the test broker token verifier: %v", err)
+	}
 	deps, err := api.NewDeps(api.DepsInput{
 		Store:                 rig.database,
 		Identity:              caller,
 		AgentTokens:           tokens,
+		BrokerTokens:          verifier,
 		ServerURL:             writersServerURL,
 		EnvoyURL:              listener.URL,
 		EnvoyAccountTokenFile: accountToken,
@@ -177,8 +201,28 @@ func newWritersRig(t *testing.T) *writersRig {
 	mux := http.NewServeMux()
 	// t.Context, the server's lifetime, ends before the cleanups run, so Wait returns once the
 	// deliveries and handlers it started have ended, before the database closes under them; the
-	// held send is let go first, so none of them waits on the test.
-	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
+	// held send is let go first, so none of them waits on the test, and the relay stops before
+	// Wait.
+	background := api.Register(mux, t.Context(), deps)
+	t.Cleanup(background.Wait)
+	// The relay of the delivery intents the drives' writes commit (dispatch://INFRA-7343): the
+	// outbox's relay-only loop, the one cmd/dispatch runs where NATS is off, which sends each
+	// intent through the stand-in listener and settles it (api.Background.RelayIntent) and
+	// publishes no event. So the tuples a drive appends are its writes' and their relay's settle,
+	// and no batch of an event's is recorded in another drive's window.
+	relayCtx, stopRelay := context.WithCancel(context.Background())
+	relayed := make(chan struct{})
+	go func() {
+		defer close(relayed)
+		outbox.New(outbox.Deps{
+			Store: rig.database, Broker: broker, Listen: rig.database.Pool.Listener,
+			Intents: background.RelayIntent,
+		}).Run(relayCtx)
+	}()
+	t.Cleanup(func() {
+		stopRelay()
+		testwait.Receive(t, "the relay to stop once its context ended", relayed)
+	})
 	t.Cleanup(rig.release)
 	rig.handler = mux
 	rig.request(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SIZE", "name": "Sizing"}, "alice", http.StatusCreated)
@@ -219,6 +263,27 @@ func (r *writersRig) requestForRun(t *testing.T, run, method, target string, bod
 	return response.Body.Bytes()
 }
 
+const sizingDaemonToken = "sizing-daemon-token"
+
+func (r *writersRig) putTaskPlan(t *testing.T, id string, body map[string]any) {
+	t.Helper()
+	path := "/api/v2/issues/" + r.issue + "/plans/" + id
+	signed := r.daemon.Signed(t, http.MethodPut, writersServerURL+path, sizingDaemonToken)
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatalf("encode the task plan: %v", err)
+	}
+	request := httptest.NewRequest(http.MethodPut, path, bytes.NewReader(encoded))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+	request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("select the task plan: status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 // askRun asks a question of the command bar as alice under the issue's project and answers the
 // run's id once the run's one frame has landed: the rig holds no model, so the answer the POST
 // starts stores the no-model error as the run's terminal frame, after the POST has answered. The
@@ -227,7 +292,7 @@ func (r *writersRig) askRun(t *testing.T, words string) string {
 	t.Helper()
 	run := decoded[struct {
 		ID string `json:"id"`
-	}](t, r.request(t, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": words, "project": "SIZE"},
+	}](t, r.request(t, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": words, "project": "SIZE"},
 		"alice", http.StatusCreated)).ID
 	r.awaitTrue(t, "run "+run+"'s answer storing its frame", `
 		select exists (select 1 from going_events where request_id = $1::uuid)
@@ -275,8 +340,10 @@ func (r *writersRig) awaitTrue(t *testing.T, what, query string, args ...any) {
 	})
 }
 
-// sweepUntil runs api.RunMaintenanceSweep, with a pass every 50 ms rather than a deployment's one
+// sweepUntil runs api.RunMaintenanceSweep, with a pass every 500 ms rather than a deployment's one
 // a minute, until query answers true (awaitTrue), and then stops it and waits until it has stopped.
+// A pass starts no statement past one interval (api's sweepStopped), so the interval is long
+// enough for a pass to reach the runs on a loaded machine.
 func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	t.Helper()
 	leases := storetest.Leases(t, r.database.Pool)
@@ -284,7 +351,7 @@ func (r *writersRig) sweepUntil(t *testing.T, what, query string, args ...any) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunMaintenanceSweep(sweeping, r.database.Pool, 50*time.Millisecond, leases, nil)
+		api.RunMaintenanceSweep(sweeping, r.database.Pool, 500*time.Millisecond, leases)
 	}()
 	defer func() {
 		stop()

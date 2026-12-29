@@ -17,7 +17,8 @@ body: |-
   code `403 PROJECT_REPOSITORY_READER_REQUIRED` there, before anything is read, a broker token
   whose service is a listed subject included; with the setting unset, every caller does. While the
   setting lists any subject, a verified service-account token is accepted as a listed subject on
-  that route alone: every other route of the API, public ones and the test hooks included, and
+  that route, and as a subject `DISPATCH_ACCESS_ACCOUNTS` lists on the secrets broker's access
+  answers, alone: every other route of the API, public ones and the test hooks included, and
   `GET /ws/live` answer a listed subject's token `401 UNAUTHORIZED` before anything is read, as a
   bearer Dispatch does not know, and every route, that one included, answers so the token of a
   subject the setting does not list. The paths that read no credential (`/healthz`, `/livez`,

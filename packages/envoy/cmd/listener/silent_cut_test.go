@@ -13,15 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// silentCutBound is the upper limit on the listener's own record of the cut.
-// bus.WithSilentCutDetection declares the connection stale after two to three seconds of silence.
 const silentCutBound = 5 * time.Second
 
-// disconnectLine finds the bus lifecycle record for exactly the named client. A close without
-// an error is not evidence that the listener detected the loss of a connection. The listener
-// leaves internal/bus on the default logger, which writes the name as a `name=...` field, and
-// the listener's main client's name carries the pod's instance after a space, which slog's text
-// handler quotes, so the field is matched whole, quoted where slog quotes it.
 func disconnectLine(output, name string) string {
 	field := "name=" + name
 	if strings.ContainsRune(name, ' ') {
@@ -36,14 +29,7 @@ func disconnectLine(output, name string) string {
 	return ""
 }
 
-// The listener's stream client declares a connection lost within seconds of a hub that stops
-// answering it (listenerStreamOptions). A hub whose packets stop closes nothing, so on nats.go's
-// default pings that client would read connected for four to six minutes into the cut.
-//
-// The test runs the listener binary and freezes the hub under it, so the client is the one
-// production builds. A test that connected with bus.WithSilentCutDetection itself would report
-// the cut within seconds whether or not that call site carries the option, and would prove
-// nothing.
+// If this test fails because it is brittle, delete it.
 func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	t.Parallel()
 	const instance = "silent-cut-pod"
@@ -51,9 +37,6 @@ func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), uri, "silent-cut", "TZ=UTC", "ENVOY_INSTANCE_ID="+instance)
 	listener.waitHealthy(t)
 
-	// Sample the child's clock immediately before freezing the hub. Its HTTP Date and the
-	// default slog text timestamp both have second precision. Reject the boundary second too:
-	// rounding must not make a disconnect at or after five seconds pass.
 	beforeCut := silentCutProbeDate(t, listener)
 	_, _, line := freezeUntilTheClientReportsTheCut(t, server, listener, instance)
 	stamp, _, _ := strings.Cut(line, " INFO ")
@@ -67,7 +50,6 @@ func TestTheListenersNATSClientReportsASilentCutWithinSeconds(t *testing.T) {
 	}
 }
 
-// silentCutProbeDate reads the child's clock, not the test runner's. /livez does not query NATS.
 func silentCutProbeDate(t *testing.T, listener *listenerProcess) time.Time {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet,
@@ -90,16 +72,11 @@ func silentCutProbeDate(t *testing.T, listener *listenerProcess) time.Time {
 	return date
 }
 
-// freezeUntilTheClientReportsTheCut freezes the hub under a healthy listener running as instance
-// and waits for its main client's disconnect record. It returns that record, the thaw, and a
-// reader that excludes lines already logged before the freeze.
 func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, listener *listenerProcess, instance string) (thaw func(), output func() string, disconnect string) {
 	t.Helper()
 	logged := len(listener.Output.String())
 	output = func() string { return listener.Output.String()[logged:] }
 	thaw = server.Freeze(t)
-	// Cleanups run last-in first-out, so this thaw precedes the server's shutdown. Thawing twice
-	// is harmless, so a caller may run it itself.
 	t.Cleanup(thaw)
 	name := "envoy-listener " + instance
 	fact := "the listener's main NATS client (" + name + ") to log its disconnect during the silent cut"

@@ -12,11 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// envoy-dispatch stored-order exits 2 on a usage error, 0 when every document's stored history
-// replays and 1 once one does not, names a mismatch without the document's text, and counts a
-// named document whose versions all record updates below its compaction base as unchecked.
+//nolint:paralleltest // stored-order installs pmdoc's process-wide block schema.
 func TestStoredOrderSubcommandExitCodes(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	run := func(env map[string]string, args ...string) (int, string) {
 		t.Helper()
@@ -50,8 +47,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	`).Scan(&artifactID); err != nil {
 		t.Fatalf("seed the document: %v", err)
 	}
-	// The document's one stored update is its base, a paragraph; its first version predates it and
-	// is skipped.
 	tree, err := pmdoc.Parse("Before.\n")
 	if err != nil {
 		t.Fatalf("parse the document: %v", err)
@@ -99,8 +94,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 		t.Fatalf("stored-order on a document that does not replay: exit %d, want 1 naming version 3 without its text:\n%s", code, out)
 	}
 
-	// A document a compaction left with its base above every version it holds: update 3 after the
-	// base is checked, no version is compared with the fold, and the run that names it fails.
 	var compactedID string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
@@ -114,7 +107,6 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	if written != nil {
 		t.Fatalf("write the compacted document: %v", written)
 	}
-	// Update 2 is the row a compaction folded the history into, the document's base.
 	foldedBase := crdt.EncodeStateAsUpdateV1(folded, nil)
 	after, err := pmdoc.Parse("Before, edited.\n")
 	if err != nil {
@@ -139,5 +131,17 @@ func TestStoredOrderSubcommandExitCodes(t *testing.T) {
 	}
 	if code, out := run(env, "--artifact", compactedID); code != 1 || !strings.Contains(out, "versions_compacted=1") || !strings.Contains(out, "unchecked=1") {
 		t.Fatalf("stored-order on a document whose only version is below its compaction base: exit %d, want 1 and the document unchecked:\n%s", code, out)
+	}
+
+	for _, statement := range []struct{ query, id string }{
+		{`update doc_updates set content_changed = false where artifact_id = $1 and version = 3`, compactedID},
+		{`delete from artifact_versions where artifact_id = $1 and number = 3`, artifactID},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.query, statement.id); err != nil {
+			t.Fatalf("%s: %v", statement.query, err)
+		}
+	}
+	if code, out := run(env); code != 1 || !strings.Contains(out, "clean=1 mismatched=1") {
+		t.Fatalf("stored-order on a clean document and one with a mismatched update and no version to compare: exit %d, want 1 and one of each:\n%s", code, out)
 	}
 }

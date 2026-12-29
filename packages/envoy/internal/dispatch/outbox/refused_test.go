@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,19 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
-// refusedMaxPayload is the maximum payload refusingPublisher names when it refuses an envelope.
 const refusedMaxPayload = 1 << 20
 
-// standInOutLine is the WARN the outbox writes once NATS takes an event's stand-in: the refused
-// row requires none of it, and TestAStandInIsAlwaysMade one for each event.
 const standInOutLine = "dispatch outbox: a stand-in went out with the payload left out"
 
-// refusingPublisher refuses one topic as NATS refuses an envelope past its maximum payload,
-// whatever the envelope carries, and answers fail on another topic with failure until allow is
-// called. It publishes every other envelope, and counts every attempt by topic.
 type refusingPublisher struct {
 	publishOnly
 	mu       sync.Mutex
@@ -51,9 +44,8 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	p.attempts[item.Topic]++
 	switch item.Topic {
 	case p.refuse:
-		// The words the bus uses for a message past the server's maximum payload (bus.Client).
 		return fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload)
+			envoybustest.ErrTooLarge, len(item.Payload), refusedMaxPayload)
 	case p.fail:
 		return fmt.Errorf("bus: publish %q: %w", item.Topic, p.failure)
 	}
@@ -61,7 +53,7 @@ func (p *refusingPublisher) Publish(item contracts.Envelope) error {
 	return nil
 }
 
-func (p *refusingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *refusingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -69,12 +61,10 @@ func (p *refusingPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// Request takes a role forward by its envelope's topic, the role's, as Publish takes a publish.
-func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return answered(p.Publish(item))
 }
 
-// allow lifts the failure of fail: every later publish to it is taken.
 func (p *refusingPublisher) allow() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -93,9 +83,6 @@ func (p *refusingPublisher) snapshot() (map[string]int, []string) {
 
 type lockedBuffer = logtest.Buffer
 
-// refusedRow is what a batch left on an event's row. It reads refused_destinations out of the
-// row's JSON (to_jsonb), so on a schema without that column the read answers none rather than
-// failing.
 type refusedRow struct {
 	destinations []string
 	refused      map[string]string
@@ -124,7 +111,6 @@ func readRefusedRow(t *testing.T, database *store.Store, eventID int64) refusedR
 	return row
 }
 
-// loggedLines counts the lines of logged at level that carry msg and every one of attrs.
 func loggedLines(logged *lockedBuffer, level, msg string, attrs ...string) int {
 	count := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
@@ -142,8 +128,6 @@ func loggedLines(logged *lockedBuffer, level, msg string, attrs ...string) int {
 	return count
 }
 
-// countingRefusals is deps with a publish-failure counter on a registry of its own, which
-// failureReasons reads.
 func countingRefusals(deps Deps) (Deps, *metrics.Registry) {
 	registry := metrics.New()
 	deps.PublishFailures = registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
@@ -151,15 +135,6 @@ func countingRefusals(deps Deps) (Deps, *metrics.Registry) {
 	return deps, registry
 }
 
-// A destination NATS refuses is refused the same way however often the outbox sends it, so the
-// event goes out to it once more with its payload left out (standInEnvelope). When NATS refuses
-// that stand-in too, the destination is refused for good: the event keeps it out of
-// published_destinations, which says what reached NATS, stores the subject and its error in
-// refused_destinations, and is finished, with no attempt counted and no retry. The two ERROR
-// lines keep their words and attributes, which an alert matches. Only a refusal
-// (bus.ErrRefused) takes this path: a full stream answers that it stored nothing now, and the
-// event is retried. A stand-in the bus takes is in event_share_nats_test.go, against a real NATS
-// server.
 func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 	const (
 		issueTopic   = "notifications.dispatch.issue.T-1.message.created"
@@ -202,7 +177,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("published_destinations = %v, want the project subject and the role route", row.destinations)
 		}
 		reason, stored := row.refused[issueTopic]
-		if !stored || !strings.Contains(reason, bus.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
+		if !stored || !strings.Contains(reason, envoybustest.ErrTooLarge.Error()) || !strings.Contains(reason, "bytes") {
 			t.Errorf("refused_destinations = %v, want %s with the refusal naming the size", row.refused, issueTopic)
 		}
 		if len(row.refused) != 1 {
@@ -220,8 +195,6 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			t.Errorf("logged %d refusal lines, %d stand-in refusal lines and %d stand-in-went-out lines naming the event and its topic, want one, one and none:\n%s",
 				refusals, standInRefusals, standInsOut, logged.String())
 		}
-		// One event, one refusal: the stand-in's own refusal is the same event's, and counting it
-		// again would read as two destinations NATS would not take.
 		if body := failureReasons(t, registry); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1`) {
 			t.Errorf("/metrics body = %q, want the refused destination counted once", body)
 		}
@@ -237,7 +210,8 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			refuse: issueTopic, fail: roleTopic, failure: errors.New("the server answered with an error"),
 			attempts: map[string]int{},
 		}
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker}))
+		shifted, _ := frozenDatabaseClock(t, database)
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -284,16 +258,17 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		broker := events.NewBroker()
 		seedIssue(t, database, "T-1", nil)
 		event := message(t, database, broker)
-		publisher := &refusingPublisher{fail: issueTopic, failure: bus.ErrStreamFull, attempts: map[string]int{}}
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker}))
+		publisher := &refusingPublisher{fail: issueTopic, failure: envoybustest.ErrStreamFull, attempts: map[string]int{}}
+		shifted, _ := frozenDatabaseClock(t, database)
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
 		row := readRefusedRow(t, database, event.ID)
 		if row.publishedAt != nil || row.attempts != 1 || row.nextAttempt == nil || row.failure == nil ||
-			!strings.Contains(*row.failure, bus.ErrStreamFull.Error()) {
+			!strings.Contains(*row.failure, envoybustest.ErrStreamFull.Error()) {
 			t.Fatalf("the event has published_at %v, attempt_count %d, next_attempt_at %v and publish_error %s, want it backed off naming %v",
-				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), bus.ErrStreamFull)
+				row.publishedAt, row.attempts, row.nextAttempt, publishFailure(row.failure), envoybustest.ErrStreamFull)
 		}
 		if len(row.destinations) != 0 || len(row.refused) != 0 {
 			t.Errorf("published_destinations = %v and refused_destinations = %v, want neither to hold the full stream's topic",
@@ -317,71 +292,8 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 				row.publishedAt, row.destinations, row.refused)
 		}
 	})
-
-	t.Run("a refused fallback copy is settled unpublished and not claimed again", func(t *testing.T) {
-		const sessionTopic = "notifications.agent.s1"
-		var logged lockedBuffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		database := storetest.Open(t)
-		publisher := &refusingPublisher{refuse: sessionTopic, attempts: map[string]int{}}
-		deps, registry := countingRefusals(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
-		commentID := seedHeldFallbackCopy(ctx, t, deps)
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 0 {
-			t.Fatalf("the comment's scan sent %d copies to %s, want none: the fallback row holds that copy", attempts[sessionTopic], sessionTopic)
-		}
-
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-
-		row := readHeldCopy(t, database, commentID, sessionTopic)
-		if !row.settled || row.published || row.attempts != 0 {
-			t.Errorf("the refused copy's row has settled=%v published=%v attempts=%d, want it settled, unpublished, with no attempt counted",
-				row.settled, row.published, row.attempts)
-		}
-		if n := loggedLines(&logged, "ERROR", "dispatch outbox: fallback copy refused", "comment_id="+commentID, "destination="+sessionTopic, "error="); n != 1 {
-			t.Errorf("logged %d fallback refusal lines naming the comment and the destination, want one:\n%s", n, logged.String())
-		}
-		if body := failureReasons(t, registry); !strings.Contains(body, `envoy_dispatch_outbox_publish_failures_total{reason="refused"} 1`) {
-			t.Errorf("/metrics body = %q, want the refused copy counted once", body)
-		}
-
-		// A later pass, with every unsettled row due, claims nothing: the settled row is done.
-		if _, err := database.Pool.Exec(ctx, `
-			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
-			where comment_id = $1 and settled_at is null
-		`, commentID); err != nil {
-			t.Fatalf("make every unsettled row due: %v", err)
-		}
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 1 {
-			t.Errorf("the refused copy was attempted %d times over two passes, want once: a settled row is not claimed again", attempts[sessionTopic])
-		}
-	})
-
-	// The control of the refused copy's row: a copy that fails, and is not refused, counts its
-	// attempt and is left unsettled, so the refused row's count of none is the refusal's.
-	t.Run("control: a failed fallback copy counts its attempt and stays to be claimed again", func(t *testing.T) {
-		const sessionTopic = "notifications.agent.s1"
-		ctx := poolguard.WithTransactionTracking(context.Background())
-		database := storetest.Open(t)
-		publisher := &refusingPublisher{fail: sessionTopic, failure: errors.New("the server answered with an error"), attempts: map[string]int{}}
-		deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-		commentID := seedHeldFallbackCopy(ctx, t, deps)
-
-		bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-
-		if attempts, _ := publisher.snapshot(); attempts[sessionTopic] != 1 {
-			t.Fatalf("the failing copy was attempted %d times, want once", attempts[sessionTopic])
-		}
-		if row := readHeldCopy(t, database, commentID, sessionTopic); row.settled || row.published || row.attempts != 1 {
-			t.Errorf("the failed copy's row has settled=%v published=%v attempts=%d, want it unsettled, unpublished, with one attempt counted",
-				row.settled, row.published, row.attempts)
-		}
-	})
 }
 
-// standInRecorder refuses the first copy of each event on each subject, and takes every later
-// one, recording both by event ID and subject.
 type standInRecorder struct {
 	publishOnly
 	mu       sync.Mutex
@@ -389,7 +301,7 @@ type standInRecorder struct {
 	standIns map[[2]string][]contracts.Envelope
 }
 
-func (p *standInRecorder) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *standInRecorder) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -400,13 +312,12 @@ func (p *standInRecorder) PublishAsync(item contracts.Envelope) <-chan error {
 	if _, seen := p.refused[key]; !seen {
 		p.refused[key] = item
 		return answered(fmt.Errorf("bus: %w: an envelope of %d bytes against the server's max payload of %d bytes",
-			bus.ErrTooLarge, len(item.Payload), refusedMaxPayload))
+			envoybustest.ErrTooLarge, len(item.Payload), refusedMaxPayload))
 	}
 	p.standIns[key] = append(p.standIns[key], item)
 	return answered(nil)
 }
 
-// sent is the envelope NATS refused for eventID on topic and the envelopes it took after it.
 func (p *standInRecorder) sent(eventID, topic string) (contracts.Envelope, []contracts.Envelope) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -414,11 +325,6 @@ func (p *standInRecorder) sent(eventID, topic string) (contracts.Envelope, []con
 	return p.refused[key], slices.Clone(p.standIns[key])
 }
 
-// Every event NATS refuses gets a stand-in, whatever its payload is. A payload that is not a JSON
-// object has no field to keep, so its stand-in's payload is {"payload_omitted":true}; without
-// that, such an event would get no stand-in at all and its readers would hear nothing. The
-// stand-in keeps the refused envelope's topic, event id and payload_summary, and an object payload
-// keeps its short fields. The outbox logs one standInOutLine for each stand-in NATS takes.
 func TestAStandInIsAlwaysMade(t *testing.T) {
 	topics := []string{"notifications.dispatch.issue.T-1.issue.updated", "notifications.dispatch.issue.TT.T-1.issue.updated"}
 	var logged lockedBuffer

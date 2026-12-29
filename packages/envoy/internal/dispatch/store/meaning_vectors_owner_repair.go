@@ -7,21 +7,16 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
-// MeaningVectorOwnerRepairBatch bounds each maintenance pass.
 const MeaningVectorOwnerRepairBatch = 100
 
 const meaningVectorOwnerRepairBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
 
-// ErrMeaningVectorOwnerRepairStatisticsUnavailable means an open transaction's
-// start cannot be read, so the worker must leave the observed repairs queued.
 var ErrMeaningVectorOwnerRepairStatisticsUnavailable = errors.New("meaning vector owner repair transaction statistics unavailable")
 
-// RepairMeaningVectorOwners observes committed entries, then repairs at most
-// limit entries after older transactions of this login and all prepared
-// transactions have drained. The caller holds the maintenance sweep lease.
 func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, nil
@@ -52,8 +47,6 @@ func RepairMeaningVectorOwners(ctx context.Context, pool *Pool, limit int) (int,
 	return repaired, nil
 }
 
-// Each owner has its own short transaction, so its source locks are released
-// before the next owner is attempted. A busy owner stays queued for a later pass.
 func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int64) (done bool, blockedID int64, err error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -73,9 +66,6 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
 		return false, 0, fmt.Errorf("clear transaction statistics snapshot: %w", err)
 	}
-	// A same-login backend normally exposes xact_start. If it instead has no
-	// readable start but holds a virtual transaction lock, and was not observed
-	// idle, its age is unknown; do not treat that as a drained horizon.
 	var oldest *time.Time
 	var oldestPID *int32
 	var unknown bool
@@ -93,8 +83,6 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 	if unknown {
 		return false, 0, ErrMeaningVectorOwnerRepairStatisticsUnavailable
 	}
-	// Read this after activity: a transaction seen active above can prepare
-	// before this statement. Blocking every prepared transaction closes that gap.
 	var preparedGID *string
 	if err := tx.QueryRow(ctx, `select (select gid from pg_prepared_xacts where database = current_database() order by prepared, gid limit 1)`).Scan(&preparedGID); err != nil {
 		return false, 0, fmt.Errorf("read prepared transactions for meaning vector owner repair: %w", err)
@@ -123,7 +111,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
-		if isLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, id, nil
 		}
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)
@@ -166,8 +154,6 @@ func observeMeaningVectorOwnerRepairs(ctx context.Context, pool *Pool, limit int
 	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
 		return fmt.Errorf("bound meaning vector owner observation: %w", err)
 	}
-	// queued_at can predate the enqueue commit. Stamp only rows visible to this
-	// transaction and commit the stamp before examining transaction starts.
 	if _, err := tx.Exec(ctx, `with batch as (
 		select id from public.meaning_vectors_owner_repairs where seen_at is null
 		order by id limit $1 for update skip locked

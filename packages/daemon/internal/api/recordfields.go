@@ -1,51 +1,15 @@
 package api
 
-// This file is the decision, field by field, about what the daemon's surfaces serve of the
-// three durable records a reader of this wire acts on: `supervise.Claim`, `record.Issue` and
-// `record.Assignment`. It is data and nothing else — no route, no view and no projection reads
-// it at run time — and its readers are the two tests named
-// TestEveryRecordFieldIsServedOrExcluded, one in internal/projection over the agent surfaces,
-// which reflects over all three records and fails naming a field that stands in none of the
-// three columns, and one in this package over `operatorView`, which fails naming a field of
-// the operator column that route serves nowhere.
-// A field added to any of the three records later is therefore decided rather than forgotten,
-// and a field moved between the columns is a decision a reviewer sees in the diff, because each
-// entry carries its reason as data (dispatch://INFRA-3083, R3 and R4).
-//
-// The columns are of the agent surfaces: `api.ClaimView`, which `read_record` and `read_state`
-// carry, `api.Issue`, and `api.AssignmentView`, one of which rides each issue's `assignments`
-// for every experiment answer that applies to it. ColumnAgents is served there; ColumnOperator
-// is the operator route's own and no agent's, with the reason it is not an agent's;
-// ColumnWithheld reaches no surface at all. What a column is not is a judgement of whether a
-// role finds the field useful: that is the reviewer's reading, and this table records only
-// where each field stands and why.
-
-// RecordColumn is one of the three places a field of a durable record stands in.
 type RecordColumn string
 
 const (
-	// ColumnAgents is served to the agent surfaces, and its keys are those surfaces' own. The
-	// operator route carries most of these fields as well, under the same key or under one of
-	// its own, and carries none of `servingGeneration`, `pendingCause`, `providerErrorRun` and
-	// `updateReasons` (api.OperatorClaim, which internal/api's own half of
-	// TestEveryRecordFieldIsServedOrExcluded holds to this column).
-	ColumnAgents RecordColumn = "agents"
-	// ColumnOperator is the operator route's alone. Two reasons put a field here and no third
-	// has yet: a session-facing schema must not name it, or the store never writes it, so the
-	// state route — which reads its claims from the store — would serve a constant while the
-	// operator route reads the live machine (supervise.Machine.Claim).
+	ColumnAgents   RecordColumn = "agents"
 	ColumnOperator RecordColumn = "operator"
-	// ColumnWithheld reaches no surface: a secret, another system's record, or bookkeeping.
 	ColumnWithheld RecordColumn = "withheld"
 )
 
-// BookkeepingReason is the one phrase every field withheld as bookkeeping carries, so a field
-// withheld for a reason of its own is told from the default at a glance.
 const BookkeepingReason = "bookkeeping a reader decides nothing on"
 
-// RecordFieldDecision is one field of a durable record, the column it stands in, the wire paths
-// it is served under and why it stands there. Keys are dotted where the field is served inside
-// another key (`failure.cause`), and empty for a field no surface carries.
 type RecordFieldDecision struct {
 	Field  string
 	Column RecordColumn
@@ -53,7 +17,6 @@ type RecordFieldDecision struct {
 	Reason string
 }
 
-// ClaimRecordFields is every field of `supervise.Claim`, in the order the record declares them.
 var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Token", Column: ColumnOperator, Keys: []string{"token"},
 		Reason: "the operator's routes address a claim by it; both agent surfaces carry a claim under the issue and the role that hold it"},
@@ -66,20 +29,26 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the operator's listing names each claim's role; an agent reads the claim under that role"},
 	{Field: "Generation", Column: ColumnOperator, Keys: []string{"generation"},
 		Reason: "the run the claim was made for; an agent reads its issue's own `generation`, and `servingGeneration` for the run the claim serves"},
+	{Field: "NativeTaskStartBinding", Column: ColumnWithheld,
+		Reason: "boot recovery uses this binding to recognize an interrupted task launch before its process was bound"},
 	{Field: "TreeEpoch", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "WakePlace", Column: ColumnWithheld,
+		Reason: "the pacing position a stopped launch keeps for the daemon's own restore; its wait is read from the wake queue, not from this record"},
 	{Field: "Session", Column: ColumnAgents, Keys: []string{"session"},
 		Reason: "the session its agent registered, which is how a seat is addressed and how a transcript is found"},
 	{Field: "SessionFile", Column: ColumnOperator, Keys: []string{"sessionFile"},
 		Reason: "a path on the pod's own disk, which the operator's tools open and no agent reads of another seat"},
+	{Field: "AnsweredModel", Column: ColumnWithheld,
+		Reason: "the model a retired claim's machine named last, kept for the daemon's own record of a step that ends after the machine is evicted; no claim view carries it"},
+	{Field: "TaskModelAnswer", Column: ColumnWithheld, Reason: "the supervisor carries the exact authenticated model observation to its launch row; claim views do not carry that write"},
 	{Field: "CompletedPhase", Column: ColumnWithheld,
 		Reason: "the supervisor's durable evidence for deciding whether a phase resume is owed; no claim view carries this internal fence"},
 	{Field: "WorkRevision", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "WorkRevisionOp", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "WorkAdvance", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "CompletionWrite", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ClearedAtEpoch", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "SessionAgent", Column: ColumnWithheld, Reason: BookkeepingReason},
-	{Field: "StepSuspended", Column: ColumnWithheld,
-		Reason: "the daemon's own mark that the claim is suspended by the preparation of a step's start, read off the claim by the outbox to leave a start that names no agent from resuming it; no surface carries it"},
 	{Field: "ServingGeneration", Column: ColumnAgents, Keys: []string{"servingGeneration"},
 		Reason: "says whether the work the claim serves is of this generation, which a re-admission and a worker told to wait both turn on"},
 	{Field: "GivenEntry", Column: ColumnAgents, Keys: []string{"givenEntry"},
@@ -93,6 +62,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "ServingRetroRun", Column: ColumnWithheld,
 		Reason: "the claimed issue record serves the derived completionRetroReport descriptor instead of the raw retro run number"},
 	{Field: "LastStartRow", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "StoppedStartRow", Column: ColumnWithheld,
+		Reason: "the outbox row that a stop queued to release the claim, or 0 if none: it bars an older queued start or relaunch even after the issue's own resume"},
 	{Field: "Start", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "DeliveredRows", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Locator", Column: ColumnAgents, Keys: []string{"locator"},
@@ -103,10 +74,14 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the secrets broker's record of this claim's process: that broker's business and no reader's here"},
 	{Field: "PodSessionRegistered", Column: ColumnWithheld,
 		Reason: "the broker registration's incarnation record, which the daemon reads to pace rewrites; no reader-facing surface carries it"},
-	{Field: "State", Column: ColumnAgents, Keys: []string{"state"},
-		Reason: "where the claim stands in its life, which every decision about a worker starts from"},
-	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts"},
-		Reason: "the four counts a failed claim failed with, read against the limits in `settings`; served inside the failure record, which is where a reader acts on them"},
+	{Field: "State", Column: ColumnAgents, Keys: []string{"state", "inTurn"},
+		Reason: "where the claim stands in its life, which every decision about a worker starts from: one of the four claim words, and whether its agent is in a turn"},
+	{Field: "Over", Column: ColumnWithheld,
+		Reason: "the store's over mark of the claim's row, which the supervisor reads to let the machine of a claim that is over leave it; the claim's state and its issue's status, both served, say the same"},
+	{Field: "ProjectReleaseStopped", Column: ColumnWithheld,
+		Reason: "the store's mark of a queued claim the project release stopped, which the boot reads to start it again and any later end or launch clears; the claim's state, served, says it is queued, and no view names the release"},
+	{Field: "Budgets", Column: ColumnAgents, Keys: []string{"failure.attempts", "launchFailures"},
+		Reason: "the four counts a failed claim failed with, read against the limits in `settings`, served inside the failure record, which is where a reader acts on them; the launch-failure count also stands beside the registration deadline while a machine watches the claim's process"},
 	{Field: "LaunchFailureTimes", Column: ColumnWithheld,
 		Reason: "the supervisor's own record of when the claim's launches failed within the hour, which its hold reads; the claim's `wake` names a held launch as `launch-held` with the moment the hold ends, which is where a reader acts on it"},
 	{Field: "Readmissions", Column: ColumnWithheld,
@@ -129,16 +104,12 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "a secret: the hash the shim's hello and the agent's registration are resolved by"},
 	{Field: "CapabilityHash", Column: ColumnWithheld,
 		Reason: "a secret: the hash of what the agent's registration was issued"},
+	{Field: "TerminalCapabilityHash", Column: ColumnWithheld,
+		Reason: "a secret: proof of the last launch for terminal responses"},
+	{Field: "TerminalCapabilityGeneration", Column: ColumnWithheld,
+		Reason: "binds the retained credential to its launch"},
 	{Field: "UncertainStreak", Column: ColumnOperator, Keys: []string{"uncertainStreak"},
 		Reason: "the run of uncertain process reports, which an operator reads in the listing and no role acts on"},
-	{Field: "SuspendedBy", Column: ColumnOperator, Keys: []string{"suspendedBy"},
-		Reason: "packages/contracts/src/legion-api.ts states that a session-facing schema must never carry the suspender, and a test holds it there"},
-	{Field: "SuspensionHeld", Column: ColumnOperator, Keys: []string{"suspensionHeld"},
-		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
-	{Field: "SuspensionHeldBy", Column: ColumnOperator, Keys: []string{"suspensionHeldBy"},
-		Reason: "the store never writes it, and it names the suspender besides, which no session-facing schema carries"},
-	{Field: "SuspensionHeldStep", Column: ColumnWithheld,
-		Reason: "the daemon's own mark that a held suspension is a step preparation's, read off the live machine by the outbox to leave a start that names no agent from resuming a claim whose turn has not ended; the store never writes it and no surface carries it"},
 	{Field: "Compacting", Column: ColumnOperator, Keys: []string{"compacting"},
 		Reason: "the store never writes it, so the state route would serve a constant for it while the operator route reads the live machine"},
 	{Field: "ProcessGone", Column: ColumnOperator, Keys: []string{"processGone"},
@@ -180,7 +151,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "UpdateReasons", Column: ColumnAgents, Keys: []string{"updateReasons"},
 		Reason: "why the daemon must replace this pod, which the worker answering the round is told to act on"},
 	{Field: "UpdateRepository", Column: ColumnWithheld,
-		Reason: "the repository a round's pod was built from, which the round's reasons name to the worker and to the operator on a round that a correction of the issue's repository opened; the daemon reads it for its own message on the issue alone"},
+		Reason: "the repository a round's pod was built from, which the round's reasons name to the worker and to the operator on a round that a correction of the issue's repository opened; the daemon reads it for its own comment on the issue alone"},
 	{Field: "UpdateOpenedAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateTaskedAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "UpdateSignalledAt", Column: ColumnWithheld, Reason: BookkeepingReason},
@@ -192,12 +163,9 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the run of provider-error turns, which bounds nothing; the daemon sends the provider-errors notice once at six (providerErrorRunReached says to whom), so this key is the only surface that shows the count before or after that notice"},
 	{Field: "Step", Column: ColumnAgents, Keys: []string{"step"},
 		Reason: "what the daemon last saw the claim's agent do, which says whether a worker mid-turn is still moving"},
-	// The session's own report of what it is doing, which the daemon's minute sweep reads off
-	// the live claim and no reader of these routes acts on: an agent reads what it is doing
-	// from its own process, and the operator's listing of a pod's activity is the idle view's
-	// (pods.IdleClaim), read from the store by a query of its own.
 	{Field: "ActivityAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityBackground", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "ActivityBackgroundSince", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityKinds", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "ActivityNextReminderAt", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "LastTurnStart", Column: ColumnAgents, Keys: []string{"lastTurnStart"},
@@ -222,13 +190,12 @@ var ClaimRecordFields = []RecordFieldDecision{
 		Reason: "the recorded transcript's profile and its run of ended launches, which decide Claude Code's fresh session after a profile change and the controller's replacement of a failing session, and no surface"},
 	{Field: "EndedWork", Column: ColumnWithheld,
 		Reason: "what the last let-go of this claim's process ended, which reaches the next process in that agent's own prompt and in an architect's catch-up, and no surface"},
+	{Field: "EndKeptTask", Column: ColumnWithheld,
+		Reason: "whether the last end of this claim's session kept its phase task for the start that brings the claim back, which a restart's rebuild reads to keep or retire that task, and no surface"},
 	{Field: "SessionLost", Column: ColumnWithheld,
 		Reason: "an argument of one spec build, set on the copy handed the builder and never on the claim, so no surface could carry it"},
 }
 
-// IssueRecordFields is every field of `record.Issue`, in the order the record declares them. No
-// field of it is a secret and none is the operator route's alone, so every entry is served to
-// the agent surfaces or withheld, as bookkeeping or for the reason its own entry gives.
 var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Key", Column: ColumnAgents, Keys: []string{"key"}, Reason: "the issue the whole view is about"},
 	{Field: "Tree", Column: ColumnAgents, Keys: []string{"tree"},
@@ -282,8 +249,6 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the effective review approval that keeps the issue's admission slot in accepting, retro and merging, and whether the admission pass still owes it that slot: a reader acts on what it causes, the slot the issue holds in `admission.active` and the slots reading, and never on the binding itself"},
 	{Field: "MovedAt", Column: ColumnWithheld,
 		Reason: "when this one issue last moved reaches no surface of its own: what a reader is served is its whole tree's measure, `treeMovedAt` and `quietHours`, which the projection builds from every member's movement and from their claims' steps (record.QuietTrees) and which no field of one record carries"},
-	{Field: "TreeStalledToldAt", Column: ColumnWithheld,
-		Reason: "the mark that holds one stall to one notice, written on a tree's root as the stalled-tree notice is queued: it is the daemon's own record of what it has already told a controller, and a reader of the state is told the tree's quiet time instead"},
 	{Field: "ViewOf", Column: ColumnWithheld,
 		Reason: "the ancestor whose requirements the issue's spec is a view on, which reaches the issue's roles as a sentence of each phase task naming that ancestor (workflow's continueLine and checkTask) rather than as a key of the state"},
 	{Field: "ChildrenWait", Column: ColumnWithheld,
@@ -298,51 +263,44 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "the generation a person's move of the issue back to todo opened, which says the re-admission its first starts carry to its claims is of the issue's run now: a reader acts on the issue's `generation` and `status`, and on the claims' `wake`, never on the fence itself"},
 	{Field: "ReadmittedSeq", Column: ColumnWithheld,
 		Reason: "the sequence in the issue's Dispatch event log of the move back to todo that opened its generation, which names the re-admission its first starts carry to its claims, so each claim resets once for it: a reader acts on the issue's `status` and on the claims' `wake`, never on the fence itself"},
+	{Field: "TodoMoveSeq", Column: ColumnWithheld,
+		Reason: "the sequence in the issue's Dispatch event log of its newest proven move to todo, which a child left at done with status todo while its tree was not live records as `ReadmittedSeq` when its root's re-admission re-enters it: a reader acts on the issue's `status` and `generation`, never on the mark"},
 	{Field: "Merge", Column: ColumnWithheld,
 		Reason: "the merge snapshot the close reads the Verification checks against and the merge a next change follows; readers see production merges in productionChecks and close-wait.md"},
-	{Field: "CloseWaitSince", Column: ColumnAgents, Keys: []string{"closeWait.since"},
-		Reason: "since when the issue's close waits, the merge's time or the time a request applied: a reader of an issue in verifying reads how long it has waited, as close-wait.md's first line says it"},
-	{Field: "CloseWait", Column: ColumnAgents,
-		Keys:   []string{"closeWait.beneath", "closeWait.openChildren", "closeWait.pullRequests", "closeWait.checks", "closeWait.production", "closeWait.productionChecks", "closeWait.defects", "closeWait.unapproved", "closeWait.unread"},
-		Reason: "the stored wait, each item the close waits for with its state and since when: the owning architect acts on each item, and a role that reported a defect reads it there from its report on, before the merge too, as close-wait.md renders the same items"},
+	{Field: "CloseWaitSince", Column: ColumnWithheld,
+		Reason: "the daemon serves no close wait: Dispatch verifies an issue's close from its delivery, checks, children, defects and requests"},
+	{Field: "CloseWait", Column: ColumnWithheld,
+		Reason: "the daemon serves no close wait: Dispatch verifies an issue's close from its delivery, checks, children, defects and requests"},
 	{Field: "ClosedOnChecksAt", Column: ColumnWithheld,
 		Reason: "the mark that the issue closed because the checks of its goal passed, which alone decides whether a fail recorded after the close tells the controller: the time of the close reaches a reader in the last version of close-wait.md, and a closed issue waits for nothing"},
 	{Field: "NextChange", Column: ColumnWithheld,
-		Reason: "the generation of the open next change, the guard that keeps a second change of the issue from starting while one is open and what starts its branch at the merge it starts from (record.IssueBranchOf, `NextChangeStart`): a reader sees the open change as the issue's own `generation` and `phase`, and close-wait.md names it with its reasons"},
+		Reason: "the generation of the open next change; it prevents a second next change from starting while one is open. A reader sees the open change as the issue's generation and phase, and close-wait.md names it with its reasons"},
 	{Field: "NextChangeFollows", Column: ColumnWithheld,
 		Reason: "the number of the merged pull request the newest next change started from, which tells that change's own pull request from the merge it follows once a person merges the change's pull request before the issue reaches merging: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
 	{Field: "NextChangeFollowsRepo", Column: ColumnWithheld,
 		Reason: "the repository of the merged pull request the newest next change started from, read with `NextChangeFollows` since a pull request is named by its repository and its number and the merge a change follows can be a linked pull request's in another repository: it is the daemon's own record of the merge a change began at, and a reader is told which pull request a change merged as by close-wait.md"},
 	{Field: "NextChangeStart", Column: ColumnWithheld,
-		Reason: "the merge of the issue's own repository the newest next change starts its branch from, its number, base and final head, read before that change's clear deleted the run's rows: it is the daemon's own record of where it moves the branch (record.IssueBranchOf) and starts the working copy, and a reader acts on the work on the branch and never on the merge it started from"},
-	{Field: "BranchStartedGeneration", Column: ColumnWithheld,
-		Reason: "the mark of the newest generation whose start of the working copy at the issue's branch has run, which every start of a phase worker on a next change reads to name that branch until the mark stands at the issue's generation: it is the daemon's own record of a start it has made, and a reader acts on the work on the branch and never on the mark"},
-	{Field: "NextChanges", Column: ColumnAgents, Keys: []string{"closeWait.nextChanges"},
-		Reason: "the count of the next changes the issue has started, which a reader of a waiting issue reads beside what the close waits for, and which the notice sent at each multiple of the review round cap names too"},
+		Reason: "the merge number, base and final head, read before clearing the previous run. A next change's task gives those coordinates to the worker's working-copy command"},
+	{Field: "NextChanges", Column: ColumnWithheld,
+		Reason: "the count of the next changes the issue has started, which the state served beside a close wait and serves no more, since Dispatch verifies the close"},
 	{Field: "MergerCompletionOwed", Column: ColumnWithheld,
-		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the hour after the merge passes: a reader acts on the change's start, which the `next-change` notice tells, and never on the mark"},
+		Reason: "the daemon's own record that the merger's completion of the merged generation has not landed, which holds a next change back until it lands or the issue is admitted again: a reader acts on the change's start, which the `next-change` notice tells, and never on the mark"},
 	{Field: "StandingToldAt", Column: ColumnWithheld,
 		Reason: "the mark that holds the daily notice of the terms that still hold the close to once a day: it is the daemon's own record of what it has already told the owning architect, and a reader is told the terms themselves"},
 	{Field: "Running", Column: ColumnAgents, Keys: []string{"tasks"},
 		Reason: "a task waiting for an agent names that agent's delivered step in tasks.waitsFor"},
 	{Field: "JoinedReviewTasks", Column: ColumnWithheld,
-		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows: no contract entry of the state names a key for them, and what the review round of such a join waits on from GitHub is served as the issue's mergeWait"},
+		Reason: "the tasks that stand at a join holding the reviewer's step, read from the run's plan rows: no contract entry of the state names a key for them"},
 	{Field: "ObservedStepRole", Column: ColumnAgents, Keys: []string{"stepRole"},
 		Reason: "the role of the step an issue at step, or held from it, stands at, as its last write recorded it, which the phase alone does not name and the state events name too"},
 	{Field: "ClaimLeft", Column: ColumnAgents, Keys: []string{"claimLeft"},
 		Reason: "why the newest claim release that judged the issue's Dispatch holder left that holder's claim, with the holder and when: a role reads there why a claim stays on its issue, which otherwise only the daemon's log says"},
-	{Field: "MergeReadWaits", Column: ColumnWithheld,
-		Reason: "read beside the record from the issue's standing merge_read row, it keeps a closed root out of the waiting line while its request for new work waits for its merge read: a reader sees that request as the issue at done with the status todo, and the controller is told merge-unread where the read finds nothing"},
+	{Field: "StoppedBy", Column: ColumnWithheld,
+		Reason: "the issue key of the stop that holds this issue out of its tree's return, linger hand-over, queued-root admission and its parent's children-first wait. This does not make the child closed in Dispatch. A stopped root needs its own person's todo or a todo from approval of its primary spec; a stopped member may also resume on its project's controller's todo"},
+	{Field: "StopSeq", Column: ColumnWithheld,
+		Reason: "the sequence, in the issue's own Dispatch event log, of the stop event or issue.stopped notice of the stop that holds it, or 0 before either is applied. A todo clears the hold only when it is later. It orders the daemon's own applies, and no reader acts on it"},
 }
 
-// AssignmentRecordFields is every field of `record.Assignment`, in the order the record declares
-// them. The keys are `api.AssignmentView`'s, one of which rides each issue's `assignments` for
-// every experiment answer that applies to it; the issue's `memoryGroup`, `memoryDrawMode` and
-// `memoryDrawnAt` are the `memory` row's own arm, mode and instant spelled out for the readers
-// that knew them before any experiment was declared (internal/projection's memoryOf), so they
-// are those three fields read a second way rather than a second decision. No field of it is a
-// secret and none is the operator route's alone, so every entry is served to the agent surfaces
-// or withheld.
 var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Experiment", Column: ColumnAgents, Keys: []string{"experiment"},
 		Reason: "the name the project declares the experiment under, which is what names the answer and what a reader of one experiment finds its row by"},
@@ -357,5 +315,7 @@ var AssignmentRecordFields = []RecordFieldDecision{
 	{Field: "Carried", Column: ColumnWithheld,
 		Reason: "the record's mark of a row a hand-over wrote rather than a draw: what a reader of the state measures is the arm the unit ran under, and a carried row names that arm as a drawn one does"},
 	{Field: "Plan", Column: ColumnAgents, Keys: []string{"plan"},
-		Reason: "the group the arm set when the issue was drawn, which the issue runs on for its whole life: the workflow reads it at the issue's first step and at register_plan and stop_task, and the project's file can change an arm's plan or rename the arm after the draw, so a reader takes the group from the record and never from the settings; it is absent where the arm named none"},
+		Reason: "the immutable group drawn, read from the record rather than the settings; absent where the arm named no group"},
+	{Field: "OwnerPlanSelected", Column: ColumnAgents, Keys: []string{"ownerPlanSelected"},
+		Reason: "a first step selected an owner's plan in an issue drawn into the default group; a comparison excludes that issue even if a later run took the default steps"},
 }

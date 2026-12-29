@@ -1,21 +1,6 @@
--- 0134_asks_written_version_backfill.up.sql
---
--- Fills asks.written_version (0131) on the asks stored before 0131's trigger, with the trigger's
--- predicates:
---   - an approval ask: approval.version of its ask.opened event, the version the request named when
---     it opened, which the row's approval.version no longer holds once a later version moved it. The
---     lookup repeats the type list of events_ask_payload_id (0030), so the planner can read that
---     partial index. An approval ask with no such event keeps null;
---   - another ask with artifact_id set, anchor null and block_artifact_id null: the highest version
---     of its document created at or before the ask, as 0133 reads a comment's.
--- An ask the trigger already recorded keeps its value, and one with nothing to record keeps null
--- and is not rewritten. Setting only this column fires no trigger: asks' update triggers read an
--- update of the question, options or answer.
---
--- It takes asks EXCLUSIVE before it writes a row, as 0133 takes comments and for the same reason
--- (0089's): the table lock is taken while this holds nothing, so no write that locks two of these
--- rows in another order deadlocks with it. Its own migration, so the transaction holds asks' lock
--- alone.
+-- replaces: 0134_asks_written_version_backfill.up.sql sha256:f3b1da7ad2eb21a7885c718aca586a7252a569095d4c16217eac5e26d57997a3
+-- replaces: 0134_asks_written_version_backfill.up.sql sha256:39a25adf3707bf2a98bc87bf4517ba0b4774a2ff25948bea3fd206a3596608f7
+-- replaces: 0134_asks_written_version_backfill.up.sql sha256:47a6b5ead781e334156f0a2e48a294a7b01ffca45bf9b8cf836f71a9d90f1002
 lock table asks in exclusive mode;
 
 with opened as (

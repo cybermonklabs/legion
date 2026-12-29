@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/appops",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/secrets",
@@ -16,6 +17,7 @@ go_library(
 
 go_test(
     name = "appops_test",
+    size = "small",
     srcs = [
         "appops_test.go",
         "callof_test.go",

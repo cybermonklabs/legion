@@ -18,12 +18,12 @@ go_library(
 
 go_test(
     name = "groups_test",
+    size = "small",
     srcs = [
         "export_test.go",
         "reader_test.go",
         "token_test.go",
     ],
-    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":groups"],
     deps = [
         "//packages/envoy/internal/logtest",

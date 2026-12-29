@@ -1,7 +1,6 @@
--- 0094_issue_links.up.sql
---
--- Issue-to-issue dependency links. Today an issue can wait only on another issue through
--- blocked_by; the kind column keeps the table extensible without changing its identity.
+-- replaces: 0094_issue_links.up.sql sha256:fc630e13bdc8273202229afc3673dd0e4d34a7772f6249d873e74596c1f6f709
+-- replaces: 0094_issue_links.up.sql sha256:7052cf096644fbab064cb972472c79823c81b04ea50ac6c0108980fb7b67f706
+-- replaces: 0094_issue_links.up.sql sha256:651ca58732198ac96e9d71f38cb82475c9dad2d1f61c4868df08fa783bd2614d
 create table issue_links (
   issue_key text not null references issues (key) on delete cascade,
   kind text not null check (kind in ('blocked_by')),

@@ -9,15 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A settlement already past its entry check when a transaction opens its write can reach the
-// room after the transaction commits and before its write is published. The room then lacks
-// the committed write while the durable cursor includes it, so a version written then would
-// stand without the write. It must settle again after the publish instead.
 func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -51,8 +50,10 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	})
 	select {
 	case <-paused:
-	case <-time.After(5 * time.Second):
-		t.Fatal("settlement never reached its warm hook")
+	case <-settled:
+		t.Fatal("the settlement returned without reaching its warm hook")
+	case <-testwait.Context(t).Done():
+		t.Fatal("the settlement never reached its warm hook by the test's give-up")
 	}
 
 	ctx := context.Background()
@@ -73,17 +74,12 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	if _, err := service.SnapshotVersion(joined, artifactID, alice); err != nil {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
-	// A browser types while the edit's transaction is open.
 	editLiveTree(t, service, artifactID, appendBlocks(t, "typed"))
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	close(resume)
-	select {
-	case <-settled:
-	case <-time.After(10 * time.Second):
-		t.Fatal("paused settlement did not finish")
-	}
+	testwait.Receive(t, "the paused settlement to finish", settled)
 	ledger.publish()
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -98,11 +94,28 @@ func TestSettlementBetweenCommitAndPublishWaitsForTheWrite(t *testing.T) {
 	}
 }
 
-// A commit that returns an error may still have committed. Failing the room instead of
-// discarding its write makes the room reload whatever the durable document holds.
+var errCommitAnswerLost = errors.New("commit outcome unknown")
+
+type lostCommitAnswerTx struct {
+	pgx.Tx
+}
+
+func (tx lostCommitAnswerTx) Commit(ctx context.Context) error {
+	if err := tx.Tx.Commit(ctx); err != nil {
+		return err
+	}
+	return errCommitAnswerLost
+}
+
 func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
+	failed := make(chan struct{})
+	service.beforeFailedEviction = func(room string) {
+		if room == artifactID {
+			close(failed)
+		}
+	}
 	seedServiceText(t, service, artifactID, "before")
 	ctx := context.Background()
 	tx, err := service.store.Pool.Begin(ctx)
@@ -110,26 +123,19 @@ func TestFailedLiveWritesReloadTheDurableDocument(t *testing.T) {
 		t.Fatalf("begin edit transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	joined, ledger := service.Join(ctx, tx)
+	joined, ledger := service.Join(ctx, lostCommitAnswerTx{Tx: tx})
 	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "before", With: "after"}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
 		t.Fatalf("apply joined edit: %v", err)
 	}
-	// The commit Ledger.commit makes: its write phase, with the settlement credit, then the
-	// transaction's commit.
-	if err := ledger.runQueue(ctx, ledger.recordSettlementCredit); err != nil {
-		t.Fatalf("run the edit's write phase: %v", err)
+	if err := ledger.Commit(ctx); !errors.Is(err, errCommitAnswerLost) {
+		t.Fatalf("commit = %v, want its lost answer", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit edit transaction: %v", err)
-	}
-	ledger.fail(errors.New("commit outcome unknown"))
+	testwait.Receive(t, "the write's room to fail, since the commit may have landed", failed)
 	if got, err := service.Text(ctx, artifactID); err != nil || got != "after\n" {
 		t.Fatalf("document after failing its live write = %q (%v), want the committed text", got, err)
 	}
 }
 
-// A transaction that does not commit credits no one: the next settled version names only the
-// actor whose write reached the document, and so does the version's event.
 func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -168,9 +174,6 @@ func TestARolledBackWriteIsNoAuthorOfTheNextVersion(t *testing.T) {
 	}
 }
 
-// A browser connected while a transaction changes its document made none of the change: the
-// version the transaction writes names only its writer, as a write that reaches the room
-// directly does, and a version settled after the browser left names only its own editor.
 func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -199,7 +202,7 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot joined edit: %v", err)
 	}
-	if err := ledger.commit(ctx); err != nil {
+	if err := ledger.writes.Commit(ctx); err != nil {
 		t.Fatalf("commit edit transaction: %v", err)
 	}
 	ledger.publish()
@@ -219,14 +222,6 @@ func TestAJoinedWritesVersionNamesItsWriterNotAConnectedBrowser(t *testing.T) {
 	}
 }
 
-// A browser's update that its room's batch still holds back, lingering for the keystrokes after it,
-// can be stored first by a transaction that reads the room: a snapshot's capture stores the room's
-// unstored updates through the point it read (Ledger.flushThrough). That update is the room's own,
-// and the instance's cursor advances over it only when the transaction commits, so the
-// transaction's next write must still fork the room, not the committed store, which holds neither
-// the update nor anything after it. A comment the browser anchored on the words that update typed
-// - the margin's re-anchor after a refused send (packages/dispatch/e2e/compose-wait.e2e.ts) - was
-// otherwise refused, or marked orphaned by the refresh of the stale fork's anchors.
 func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -238,15 +233,9 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 	settleCurrentGeneration(t, service, artifactID)
 	waitForLandedAppends(t, service, artifactID)
 
-	// The browser's update reaches the room's persistence, whose batch is held before it takes the
-	// document's lock, as one lingering for the keystrokes after it is.
 	appends.armed.Store(true)
 	editAsPeer(t, service, artifactID, appendBlocks(t, "Browser words.\n"))
-	select {
-	case <-appends.entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("the browser's update never reached the room's persistence")
-	}
+	testwait.Receive(t, "the browser's update to reach the room's persistence", appends.entered)
 
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	const markID = "00000000-0000-4000-8000-000000000605"
@@ -259,19 +248,13 @@ func TestAWriteAfterItsTransactionStoredTheRoomsLingeringUpdateForksTheRoom(t *t
 		if _, err := service.SnapshotVersion(ctx, artifactID, alice); err != nil {
 			return fmt.Errorf("snapshot the document: %w", err)
 		}
-		// What the write below meets: the snapshot stored the browser's held update in this
-		// transaction, and the room's cursor has not moved over it, since that happens only when
-		// the transaction commits. Without both, the write would fork the room either way. The
-		// head is the transaction's own (transactionHead): its flush is queued on the write
-		// phase, so doc_updates holds no row of it until the commit, and what the transaction's
-		// later reads stand on is the head its queue leaves (pendingRoom).
 		tx, _ := txFromContext(ctx)
-		head, err := transactionHead(ctx, tx, artifactID)
+		stored, err := transactionHistoryHead(ctx, tx, artifactID)
 		if err != nil {
 			return fmt.Errorf("read the transaction's head: %w", err)
 		}
-		if head <= held {
-			return fmt.Errorf("the snapshot stored nothing of the room's held update: the transaction's head is %d, the stored head was %d", head, held)
+		if stored.head <= held {
+			return fmt.Errorf("the snapshot stored nothing of the room's held update: the transaction's head is %d, the stored head was %d", stored.head, held)
 		}
 		if through := cursor.heldThrough(); through != held {
 			return fmt.Errorf("the room's cursor stands at %d inside the transaction, want %d: the snapshot's versions are not committed", through, held)

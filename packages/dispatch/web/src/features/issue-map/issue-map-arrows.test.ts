@@ -2,38 +2,23 @@ import { describe, expect, test } from "bun:test";
 
 import { type Box, type MapArrow, type RoutedArrow, routeArrows } from "./issue-map-arrows";
 
-/**
- * The routing of the issue map's arrows, on the layout the map draws: each lane has a gutter of
- * 48 px at its left, between its columns and at its right, and a channel of 16 px above it,
- * between its rows and below it. Each row reads the route back out of its SVG path and holds it
- * to the rule: horizontal and vertical segments only, and no segment within 4 px of a card
- * other than the arrow's own two ends.
- */
-
 const GUTTER = 48;
 const CHANNEL = 16;
 const CARD_WIDTH = 160;
 const CARD_HEIGHT = 40;
-/** No segment comes within this of a card other than its own two ends. */
 const CLEARANCE = 4;
-/** The radius of a rounded corner, at most. */
 const CORNER = 8;
 
-/** One lane of the map: its head, if it has one, and its columns of card keys, top to bottom. */
 interface Lane {
   readonly head?: string;
   readonly columns: readonly (readonly string[])[];
 }
 
-/** The lanes of one map, top to bottom, and the arrows it routes. */
 interface MapCase {
   readonly lanes: readonly Lane[];
   readonly arrows: readonly MapArrow[];
 }
 
-/** Every card is 160 by 40 px. The first lane's top is at 0, and each lane starts where the one
- *  above it ends: its channel, its rows 16 px apart, and its channel. In a lane, the head stands
- *  in the gutter's width from the left, and each column a gutter after the one before it. */
 function laneBoxes(lanes: readonly Lane[]): ReadonlyMap<string, Box> {
   const boxes = new Map<string, Box>();
   const place = (key: string, left: number, top: number) => {
@@ -78,9 +63,6 @@ function routed(mapCase: MapCase): Routed {
 type Point = readonly [number, number];
 type Segment = readonly [Point, Point];
 
-/** A path read back: its corners (its start, the point each `Q` rounds, and its end), the straight
- *  pieces it draws, and each rounded corner as where it starts, the point it rounds and where it
- *  ends. */
 interface DrawnPath {
   readonly points: readonly Point[];
   readonly straights: readonly Segment[];
@@ -151,8 +133,6 @@ function comesWithin([a, b]: Segment, near: Box): boolean {
   );
 }
 
-/** What in a path is not horizontal or vertical: a straight piece, a leg of a corner, or a
- *  segment of the route between its corners. */
 function axisFaults(d: string): string[] {
   const path = readPath(d);
   const faults: string[] = [];
@@ -170,10 +150,6 @@ function axisFaults(d: string): string[] {
   return faults;
 }
 
-/** Every way the arrow breaks the rule: a piece that is not horizontal or vertical, a straight
- *  piece of no length, a corner rounded wider than 8 px, and a segment within 4 px of a card.
- *  The first segment may touch the arrow's `from` card and the last its `to` card, and no other
- *  segment may. */
 function faults(arrow: RoutedArrow, result: Routed): string[] {
   const path = readPath(arrow.d);
   const found = axisFaults(arrow.d);
@@ -205,8 +181,6 @@ function overlap(a: number, b: number, c: number, d: number): number {
   return Math.max(0, length);
 }
 
-/** How far a segment of one path runs along a segment of the other: parallel, nearer than 4 px,
- *  and over the same stretch. */
 function alongLength(first: string, second: string): number {
   let total = 0;
   for (const [a, b] of segmentsOf(readPath(first).points)) {
@@ -233,37 +207,30 @@ function horizontalYs(d: string): number[] {
     .map(([a]) => a[1]);
 }
 
-/** The x of the path's last corner: where it turns into the segment that enters its card. */
 function lastCornerX(d: string): number {
   const points = readPath(d).points;
   return points[points.length - 2]?.[0] ?? Number.NaN;
 }
 
-/** The x of the path's first corner: where it turns out of the segment that leaves its card. */
 function firstCornerX(d: string): number {
   return readPath(d).points[1]?.[0] ?? Number.NaN;
 }
 
-/** A and B side by side in one row. */
 const sideBySide: MapCase = {
   lanes: [{ columns: [["A"], ["B"]] }],
   arrows: [{ from: "A", to: "B" }],
 };
 
-/** B one row below A, in the next column: the route turns twice in the gutter between them. */
 const oneRowDown: MapCase = {
   lanes: [{ columns: [["A"], ["X", "B"]] }],
   arrows: [{ from: "A", to: "B" }],
 };
 
-/** C between A and B, in their row. */
 const cardBetween: MapCase = {
   lanes: [{ columns: [["A"], ["C"], ["B"]] }],
   arrows: [{ from: "A", to: "B" }],
 };
 
-/** F1 above F2 and T2 above T1: the arrows from F1 to T1 and from F2 to T2 both cross the
- *  gutter between the two columns, on the same rows. */
 const crossing: MapCase = {
   lanes: [
     {
@@ -279,13 +246,11 @@ const crossing: MapCase = {
   ],
 };
 
-/** P above Q in one column, a loop group, in a lane with a second column. */
 const inOneColumn: MapCase = {
   lanes: [{ columns: [["P", "Q"], ["X"]] }],
   arrows: [{ from: "P", to: "Q", loop: true }],
 };
 
-/** U, in column 0 of the upper lane, waits on V, in the last column of the lower lane. */
 const backward: MapCase = {
   lanes: [
     { head: "H1", columns: [["U"], ["U2"]] },
@@ -294,7 +259,6 @@ const backward: MapCase = {
   arrows: [{ from: "V", to: "U" }],
 };
 
-/** C, the head of the lower lane, waits on B2, in the last column of the upper lane. */
 const intoHead: MapCase = {
   lanes: [
     { head: "B", columns: [["B1"], ["B2"]] },
@@ -303,14 +267,11 @@ const intoHead: MapCase = {
   arrows: [{ from: "B2", to: "C" }],
 };
 
-/** B, the head of the lower lane, stands at the x of A, the card of the lane with no head above
- *  it, and waits on A. */
 const headUnderItsFrom: MapCase = {
   lanes: [{ columns: [["A"]] }, { head: "B", columns: [["B1"], ["B2"]] }],
   arrows: [{ from: "A", to: "B" }],
 };
 
-/** P, Q and S in the only column of L's lane, joined by four loop arrows. */
 const loopSeed: MapCase = {
   lanes: [{ head: "L", columns: [["P", "Q", "S"]] }],
   arrows: [
@@ -321,7 +282,6 @@ const loopSeed: MapCase = {
   ],
 };
 
-/** C1, in the lower lane, waits on B2, in the last column of the upper lane. */
 const lastColumnToALaterLane: MapCase = {
   lanes: [
     { head: "B", columns: [["B1"], ["B2"]] },
@@ -357,8 +317,6 @@ test("two cards side by side give a path from from.right to to.left", () => {
 
 test("a route turns in the gutter's middle, with its corners rounded at 8 px", () => {
   const result = routed(oneRowDown);
-  // A's right side is at 208 and its middle at 36; B's left side is at 256 and its middle at 92;
-  // the gutter between them runs from 208 to 256, so its middle is at 232.
   expect(arrowOf(result, "A", "B").d).toBe(
     "M208,36 L224,36 Q232,36 232,44 L232,84 Q232,92 240,92 L256,92"
   );
@@ -422,8 +380,6 @@ test("an arrow backward, from a card in a later column of a lower lane to a card
   const points = readPath(arrow.d).points;
   expect(points[0]).toEqual([v.right, middle(v)]);
   expect(points[points.length - 1]).toEqual([u.left, middle(u)]);
-  // It leaves V into the gutter at V's right, runs in the channel between the two lanes, and turns
-  // into U in the gutter at U's left, between H1 and U.
   expect(firstCornerX(arrow.d)).toBeGreaterThanOrEqual(v.right + CLEARANCE);
   expect(
     horizontalYs(arrow.d).some((y) => y >= u.bottom + CLEARANCE && y <= h2.top - CLEARANCE)
@@ -472,7 +428,6 @@ test("a loop group in a lane's only column routes through the gutter at the lane
     }
     expect(faults(arrow, result)).toEqual([]);
   }
-  // The two arrows between P and Q, one each way, stand on different lines of the gutter.
   const pq = verticalXs(arrowOf(result, "P", "Q").d);
   const qp = verticalXs(arrowOf(result, "Q", "P").d);
   for (const x of pq) {

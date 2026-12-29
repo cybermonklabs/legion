@@ -1,15 +1,9 @@
 package docs
 
 import (
+	"context"
 	"slices"
 )
-
-// The updates a room instance holds and the store does not (roomInstance.unstored): an update is
-// listed from the moment the room's update observer classified it until its append has returned,
-// and a room query of another process reads them, merged, as what this room holds and the store
-// may not (unstoredShare, awaitStored). Storing them is not this list's business: every durable
-// writer of the room stores the room's not-yet-stored updates through the point it read the room
-// at, from the room's own queue, before an append of its own (flushThrough).
 
 func (instance *roomInstance) listUnstored(class *queuedClass) {
 	instance.unstoredMu.Lock()
@@ -17,23 +11,61 @@ func (instance *roomInstance) listUnstored(class *queuedClass) {
 	instance.unstored = append(instance.unstored, class)
 }
 
-// unlistUnstored takes class off the instance's unstored updates once its append has returned,
-// whichever writer stored it. A nil instance is a class nothing listed.
-func (instance *roomInstance) unlistUnstored(class *queuedClass) {
+func (instance *roomInstance) unlistUnstored(class *queuedClass) (dropped bool) {
 	if instance == nil {
-		return
+		return false
 	}
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	if index := slices.Index(instance.unstored, class); index >= 0 {
 		instance.unstored = slices.Delete(instance.unstored, index, index+1)
 	}
+	dropped = !class.stored.Load()
+	if dropped {
+		instance.failDeliveryLocked(errStoreDropped)
+	}
+	instance.delivery.stored.wake()
+	return dropped
 }
 
-// unstoredUpdates is the instance's unstored updates as of now, in the order the room committed
-// them.
+func (instance *roomInstance) classifiedThrough(seq uint64) {
+	if instance == nil {
+		return
+	}
+	instance.unstoredMu.Lock()
+	defer instance.unstoredMu.Unlock()
+	instance.delivery.classified = max(instance.delivery.classified, seq)
+	instance.delivery.stored.wake()
+}
+
 func (instance *roomInstance) unstoredUpdates() []*queuedClass {
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()
 	return slices.Clone(instance.unstored)
+}
+
+func awaitAppended(ctx context.Context, instance *roomInstance, classes []*queuedClass) (appended bool, err error) {
+	if instance == nil {
+		return true, nil
+	}
+	for {
+		instance.unstoredMu.Lock()
+		failed := instance.delivery.failure != nil
+		waiting := !failed && slices.ContainsFunc(classes, func(class *queuedClass) bool {
+			return !class.stored.Load() && slices.Contains(instance.unstored, class)
+		})
+		var wake <-chan struct{}
+		if waiting {
+			wake = instance.delivery.stored.wait()
+		}
+		instance.unstoredMu.Unlock()
+		if !waiting {
+			return !failed && !slices.ContainsFunc(classes, func(class *queuedClass) bool { return !class.stored.Load() }), nil
+		}
+		select {
+		case <-wake:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
 }

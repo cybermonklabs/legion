@@ -4,8 +4,7 @@
 // release of the scope while the token lives. Every release still runs its grant's own checks
 // (checkRelease), reads the stored value and writes its own grant.used row; only the mint is
 // served from here, so many grants of one scope, and many releases of one grant, cost GitHub one
-// token request rather than one each, and the proxy's calls of those grants carry one token, whose
-// conditional reads GitHub answers 304 whichever grant made them.
+// token request rather than one each, and the proxy's calls of those grants carry one token.
 package requests
 
 import (
@@ -63,22 +62,28 @@ const (
 // bytes rather than by the App id it names and the version the policy lists, since a version is a
 // number each secret counts on its own, and a value of another secret that names the same App id
 // and version, whatever key it holds, would otherwise be served a token its own key could not
-// mint. A new value is a new scope. It holds no installation id, which only a call to GitHub could
-// tell: a scope whose installation is suspended or removed is served its token until the token
-// ends, and GitHub refuses that token's calls.
+// mint. A new value is a new scope. A github-app-kms value is keyed by its secret too (source): its
+// App id and key version are no secret, and BROKER_KMS_APP_SECRETS binds a key version to one
+// secret by name, so another secret holding the same bytes, which that binding refuses, must not
+// be served the token the bound secret minted. It holds no installation id, which only a call to
+// GitHub could tell: a scope whose installation is suspended or removed is served its token until
+// the token ends, and GitHub refuses that token's calls.
 type scopeKey struct {
-	value                              [sha256.Size]byte
-	account, repositories, permissions string
+	value                                      [sha256.Size]byte
+	source, account, repositories, permissions string
 }
 
-// scopeKeyOf is the key of a release of secretType that mints scope from the stored value value,
-// and false for a release no scope token serves: one of a type other than github-app (a
-// github-installations release mints nothing), of no GitHub scope, of a value form other than a
-// value token (the installations form holds a token for each account, and an App's JSON Web Token
-// is the App's own), or of other than one account.
-func scopeKeyOf(secretType, value string, scope *secrets.GitHubScope) (scopeKey, bool) {
-	if secretType != policy.TypeGitHubApp || scope == nil || scope.Value != githubname.ValueToken || len(scope.Accounts) != 1 {
+// scopeKeyOf is the key of a release of secretType that mints scope from the stored value value of
+// the stored secret source, and false for a release no scope token serves: one of a type other
+// than github-app or github-app-kms (a github-installations release mints nothing), of no GitHub
+// scope, of a value form other than a value token (the installations form holds a token for each
+// account, and an App's JSON Web Token is the App's own), or of other than one account.
+func scopeKeyOf(secretType, source, value string, scope *secrets.GitHubScope) (scopeKey, bool) {
+	if !policy.ActsAsGitHubApp(secretType) || scope == nil || scope.Value != githubname.ValueToken || len(scope.Accounts) != 1 {
 		return scopeKey{}, false
+	}
+	if secretType != policy.TypeGitHubAppKMS {
+		source = ""
 	}
 	repositories := "all"
 	if scope.Repositories != nil {
@@ -94,7 +99,7 @@ func scopeKeyOf(secretType, value string, scope *secrets.GitHubScope) (scopeKey,
 		permissions = append(permissions, permission+":"+level)
 	}
 	slices.Sort(permissions)
-	return scopeKey{value: sha256.Sum256([]byte(value)), account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
+	return scopeKey{value: sha256.Sum256([]byte(value)), source: source, account: strings.ToLower(scope.Accounts[0]), repositories: repositories, permissions: strings.Join(permissions, " ")}, true
 }
 
 // scopeTokens is the tokens this broker holds, by scope, and the mint in flight for each scope no
@@ -116,6 +121,13 @@ type scopeToken struct {
 	names      []string
 	checking   bool
 	quietUntil time.Time
+}
+
+func (t *scopeToken) installation() int64 {
+	if len(t.minted.Installations) != 1 {
+		return 0
+	}
+	return t.minted.Installations[0].ID
 }
 
 // ConfirmAgainAfter is how long a confirm that did not drop a scope's token stands: GitHub
@@ -288,7 +300,7 @@ func withNames(held, names []string) []string {
 // token it does not hold, one within the token's quiet period (MintedGrace after its mint,
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
 // nothing that says the token ended.
-func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string) (bool, error)) []string {
+func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
 	var held *scopeToken
@@ -310,7 +322,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 		c.mu.Unlock()
 	}()
 
-	alive, err := confirm(ctx, token)
+	alive, err := confirm(ctx, token, held.installation())
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -336,8 +348,8 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
-	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string) (bool, error) {
-		alive, err := m.ScopeTokenCheck(ctx, token)
+	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
+		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
 		result := "ended"
 		switch {
 		case err != nil:

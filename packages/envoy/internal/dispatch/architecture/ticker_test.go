@@ -3,6 +3,7 @@ package architecture
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -19,11 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// One import pass imports every enabled source, two of one project included, and a source whose
-// import fails - here the second of CORE's, before OPS's - records its failure and leaves the
-// sources after it to import.
 func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -65,24 +64,14 @@ func TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure(t *testing.T) {
 	}
 }
 
-// writeStatement is a statement that writes rows.
 var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete)\b`)
 
-// transactionStatement frames a transaction instead of writing anything itself. Every write the
-// importer makes runs in a transaction of its own (Importer.inTransaction), so the freshness stamp
-// carries one begin and one commit; what a frame carries is recorded too, so a write other than the
-// stamp is still caught, and counting the frames still catches a second transaction (a row lock,
-// say) the unchanged-head pass has no business opening.
 var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\b`)
 
-// touchStatement is the unchanged-head short-circuit's one write (Importer.touch).
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
-// The import timer stays, because it repairs a push that never arrived, and most of its passes
-// find heads that have not moved, so such a pass must stay cheap: it fetches no tree and no blob,
-// appends no event, and writes each source's freshness stamp once (touch) and nothing else - here
-// over three sources of two projects, read through a pool of its own whose every statement is
-// recorded.
+var mapReadStatement = regexp.MustCompile(`(?is)^\s*update\s+ci_check_map_heads\b`)
+
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -124,27 +113,27 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_sources where last_sync_at > $1`, lastSync).Scan(&fresh); err != nil || fresh != 3 {
 		t.Fatalf("%d of 3 sources carry a freshness stamp from the pass over unchanged heads (err %v); want every one", fresh, err)
 	}
-	touches, framing := 0, 0
+	touches, mapReads, framing := 0, 0, 0
 	for _, sql := range recorder.Statements() {
 		switch {
 		case touchStatement.MatchString(sql):
 			touches++
+		case mapReadStatement.MatchString(sql):
+			mapReads++
 		case transactionStatement.MatchString(sql):
 			framing++
 		case writeStatement.MatchString(sql):
-			t.Errorf("the pass over unchanged heads ran a write other than the freshness stamp: %s", strings.TrimSpace(sql))
+			t.Errorf("the pass over unchanged heads ran a write other than the freshness stamp and the map read: %s", strings.TrimSpace(sql))
 		}
 	}
-	if touches != 3 {
-		t.Fatalf("the pass over unchanged heads stamped freshness %d times over 3 sources; want one each", touches)
+	if touches != 3 || mapReads != 3 {
+		t.Fatalf("the pass over unchanged heads stamped freshness %d times and wrote %d map reads over 3 sources; want one of each for each", touches, mapReads)
 	}
 	if framing != 2*touches {
 		t.Fatalf("the pass over unchanged heads ran %d transaction statements around %d freshness stamps; want each stamp's own begin and commit and no other transaction", framing, touches)
 	}
 }
 
-// pushImport hands importer a push of CORE's source's branch, as the delivery intake does, and
-// returns once the import it started has answered.
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
 	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
@@ -153,21 +142,17 @@ func pushImport(t *testing.T, importer *Importer) {
 	waitForPushWorkers(t, importer)
 }
 
-// ageSync moves every source's last sync, and the success recorded with it, back by age, a
-// PostgreSQL interval: each source then reads as synced that long ago.
 func ageSync(t *testing.T, database *store.Store, age string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		update architecture_sources
-		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval
+		set last_sync_at = last_sync_at - $1::interval, succeeded_at = succeeded_at - $1::interval,
+		    failed_tree_at = failed_tree_at - $1::interval
 	`, age); err != nil {
 		t.Fatalf("age the sources' syncs by %s: %v", age, err)
 	}
 }
 
-// holdPushIntake writes the delivery intake's hold (delivery.PushIntakeHold) as the process that
-// delivers from the intake's durable keeps it, live for a minute, or, where lapsed, as a stopped or
-// dead holder leaves it, lapsed a second ago.
 func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	t.Helper()
 	expires := "now() + interval '1 minute'"
@@ -181,23 +166,11 @@ func holdPushIntake(t *testing.T, database *store.Store, lapsed bool) {
 	}
 }
 
-// A pass sends GitHub nothing for a source whose last sync succeeded 10 minutes ago, whatever
-// started it - the pass itself, a Refresh that found the head unchanged, or a push - while a
-// process's delivery intake holds its durable, since a push of the branch would have imported it
-// since. It reads as before a source synced 61 minutes ago, one whose latest import failed, one a
-// person saved again since its sync, and one never synced, and a source synced 10 minutes ago
-// where no intake holds its durable live, which no push then reaches: none ever took the hold, or
-// its holder stopped and the hold lapsed. Each row has a database and a fake GitHub of its own,
-// and counts the pass's requests at the fake's installation and head lookups, the two a sync sends
-// first.
-func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) {
+func TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// intake is the delivery intake's hold the row leaves: held live where empty, "lapsed", or
-		// "none" where no process ever took it.
-		intake string
-		// arrange leaves CORE's source as the row names it.
+		name    string
+		intake  string
 		arrange func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store)
 		read    bool
 	}{{
@@ -224,6 +197,13 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 			ageSync(t, database, "10 minutes")
 		},
 	}, {
+		name: "a source a push of its unchanged head found 10 minutes ago",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			pushImport(t, importer)
+			ageSync(t, database, "10 minutes")
+		},
+	}, {
 		name: "a source the pass imported 61 minutes ago",
 		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
 			syncAll(context.Background(), importer)
@@ -234,9 +214,60 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 		name: "a source whose latest import failed",
 		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
 			syncAll(context.Background(), importer)
-			// No request to the fake is in flight once the pass has returned.
 			fake.branchMissing = true
 			pushImport(t, importer)
+		},
+		read: true,
+	}, {
+		name: "a source whose first sync, at the pass before, refused its notes",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+		},
+	}, {
+		name: "a source that synced, then refused its notes at a push",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			syncAll(context.Background(), importer)
+			fake.commit, fake.files = commitBroken, unparsableFiles()
+			pushImport(t, importer)
+		},
+	}, {
+		name: "a source whose notes failed to parse 61 minutes ago",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "61 minutes")
+		},
+	}, {
+		name: "a source whose notes a process of the build before refused",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			importer.ServesBuild(commitOne)
+			syncAll(context.Background(), importer)
+			importer.ServesBuild(commitTwo)
+		},
+	}, {
+		name: "a source whose notes failed to parse, after a push an importer stopped before importing",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, database *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
+			handOverToAStoppedImporter(t, database)
+		},
+		read: true,
+	}, {
+		name: "a source the pass imported 10 minutes ago, after a push an importer stopped before importing",
+		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, database *store.Store) {
+			syncAll(context.Background(), importer)
+			ageSync(t, database, "10 minutes")
+			handOverToAStoppedImporter(t, database)
+		},
+		read: true,
+	}, {
+		name:   "a source whose notes failed to parse at the pass before, with no delivery intake's hold ever taken",
+		intake: "none",
+		arrange: func(t *testing.T, fake *fakeSource, importer *Importer, _ *store.Store) {
+			fake.files = unparsableFiles()
+			syncAll(context.Background(), importer)
 		},
 		read: true,
 	}, {
@@ -292,14 +323,104 @@ func TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync(t *testing.T) 
 	}
 }
 
-// readRecorder is a githubreads.Recorder that keeps each attempt it is handed, in the order the
-// passes recorded them, so a test reads what a pass gave GET /healthz to answer.
+// While the delivery intake holds its durable, a push imports a source whose notes do not parse,
+// so the pass sends GitHub nothing for it however long ago that failure was recorded, in the
+// process that recorded it and in one of another build started after it.
+func TestAnImportPassSendsNothingForARecordedFailureOfTheNotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	logged := &logtest.Buffer{}
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, database := newImporterFixture(t, fake)
+	importer.ScheduledLog = slog.New(slog.NewJSONHandler(logged, nil))
+	holdPushIntake(t, database, false)
+
+	syncAll(ctx, importer)
+	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
+		t.Fatalf("after the first pass the source records %s; want the parse failure", recorded)
+	}
+	for range 3 {
+		requirePassSendsNothing(t, fake, importer, "a later pass")
+	}
+	ageSync(t, database, "2 hours")
+	next := restartedImporter(t, importer).ServesBuild(commitTwo)
+	next.ScheduledLog = importer.ScheduledLog
+	requirePassSendsNothing(t, fake, next, "a pass of a process of another build, 2 hours after the failure")
+
+	var lines []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == "dispatch architecture: scheduled source" {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 5 {
+		t.Fatalf("scheduled source lines = %v, want one for each of 5 passes", lines)
+	}
+	if lines[0]["due"] != true || lines[0]["github_requests"] == float64(0) {
+		t.Fatalf("the first pass's line = %v, want the never-synced source due and read", lines[0])
+	}
+	for _, line := range lines[1:] {
+		if line["due"] != false || line["github_requests"] != float64(0) {
+			t.Fatalf("a later pass's line = %v, want the source not due and no GitHub request", line)
+		}
+	}
+}
+
+func TestALeasedImportPassLogsGitHubRequestsForEveryEnabledSource(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	logged := &logtest.Buffer{}
+	fake := &fakeSource{t: t, installationStatus: http.StatusServiceUnavailable}
+	importer, database := newImporterFixture(t, fake)
+	importer.ScheduledLog = slog.New(slog.NewJSONHandler(logged, nil))
+	holdPushIntake(t, database, false)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into architecture_sources
+			(project_key, repo, branch, installation_id, created_by, last_sync_at, succeeded_at, enabled)
+		values ('CORE', 'acme/covered', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), true),
+		       ('CORE', 'acme/disabled', 'main', 11, '{"kind":"user","id":"alice"}', now(), now(), false)
+	`); err != nil {
+		t.Fatalf("seed covered and disabled sources: %v", err)
+	}
+	pass, _ := leasedImports(t, importer, database)
+	pass()
+
+	if installations, heads := fake.lookups(); installations != 1 || heads != 0 {
+		t.Fatalf("GitHub saw %d installation requests and %d head requests, want one failed installation request", installations, heads)
+	}
+	var lines, passes []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		switch line["msg"] {
+		case "dispatch architecture: scheduled source":
+			lines = append(lines, line)
+		case "dispatch architecture: scheduled pass finished":
+			passes = append(passes, line)
+		}
+	}
+	if len(lines) != 2 {
+		t.Fatalf("scheduled source lines = %v, want two enabled sources", lines)
+	}
+	for i, want := range []struct {
+		repo string
+		due  bool
+		sent float64
+	}{{archRepo, true, 1}, {"acme/covered", false, 0}} {
+		line := lines[i]
+		if line["project"] != "CORE" || line["repo"] != want.repo || line["due"] != want.due || line["github_requests"] != want.sent {
+			t.Errorf("scheduled source line = %v, want CORE %s, due %t, %g GitHub requests", line, want.repo, want.due, want.sent)
+		}
+	}
+	if len(passes) != 1 || passes[0]["sources"] != float64(2) || passes[0]["pass_at"] == nil ||
+		lines[0]["pass_at"] != passes[0]["pass_at"] || lines[1]["pass_at"] != passes[0]["pass_at"] {
+		t.Fatalf("scheduled pass lines = %v, source lines = %v; want a finished pass covering both sources", passes, lines)
+	}
+}
+
 type readRecorder struct {
 	mu       sync.Mutex
 	recorded []recordedRead
 }
 
-// recordedRead is one attempt a readRecorder was handed.
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
@@ -313,7 +434,6 @@ func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeede
 	return nil
 }
 
-// take answers the attempts recorded since the last take, and forgets them.
 func (r *readRecorder) take() []recordedRead {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -322,10 +442,6 @@ func (r *readRecorder) take() []recordedRead {
 	return taken
 }
 
-// leasedImports answers the pass the import's loop runs under its lease (syncAllLeased) over
-// importer, each call due one SyncInterval after the one before so the lease's record of the last
-// period served never skips it, and the recorder importer records each pass's attempt at reading
-// GitHub into.
 func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pass func(), reads *readRecorder) {
 	t.Helper()
 	leases := architectureLeases(t, database)
@@ -333,19 +449,14 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	importer.GitHubReads = reads.record
 	due := time.Now()
 	return func() {
-		syncAllLeased(context.Background(), importer, leases, due)
+		syncAllLeased(context.Background(), importer, leases, due, SyncInterval)
 		due = due.Add(SyncInterval)
 	}, reads
 }
 
-// Each leased import pass records its attempt at reading GitHub, which GET /healthz answers: a
-// pass whose first request GitHub answered 503 records failed, with that answer as its cause; the
-// next pass, which GitHub answered, records succeeded; and a pass with no enabled source, which
-// asks GitHub nothing, records nothing at all.
 func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// The first request of a sync looks the installation of the source's repository up.
 	fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusServiceUnavailable}
 	importer, database := newImporterFixture(t, fake)
 	pass, reads := leasedImports(t, importer, database)
@@ -381,32 +492,17 @@ func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	}
 }
 
-// A leased import pass records failed when a source's sync gives up a read of GitHub on an answer
-// the client leaves to its caller and notes nothing of -- a 404 on the installation lookup, a
-// missing Contents permission, a 422 for the branch's head, the directory or a file -- so in each
-// failed row only the sync's own note can make the record say so, and its cause names what
-// failed. A directory GitHub answers 404 for is an empty model (Dir), and notes that do not parse,
-// a note over notes.MaxFileSize and a listing over notes.MaxFiles, which DirFiles refuses by the
-// listing before any blob read, are the source's content, which last_error records: none is a
-// read of GitHub that failed, and each records succeeded, the pass having sent the installation,
-// token, head and directory reads.
 func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		// arrange sets GitHub's answers before the pass.
-		arrange   func(fake *fakeSource)
-		succeeded bool
-		// causeHas is what the cause of a failed attempt must name.
-		causeHas []string
-		// lastError is whether the sync records a failure on the source row: every row but the
-		// empty directory's, since notes that do not parse fail the sync without failing a read.
-		lastError bool
-		// lastErrorHas is what a recorded last_error must name, where the row names one.
+		name         string
+		arrange      func(fake *fakeSource)
+		succeeded    bool
+		causeHas     []string
+		lastError    bool
 		lastErrorHas string
 	}{{
-		name: "a source whose repository the App is not installed on",
-		// GitHub answers the installation lookup of a repository the App is not installed on 404.
+		name:      "a source whose repository the App is not installed on",
 		arrange:   func(fake *fakeSource) { fake.installationStatus = http.StatusNotFound },
 		causeHas:  []string{"not installed", archRepo},
 		lastError: true,
@@ -416,8 +512,7 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		causeHas:  []string{"lacks Contents: read", archRepo},
 		lastError: true,
 	}, {
-		name: "a source whose branch GitHub does not have",
-		// GitHub answers the head of a branch it does not have 422 (writeNoCommit).
+		name:      "a source whose branch GitHub does not have",
 		arrange:   func(fake *fakeSource) { fake.branchMissing = true },
 		causeHas:  []string{"branch does not exist", archRepo},
 		lastError: true,

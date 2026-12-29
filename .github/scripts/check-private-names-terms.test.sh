@@ -5,18 +5,22 @@
 # a path, a named target and another command's message masked so the log never prints a term or a
 # fragment of one, overlapping terms and a traced run included; several files a mask prints alike
 # counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
-# list warning on a pull request's event and a review's and failing on the merge queue's, a
-# push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
-# committed rules on every event and refusing a list it was handed; a scan of another tree
-# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; and a pull request's text through
-# check-pr-text.sh, a stranger's login never printed.
+# list warning on a pull request's event and a review's, and outside Actions, its stdout saying
+# that the list was not checked, and failing on the merge queue's, a push's and a dispatched
+# run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the committed rules on every
+# event and refusing a list it was handed; a terms run (PRIVATE_NAME_RULES=terms) applying the
+# list alone, refusing an empty list on every event and a public-only run; a scan of another tree
+# (PRIVATE_NAME_SCAN_ROOT) by this checkout's script; and the built site, the packed plugins and a
+# release's notes scanned as their jobs scan them. A pull request's text under the list and the six
+# audited compound-engineering files have harnesses of their own,
+# check-private-names-terms-pr-text.test.sh and check-private-names-audited.test.sh.
 #
 # The terms are placeholders this file and check-private-names-test-lib.sh set, never a real
 # term, and every case is named by a neutral label, since this script's own output is the CI log;
 # the last case runs the guard over that captured log.
 #
 # Run from anywhere: .github/scripts/check-private-names-terms.test.sh
-# CI runs it as //.github/scripts:check_private_names_terms_test, in a test leg of ci.yaml.
+# CI runs it as the Bazel test //:check_private_names_terms_test.
 set -euo pipefail
 shopt -s inherit_errexit
 # No tracing: a traced run would print every term the cases below expand.
@@ -54,10 +58,6 @@ run_check_as pull_request - "$root"
 check "an unset list prints the warning instead" \
   "$(contains "$out" '^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty')"
 check "and no count" "$(is "$(contains "$out" 'terms\? read')" false)"
-clean_pr
-run_pr_text
-check "the pull request's text check names the count once" \
-  "$(is "$(grep -c "$terms_read" <<< "$out")" 1)"
 
 echo "case: with no term in the tree, the list passes and says it ran"
 root=$(fixture term-absent)
@@ -395,6 +395,8 @@ check "a missing file exits 2, so an artifact without the entries never passes a
 echo "case: an unset or empty list on a pull request's event warns, and keeps the other rules' exit"
 root=$(fixture terms-unset-pr)
 unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or empty, so only the'
+# The command that runs the check with the list from a secrets broker, public-only off.
+by_hand='run the check under it: agent-secrets PRIVATE_NAME_TERMS -- env PRIVATE_NAME_PUBLIC_ONLY=no \.github/scripts/check-private-names\.sh \[path\.\.\.\]$'
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
@@ -408,7 +410,7 @@ check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "
 run_check_as - - "$root"
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 check "outside Actions, the warning names the command that reads the list from a secrets broker" \
-  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
+  "$(contains "$out" "$by_hand")"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
 run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
@@ -430,6 +432,46 @@ check "names the hit's file and line" "$(contains "$out" 'docs/notes.md:2: names
 run_check_as pull_request_review "" "$root"
 check "pull_request_review, empty, the same hit: fails, at its line" \
   "$(is "$status:$(contains "$out" 'docs/notes.md:2: names the private deployment repository')" 1:true)"
+
+echo "case: an unset or empty list says on stdout that the deployment's own list was not checked"
+# The warning above is stderr's, so a reader of stdout alone would take a pass of the rules this
+# script spells for a pass of the list. stdout says, beside the verdict, that the list was not
+# checked; outside Actions it ends with the broker command, and on an event it names none.
+root=$(fixture terms-unset-stdout)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+unchecked="the deployment's own list (PRIVATE_NAME_TERMS) was not checked"
+for event in pull_request pull_request_review; do
+  stdout_only=yes run_check_as "$event" - "$root"
+  check "$event, unset, over a term of the list: exits 0" "$(is "$status" 0)"
+  check "$event, unset: its verdict line on stdout says the list was not checked" \
+    "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+  check "$event, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+  stdout_only=yes run_check_as "$event" "" "$root"
+  check "$event, empty: exits 0 and says so too" "$(is "$status:$(contains "$out" "$unchecked")" 0:true)"
+  check "$event, empty: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+done
+stdout_only=yes run_check_as - - "$root"
+check "outside Actions, unset, over a term of the list: exits 0" "$(is "$status" 0)"
+check "outside Actions: its verdict line on stdout says the list was not checked" \
+  "$(contains "$out" "^check-private-names: no file or path names .*; $unchecked")"
+check "and ends with the command that reads the list from a secrets broker" "$(contains "$out" "$by_hand")"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+stdout_only=yes run_check_as pull_request "$planted_terms" "$root"
+check "the list that holds the term fails the same file" "$(is "$status" 1)"
+check "and says nothing of an unchecked list" "$(is "$(contains "$out" 'was not checked')" false)"
+stdout_only=yes run_check_as pull_request "$planted_dotted" "$root"
+check "a list without that term passes it" "$(is "$status" 0)"
+check "and says nothing of an unchecked list either" "$(is "$(contains "$out" 'was not checked')" false)"
+printf '%s\n' "$key-7" >> "$root/docs/notes.md"
+stdout_only=yes run_check_as pull_request - "$root"
+check "pull_request, unset, a hit of the rules the script spells: fails" "$(is "$status" 1)"
+check "and its stdout still says the list was not checked" \
+  "$(contains "$out" "^check-private-names: $unchecked")"
+check "and names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
+stdout_only=yes run_check_as - - "$root"
+check "outside Actions, the same hit: fails" "$(is "$status" 1)"
+check "and its stdout's line ends with the broker command" \
+  "$(contains "$out" "^check-private-names: $unchecked.*$by_hand")"
 
 echo "case: an unset list on the merge queue, a push or a dispatched run fails before it scans"
 root=$(fixture terms-unset-queue)
@@ -458,12 +500,10 @@ run_public_only() {
 public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checked only the rules this script spells'
 
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
-# ci.yaml's private-names and pr-title jobs, pr-title.yaml's job, docs-site.yaml's build job and
-# the Bazel tests //.github/scripts:check_private_names, //packages/claude-envoy:pack (the packed
-# plugin's check), both in test-arm64 legs, and //docs/site:build (the built site's), in a
-# test-x86_64 leg, hold no private-name terms and no release credential (the test legs receive
-# only the four R2 cache secrets, the others no secret), so they run public-only and say so;
-# private-names.yaml's job reads the list, with the base branch's scripts.
+# ci.yaml's ci job (the Bazel tests //:check_private_names_*, over the tree, and
+# //packages/claude-envoy:pack, over the packed plugin) and docs-site.yaml's build job hold no
+# private-name terms and no release credential, so they run public-only and say so;
+# private-names.yaml's job reads the list, with main's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do
   run_public_only "$event" - "$root"
@@ -498,8 +538,73 @@ run_check_as merge_group - "$root"
 unset PRIVATE_NAME_PUBLIC_ONLY
 check "PRIVATE_NAME_PUBLIC_ONLY=no on the merge queue with no list: exits 2, as unset does" "$(is "$status" 2)"
 
+# run_list_only <event> <terms> <root> [path...]: run_check_as with PRIVATE_NAME_RULES=terms, as
+# check-pr-text.sh runs the check in private-names.yaml's text step on an edit of a pull request's
+# title or body.
+run_list_only() {
+  export PRIVATE_NAME_RULES=terms
+  run_check_as "$@"
+  unset PRIVATE_NAME_RULES
+}
+list_only_unset='^::error::check-private-names: PRIVATE_NAME_RULES=terms, but PRIVATE_NAME_TERMS is unset or empty'
+
+echo "case: a terms run applies the deployment's list alone"
+root=$(fixture terms-list-only)
+{
+  printf 'the %s repository\n' "$repo"
+  printf 'As %s Labs found.\n' "$company_proper"
+  printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix"
+} > "$root/docs/notes.md"
+mkdir -p "$root/docs/$key-7"
+printf 'clean text\n' > "$root/docs/$key-7/runbook.md"
+git -C "$root" add docs
+run_list_only pull_request_target "$planted_terms" "$root"
+check "the rules this script spells are not applied: a tree only they refuse passes" "$(is "$status" 0)"
+check "reports no finding" "$(is "$(contains "$out" 'finding(s)')" false)"
+check "says how many terms it read" "$(contains "$out" '^check-private-names: PRIVATE_NAME_TERMS: 3 terms read$')"
+printf 'Ask the %s team.\n' "${planted^}" >> "$root/docs/notes.md"
+run_list_only pull_request_target "$planted_terms" "$root"
+check "a term in the same tree: fails" "$(is "$status" 1)"
+check "names the term's line" "$(contains "$out" 'docs/notes.md:4: names a term')"
+check "names no line or path of the rules this script spells" \
+  "$(is "$(contains "$out" 'names the private deployment repository'):$(contains "$out" 'names the company'):$(contains "$out" 'names a private internal host')" false:false:false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+
+echo "case: a terms run with no list fails with exit 2 on every event, before it scans"
+root=$(fixture terms-list-only-unset)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+for event in pull_request_target pull_request -; do
+  run_list_only "$event" - "$root"
+  check "${event/#-/no event}, unset: exits 2" "$(is "$status" 2)"
+  check "${event/#-/no event}, unset: says a terms run needs the list" "$(contains "$out" "$list_only_unset")"
+done
+run_list_only pull_request "" "$root"
+check "an empty list: exits 2" "$(is "$status" 2)"
+run_list_only pull_request "$(printf '\n \n\t')" "$root"
+check "a list of blank lines: exits 2" "$(is "$status" 2)"
+check "and scans nothing" "$(is "$(contains "$out" 'finding(s)\|no file or path names')" false)"
+
+echo "case: a terms run refuses PRIVATE_NAME_PUBLIC_ONLY=yes, before it scans, and prints no term"
+root=$(fixture terms-list-only-public)
+printf 'Ask the %s team.\n' "${planted^}" > "$root/docs/notes.md"
+export PRIVATE_NAME_PUBLIC_ONLY=yes
+run_list_only merge_group - "$root"
+check "public-only with no list: exits 2" "$(is "$status" 2)"
+check "says the two modes exclude each other" \
+  "$(contains "$out" '^::error::check-private-names: PRIVATE_NAME_RULES=terms and PRIVATE_NAME_PUBLIC_ONLY=yes')"
+run_list_only pull_request_target "$planted_terms" "$root"
+check "public-only with the list: exits 2" "$(is "$status" 2)"
+check "reports no finding, having scanned nothing" "$(is "$(contains "$out" 'names a term')" false)"
+check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+unset PRIVATE_NAME_PUBLIC_ONLY
+export PRIVATE_NAME_RULES=some
+run_check_as pull_request_target "$planted_terms" "$root"
+unset PRIVATE_NAME_RULES
+check "PRIVATE_NAME_RULES outside the supported modes: exits 2" "$(is "$status" 2)"
+check "says which values it takes" "$(contains "$out" 'PRIVATE_NAME_RULES must be all, names or terms')"
+
 echo "case: PRIVATE_NAME_SCAN_ROOT scans another tree with this checkout's script"
-# private-names.yaml's job checks the base branch out at trusted/ and the pull request's head at
+# private-names.yaml's job checks main out at trusted/ and the pull request's head at
 # candidate/, and runs trusted/'s script with PRIVATE_NAME_SCAN_ROOT naming candidate/: the head's
 # files are read as data, and its own copy of the script, here one that passes everything, never
 # runs.
@@ -533,69 +638,6 @@ check "a term in the script's own tree is not read: exits 0" "$(is "$status" 0)"
 run_scan_root "$planted_terms" "$trusted" "$work/no-such-tree"
 check "a scan root that is no directory: exits 2" "$(is "$status" 2)"
 check "says the scan root is no directory" "$(contains "$out" 'PRIVATE_NAME_SCAN_ROOT is no directory')"
-
-echo "case: a pull request's clean text passes with the list set"
-run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
-check "a clean title, body, branch, commit and no comment pass" "$(is "$status" 0)"
-
-echo "case: a pull request's title naming a term"
-run_pr_text "fix(dispatch): keep the $planted order" "Refs LEGION-7" "fix: keep the order"
-check "a title naming a term fails" "$(is "$status" 1)"
-check "names the title" "$(contains "$out" 'title:1: names a term')"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a pull request's commit message naming a term"
-run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" \
-  "$(printf 'fix: keep the order\n\nAs the %s runbook says.\n' "$planted_dotted")"
-check "a commit message naming a term fails" "$(is "$status" 1)"
-check "names the commit text's line" "$(contains "$out" 'commits:3: names a term')"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a pull request's text naming a term of the deployment's own list"
-run_pr_text "fix(dispatch): keep the inbox order" "$(printf 'Line one.\nThe %s runbook says so.\n' "$planted")" \
-  "fix: keep the order"
-check "a body naming a term fails" "$(is "$status" 1)"
-check "names the body's line" "$(contains "$out" "body:2: names a term of the deployment's own list (PRIVATE_NAME_TERMS)")"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order" "fix/$planted-steps"
-check "a branch naming a term fails" "$(is "$status" 1)"
-check "names the branch" "$(contains "$out" 'branch:1: names a term')"
-check "does not print the term" "$(is "$(names_planted "$out")" false)"
-
-clean_pr
-items 101 "Looks good." 102 "Owned by ${planted_owner^^}." > "$work/comments.1"
-run_pr_text
-check "an issue comment naming a term fails" "$(is "$status" 1)"
-check "names the comment by its id and line" "$(contains "$out" 'comment:102:1: names a term')"
-check "prints neither half of the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a stranger whose login holds a term is skipped without the login"
-clean_pr
-items 407 "fine" > "$work/comments.1"
-by "${planted}-fan" User NONE "$work/comments.1"
-run_pr_text
-check "a stranger's clean comment passes" "$(is "$status" 0)"
-check "names the skipped comment by its author's association" \
-  "$(contains "$out" '^skipped comment:407: its author (NONE) is not trusted$')"
-check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
-
-echo "case: a pull request's text with the list unset, on a pull request and on the merge queue"
-clean_pr
-GITHUB_EVENT_NAME=pull_request PRIVATE_NAME_TERMS='' run_pr_text
-check "a pull request's run passes clean text" "$(is "$status" 0)"
-check "and warns that the list did not run" "$(contains "$out" "$unset_warning")"
-clean_pr
-GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
-check "a merge group's run fails with exit 2, the pr-title job's failure" "$(is "$status" 2)"
-check "says the list is missing" \
-  "$(contains "$out" '::error::check-private-names: PRIVATE_NAME_TERMS is unset or empty on a merge_group run')"
-clean_pr
-export PRIVATE_NAME_PUBLIC_ONLY=yes
-GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS='' run_pr_text
-unset PRIVATE_NAME_PUBLIC_ONLY
-check "a public-only merge group's run passes clean text" "$(is "$status" 0)"
-check "and says only the rules this script spells ran" "$(contains "$out" "$public_notice")"
 
 echo "case: a term the list holds beside a byte-order mark or a no-break space still matches"
 # [[:space:]] holds neither, so a term kept with one matched nothing while the count line said it

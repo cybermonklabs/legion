@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,11 +20,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// Under runtime.tmux.session_store postgres a resume of an Oh My Pi session is held to the session
-// table, as a pod's launcher holds it: a session the table lacks is refused, never a fresh agent —
-// in a database no Oh My Pi has opened yet, and even with a file at its path — before anything is
-// written or tmux runs; a session the table holds resumes, with no file at its path at all.
 func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
+	testdb.RequireUnderBazel(t)
 	_, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_test")
 	ctx := context.Background()
 	stateDir := t.TempDir()
@@ -34,7 +32,7 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, SessionDSNFile: dsnFile,
 		TmuxPath: filepath.Join(bin, "tmux"),
 	})
@@ -93,17 +91,9 @@ func TestAResumeUnderASessionDatabaseIsHeldToTheSessionTable(t *testing.T) {
 	}
 }
 
-// Under runtime.tmux.session_store postgres a claim that records its session's id and no file of
-// it is looked up in the session table, never in the pane's sessions directory. With no row of the
-// id — in a database no Oh My Pi has opened yet, a newer file of the session on this host all the
-// same — the session is found nowhere: runtime.ErrSessionFileMissing in the table's own sentence,
-// naming the id, which the claim's machine answers by forgetting the session once, as it answers a
-// search of the folders that finds no file of it, and no pane opens. With rows of the id the
-// pane's command resumes the newest row's path (ompsessions.FindByID), logged as the row found by
-// its id, and the file on this host is still never read. A table that cannot be asked is a launch
-// failure naming the id, not the session found nowhere, and opens no pane.
 func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
-	_, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_by_id_test")
+	testdb.RequireUnderBazel(t)
+	dsn, dsnFile := testdb.DSNFile(t, "legion_tmux_sessions_by_id_test")
 	ctx := context.Background()
 	var logs strings.Builder
 	f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.NewTextHandler(&logs, nil)), func(o *Options) {
@@ -149,6 +139,65 @@ func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
 		t.Errorf("the resume logged %q, want one line naming the row found by its id, %s; log: %s", resumed, newest, logs.String())
 	}
 
+	admin, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, "CREATE TABLE public.omp_session_files_ids (path TEXT PRIMARY KEY, session_id TEXT NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	resume := func(t *testing.T, name func(*runtime.SpawnSpec)) (command, logged string) {
+		t.Helper()
+		var logs strings.Builder
+		f := newFakeServerRuntimeWith(t, staticCredential, slog.New(slog.NewTextHandler(&logs, nil)), func(o *Options) {
+			o.Environ = append(o.Environ, "HOME="+filepath.Join(o.StateDir, "home"))
+			o.SessionDSNFile = dsnFile
+		})
+		spec := f.spec(t, claim.RoleTester)
+		name(&spec)
+		if _, err := f.Resume(ctx, nil, spec); err != nil {
+			t.Fatal(err)
+		}
+		return openedCommand(f), logs.String()
+	}
+	byID := func(spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID }
+
+	t.Run("a session that only its name leads to is resumed with a warning", func(t *testing.T) {
+		command, logged := resume(t, byID)
+		if !strings.Contains(command, "--resume="+newest) {
+			t.Errorf("the pane's command = %q, want it to resume %s", command, newest)
+		}
+		warned := logLines(logged, "tmux runtime: the id table leads to no file of the session, which was found by its name")
+		if len(warned) != 1 || !strings.Contains(warned[0], "level=WARN") || !strings.Contains(warned[0], "session="+resumeSessionID+" sessionFile="+newest) {
+			t.Errorf("the resume logged %q, want one warning that names the session and %s; log: %s", warned, newest, logged)
+		}
+	})
+
+	t.Run("the shim is told the session's id whatever its file is named", func(t *testing.T) {
+		current := filepath.Join(sessions, resumeFolder, "current.jsonl")
+		if _, err := ompsessions.Import(ctx, conn, current, []byte(`{"type":"session","version":3,"id":"`+resumeSessionID+`"}`+"\n"), written.Add(3*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		recorded := func(id string) func(*runtime.SpawnSpec) {
+			return func(spec *runtime.SpawnSpec) { spec.ResumeSessionFile, spec.ResumeSessionID = current, id }
+		}
+		for _, tc := range []struct {
+			launch string
+			name   func(*runtime.SpawnSpec)
+			told   bool
+		}{
+			{"by its id", byID, true},
+			{"by its recorded file and id", recorded(resumeSessionID), true},
+			{"control: by its recorded file alone", recorded(""), false},
+		} {
+			command, _ := resume(t, tc.name)
+			if !strings.Contains(command, "--resume="+current) || strings.Contains(command, " --resumed-session "+resumeSessionID+" ") != tc.told {
+				t.Errorf("%s: the pane's command = %q, want it to resume %s and to tell the shim its id: %t", tc.launch, command, current, tc.told)
+			}
+		}
+	})
+
 	t.Run("a session table that cannot be asked", func(t *testing.T) {
 		unanswered := filepath.Join(t.TempDir(), "OMP_SESSION_SQL_DSN")
 		if err := os.WriteFile(unanswered, []byte("postgres://legion@127.0.0.1:1/legion?connect_timeout=5\n"), 0o600); err != nil {
@@ -171,8 +220,6 @@ func TestAResumeByIDUnderASessionDatabaseReadsTheSessionTable(t *testing.T) {
 	})
 }
 
-// A resume whose session database does not answer is a launch failure naming the session, not a
-// refusal to resume and not a fresh agent: the look-up said nothing about the session.
 func TestAResumeWhoseSessionDatabaseDoesNotAnswerFails(t *testing.T) {
 	stateDir := t.TempDir()
 	dsnFile := filepath.Join(t.TempDir(), "OMP_SESSION_SQL_DSN")
@@ -186,7 +233,7 @@ func TestAResumeWhoseSessionDatabaseDoesNotAnswerFails(t *testing.T) {
 	rt, err := New(Options{
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
-		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
+		Conns: fake.NewConns(), Environ: []string{"PATH=" + bin},
 		Executable: func() (string, error) { return "/opt/legion", nil }, SessionDSNFile: dsnFile,
 		TmuxPath: filepath.Join(bin, "tmux"),
 	})

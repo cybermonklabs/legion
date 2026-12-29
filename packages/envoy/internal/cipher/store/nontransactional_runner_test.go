@@ -34,26 +34,35 @@ func TestBrokerMigratesTransactionalAndConcurrentStepsInOrder(t *testing.T) {
 	}
 }
 
+// The runner parses no migration at a boot (pgmigrate.LoadBuilt): a statement Postgres cannot read
+// fails when its turn comes, as one it refuses does, with the batch before it committed.
 func TestBrokerKeepsTheCommittedBatchWhenAConcurrentBuildFails(t *testing.T) {
-	s := emptySchemaStore(t)
-	ctx := context.Background()
-	set := fstest.MapFS{
-		"migrations/0001_first.up.sql": concurrentRunnerFirst,
-		"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists missing_column_index on concurrent_items (missing);")},
-		"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
-	}
-	if err := s.migrate(ctx, set); err == nil {
-		t.Fatal("build on missing column succeeded")
-	}
-	var first, later bool
-	var versions int
-	if err := s.Pool.QueryRow(ctx, `select to_regclass('concurrent_items') is not null,
-		exists(select from concurrent_items where id=17), (select count(*) from broker_schema_migrations)`).
-		Scan(&first, &later, &versions); err != nil {
-		t.Fatal(err)
-	}
-	if !first || later || versions != 1 {
-		t.Fatalf("first=%t later=%t versions=%d, want true, false, 1", first, later, versions)
+	for _, row := range []struct{ name, statement string }{
+		{"a missing column", "create index concurrently if not exists missing_column_index on concurrent_items (missing);"},
+		{"a statement that does not parse", "create index concurrently if not exists unparsed_index on concurrent_items (id) where;"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			s := emptySchemaStore(t)
+			ctx := context.Background()
+			set := fstest.MapFS{
+				"migrations/0001_first.up.sql": concurrentRunnerFirst,
+				"migrations/0002_index.up.sql": {Data: []byte("-- pgmigrate:non-transactional\n" + row.statement)},
+				"migrations/0003_last.up.sql":  {Data: []byte(`insert into concurrent_items values (17);`)},
+			}
+			if err := s.migrate(ctx, set); err == nil {
+				t.Fatal("the build succeeded")
+			}
+			var first, later bool
+			var versions int
+			if err := s.Pool.QueryRow(ctx, `select to_regclass('concurrent_items') is not null,
+				exists(select from concurrent_items where id=17), (select count(*) from broker_schema_migrations)`).
+				Scan(&first, &later, &versions); err != nil {
+				t.Fatal(err)
+			}
+			if !first || later || versions != 1 {
+				t.Fatalf("first=%t later=%t versions=%d, want true, false, 1", first, later, versions)
+			}
+		})
 	}
 }
 
@@ -162,8 +171,6 @@ func TestBrokerConcurrentIndexBuildDoesNotBlockTokenWrites(t *testing.T) {
 		}
 		return waiting, waiting
 	})
-	// An old broker must take its transaction key while the concurrent build is in flight.
-	// Waiting on the builder's key would keep a snapshot the build can then wait for.
 	old, err := s.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

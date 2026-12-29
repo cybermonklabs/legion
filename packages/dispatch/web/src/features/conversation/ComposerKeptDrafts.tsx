@@ -15,9 +15,6 @@ interface StatementOfferWords {
   readonly take: string;
 }
 
-/** The key of a draft kept for another address than the composer shows. Two drafts kept on the
- *  same statement row still have different addresses if the statement's words changed. The key
- *  names each field of `AwayAddress`, so the compiler asks for a field the address gains. */
 export function awayKey({ anchor, replyTo, statement }: AwayDraft): string {
   return JSON.stringify({
     anchor: [anchor?.artifact, anchor?.mark_id, anchor?.quote, anchor?.occurrence],
@@ -26,8 +23,6 @@ export function awayKey({ anchor, replyTo, statement }: AwayDraft): string {
   } satisfies Record<keyof AwayAddress, unknown>);
 }
 
-/** A draft for a statement the host no longer draws needs an offer, not a line naming the way
- *  back to its statement. */
 export function splitKeptAway(
   keptAway: readonly AwayDraft[],
   statementLook: Pick<StatementOfferWords, "drawn"> | undefined
@@ -59,8 +54,6 @@ export function ComposerKeptOffers({
   return (
     <KeptDraftOffers
       {...offers}
-      // A draft of a kind the issue refuses can only be discarded: putting it into the field
-      // would end the margin composer without warning, once its offer is gone.
       onTakeOffered={refusedKind ? undefined : takeOffered}
       words={
         answers === undefined
@@ -71,8 +64,6 @@ export function ComposerKeptOffers({
   );
 }
 
-/** Where the composer writes on the issue with an empty draft, Use it here moves the draft from
- *  the missing statement into the field as a comment on the issue. */
 export function ComposerGoneStatementOffers({
   goneStatements,
   goneTakes,

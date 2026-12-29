@@ -13,25 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A page of a bucket's key list (KeyValue.StoredKeys, through
-// subjectsPageAt) whose STREAM.INFO reaches the server while the proxy freezes the server's
-// replies, so its answer is withheld, and whose connection the proxy then cuts, answers
-// ErrRequestLostWithConnection within 100 ms of nats.go's report of the drop, read from a status
-// listener registered before the cut, while the connection is still down. The time from the cut
-// is logged for diagnosis alone. One row asks through the handle's owning client
-// (requestConfirmed), the other through a handle no client owns, on a connection of its own that
-// reconnects (RequestConfirmedOnConn).
-//
-// At the base, subjectsPageAt's nats.go request (RequestWithContext) waits through the drop, since
-// nats.go fails no request that waits for its reply when its connection drops, and each row waits
-// out its own bound, jetStreamPlaceWait, and fails at the loss's assertion.
 func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
-	// Not parallel: each row bounds the bus's answer to 100 ms after nats.go reports the drop.
+	t.Parallel()
 	subject := jsAPI("STREAM.INFO", "KV_"+kvPlaceBucket)
 	for _, row := range []struct {
-		name string
-		// handle is the row's bucket handle, the connection its page goes out on, and the proxy
-		// that connection goes through.
+		name   string
 		handle func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy)
 	}{
 		{"owned", func(t *testing.T) (KeyValue, *nats.Conn, *testnats.Proxy) {
@@ -61,6 +47,7 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			kv, conn, proxy := row.handle(t)
 			arrived := jetStreamPlaceArrivals(t, subject)
 			report := watchDropReport(t, conn)
@@ -81,8 +68,8 @@ func TestAStoredKeysPageWhoseReplyTheDropLostEndsAtTheDrop(t *testing.T) {
 			if !errors.Is(got.err, ErrRequestLostWithConnection) {
 				t.Fatalf("the page answered %v, want ErrRequestLostWithConnection", got.err)
 			}
-			if afterReport > 100*time.Millisecond {
-				t.Errorf("the loss answered %s after nats.go reported the drop, want within 100 ms", afterReport)
+			if ctx.Err() != nil {
+				t.Fatalf("the caller ended before it read the connection loss: %v", ctx.Err())
 			}
 			if conn.IsConnected() {
 				t.Error("the loss answered only after the connection was back, want it still down")

@@ -1,6 +1,3 @@
-// The AWS SDK's own log: it writes WARN lines to the process's stderr itself, past every message
-// the writer words, so the clients loadClients builds must log nothing.
-
 package aws_test
 
 import (
@@ -21,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 )
 
-// captureStderr is what fn writes to the process's stderr, os.Stderr itself, while it runs.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
@@ -46,13 +42,6 @@ func captureStderr(t *testing.T, fn func()) string {
 	return <-read
 }
 
-// TestTheAWSSDKsOwnLogWritesNothing: the AWS SDK logs a response's Date header it cannot parse,
-// quoted whole, as a WARN line on the process's stderr, and whoever answers at AWS_ENDPOINT_URL
-// writes that header: here a made-up secret. A call through the clients loadClients builds writes
-// none of it. Controls: the stand-in answered the call, which succeeded; the capture sees a line
-// written to the process's stderr; and the same call through a client the SDK builds with its
-// default logger writes the planted header there, so the SDK still logs that line and the row
-// tests what it claims.
 func TestTheAWSSDKsOwnLogWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (t.Setenv at log_test.go:70); it replaces a value of the whole process (aws_test.captureStderr, os.Stderr set at log_test.go:38).
 	planted := "hunter2pw-" + "datehdr-" + "8e1f"

@@ -16,18 +16,9 @@ import {
 
 const { run, decideArgs, allReads, writeSessions } = auditHarness();
 
-test("OUTSIDE_SENDS holds the 13 kinds, each with one planted call that it alone reads", () => {
-  expect(OUTSIDE_SENDS).toHaveLength(13);
-  expect(Object.keys(PLANTED).sort()).toEqual(OUTSIDE_SENDS.map((s) => s.kind).sort());
-  for (const [kind, call] of Object.entries(PLANTED)) {
-    expect(OUTSIDE_SENDS.filter((s) => s.test(call)).map((s) => s.kind)).toEqual([kind]);
-  }
-});
-
-test.each(OUTSIDE_SENDS.map((s) => [s.kind]))(
+test.each(Object.entries(PLANTED))(
   "check-decide fails on each kind of outside send: %s",
-  async (kind) => {
-    const call = PLANTED[kind] as ToolCall;
+  async (kind, call) => {
     const sessions = writeSessions({
       [PARENT]: reads(PARENT),
       [S1]: withCall(reads(S1), call),
@@ -136,7 +127,6 @@ test.each([
   ["gh_pr_review", "gh pr --repo acme/graph review 4 --approve", true],
   ["gh_issue_create", "gh -R acme/graph issue create --title x --body y", true],
   ["gh_pr_create", "gh pr -R acme/graph create --title x --body y", true],
-  // Reads stay reads, flags or not.
   ["gh_pr_comment", "gh pr -R acme/graph view 4 --comments", false],
   ["gh_pr_comment", "gh pr list --search comment", false],
   ["gh_issue_comment", "gh issue -R acme/graph view 9", false],

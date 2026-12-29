@@ -2,10 +2,11 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -15,106 +16,199 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A merger whose claim has served no run completes the merge from its unread merging task while
-// the issue is in verifying, and the completion is recorded. The claim's next send then drops that
-// task, since the issue has left merging, so the claim holds no task and serves no run. The same
-// completion sent again, while the issue stays in verifying on the generation that merged, is
-// answered from the completion the record holds: HANDOFF_ALREADY_RECORDED, and nothing more is
-// recorded.
-func TestAMergersRetryAfterItsUnreadMergeTaskWasDroppedIsAnsweredAsAlreadyRecorded(t *testing.T) {
-	t.Parallel()
-	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
-	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
-	completion(t, h.complete(request))
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the completion = %+v, want it to owe no merger completion", statusRoot, stored)
-	}
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-
-	request.GrantID = merger.grant(t)
-	refused(t, h.complete(request), http.StatusConflict, "HANDOFF_ALREADY_RECORDED")
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 1 || stored.Phase != phase.Verifying || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the retry = %+v, want it in verifying on generation 1, owing no merger completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
-		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
-	}
-}
-
-// The same merger's completion is recorded and the claim's next send drops its merging task. The
-// issue's next change then starts (workflow.Engine.StartNextChange), which raises the issue to
-// generation 2 and clears generation 1's facts, the handoff and the step of the merger's phases
-// row among them (record.Store.ClearChangeGeneration). The same completion sent again is of a
-// generation the issue has left: it is refused HANDOFF_NO_RUN, with a reason that names generation
-// 1, the recorded completion's, and generation 2, the issue's, and nothing is recorded.
-func TestAMergersRetryAfterTheNextChangeStartedIsRefusedNamingBothGenerations(t *testing.T) {
-	t.Parallel()
-	h, handlers, merger := mergerHoldingItsUnreadMergeTask(t)
-	request := HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}
-	completion(t, h.complete(request))
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.MergerCompletionOwed || stored.Generation != 1 {
-		t.Fatalf("the record of %s after the completion = %+v, want generation 1 owing no merger completion", statusRoot, stored)
-	}
-	dropTheMergeTaskAtTheNextSend(t, h, merger)
-	startTheNextChange(t, h, handlers)
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.NextChange != 2 {
-		t.Fatalf("the record of %s after its next change's start = %+v, want the change open as generation 2", statusRoot, stored)
-	}
-
-	request.GrantID = merger.grant(t)
-	message := refused(t, h.complete(request), http.StatusConflict, "HANDOFF_NO_RUN")
-	for _, want := range []string{"generation 1", "generation 2", "nothing was recorded"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
-	}
-	if stored := readIssue(t, h, statusRoot); stored == nil || stored.Generation != 2 || stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the refusal = %+v, want it still on generation 2, owing no merger completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 1 {
-		t.Fatalf("the merger's completions recorded as processed = %d, want the first one alone", got)
-	}
-}
-
-// A merger whose unread merging task its claim's next send dropped before it completed has no
-// completion recorded and holds no task, so its completion belongs to no run: it is refused
-// HANDOFF_NO_RUN with the reason of a claim that holds no task, and nothing is recorded. The claim
-// still serves no run after the drop. Without a recorded completion, its call keeps the no-task
-// refusal.
 func TestAMergerWhoseUnreadMergeTaskWasDroppedBeforeItCompletedIsRefusedForHoldingNoTask(t *testing.T) {
 	t.Parallel()
 	h, _, merger := mergerHoldingItsUnreadMergeTask(t)
+	setIssueColumns(t, h, statusRoot, "merger_completion_owed = true")
 	dropTheMergeTaskAtTheNextSend(t, h, merger)
+	before := mergerRetryStateOf(t, h, merger)
+	if !before.issue.MergerCompletionOwed {
+		t.Fatal("dropping the unread prompt cleared the retained merger completion")
+	}
 
 	message := refused(t, h.complete(HandoffCompleteRequest{GrantID: merger.grant(t), Summary: "merged", Commit: defectHead}),
 		http.StatusConflict, "HANDOFF_NO_RUN")
-	for _, want := range []string{"this claim holds no task at all, and LEGION-208 is on generation 1 in verifying", "nothing was recorded"} {
-		if !strings.Contains(message, want) {
-			t.Fatalf("the refusal = %q, want it to say %q", message, want)
-		}
+	if !strings.Contains(message, "does not serve an imported launch") {
+		t.Fatalf("the refusal = %q, want it to say the claim serves no imported launch", message)
 	}
-	if stored := readIssue(t, h, statusRoot); stored == nil || !stored.MergerCompletionOwed {
-		t.Fatalf("the record of %s after the refusal = %+v, want it still to owe the merger's completion", statusRoot, stored)
-	}
-	if got := recordedCompletions(t, h, claim.RoleMerger); got != 0 {
-		t.Fatalf("the refused completion was recorded as processed %d times, want none", got)
+	assertNoStagedHandoff(t, h, statusRoot)
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the refused completion changed the merger's record from %+v to %+v", before, after)
 	}
 }
 
-// mergerHoldingItsUnreadMergeTask is statusHarness with its merger holding the merging task of
-// generation 1 unread (unreadMergeTaskHeld).
+func TestAMergersMergeReportIsRefusedAsRetiredAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	h, handlers, _ := statusHarness(t)
+	merger := unreadMergeTaskHeld(t, h, handlers, 1)
+	before := mergerRetryStateOf(t, h, merger)
+	answer := h.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{
+		"grantId": merger.grant(t), "summary": "merged", "commit": defectHead,
+		"mergedPullRequest": map[string]any{"repo": "acme/widgets", "number": 42, "mergeCommit": theMergeCommit},
+	}, nil)
+	if answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), "MERGE_REPORT_RETIRED") {
+		t.Fatalf("the merge report answered %d %s, want 400 MERGE_REPORT_RETIRED", answer.Code, answer.Body)
+	}
+	if after := mergerRetryStateOf(t, h, merger); !reflect.DeepEqual(after, before) {
+		t.Fatalf("the record after the merge report = %+v, want it as the report found it, %+v", after, before)
+	}
+}
+
+func TestALinkedMergerWithoutACompletionRefusesSummaryWithoutAdvancingSibling(t *testing.T) {
+	t.Parallel()
+	const key, repo = "LEGION-234", "acme/widgets"
+	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+	seedIssueAt(t, h, key, phase.Implementing)
+	seedTaskPlan(t, h, key, taskStanding{task: "a", state: record.TaskRunning})
+	merger := untaskedClaim(t, h, key, claim.RoleMerger)
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: 41}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	message := refused(t, h.complete(HandoffCompleteRequest{
+		GrantID: merger.grant(t), Summary: "Submitted linked pull request #41 for merging.",
+	}), http.StatusConflict, "HANDOFF_NO_RUN")
+	if !strings.Contains(message, "does not serve an imported launch") {
+		t.Fatalf("the refusal did not explain why the summary was not retained: %q", message)
+	}
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("the unbound report produced workflow facts: %+v", got)
+	}
+	if at := issuePhaseOf(t, h, key); at != phase.Implementing {
+		t.Fatalf("the linked report advanced the sibling issue to %s", at)
+	}
+	var reports int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from task_workflow_import_reports where issue = $1`, key).Scan(&reports); err != nil || reports != 0 {
+		t.Fatalf("the refused report changed the staged reports: count %d, error %v", reports, err)
+	}
+}
+
+func seedTwoMergeRuns(t *testing.T, h *harness, key, repo string, token claim.Token, tookB bool) {
+	t.Helper()
+	ctx, records := t.Context(), record.NewStore()
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue := record.Issue{Key: key, Tree: key, Project: testProject, Repo: repo, GitHubRepo: repo, DefaultBranch: "main",
+			Generation: 1, Phase: phase.Merging, Status: "in_progress"}
+		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Merging}); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		place := record.TaskPlace{Kind: record.PlaceMerge}
+		tasks := []record.PlanTask{
+			{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Work a", Merges: true, State: record.TaskRunning, Place: place},
+			{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Work b", Merges: true, State: record.TaskRunning, Place: place},
+		}
+		version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key,
+			Source: record.PlanSourceOwner, GivenAt: now}
+		if err := records.PutPlan(ctx, tx, version, tasks, nil); err != nil {
+			return err
+		}
+		for i, task := range tasks {
+			id := storedTaskID(t, tx, records, key, 1, task.Task)
+			branch, err := records.AssignTaskBranch(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			pr := record.PullRequest{Issue: key, Repo: repo, Branch: branch,
+				Base: "main", Number: 41 + i, HeadSHA: defectHead, State: record.PullRequestOpen, Generation: 1}
+			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+				return err
+			}
+			if task.Task == "b" {
+				run, err := records.StartRun(ctx, tx, id, place, record.RunStart{Claim: token, StartedAt: now,
+					Entry: record.RunEntry{Entry: 1, Task: "Merge pull request #42.", Given: "Merge pull request #42."},
+					Record: func(record.StepRef) record.StepRecord {
+						return record.StepRecord{Task: "b", Kind: record.PlaceMerge, Role: "merger", Generation: 1, StartedAt: &now}
+					}})
+				if err != nil {
+					return err
+				}
+				if tookB {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+						return err
+					}
+					if err := records.MoveTask(ctx, tx, id, place, record.TaskDone); err != nil {
+						return err
+					}
+					pr.State, pr.MergeSHA, pr.MergedAt, pr.MergedAsOwn = record.PullRequestMerged, theMergeCommit, now, true
+					if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		return records.ReplacePullRequestLinks(ctx, tx, key, []record.PullRequestLink{{Repo: repo, Number: 41}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mergerHoldingItsUnreadMergeTask(t *testing.T) (*harness, []intake.Handler, liveClaim) {
 	t.Helper()
 	h, handlers, _ := statusHarness(t)
 	return h, handlers, unreadMergeTaskHeld(t, h, handlers, 1)
 }
 
-// unreadMergeTaskHeld stands statusRoot at its merge with the merger's claim holding its merging
-// task unread (unreadMergeTaskHeldAtTheMerge), then in verifying through that merge
-// (mergeThePullRequest), on the status harness h and its handlers, and returns the merger's claim.
+var theMergeCommit = strings.Repeat("c", 40)
+
+type mergerRetryState struct {
+	issue       record.Issue
+	row         record.PhaseRow
+	outbox      map[string]int
+	completions []string
+	receipt     uint64
+}
+
+func mergerRetryStateOf(t *testing.T, h *harness, merger liveClaim) mergerRetryState {
+	t.Helper()
+	issue, row := readIssue(t, h, statusRoot), phaseRowOf(t, h, statusRoot, claim.RoleMerger)
+	if issue == nil || row == nil {
+		t.Fatalf("the record of %s = %+v and its merger's row = %+v, want both recorded", statusRoot, issue, row)
+	}
+	return mergerRetryState{issue: *issue, row: *row, outbox: outboxRows(t, h, statusRoot),
+		completions: apiMergerCompletions(t, h), receipt: mergerReceipt(t, h, merger)}
+}
+
+func apiMergerCompletions(t *testing.T, h *harness) []string {
+	t.Helper()
+	return apiMergerCompletionsOf(t, h, statusRoot)
+}
+
+func apiMergerCompletionsOf(t *testing.T, h *harness, key string) []string {
+	t.Helper()
+	var keys []string
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `select event_id from processed_events
+			where source = 'api' and (event_id like $1 or event_id like 'run-report:%') order by event_id`,
+			"handoff:"+key+":%:"+string(claim.RoleMerger)+":%")
+		if err != nil {
+			return err
+		}
+		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("read the merger's processed API completions: %v", err)
+	}
+	return keys
+}
+
+func mergerReceipt(t *testing.T, h *harness, merger liveClaim) uint64 {
+	t.Helper()
+	var generation uint64
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		generation, _, err = record.ReadMergerCompletion(ctx, tx, statusRoot, merger.token, defectHead)
+		return err
+	}); err != nil {
+		t.Fatalf("read the merger's completion receipt: %v", err)
+	}
+	return generation
+}
+
 func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, generation uint64) liveClaim {
 	t.Helper()
 	merger := unreadMergeTaskHeldAtTheMerge(t, h, generation)
@@ -122,12 +216,6 @@ func unreadMergeTaskHeld(t *testing.T, h *harness, handlers []intake.Handler, ge
 	return merger
 }
 
-// unreadMergeTaskHeldAtTheMerge stands statusRoot at its merge (standAtTheMerge) on the status
-// harness h, and returns the merger's claim, which has served no run and holds the merging task of
-// generation and of entry 1, the entry the merger's run stands on, undelivered and unconfirmed
-// (holdingTask). The supervisor drops a task whose step no longer stands, as the daemon wires it
-// (wireStepStands), from before the claim is made, so the claim's machine carries that rule. The claim
-// has no connection yet, so the task waits unsent and is not put to the rule.
 func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) liveClaim {
 	t.Helper()
 	wireStepStands(h)
@@ -138,12 +226,6 @@ func unreadMergeTaskHeldAtTheMerge(t *testing.T, h *harness, generation uint64) 
 	return merger
 }
 
-// dropTheMergeTaskAtTheNextSend gives the merger's claim a connection and runs a start against it
-// that carries no task of its own (supervise.Machine.StartedBy), which sends the task the claim
-// holds. The issue has left merging, so that send drops the merging task rather than send it
-// (supervise's dropPhaseLeft). It fails the test unless the claim then holds no task and serves no
-// run, not even the run of generation 1's merging that a held merging task backs
-// (supervise.Claim.ServingAt), and the connection was sent nothing.
 func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	t.Helper()
 	conn := connected(h, merger.token)
@@ -167,35 +249,5 @@ func dropTheMergeTaskAtTheNextSend(t *testing.T, h *harness, merger liveClaim) {
 	}
 	if prompts := conn.Prompts(); len(prompts) != 0 {
 		t.Fatalf("the connection was sent %+v, want nothing: the merging task is dropped, not sent", prompts)
-	}
-}
-
-// startTheNextChange starts statusRoot's next change in place with the harness's own engine, in a
-// transaction of its own over the issue as the record holds it: the one transition that takes an
-// issue whose work merged to its next generation and clears the generation it leaves
-// (workflow.Engine.StartNextChange). It carries no reason, which the transition does not require.
-func startTheNextChange(t *testing.T, h *harness, handlers []intake.Handler) {
-	t.Helper()
-	var engine *workflow.Engine
-	for _, handler := range handlers {
-		if found, ok := handler.(*workflow.Engine); ok {
-			engine = found
-		}
-	}
-	if engine == nil {
-		t.Fatal("the harness's handlers hold no workflow engine")
-	}
-	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := record.NewStore().Issue(ctx, tx, statusRoot)
-		if err != nil {
-			return err
-		}
-		if issue == nil {
-			return fmt.Errorf("%s is not recorded", statusRoot)
-		}
-		_, err = engine.StartNextChange(ctx, tx, *issue, nil, workflow.ChangeInPlace(*issue))
-		return err
-	}); err != nil {
-		t.Fatalf("start the next change of %s: %v", statusRoot, err)
 	}
 }

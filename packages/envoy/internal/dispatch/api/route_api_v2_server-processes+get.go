@@ -6,8 +6,9 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/server-processes", Auth: authAny,
-		Read: readNoHistory, // Reads the live rows of server_processes (processes.Live).
+		Method: http.MethodGet, Pattern: "/server-processes", Caller: callerRule{Kind: callerSignedIn},
+		Sight: sightDeployment,
+		Read:  readNoHistory,
 		Description: "The live server processes of this deployment, from the registry each process writes before it serves " +
 			"and keeps live by a heartbeat: each process whose last heartbeat is within the registry's live window by the " +
 			"database's clock, the earliest started first, as id, its instance id, and commit, the commit its binary was " +

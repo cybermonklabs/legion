@@ -9,9 +9,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/report"
 )
 
-// A clock times one model's checks from the moment they begin. Each stage logs a stamped line to
-// stderr as it starts and as it ends, straight away and not through the lanes, so a job log shows
-// where the wall time goes while the stages still run; the summary gets every stage's span.
 type clock struct {
 	mu     sync.Mutex
 	model  string
@@ -20,7 +17,6 @@ type clock struct {
 	stages []report.Stage
 }
 
-// stage runs one of the model's stages, logging and recording when it starts and ends.
 func (s *session) stage(name string, run func() error) error {
 	c := s.clock
 	if c == nil {
@@ -43,8 +39,6 @@ func (s *session) stage(name string, run func() error) error {
 
 func stamp(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 
-// The stages and the run's Apalache server log from goroutines of their own; one lock keeps each
-// line whole on any writer.
 var logMu sync.Mutex
 
 func logf(w io.Writer, format string, args ...any) {
@@ -53,5 +47,4 @@ func logf(w io.Writer, format string, args ...any) {
 	fmt.Fprintf(w, format, args...)
 }
 
-// since is the span of a check that began at start and has just ended.
 func since(start time.Time) report.Span { return report.Span{Start: start, End: time.Now()} }

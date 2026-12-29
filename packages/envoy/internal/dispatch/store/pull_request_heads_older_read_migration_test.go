@@ -6,23 +6,8 @@ import (
 	"time"
 )
 
-// pullRequestHeadsOlderReadVersion is the migration whose trigger records a pull request as owed
-// a read when a write of GitHub's answer replaces a newer row no read of GitHub wrote, or a row of
-// the same GitHub second with other facts.
 const pullRequestHeadsOlderReadVersion = 20261130131124
 
-// TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow: after the migration, an
-// update that writes a mark (github_read_at) over an unmarked row whose event_at is later than
-// the update's own records the pull request as owed a read of kind failure. So does an update of
-// the same event_at that changes a fact GitHub answers (the head, the state, the title) of a row
-// GitHub's answer is in before or after it: a marked answer over a marked or an unmarked row. And
-// so does a write of the release before (which keeps the mark) over a marked row, at any time:
-// pull_request_heads_unread_write, as this migration replaces it, owes the read in the statement
-// that takes the mark away. An update writing a mark over an older unmarked row, an update over a
-// row that is marked already with an older time, an update of the same event_at that changes no
-// fact, one that changes only the attribution (Dispatch's own judgement of GitHub's facts), and a
-// write of the release before over its own row of the same second, record nothing. Each owe gives
-// the record a new revision.
 func TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -57,7 +42,6 @@ func TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow(t *testin
 			t.Fatalf("update #%d: %v", number, err)
 		}
 	}
-	// restate writes GitHub's answer again at the row's own event_at with column set to value.
 	restate := func(number int, column, value string) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, `
@@ -116,12 +100,6 @@ func TestMigrationOwesAReadWhereAnOlderAnswerReplacesANewerUnmarkedRow(t *testin
 	}
 }
 
-// TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark: from pullRequestTextsVersion on, the issue
-// of a row is no fact of GitHub's answer. So an update of a read row that changes issue_key and
-// attribution_source alone owes no read and keeps github_read_at and checked_at, while an update
-// that changes a fact (the state) still takes the mark away and owes a read. Control in the same
-// test: at pullRequestHeadsOlderReadVersion the same write of the issue owes a read and takes the
-// mark away, so the test reads the change of the trigger.
 func TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

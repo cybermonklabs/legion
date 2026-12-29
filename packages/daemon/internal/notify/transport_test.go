@@ -2,16 +2,17 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// presentingTransport stands in for the daemon's broker credential (cipherclient.NewTokenTransport):
-// it sets the one Authorization the publisher's every request must carry, and sends the request on.
 type presentingTransport struct{ authorization string }
 
 func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -20,12 +21,6 @@ func (p presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 	return http.DefaultTransport.RoundTrip(presented)
 }
 
-// TestNewWithTransportPresentsWhatItsTransportSets: a publisher made with a transport sends every
-// call the daemon makes of the listener — the publish, the role lookup, the registration read and
-// the clean stop — through that transport, so each carries the Authorization the transport sets and
-// no bearer of the publisher's own. It follows no redirect: a 3xx is the listener's answer, never a
-// request to another URL with the daemon's token and a proof of it. The control is New with a
-// bearer: the same four calls carry `Bearer <token>`.
 func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	const presented = "DPoP daemon-broker-token"
 	var mu sync.Mutex
@@ -57,8 +52,8 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 		if _, err := publisher.Publish(ctx, RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 			t.Fatalf("Publish: %v", err)
 		}
-		if holder, _, err := publisher.RoleHolder(ctx, "legion-example-controller"); err != nil || holder != "ses-controller" {
-			t.Fatalf("RoleHolder = %q, %v", holder, err)
+		if holder, err := publisher.RoleHolder(ctx, "legion-example-controller"); err != nil || holder.Session != "ses-controller" {
+			t.Fatalf("RoleHolder = %q, %v", holder.Session, err)
 		}
 		if _, err := publisher.ReadSessionRegistration(ctx, "ses-role"); err != nil {
 			t.Fatalf("ReadSessionRegistration: %v", err)
@@ -80,7 +75,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 	}
 
 	t.Run("through the transport", func(t *testing.T) {
-		got := calls(t, NewWithTransport(listener.URL, presentingTransport{authorization: presented}))
+		got := calls(t, NewWithTransport(listener.URL, presentingTransport{authorization: presented}, ""))
 		if !maps.Equal(got, want(presented)) {
 			t.Fatalf("the listener saw %v, want every call carrying %q and nothing else", got, presented)
 		}
@@ -101,9 +96,47 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 			http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
 		}))
 		t.Cleanup(redirecting.Close)
-		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}).Publish(context.Background(),
+		if _, err := NewWithTransport(redirecting.URL, presentingTransport{authorization: presented}, "").Publish(context.Background(),
 			RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-2"); err == nil {
 			t.Fatal("a publish the listener answered 307 succeeded, want the 307 read as the listener's refusal")
 		}
 	})
+}
+
+func TestSendPreservesAnExplicitSourceSession(t *testing.T) {
+	t.Parallel()
+	const daemon, explicit = "legion-daemon:EXAMPLE", "ses_existing_sender"
+	requests := make(chan string, 3)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("read direct send: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		requests <- request.SourceSession
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(listener.Close)
+	proved := NewWithTransport(listener.URL, presentingTransport{authorization: "DPoP fixture-token"}, daemon)
+	for _, tt := range []struct {
+		publisher    *HTTPPublisher
+		given, wants string
+	}{
+		{proved, "", daemon},
+		{proved, explicit, explicit},
+		{New(listener.URL, "fixture-bearer"), "", ""},
+	} {
+		if err := tt.publisher.Send(t.Context(), Message{Target: "ses_recipient", SourceSession: tt.given, Text: "Review is ready."}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-requests:
+			if got != tt.wants {
+				t.Fatalf("direct send with source %q named %q, want %q", tt.given, got, tt.wants)
+			}
+		default:
+			t.Fatal("the listener did not read the direct send")
+		}
+	}
 }

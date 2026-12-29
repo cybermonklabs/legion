@@ -1,6 +1,6 @@
 # lib/dispatch-results-rig.ts
 
-The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NATS and its own database, which `verification-results.ts` and `results-many-heads.ts` share.
+The pieces of a driver that drives a real `envoy-dispatch` over HTTP, its own NATS and its own database, which `verification-results.ts`, `results-many-heads.ts`, `answers-cursor.ts` and `check-states-publish.ts` share.
 
 ```ts
 import {
@@ -12,13 +12,14 @@ import {
   type Json,
   note,
   psql,
+  psqlTarget,
   publishPullRequestEnvelope,
   publishRoleHolders,
   runDispatchCommand,
 } from "./lib/dispatch-results-rig";
 ```
 
-Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` answers a call with no arguments with its usage and exit 2 (`lib/verification-results-driver.test.ts`).
+Each takes what it acts on as arguments and holds no state of its own, so a driver that imports the module starts nothing until it calls one, and `verification-results.ts` answers a call with no arguments with its usage and exit 2.
 
 - `Json`
 
@@ -51,6 +52,10 @@ Each takes what it acts on as arguments and holds no state of its own, so a driv
 - `psql(databaseUrl, statement)`
 
   one statement through psql, rows bare and columns separated by `|`; psql's failure throws with its own words, which never carry the URL
+
+- `psqlTarget(databaseUrl)`
+
+  the URL without its password, for psql's arguments, and the environment that holds the password as `PGPASSWORD`, for a psql session that a driver keeps open itself
 
 - `runDispatchCommand(command, argv, {url, token, session, stdin?, cwd?, killAfterMs?})`
 

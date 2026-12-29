@@ -1,43 +1,3 @@
-// The long-lived clients of scripts/e2e/dispatch-broker.sh's rig
-// (packages/daemon/internal/daemon/dispatch_broker_live_test.go): one process that holds the two
-// TypeScript Dispatch clients a role in a pod writes through, each built as its own code builds
-// it, and makes one write through either of them each time the test asks on standard input.
-//
-//   - `cli` is the client the `dispatch` command builds for one call (runDispatchCli,
-//     packages/envoy-client/src/dispatch-cli.ts): the envoy.json the plugin hands its shell, else
-//     the session's own by the omp rule, resolved with `sessionDispatchSettings` for the session
-//     DISPATCH_SESSION_ID names, and the client `sessionContext` makes from it.
-//   - `plugin` is the client the pi-envoy plugin builds for one request of its own
-//     (`timedDispatchClient`, packages/pi-envoy/extensions/envoy.ts): `sessionDispatchClient`
-//     (packages/pi-envoy/src/dispatch-session.ts) on the session's envoy.json by the omp rule, for
-//     the session it acts as.
-//
-// Each is built again for each write, as each is for each call or request, with a deadline of its
-// own. What lives as long as the process is the credential under them: under
-// DISPATCH_TOKEN_BROKER=1 the broker token client `brokerCredential` keeps for the process
-// (packages/envoy-client/src/broker-credential.ts), which trades the pod's subject token at the
-// secrets broker, presents its token under DPoP and renews it ahead of its expiry, so a write long
-// after the start presents a renewed token with no restart. Nothing of the environment is read but
-// what the role's own is: the test starts this process with that environment, and nothing else.
-//
-//   DISPATCH_HOST=omp DISPATCH_SESSION_ID=<session> DISPATCH_URL=<dispatch> DISPATCH_TOKEN_BROKER=1 \
-//     AGENT_SECRETS_URL=<broker> AGENT_SECRETS_MACHINE_IDENTITY=kubernetes \
-//     AGENT_SECRETS_MACHINE_TOKEN_FILE=<subject token file> AGENT_SECRETS_KEY_DIR=<key dir> \
-//     bun scripts/e2e/dispatch-broker-clients.ts
-//
-// The protocol is one JSON object per line each way. Once both clients' settings resolve it prints
-// `{"ready":true,"session":"<session>"}`. Each line it reads asks one write,
-// `{"id":"<id>","client":"cli"|"plugin","method":"<client method>","args":[...]}`, where the
-// method is one of WRITES and the arguments are that method's own, the request body as Dispatch's
-// route takes it; an object `{"$picture":"<path>"}` among them is that file's bytes as a PNG blob,
-// which is how an upload's file travels. It answers each, in order, with
-// `{"id":"<id>","ok":true,"answer":<what the method answered>}`, or for a write that failed
-// `{"id":"<id>","ok":false,"message":"<the error's message>","status":<n>|null,"code":"<code>"|null}`:
-// the status and code Dispatch answered, null where no answer came from Dispatch, as when the
-// broker refused the trade and nothing was sent. A request it cannot read is answered the same
-// way, naming why. It exits 0 once standard input ends, and 2 at the start when DISPATCH_HOST is not
-// omp, DISPATCH_SESSION_ID is unset, or either client's Dispatch settings do not resolve.
-
 import { readFileSync } from "node:fs";
 import { sessionContext } from "../../packages/envoy-client/src/dispatch-commands/context";
 import {
@@ -55,8 +15,6 @@ import { version as piEnvoyVersion } from "../../packages/pi-envoy/package.json"
 };
 import { sessionDispatchClient } from "../../packages/pi-envoy/src/dispatch-session";
 
-/** What the plugin names itself as on each request of its own (`PI_ENVOY_USER_AGENT`,
- *  packages/pi-envoy/extensions/envoy.ts). */
 const PLUGIN_USER_AGENT = `pi-envoy/${piEnvoyVersion}`;
 
 const WRITES: Record<string, true> = {
@@ -72,7 +30,6 @@ const WRITES: Record<string, true> = {
   writeHandoff: true,
 };
 
-/** How long one request of the plugin's has to answer: a tool call's own deadline. */
 const PLUGIN_REQUEST_MS = 60_000;
 
 function refuse(why: string): never {
@@ -89,7 +46,6 @@ if (session === "") {
 }
 const cwd = process.cwd();
 
-/** The client the `dispatch` command builds for one call, as runDispatchCli builds it. */
 async function cliClient(): Promise<DispatchClient> {
   const env = process.env;
   const file = handedConfigFile(env) ?? sessionConfigFile("omp", env);
@@ -116,8 +72,6 @@ async function cliClient(): Promise<DispatchClient> {
   ).newClient();
 }
 
-/** The client pi-envoy's extension builds for one request of its own, as timedDispatchClient
- *  builds it, acting as `session`. */
 async function pluginClient(): Promise<DispatchClient> {
   const made = await sessionDispatchClient(
     sessionConfigFile("omp", process.env),
@@ -151,7 +105,6 @@ function print(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(line)}\n`);
 }
 
-/** One write, made through a client built for it, answered in the protocol's one line. */
 async function write(request: WriteRequest): Promise<void> {
   const { id } = request;
   try {
@@ -181,8 +134,6 @@ async function write(request: WriteRequest): Promise<void> {
   }
 }
 
-// Both clients' settings resolve before the test is told this process is ready: a role whose
-// environment names no Dispatch is refused here, rather than at its first write.
 try {
   await cliClient();
   await pluginClient();

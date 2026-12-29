@@ -1,11 +1,5 @@
 package specform
 
-// Red test of the acceptance round at fc72c17788 (place it at
-// packages/envoy/internal/dispatch/specform/path_class_red_test.go). An address of a host in an
-// rsync or scp command, written in code font, is refused as a person at fc72c17788 and opened at
-// 3c2d063fed: its ":" is followed by ":", a quote, "$" or "*", which the new path class leaves out.
-// The control rows are the round's own hidden forms, which must stay refused.
-
 import "testing"
 
 func TestAHostAddressBeforeAnyPathOfACommandNamesNoPerson(t *testing.T) {

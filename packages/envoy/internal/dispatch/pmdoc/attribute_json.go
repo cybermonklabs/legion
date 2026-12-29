@@ -10,8 +10,6 @@ import (
 
 func nonfiniteAttrNumber(n float64) bool { return math.IsNaN(n) || math.IsInf(n, 0) }
 
-// jsonSafeAttrs replaces non-finite numbers with JSON null in an already-owned
-// attribute map. Its values may still share their containers with the tree.
 func jsonSafeAttrs(attrs map[string]any) map[string]any {
 	for key, value := range attrs {
 		if replacement, changed := jsonAttrValue(value); changed {
@@ -21,9 +19,6 @@ func jsonSafeAttrs(attrs map[string]any) map[string]any {
 	return attrs
 }
 
-// jsonAttrValue follows the numeric and container forms of attribute data. It
-// copies a container only after finding a number to replace and never edits the
-// original value, which still belongs to the tree.
 func jsonAttrValue(value any) (replacement any, changed bool) {
 	switch v := value.(type) {
 	case float64:

@@ -1,65 +1,7 @@
--- 20261123080000_graph_supertags_plan_task_steps.up.sql
---
--- The block schema moves to version 5. `pmdoc/schema/blocks.json` gave the `plan_task` type a
--- third attribute, `steps`, a string declared after `needs` that a build reads and creates from
--- version 5, and raised the file's version from 4 to 5 (#4611: the steps an owner's plan task
--- runs, in order). A type is a node of the store, and the server installs the schema it builds
--- from those nodes, not the file, so the change reaches a store only as a migration: a type
--- changes by a migration, in the release of the binary that handles its version (20261109051232).
--- Without this one a binary built for version 5 installs version 4, whose `plan_task` declares no
--- `steps`, so a plan task that names its steps is refused as markdown outside the schema, and the
--- daemon's register_plan reads no plan that picks its steps.
---
--- It is the first type migration written after the store's backfill. Every legion-envoy release
--- from v34.11.0, the first that creates graph_nodes and graph_tuples (20261109013400), up to the
--- release that carries this migration holds every migration through 20261121060636 and none
--- after it: v34.11.0 to v34.11.4 on 2026-11-23. A deployment may have run `backfill-graph-store`
--- on any of them, which fills graph_nodes and graph_tuples with a node and its tuples for every
--- comment, block and block reference it holds. Above the migration census's table limit the
--- census admits a write of either table only as a bounded write, and so this migration writes
--- nothing else: the node and its tuples as literal rows, with no `on conflict`, and each block
--- type's supertag node by an update of its primary key to a literal. The type migrations before
--- the backfill (20261109051232, 20261113230000 and 20261115130000) read their rows back off
--- graph_nodes with `insert … select`, `where not exists` and `on conflict … do update`, which the
--- census refuses
--- there. cmd/dispatch's TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema runs
--- this file after a backfill, with the census at a one-byte limit, and holds what it leaves to the
--- file.
---
--- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
--- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
--- (the file applied by hand) stops at its first insert, on graph_nodes' primary key (kind, id),
--- and the runner's one transaction takes back everything it wrote.
---
--- The way back is the image alone, and the store stays as it is. A build of v34.11.x leaves a
--- version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile), and
--- installs a store schema above its own version at its own version (pmdoc.Install's
--- asOfVersion), so it serves version 4 and keeps serving. It reads a stored plan task that carries
--- steps as an element it does not know (pmdoc.ErrUnknownElement), which the document routes answer
--- 409 DOC_NEWER_CONTENT, and no write of it adds steps; the plan's document waits for a build at
--- version 5. A later return to this release finds the migration recorded and runs nothing.
---
--- The change is stated here as rows rather than read from the file, for the reason the seed
--- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 5, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
---
--- The runner applies a migration in one transaction, so the commit is the one moment the schema
--- changes: a server reads the new attribute and the new version together, or neither. The
--- triggers of 20261109051232 announce the change once, at that commit, however many rows it
--- writes, and every running server installs the schema the nodes then build. now() is the
--- transaction's start, so every row below carries one time, as the seed's rows carry its one
--- time. The migration records no event, so every row it writes carries the `source_event`
--- sentinel 0, and its rows carry a writer of their own, so a reader of the store can tell them
--- from the seed's.
-
--- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
--- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string", "since": 5,
--- "creatable_since": 5}`, with its name, its store name and its position beside it. `steps` is the
--- name of no base attribute, so its store name is its own name
--- (pmdoc/schemanodes/schemanodestest.StoreName). The position is its place among the type's
--- attributes, counted from 0: serves and needs hold 0 and 1, so steps holds 2.
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:0d8ff9fd4cc541ce7f525c3a6f6e94dc4a566341d9f2e2b242f48333730c1a93
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:bfed178763a3fee6a73fcc9022f57215c008cf501ef6d176e0190b9ce08d315f
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:933b00f2b69abbc692934e8eb0786523801f2443791223cd6f3bedf356f4cec6
+-- replaces: 20261123080000_graph_supertags_plan_task_steps.up.sql sha256:153cf989916c706b624c711cb641f21bb9c353a914cee1907ecb0133c16356ac
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_task/steps', 'attribute', 'project', 'live',
         '{"kind": "string", "since": 5, "creatable_since": 5, "name": "steps", "store_name": "steps", "position": 2}'::jsonb,

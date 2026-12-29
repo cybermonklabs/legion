@@ -10,13 +10,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// A parent's wait on its open children round-trips whole: the held start it keeps in
-// awaiting_children (its phase, task, reason, when the wait began and the children that held it),
-// and the mark that outlives the phase, when the last wait began. Leaving the phase takes the held
-// start with it and keeps the outliving mark; a plain issue carries neither.
 func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -49,8 +47,6 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 		}
 	})
 
-	// A parent that returned from the wait keeps the outliving mark and carries no held start: the
-	// return clears the held-start columns, the children among them.
 	returned := waiting
 	returned.Phase = phase.Implementing
 	returned.ChildrenWait = nil
@@ -77,15 +73,56 @@ func TestStoreRoundTripsAParentsChildrenWait(t *testing.T) {
 	})
 }
 
-// SetChildrenWait is the one writer of a parent's wait on its children. A wait written on an issue
-// that holds none is a move into it, so the mark that outlives the phase takes the wait's moment; a
-// wait written where the parent waits already, which adds a child, and a clear leave the mark as it
-// stands, whatever phase the issue stands in: a copy of a waiting parent read for another of its
-// tasks stands where that task stands. The faults it catches are a move that leaves the mark of an
-// earlier wait (its control: the mark written only where none stood before), and a child added or
-// a clear that moves the mark, which would let leftItsPhase take a completion of a phase the wait
-// stopped (its controls: the mark written at every write of a wait, and the mark written wherever
-// the issue stands outside awaiting_children, under which the copy at testing moves it).
+// E6 (f4630431) ran this cycle through blocker-merge evidence at :108-136: a merged pull request
+// of the ancestor read by NewStoreWithBlockerMerges ended the cycle, a newer mirror of the
+// ancestor lost that read, the dependent's AcceptBlockerMerges ended it again, and a new
+// generation of the dependent and a reopened ancestor read lost it. That reader is not in this
+// tree: NewStoreWithBlockerMerges, PutBlockerMergeReads, AcceptBlockerMerges, BlockerMerge and
+// BlockerPull are absent here, in the tree's own parent d7bae069 and in its base ace8374a, so it
+// was never this tree's and its acceptance and loss are not ported. What this tree still judges a
+// cycle by is the ancestor's own record, so the loss across a reopen and a new generation is
+// tested at that boundary.
+func TestChildrenFirstDoesNotNameAFinishedAncestorAsACycle(t *testing.T) {
+	t.Parallel()
+	ctx, st := t.Context(), migratedStore(t)
+	const parent, child = "LEGION-220", "LEGION-230"
+	const project = "LEGION"
+	records := NewStore()
+	inTx(t, st, func(tx pgx.Tx) {
+		ancestor, dependent := issueFixture(parent), issueFixture(child)
+		ancestor.Parent, dependent.Parent, dependent.Tree = nil, ParentOf(parent), parent
+		dependent.LastDispatchSeq, dependent.Phase = 1, phase.Admitted
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: parent, Project: project,
+			Seq: 1, Status: Carry("in_progress")}))
+		must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: child, Project: project,
+			Seq: 1, Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry([]string{parent})}))
+		readCycle := func(want string) {
+			t.Helper()
+			children, err := records.DispatchChildren(ctx, tx, []string{parent})
+			must(t, err)
+			waits, err := OpenChildWaits(ctx, tx, records, project, []Issue{ancestor}, children, nil)
+			must(t, err)
+			open := waits[parent].Open
+			if len(open) != 1 || open[0].Key != child || open[0].Cycle != want {
+				t.Fatalf("open children = %+v, want %s with cycle %q", open, child, want)
+			}
+		}
+		readCycle(parent)
+		// No acceptance here is keyed to the dependent's generation, so its new generation keeps
+		// the cycle named rather than hiding it.
+		dependent.Generation++
+		must(t, recordtest.WriteIssue(ctx, tx, records, dependent))
+		readCycle(parent)
+		ancestor.Status = DoneStatus
+		readCycle("")
+		// The ancestor's finish is no evidence past its reopen: once it runs again, the child's
+		// block on it is a cycle again.
+		ancestor.Status, ancestor.Generation = "in_progress", ancestor.Generation+1
+		readCycle(parent)
+	})
+}
+
 func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	t.Parallel()
 	earlier := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
@@ -98,7 +135,6 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	if issue.ChildrenWait != &wait || issue.ChildrenWaitedAt == nil || !issue.ChildrenWaitedAt.Equal(moved) {
 		t.Fatalf("after the move into the wait: wait %+v, waited at %v; want the wait, at %s", issue.ChildrenWait, issue.ChildrenWaitedAt, moved)
 	}
-	// A copy of the waiting parent read for another of its tasks, which stands at testing.
 	issue.Phase = phase.Testing
 
 	kept := wait
@@ -114,10 +150,8 @@ func TestSetChildrenWaitMarksTheMoveIntoTheWaitAlone(t *testing.T) {
 	}
 }
 
-// A parent in awaiting_children holds none of the cap's slots, reads as not at work, and carries
-// its run. The three reads are what admit's releaseSlots, blockers.waitsOf and the engine's close
-// read of the phase, and the one thing that must be true of each is stated here.
 func TestAwaitingChildrenHoldsNoSlotIsNotAtWorkAndCarriesItsRun(t *testing.T) {
+	t.Parallel()
 	waiting := Issue{Key: "LEGION-231", Tree: "LEGION-230", Project: "LEGION", Phase: phase.AwaitingChildren,
 		Status: "in_progress", Parent: ParentOf("LEGION-230")}
 	if MainRule.PhaseKeepsSlot(phase.AwaitingChildren) {

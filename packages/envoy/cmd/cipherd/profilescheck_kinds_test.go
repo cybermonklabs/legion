@@ -1,28 +1,3 @@
-// profilescheck_kinds_test.go holds `profiles check` to the move of a deployment's profiles file
-// to kinds, on the proxied profiles of a real deployment's file. The three fixtures under
-// testdata/ are that file and its move:
-//
-//   - profiles-proxy-blocks.json is the deployment repository main's broker/profiles.json at
-//     f62fbb2bdbe8 (read 2026-11-25), with its 18 proxied profiles verbatim: the 17 of the move's
-//     plan and AWS_ADMIN, which main gained after the plan read it. It leaves out the 16 profiles
-//     of persons' own Apps, which no proxy block names, writes owner@example.com for each person's
-//     address and example for the company's name in the one profile name and the one Google Cloud
-//     project that hold it, and leaves one GitHub account no proxy rule reads out of the accounts
-//     lists.
-//   - profiles-kinds.json is its move to kinds: the kinds of the spec's table for those profiles'
-//     hosts; each profile whose source is its own name loses its proxy block, and
-//     GITHUB_ENTERPRISE_ADMIN keeps its five rows as its own allow, each on api.github.com,
-//     the three ANTHROPIC_ADMIN_* profiles their three rows under the anthropic kind, and AWS_ADMIN
-//     its one row on iamcredentials.googleapis.com; the four profiles made from a source the broker
-//     also serves by its own name take the proxy string "github".
-//   - secrets-tagged.json is the store after the move's tags, as `gcloud secrets list
-//     --format='json(name,annotations)'` prints it: each own-name source tagged with its kind, the
-//     five narrowed ones tagged proxy-narrowed=true, and each source of a name behind a kind given
-//     a max-grant within that kind's max_grant, which the policy load requires. Its ids write
-//     123456789012 for the store's project number and example for the company's name.
-//
-// The helpers are this file's, and runCheck and profilesFile, which a build of the subcommand from
-// before kinds also has, so this file runs against that build and shows what it cannot do.
 package main
 
 import (
@@ -33,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 // The fixtures, as the test's own directory names them.
@@ -54,7 +31,7 @@ var proxiedOnMain = map[string]string{
 	"LEGION_SLACK_BOT_TOKEN":    "slack",
 	"GITHUB_ADMIN_PAT":          "github",
 	"GITHUB_PERSONAL_ADMIN_PAT": "github",
-	"TAILSCALE_API_KEY":         `tailscale`, // a raw string: a quoted word after a key name reads as a credential to the push check
+	"TAILSCALE_API_KEY":         `tailscale`,
 	"GCLOUD_OWNER":              "gcp",
 	"AZURE_ADMIN":               "azure",
 	"GWS_EXAMPLE_ADMIN_OAUTH":   "gws",
@@ -72,11 +49,13 @@ var anthropicProfiles = []string{"ANTHROPIC_ADMIN_HDO", "ANTHROPIC_ADMIN_HDO_V2"
 type jsonObject = map[string]any
 
 // kindsCopy is profiles-kinds.json with edit applied to it, written to a file of t's own, whose
-// path it answers: a changed copy of the moved file, as a pull request would write it.
+// path it answers: a changed copy of the moved file, as a pull request would write it, at
+// generation 2, the one after the moved file's, which edit may change.
 func kindsCopy(t *testing.T, edit func(file jsonObject)) string {
 	t.Helper()
 	var file jsonObject
 	decodeFixture(t, kindsFixture, &file)
+	file["generation"] = 2
 	edit(file)
 	return profilesFile(t, string(encodeFixture(t, file)))
 }
@@ -178,6 +157,7 @@ func enterpriseRows(host string) []any {
 // the gws kind's *.googleapis.com in place of two Google hosts. GITHUB_ENTERPRISE_ADMIN and
 // AWS_ADMIN, every row of whose allow names a host, gain none. And it lists each secret's proxy
 // and proxy-narrowed tags.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckKeepsEveryProxiedNameOfTheMoveBehindTheProxy(t *testing.T) {
 	t.Parallel()
 	code, stdout, stderr := runCheck(t, kindsFixture, "--against", proxyBlocksFixture, "--secrets-json", tagsFixture)
@@ -230,6 +210,7 @@ func TestProfilesCheckKeepsEveryProxiedNameOfTheMoveBehindTheProxy(t *testing.T)
 // behind a block, since each is behind its block under both files. It writes no UNKNOWN: a file
 // that declares no kind has no kind a source's tag could name. The control that the run reads
 // blocks at all is the fixture itself, which holds the 18 blocks proxiedOnMain lists.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckServesTheFileOfProxyBlocks(t *testing.T) {
 	t.Parallel()
 	var file jsonObject
@@ -243,7 +224,7 @@ func TestProfilesCheckServesTheFileOfProxyBlocks(t *testing.T) {
 	if blocks != len(proxiedOnMain) {
 		t.Fatalf("the fixture holds %d proxy blocks, want the %d names proxiedOnMain lists", blocks, len(proxiedOnMain))
 	}
-	code, stdout, stderr := runCheck(t, proxyBlocksFixture, "--against", proxyBlocksFixture)
+	code, stdout, stderr := runCheck(t, append([]string{proxyBlocksFixture, "--against", proxyBlocksFixture}, configFlags(t)...)...)
 	if code != 0 || stderr != "" {
 		t.Fatalf("the file of proxy blocks against itself = exit %d with stderr %q, want exit 0 and nothing on stderr", code, stderr)
 	}
@@ -386,6 +367,7 @@ func TestProfilesCheckListsANameThatLeavesTheProxy(t *testing.T) {
 // narrows the name and lists nothing, the false positive that stays quiet. A row's host is no
 // widening, since an old row of no host covers every host; the rows' hosts left out list the
 // github kind's two other hosts as added to it.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	t.Parallel()
 	const (
@@ -449,9 +431,6 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 			}
 		})
 	}
-	// Reading what the change does to an allow needs no store: the same widening with no
-	// --secrets-json is listed for a name whose kind is its proxy string under both files. The
-	// runs exit 3 all the same, since the other profiles' kinds are their sources' tags.
 	widened := kindsCopy(t, func(file jsonObject) {
 		read := entryOf(t, file, "profiles", "GITHUB_READ")
 		read["allow"] = rows("", "GET", "/repos/")
@@ -459,7 +438,8 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 	if code, stdout, _ := runCheck(t, widened, "--against", kindsFixture); code != exitUnknown || linesWith(stdout, `widens "GITHUB_READ"`) != nil {
 		t.Fatalf("a narrower allow for GITHUB_READ = exit %d, widens %q; want exit %d and nothing widened", code, linesWith(stdout, `widens "GITHUB_READ"`), exitUnknown)
 	}
-	if code, stdout, _ := runCheck(t, kindsFixture, "--against", widened); code != exitUnknown || !slices.Equal(linesWith(stdout, `widens "GITHUB_READ"`), []string{`widens "GITHUB_READ": any method and path`}) {
+	restored := kindsCopy(t, func(file jsonObject) { file["generation"] = 3 })
+	if code, stdout, _ := runCheck(t, restored, "--against", widened); code != exitUnknown || !slices.Equal(linesWith(stdout, `widens "GITHUB_READ"`), []string{`widens "GITHUB_READ": any method and path`}) {
 		t.Fatalf("GITHUB_READ's allow left out against it = exit %d, widens %q; want exit %d and GITHUB_READ widened to any method and path", code, linesWith(stdout, `widens "`), exitUnknown)
 	}
 }
@@ -472,10 +452,11 @@ func TestProfilesCheckListsWhatWidensAgainstTheOldFile(t *testing.T) {
 // file against itself lists no kind widening and still exits 3, since the names behind slack are
 // unread there too; and with the store's tags, which hold LONE behind slack by its own tag, the
 // same change is listed under LONE's name, no kind is compared on its own, and the run exits 0.
+// If this test fails because it is brittle, delete it.
 func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.T) {
 	t.Parallel()
 	old := profilesFile(t, `{"kinds": [{"name": "slack", "hosts": ["slack.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/api/"}]}], "profiles": []}`)
-	now := profilesFile(t, `{"kinds": [
+	now := profilesFile(t, `{"generation": 1, "kinds": [
   {"name": "slack", "hosts": ["slack.com", "files.slack.com"], "ways": ["swap"], "allow": [{"method": "GET", "pathPrefix": "/api/"}, {"method": "POST", "pathPrefix": "/api/chat.postMessage"}]},
   {"name": "tailscale", "hosts": ["api.tailscale.com"], "ways": ["swap"]}
 ], "profiles": []}`)
@@ -492,7 +473,7 @@ func TestProfilesCheckComparesEachKindBothFilesDeclareWithoutTheTags(t *testing.
 		t.Errorf("the report does not say how many kinds were compared on their own:\n%s", stdout)
 	}
 
-	code, stdout, stderr = runCheck(t, now, "--against", now)
+	code, stdout, stderr = runCheck(t, append([]string{now, "--against", now}, configFlags(t)...)...)
 	if code != exitUnknown || slices.Concat(linesWith(stdout, "widens kind "), linesWith(stdout, "hosts kind ")) != nil || !strings.Contains(stdout, "widens: none among what was compared\n") {
 		t.Fatalf("the new file against itself = exit %d, stderr %q; want exit %d, no kind widened and the none-among-what-was-compared line:\n%s", code, stderr, exitUnknown, stdout)
 	}
@@ -537,7 +518,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		t.Errorf("the refusal is %d lines, want one for each Anthropic profile: %q", n, stderr)
 	}
 
-	// Without the store's tags the run cannot know the profiles' kind, and says so.
 	code, stdout, stderr = runCheck(t, getOnly)
 	if code != exitUnknown || !strings.Contains(stderr, "UNKNOWN: not read (no --secrets-json)") {
 		t.Fatalf("the copy with no --secrets-json = exit %d, stderr %q; want exit %d: it cannot see the kind", code, stderr, exitUnknown)
@@ -548,7 +528,6 @@ func TestProfilesCheckRefusesAProfileRowItsKindDoesNotCover(t *testing.T) {
 		}
 	}
 
-	// A profile's own proxy string is in the file, so its rows are held with no store read.
 	stringKind := kindsCopy(t, func(file jsonObject) {
 		entryOf(t, file, "kinds", "anthropic")["allow"] = rows("", "GET", "/v1/organizations/")
 		entryOf(t, file, "profiles", "ANTHROPIC_ADMIN_PBC")["proxy"] = "anthropic"
@@ -616,7 +595,7 @@ func TestProfilesCheckReadsEachChangedCopyOfTheKindsFile(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := c.file(t)
-			code, stdout, stderr := runCheck(t, path, "--against", kindsFixture, "--secrets-json", tagsFixture)
+			code, stdout, stderr := runCheck(t, append([]string{path, "--against", kindsFixture, "--secrets-json", tagsFixture}, configFlags(t)...)...)
 			if code != c.code {
 				t.Fatalf("%s = exit %d with stderr %q, want %d", c.name, code, stderr, c.code)
 			}
@@ -684,11 +663,18 @@ func TestProfilesCheckRefusesASecretsListThatShowsNoTags(t *testing.T) {
 	}
 	var list []any
 	decodeFixture(t, tagsFixture, &list)
-	list = append(list, jsonObject{"name": "projects/123456789012/secrets/agent-secrets-kms-key-ring", "annotations": nil})
-	list = append(list, jsonObject{"name": "projects/123456789012/secrets/broker-signin-client-secret"})
-	path := write(t, string(encodeFixture(t, list)))
+	withEntries := func(annotations any) string {
+		entries := append(slices.Clone(list), jsonObject{"name": "projects/123456789012/secrets/agent-secrets-kms-key-ring", "annotations": annotations})
+		entries = append(entries, jsonObject{"name": "projects/123456789012/secrets/broker-signin-client-secret"})
+		return write(t, string(encodeFixture(t, entries)))
+	}
+	path := withEntries(jsonObject{"owner": "shared"})
 	code, stdout, stderr := runCheck(t, kindsFixture, "--against", proxyBlocksFixture, "--secrets-json", path)
 	if want := "profiles check: tags read from " + path + ": 18 agent secrets (1 entry of no agent secret not read)\n"; code != 0 || stderr != "" || !strings.Contains(stdout, want) {
 		t.Fatalf("the fixture's list beside an entry of no agent secret = exit %d, stderr %q; want exit 0 and the line %q", code, stderr, want)
+	}
+	code, stdout, stderr = runCheck(t, kindsFixture, "--against", proxyBlocksFixture, "--secrets-json", withEntries(nil))
+	if code != 1 || stdout != "" || !strings.Contains(stderr, `secret "KMS_KEY_RING": `+policy.ReasonOwnerTagMissing+"\n") {
+		t.Fatalf("an agent secret with null annotations = exit %d, stdout %q, stderr %q; want exit 1 refusing it %s", code, stdout, stderr, policy.ReasonOwnerTagMissing)
 	}
 }

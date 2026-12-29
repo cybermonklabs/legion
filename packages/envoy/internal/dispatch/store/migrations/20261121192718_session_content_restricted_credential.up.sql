@@ -1,28 +1,5 @@
--- 20261121192718_session_content_restricted_credential.up.sql — a restricted member's own session with no list needs a credential that sees all its person sees.
---
--- session_content_visible (migration 20261121151307) passed a restricted member's own session whose
--- listener sent no list to any credential of that person that lists no project, which it took to be
--- the person's browser. A restricted member's credential is held to its list for every project,
--- public ones too, and one that lists none sees only the public projects the person is named on.
--- So such a token read a session that read a public project made private since, while the person
--- still sees it and no pair records it, and a token that lists some of the person's projects read
--- none of that person's sessions with no list, whatever it saw.
---
--- The replacement passes such a session only to a credential that sees every project the viewer's
--- person sees (the person's browser, or a token whose list names each): no session with no list,
--- which nothing bounds but its person's sight, is read by a credential that sees less than its
--- person. Every other arm is the function as migration 20261121151307 wrote it. A full member's
--- credential is held the same way by the open arm's people test, which asks every private project
--- of each person tied to the session, the viewer's own person among them, to be one the viewer sees.
---
--- Its body is access.sessionContentFunctionBody as that renders it:
--- access.TestTheContentFunctionIsTheBodyGoRenders fails while the function a migrated database
--- holds differs from that text. It declares no search_path and names each table by its schema, as
--- the function it replaces does.
---
--- This replaces a function. It neither reads, rewrites nor refuses any row, and the census answers
--- 0. The release before this one calls the function by the same name and arguments, so under an
--- image rollback it answers by this rule; rollback is an image rollback alone.
+-- replaces: 20261121192718_session_content_restricted_credential.up.sql sha256:b2f464beed6c818a7aab3378eb71f2fe4f7f42fbae8876dd75f49bdea5b4601f
+-- replaces: 20261121192718_session_content_restricted_credential.up.sql sha256:2e9e2175fc20e1ed5e7b29d91aae7abc15d1693df92de1a390745a70940f730e
 create or replace function session_content_visible(session_id text, viewer jsonb) returns boolean
 language sql stable cost 0.0001
 as $$

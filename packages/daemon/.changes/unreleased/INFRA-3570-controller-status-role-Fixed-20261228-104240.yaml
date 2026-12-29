@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The daemon recognizes a status change the project controller made through its own session: it reads the Dispatch event's `status_role`. The controller's backlog or icebox of a verifying child parks the child and keeps its verification, and a later todo resumes it. Before, the child went to done. A boot listing applies the same rule.
+time: 2026-12-28T10:42:40Z
+custom:
+  Issue: INFRA-3570

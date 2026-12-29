@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// check is Check with a context that never ends, which the tests of the rules call: such a
-// context gives Check no error to answer.
 func check(c Context, in Input) []Finding {
 	findings, err := Check(context.Background(), c, in)
 	if err != nil {
@@ -16,8 +14,6 @@ func check(c Context, in Input) []Finding {
 	return findings
 }
 
-// Check judges no text once its context has ended, and answers the context's error. Control: the
-// same texts under a context that has not ended give their findings.
 func TestCheckJudgesNoTextOnceItsContextEnds(t *testing.T) {
 	in := Input{Texts: []Text{statement("Dispatch stores each comment. Dispatch indexes each comment. Dispatch shows each comment.")}}
 	if found, err := Check(context.Background(), planted(), in); err != nil || len(found) == 0 {

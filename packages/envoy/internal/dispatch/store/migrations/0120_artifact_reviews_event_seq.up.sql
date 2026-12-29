@@ -1,16 +1,7 @@
--- 0120_artifact_reviews_event_seq.up.sql
--- The sequence of the artifact.approved or artifact.changes_requested event each review appended on
--- its document's owner (its issue, else the document). The owner's row lock orders those events as
--- they commit, so the sequence places a review among its issue's other events where created_at, the
--- transaction's start, cannot: a review whose transaction began before another event's and committed
--- after it has the later sequence and the earlier time. The approval read returns it as `seq`, by
--- which a reader orders a review against the issue's other events. Null for a review recorded
--- before this column, and nullable, so the release before it keeps inserting reviews without it. The
--- column and its check are two statements: an inline check is validated at once, which reads every
--- row of the table under its ACCESS EXCLUSIVE lock, while `not valid` writes the catalog alone and
--- still refuses every row written or updated after it, which is the rule for a constraint a
--- migration adds to a table that already has rows (packages/envoy/cmd/dispatch/README.md). No
--- release validates it: every row below it carries no sequence at all.
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:caa930d238acd26dc8545436f4ce2d5c77869382c8dd973e3a0c583413b717d8
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:30cb229eff0584e9b819e738bb66d1aa4c6910a23aac22ccd604844837d28252
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:b1836c9118d4c755403eb8e66f4cd9adabfb1194b4b26ccedcbbd312580924aa
+-- replaces: 0120_artifact_reviews_event_seq.up.sql sha256:79b944ad45deed4a6ebcb3006433e18c9823a6b3fad54c3bc4de6175e2830136
 alter table artifact_reviews add column event_seq bigint;
 alter table artifact_reviews add constraint artifact_reviews_event_seq_positive check (event_seq > 0) not valid;
 

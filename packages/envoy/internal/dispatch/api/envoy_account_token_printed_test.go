@@ -13,12 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// A token pasted into ENVOY_ACCOUNT_TOKEN_FILE in place of the file's path prints in neither of
-// the two places a failure to present Dispatch's identity reaches: the 503 ENVOY_UNAVAILABLE
-// answer a listener read carries the error in, and Dispatch's log line of the call the listener
-// never took. Each names the setting and why the file cannot be read. The listener is never
-// asked, since no token could be presented. The list is read straight from the listener, so this
-// asks the handler body with no database behind it.
 func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 	t.Parallel()
 	const pasted = "madeUpEnvoyAccountToken0123456789abcdefXYZ"
@@ -33,7 +27,7 @@ func TestAPastedAccountTokenPrintsInNeitherTheAnswerNorTheLog(t *testing.T) {
 		envoy.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))}}
 
 	response := httptest.NewRecorder()
-	s.writeSubscribers(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
+	s.subscribersOf(response, httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil), issueSubscriberBase("TEST-1"))
 	body := response.Body.String()
 	const why = "ENVOY_ACCOUNT_TOKEN_FILE names a file that cannot be read: it does not exist"
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(body, `"code":"ENVOY_UNAVAILABLE"`) || !strings.Contains(body, why) {

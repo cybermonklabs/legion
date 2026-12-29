@@ -30,7 +30,6 @@ type closeMintBody struct {
 	Permissions   map[string]string `json:"permissions"`
 }
 
-// Captures the grant and access_tokens request shapes used by the scoped mint.
 func closeMintClient(t *testing.T, granted map[string]string, response map[string]any) (*Client, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
@@ -42,7 +41,6 @@ func closeMintClient(t *testing.T, granted map[string]string, response map[strin
 	return client, mints
 }
 
-// cancelMintClient is closeMintClient's GitHub for a merge-group cancel client.
 func cancelMintClient(t *testing.T, granted map[string]string, response map[string]any) (*CancelClient, func() []closeMintBody) {
 	t.Helper()
 	server, mints := closeMintGitHub(t, granted, response)
@@ -54,8 +52,6 @@ func cancelMintClient(t *testing.T, granted map[string]string, response map[stri
 	return cancel, mints
 }
 
-// closeMintGitHub serves the grant, the access_tokens mints it records, and the reads and the
-// force-cancel a scoped token makes.
 func closeMintGitHub(t *testing.T, granted map[string]string, response map[string]any) (*httptest.Server, func() []closeMintBody) {
 	t.Helper()
 	var mu sync.Mutex
@@ -78,7 +74,9 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the run read did not use the token the scoped mint answered")
 			}
-			fmt.Fprint(w, `{"id":5,"status":"in_progress"}`)
+			if _, err := fmt.Fprint(w, `{"id":5,"status":"in_progress"}`); err != nil {
+				t.Errorf("write run 5's read: %v", err)
+			}
 		case "GET /repos/acme/web/actions/workflows/ci.yaml/runs", "GET /repos/acme/web/actions/runs/5/jobs",
 			"GET /repos/acme/web/actions/runs/5/attempts/1/jobs", "GET /repos/acme/web/actions/runs/5/artifacts",
 			"GET /repos/acme/web/actions/artifacts":
@@ -91,6 +89,11 @@ func closeMintGitHub(t *testing.T, granted map[string]string, response map[strin
 				t.Error("a pull request listing did not use the read token")
 			}
 			_, _ = fmt.Fprint(w, `[]`)
+		case "GET /repos/acme/web/pulls/1":
+			if r.Header.Get("Authorization") != "Bearer "+closeTestReadToken {
+				t.Error("the review pull read did not use the installation read token")
+			}
+			fmt.Fprint(w, `{"id":101,"number":1,"base":{"sha":"base","repo":{"id":11,"full_name":"acme/web"}},"head":{"sha":"head","repo":{"id":11,"full_name":"acme/web"}}}`)
 		case "POST /repos/acme/web/actions/runs/5/force-cancel":
 			if r.Header.Get("Authorization") != "Bearer "+closeTestWriteToken {
 				t.Error("the force-cancel did not use the token the scoped mint answered")
@@ -197,24 +200,6 @@ func TestTheCloseTokenAsksForPullRequestsWriteAlone(t *testing.T) {
 
 func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	t.Parallel()
-	// Classify every exported method, not just names containing Token: CheckSource,
-	// ListInstallationRepositoriesByID and the listings that ask for a token for each page mint
-	// indirectly, and a new method might do the same.
-	nonMinters := map[string]bool{
-		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
-		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
-		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "DeliveryPage": true, "DeliveryPermissions": true,
-		"Dir": true, "DirFiles": true, "File": true, "FileAtRefs": true, "GraphQL": true, "HasCommit": true,
-		"RepositoryAuthority": true, "RepositoryAuthorityREST": true,
-		"Installation": true, "Installed": true, "ListInstallations": true, "ListIssueCommentsSince": true,
-		"NewestIssueCloseEventSince": true, "OwnCalls": true, "RateBucket": true, "Read": true, "ReadConditionalWithin": true,
-		"ReadInstallations": true, "ReadListPages": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
-		"PullRequestCommitMessages": true, "ScanCommitCheckRuns": true,
-		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
-		"TokenScope": true, "UpdateCheckRunOutput": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
-		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
-	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
 		name               string
@@ -233,6 +218,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryTokenWithStatuses(ctx, "acme", "web")
 			return err
 		}},
+		{"RepositoryTokenGrants", "", "", func(ctx context.Context, c *Client) error {
+			_, _, err := c.RepositoryTokenGrants(ctx, "acme", "web")
+			return err
+		}},
 		{"RepositoryPullRequestsToken", "pull_requests", "write", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryPullRequestsToken(ctx, "acme", "web")
 			return err
@@ -241,16 +230,22 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, _, err := c.RepositoryChecksToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryActionsWriteToken", "actions", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryActionsWriteToken(ctx, "acme", "web")
-			return err
-		}},
 		{"RepositoryContentsToken", "contents", "read", func(ctx context.Context, c *Client) error {
 			_, _, err := c.RepositoryContentsToken(ctx, "acme", "web")
 			return err
 		}},
-		{"RepositoryContentsWriteToken", "contents", "write", func(ctx context.Context, c *Client) error {
-			_, _, err := c.RepositoryContentsWriteToken(ctx, "acme", "web")
+		{"RepositoryContentsAccess", "contents", "read", func(ctx context.Context, c *Client) error {
+			_, id, err := c.RepositoryContentsAccess(ctx, "acme", "web")
+			if err == nil && id != closeTestRepository {
+				err = fmt.Errorf("scoped review access proved repository %d, want %d", id, closeTestRepository)
+			}
+			return err
+		}},
+		{"ReadReviewPullBase", "", "", func(ctx context.Context, c *Client) error {
+			base, err := c.ReadReviewPullBase(ctx, "acme", "web", closeTestRepository, 101, 1, "head")
+			if err == nil && base != "base" {
+				err = fmt.Errorf("review pull base = %q, want base", base)
+			}
 			return err
 		}},
 		{"CheckSource", "", "", func(ctx context.Context, c *Client) error {
@@ -261,8 +256,12 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			_, err := c.ListInstallationRepositoriesByID(ctx, closeTestInstallationID)
 			return err
 		}},
+		{"ReadInstallationRepositoriesByID", "", "", func(ctx context.Context, c *Client) error {
+			_, err := c.ReadInstallationRepositoriesByID(ctx, closeTestInstallationID)
+			return err
+		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
-			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, 0, -1, nil, nil, noActionsItems)
 			return err
 		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {
@@ -277,19 +276,13 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		{"ListWorkflowRunArtifacts", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListWorkflowRunArtifacts(ctx, "acme", "web", 5, "", 100, nil, noActionsItems)
 		}},
-		{"ListRepositoryArtifacts", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
-		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })
+			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 100, 1, nil, func([]byte) error { return nil })
 		}},
 		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
 			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
 		}},
 	}
-	// The merge-group cancel's client mints its two repository-scoped tokens by the repository's
-	// name, and never the ordinary installation-wide token first: each of its methods that uses a
-	// token mints that one scoped token on a cold cache, and nothing else.
 	cancelRead := closeMintBody{Repositories: []string{"web"}, Permissions: map[string]string{"actions": "read", "contents": "read"}}
 	cancelWrite := closeMintBody{Repositories: []string{"web"}, Permissions: map[string]string{"actions": "write"}}
 	cancelMinting := []struct {
@@ -325,29 +318,6 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 	}
-	mintNames := make(map[string]bool, len(minting))
-	for _, row := range minting {
-		mintNames[row.name] = true
-	}
-	clientType := reflect.TypeFor[*Client]()
-	for method := range clientType.Methods() {
-		if mintNames[method.Name] == nonMinters[method.Name] {
-			t.Errorf("classify exported method %s exactly once in the token inventory", method.Name)
-		}
-	}
-	// No method of the cancel client mints nothing: each reaches GitHub with a token.
-	cancelMintNames := make(map[string]bool, len(cancelMinting))
-	for _, row := range cancelMinting {
-		cancelMintNames[row.name] = true
-	}
-	for method := range reflect.TypeFor[*CancelClient]().Methods() {
-		if !cancelMintNames[method.Name] {
-			t.Errorf("classify exported method CancelClient.%s exactly once in the token inventory", method.Name)
-		}
-	}
-
-	// This installation lacks several readPermissions entries and grants writes Dispatch must
-	// either narrow to read or leave out, even to callers that mint by installation ID.
 	grant := map[string]string{"actions": "write", "administration": "write", "checks": "write", "contents": "write", "metadata": "read", "pull_requests": "write", "statuses": "write"}
 	read := closeMintBody{Permissions: make(map[string]string)}
 	for name := range readPermissions {

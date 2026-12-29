@@ -1,8 +1,13 @@
 package workflow
 
 import (
+	"context"
+	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -11,11 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The status of every phase, written out here rather than read from the mapping, because the
-// mapping is the only place these values live: a phase given another phase's status is a wrong
-// status on the board for as long as the issue stands there, and nothing else would catch it. A
-// phase added to the mapping and not to this list fails too, so the value a new phase shows is
-// decided here as well.
 func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 	t.Parallel()
 	want := map[phase.Phase]string{
@@ -24,13 +24,13 @@ func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 		phase.AwaitingChildren: "in_progress",
 		phase.Planning:         "in_progress",
 		phase.Implementing:     "in_progress",
-		phase.Testing:          "testing",
-		phase.Reviewing:        "needs_review",
+		phase.Testing:          "in_progress",
+		phase.Reviewing:        "in_progress",
 		phase.Step:             "in_progress",
-		phase.Accepting:        "needs_review",
+		phase.Accepting:        "in_progress",
 		phase.Retro:            "retro",
 		phase.Merging:          "retro",
-		phase.Verifying:        "testing",
+		phase.Verifying:        "in_progress",
 		phase.Done:             "done",
 		phase.Held:             "",
 	}
@@ -46,10 +46,6 @@ func TestEachPhaseShowsItsOwnDispatchStatus(t *testing.T) {
 	}
 }
 
-// Every phase the daemon has stands in the mapping. The list is phase.All, never one written here:
-// a phase added to the daemon and left out of the mapping is what this catches. A phase with no
-// entry reads as the empty status, which is no write at all, so the two-value lookup is what tells
-// it from the four phases that mean the empty status.
 func TestEveryPhaseHasAStatusEntry(t *testing.T) {
 	t.Parallel()
 	for _, at := range phase.All {
@@ -59,16 +55,6 @@ func TestEveryPhaseHasAStatusEntry(t *testing.T) {
 	}
 }
 
-// A transition writes the status of the phase it enters, in the transaction that records the
-// phase: the move into implementing queues nothing more, because in_progress is the status the
-// issue already shows and it keeps it, and the move on into testing queues that phase's own.
-// No status repair runs here — each write comes from the transition itself.
-//
-// Recording a child under a tree whose gate is open is no longer one of those transitions. The
-// cap counts the issues at work, so the child's first phase takes a slot of its own: the fact
-// records the child at admitted, in the waiting line, and admission's promotion is what moves it
-// into planning and writes its in_progress (dispatch://INFRA-980, acceptance A3 and A4). Before
-// this release the one fact did both, which is what this test asserted when main wrote it.
 func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -79,21 +65,17 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0, AdmittedAt: time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	// The child is recorded where the line finds it, and nothing of its own status is written
-	// until the slot comes.
 	applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: "LEGION-209", ResolvedRepo: "sjawhar/legion", Seq: 1, Type: "issue.updated",
 		Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "V"})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Admitted {
 		t.Fatalf("the child = %s once the gate's tree recorded it, want admitted: its first phase waits for a slot of its own", got)
 	}
-	assertQueuedStatusWrites(t, pool)
+	assertNoStatusWrites(t, pool)
 
-	// The promotion the slot brings, as admission makes it: the child stands in planning (seedAt)
-	// with in_progress written. From here the transitions are the workflow's own again.
 	seedAt(t, pool, record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 		Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "V"}, phase.Planning)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "planner-claim"})
-	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RolePlanner, Claim: "planner-claim",
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-209", claim.RolePlanner)})
+	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-209", Role: claim.RolePlanner, Claim: wakeTokenOf(t, "LEGION-209", claim.RolePlanner),
 		Summary: "the plan", HandoffRecord: "plan", HandoffVersion: 1})
 	if got := phaseOf(t, pool, "LEGION-209"); got != phase.Implementing {
 		t.Fatalf("the child = %s once its planner completed, want implementing", got)
@@ -101,5 +83,117 @@ func TestATransitionWritesTheStatusOfThePhaseItEnters(t *testing.T) {
 	if got := issueRecord(t, pool, "LEGION-209"); got.Status != "in_progress" {
 		t.Fatalf("the child in implementing carries status %q, want in_progress", got.Status)
 	}
-	assertQueuedStatusWrites(t, pool)
+	assertNoStatusWrites(t, pool)
+}
+
+func TestTaskThroughVerifiedCloseWritesNoArchitectDisplayStage(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+
+	check := func(at phase.Phase) {
+		t.Helper()
+		issue := rig.issue(waitRoot)
+		if issue.Phase != at {
+			t.Fatalf("issue stands in %s, want %s", issue.Phase, at)
+		}
+		switch issue.Status {
+		case "", "testing", "needs_review":
+			t.Errorf("daemon stored status %q on the issue in %s", issue.Status, at)
+		}
+		for _, write := range statusWrites(t, rig.pool, waitRoot) {
+			switch write.Status {
+			case "", "testing", "needs_review":
+				t.Errorf("daemon queued Dispatch status %q in %s: %+v", write.Status, at, write)
+			}
+		}
+	}
+	check(phase.Implementing)
+	for _, step := range []struct {
+		trigger TriggerKind
+		to      phase.Phase
+	}{
+		{TriggerImplementationReady, phase.Testing},
+		{TriggerTesterPassed, phase.Reviewing},
+		{TriggerReviewApproved, phase.Accepting},
+		{TriggerSignOff, phase.Retro},
+		{TriggerRetroCompleted, phase.Merging},
+	} {
+		move(t, rig.pool, rig.engine, waitRoot, step.trigger, record.TaskPlace{}, record.PhaseRow{})
+		check(step.to)
+	}
+	takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
+	check(phase.Verifying)
+	for _, write := range queuedStatusRows(t, rig.pool, waitRoot) {
+		if write.Kind == record.CloseStatusRow {
+			t.Fatalf("a close request already waits before the verified-close check: %+v", write)
+		}
+	}
+	issue := rig.issue(waitRoot)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.engine.CloseDelivered(ctx, tx, waitRoot, issue.DispatchStatus)
+	})
+	check(phase.Verifying)
+	event := queuedCloseEvent(t, rig.pool, waitRoot)
+	open := rig.issue(waitRoot)
+	if open.Status == record.DoneStatus || open.ClosedOnChecksAt != nil {
+		t.Fatalf("before the Dispatch close event, the issue has status %q and verification time %v, want open and nil",
+			open.Status, open.ClosedOnChecksAt)
+	}
+	verified := rig.now.Add(17 * time.Second).Truncate(time.Microsecond)
+	event.VerifiedCloseAt = &verified
+	mustTake(t, "Dispatch's verified close", rig.fact(event))
+	check(phase.Done)
+	closed := rig.issue(waitRoot)
+	if closed.Status != record.DoneStatus || closed.ClosedOnChecksAt == nil || !closed.ClosedOnChecksAt.Equal(verified) {
+		t.Fatalf("Dispatch's verified close left status %q and verification time %v, want done and %s",
+			closed.Status, closed.ClosedOnChecksAt, verified)
+	}
+}
+
+func assertNoStatusWrites(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	var queued []string
+	rows, err := pool.Query(t.Context(), `select issue || ': ' || payload::text from outbox where kind = $1 order by id`, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		t.Fatalf("read the queued status writes: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row string
+		if err := rows.Scan(&row); err != nil {
+			t.Fatalf("scan a queued status write: %v", err)
+		}
+		queued = append(queued, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the queued status writes: %v", err)
+	}
+	if len(queued) != 0 {
+		t.Fatalf("queued status writes = %q, want none", queued)
+	}
+}
+
+func assertQueuedStatusWrites(t *testing.T, pool *pgxpool.Pool, want ...statusRow) {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select issue, payload->>'status', payload->>'observedStatus'
+		from outbox where kind = $1 order by id`, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		t.Fatalf("read the queued status writes: %v", err)
+	}
+	defer rows.Close()
+	got := []statusRow{}
+	for rows.Next() {
+		var row statusRow
+		if err := rows.Scan(&row.issue, &row.status, &row.observed); err != nil {
+			t.Fatalf("scan a queued status write: %v", err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the queued status writes: %v", err)
+	}
+	if !reflect.DeepEqual(got, append([]statusRow{}, want...)) {
+		t.Fatalf("queued status writes = %+v, want %+v", got, want)
+	}
 }

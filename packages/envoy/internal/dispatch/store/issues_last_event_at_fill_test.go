@@ -13,32 +13,8 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// newestEventFillMigration is the migration that fills each issue's newest-event pair
-// (last_event_at, last_event_at_seq) from its event of last_seq.
 const newestEventFillMigration = "20261125144002_issues_last_event_at_backfill.up.sql"
 
-// TestTheNewestEventFillNeverWaitsOnAHeldIssueRow holds 20261125144002's fill to
-// R5 of dispatch://INFRA-5791: it never waits on a row lock. A request takes its issues' rows in
-// the order its statements reach them, so a fill that waited for a row a request holds could hold
-// the row that request asks for next, and Postgres would abort one of the two. The fill leaves a
-// held row's pair as it was, which the read probes, and the row's next append writes the pair.
-//
-// Three issues, each with one event and a null pair, are written by COPY. A second transaction
-// takes the row of the middle one `for no key update`, as a request's write does. The fill then
-// runs as its migration file holds it (migrationFiles), on a connection of its own, and the test
-// reads, through the pool, where that backend is until it ends (an ungranted request in pg_locks,
-// lockwaittest.Waiting, and pg_blocking_pids, as storetest.CountLockWaits reads them; that package
-// imports this one): a fill that waits behind the second transaction fails the test. Once the fill
-// has ended, with the row still held, the held issue's pair is null and the other two hold the pair
-// of their event of last_seq. Then the second transaction appends an event to the held issue as
-// this release's QueueAppendWithLogins writes one, and commits, and the issue's pair is that
-// event's.
-//
-// That append is a copy, written by hand here, of the `update issues` of QueueAppendWithLogins
-// (events/broker.go), which package store cannot call: events imports store. So this test cannot
-// fail on the broker; it shows that the next append of the shape the broker writes fills a row
-// the fill skipped. The broker's own write of the pair is held by
-// TestAnIssueAppendWritesTheNewestEventPairOnTheIssueRow (internal/dispatch/events).
 func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,9 +70,6 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 		_, err := filler.Exec(ctx, string(fill))
 		done <- err
 	}()
-	// Its one bound is the test binary's deadline less testwait's margin (testwait.Until): a fill
-	// that waits behind the second transaction fails the test on the pass that reads it there, not
-	// on how long the fill took.
 	testwait.Until(t, fmt.Sprintf("the fill to end while a second transaction holds the row of %s", held), func() (struct{}, bool) {
 		select {
 		case err := <-done:
@@ -182,10 +155,6 @@ func TestTheNewestEventFillNeverWaitsOnAHeldIssueRow(t *testing.T) {
 	}
 }
 
-// statementNamed is how a failure names the statement a backend runs: the first line of its text
-// in pg_stat_activity. For a migration that is the comment naming its file, since Postgres keeps
-// only the start of a long text there (track_activity_query_size) and the fill's text opens with
-// its comments.
 func statementNamed(statement string) string {
 	first, _, _ := strings.Cut(strings.TrimSpace(statement), "\n")
 	return strings.TrimSpace(first)

@@ -24,6 +24,7 @@ package proxyrules
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -34,14 +35,57 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// Allow is one method and path prefix a credential may travel on. A kind's row holds no host,
-// and binds the method and prefix on every host of its kind. A profile's row may hold Host, one
-// of its kind's hosts, and then allows the request on that host alone.
+// Allow is one method and one decoded path or path prefix a credential may travel on.
+// A profile row may narrow its kind's hosts to one. QueryExact is valid for PathExact alone.
 type Allow struct {
-	Method     string `json:"method"`
-	PathPrefix string `json:"pathPrefix"`
-	Host       string `json:"host,omitempty"`
+	Method     string     `json:"method"`
+	PathPrefix string     `json:"pathPrefix,omitempty"`
+	PathExact  string     `json:"pathExact,omitempty"`
+	QueryExact ExactQuery `json:"queryExact,omitzero"`
+	Host       string     `json:"host,omitempty"`
+	// Operation is the request-body check a POST row requires, or "" for any body.
+	Operation string `json:"operation,omitempty"`
 }
+
+// ExactQuery is an optional raw query string. Its zero value leaves the query unconstrained.
+type ExactQuery struct {
+	raw string
+	set bool
+}
+
+// NewExactQuery requires the given raw query, including an empty string.
+func NewExactQuery(raw string) ExactQuery { return ExactQuery{raw: raw, set: true} }
+
+// Value returns the required raw query and whether it was set.
+func (q ExactQuery) Value() (string, bool) { return q.raw, q.set }
+
+func (q ExactQuery) MarshalJSON() ([]byte, error) {
+	if !q.set {
+		return []byte("null"), nil
+	}
+	return json.Marshal(q.raw)
+}
+
+func (q *ExactQuery) UnmarshalJSON(data []byte) error {
+	var raw *string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw == nil {
+		return fmt.Errorf("queryExact must be a string when present")
+	}
+	*q = NewExactQuery(*raw)
+	return nil
+}
+
+const (
+	// OperationQuery allows GraphQL documents of one operation, a read-only query.
+	OperationQuery = "query"
+	// OperationLegionFullSuiteStatus allows only the legion/full-suite status body
+	// on the Legion repository's commit-status endpoint.
+	OperationLegionFullSuiteStatus = "legion-full-suite-status"
+	LegionFullSuiteStatusPrefix    = "/repos/cybermonklabs/legion/statuses/"
+)
 
 type Kind struct {
 	Name      string   `json:"name"`
@@ -134,12 +178,8 @@ type Request struct {
 	Body    string      `json:"body"`
 }
 
-// CipherRepositoryHeader is the request header a command names a repository in, for the
-// broker to mint a GitHub token for that one repository. The broker reads it nowhere yet, and
-// a command may send it all the same, so the proxy removes it from every request it reads
-// (Rewrite, and the sign path of internal/cipher/proxy, which does not go through Rewrite)
-// before it forwards it: no service ever sees it. It is held ASCII-lower-cased, which is how
-// every header name in this package is compared.
+// CipherRepositoryHeader carries an OWNER/REPO hint for installation binding when the path
+// does not name a repository. The proxy removes it before forwarding.
 const CipherRepositoryHeader = "cipher-repository"
 
 // kindNameOK reports whether a kind's name is one lowercase word: a-z alone, never empty.
@@ -155,16 +195,7 @@ func kindNameOK(name string) bool {
 	return true
 }
 
-// Validate reports why the rules are not valid, naming the kind or the binding by its name and
-// its index. It reads the kinds in order, then the bindings, and reports the first failure: a
-// repeated kind name, a kind name that is not one lowercase word, a kind that names no host, or
-// a host that binds the kind nowhere (HostShapeOK); a repeated binding name, a binding that names
-// both a kind and an inline rule, a kind the rules do not declare, or an inline rule that names no
-// host or a host that binds nowhere. A kind binds its credential to at least one host, and a kind
-// of no host would hold every value of the kind back and carry it nowhere, so it is refused here
-// (theorem T4 of the model) rather than left to Decide, which still refuses every proxy request
-// for one ("secret not behind airlock"). Whether it answers nil is the same answer as the Lean
-// model's validate, so a new refusal here is a new refusal there.
+// Validate checks the rule shapes read by the airlock and the Lean model.
 func Validate(rules Rules) error {
 	kinds := make(map[string]bool, len(rules.Kinds))
 	for i, k := range rules.Kinds {
@@ -177,6 +208,9 @@ func Validate(rules Rules) error {
 		}
 		if err := hostsOK(at, k.Hosts); err != nil {
 			return err
+		}
+		if err := checkRoutes(k.Allow); err != nil {
+			return fmt.Errorf("%s: %w", at, err)
 		}
 		kinds[k.Name] = true
 	}
@@ -191,9 +225,15 @@ func Validate(rules Rules) error {
 		case b.Inline == nil && !kinds[b.Kind]:
 			return fmt.Errorf("%s: the kind %q is no kind of the rules", at, b.Kind)
 		}
+		if err := checkRoutes(b.Allow); err != nil {
+			return fmt.Errorf("%s: %w", at, err)
+		}
 		if b.Inline != nil {
 			if err := hostsOK(at, b.Inline.Hosts); err != nil {
 				return err
+			}
+			if err := checkRoutes(b.Inline.Allow); err != nil {
+				return fmt.Errorf("%s: inline: %w", at, err)
 			}
 		}
 		names[b.Name] = true
@@ -232,7 +272,10 @@ func CheckKind(k Kind) error {
 	}
 	for _, a := range k.Allow {
 		if a.Host != "" {
-			return fmt.Errorf("allow row %s %s names the host %q: a kind's row binds every host of its kind, and only a profile's row names one", a.Method, a.PathPrefix, a.Host)
+			return fmt.Errorf("allow row %s %s names the host %q: a kind's row binds every host of its kind, and only a profile's row names one", a.Method, a.path(), a.Host)
+		}
+		if err := CheckRow(a); err != nil {
+			return err
 		}
 	}
 	if k.MaxGrant != "" {
@@ -245,6 +288,54 @@ func CheckKind(k Kind) error {
 		if !ShellName(v) {
 			return fmt.Errorf("variables names %q, which is no shell variable name", v)
 		}
+	}
+	return nil
+}
+
+func (a Allow) path() string {
+	if a.PathExact != "" {
+		return a.PathExact
+	}
+	return a.PathPrefix
+}
+
+func (a Allow) routeError() string {
+	switch {
+	case (a.PathPrefix == "") == (a.PathExact == ""):
+		return "must name exactly one nonempty pathPrefix (path prefix) or pathExact"
+	case a.QueryExact.set && a.PathExact == "":
+		return "can set queryExact only with pathExact"
+	}
+	return ""
+}
+
+func checkRoutes(rows []Allow) error {
+	for i, row := range rows {
+		if why := row.routeError(); why != "" {
+			return fmt.Errorf("allow[%d] %s", i, why)
+		}
+	}
+	return nil
+}
+
+// CheckRow validates the route and the request-body check tied to it.
+func CheckRow(a Allow) error {
+	if why := a.routeError(); why != "" {
+		return fmt.Errorf("allow row %s", why)
+	}
+	switch {
+	case a.Operation == "":
+		return nil
+	case a.Operation == OperationLegionFullSuiteStatus:
+		if a.Method != "POST" || a.PathPrefix != LegionFullSuiteStatusPrefix {
+			return fmt.Errorf("allow row %s %s names %s, which requires POST %s", a.Method, a.path(), a.Operation, LegionFullSuiteStatusPrefix)
+		}
+	case a.Operation == OperationQuery:
+		if a.Method != "POST" {
+			return fmt.Errorf("allow row %s %s names the operation %s, which a GraphQL request carries on a POST alone", a.Method, a.path(), a.Operation)
+		}
+	default:
+		return fmt.Errorf("allow row %s %s names the unknown operation %q", a.Method, a.path(), a.Operation)
 	}
 	return nil
 }
@@ -371,16 +462,59 @@ func HostShapeOK(host string) bool {
 	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
 }
 
+func (a Allow) matches(r *Request) bool {
+	if a.Method != r.Method || a.Host != "" && fold.ASCII(a.Host) != r.ConnectHost || a.routeError() != "" {
+		return false
+	}
+	if a.PathExact != "" {
+		return a.PathExact == r.Path && (!a.QueryExact.set || a.QueryExact.raw == r.Query)
+	}
+	return prefixOK(a.PathPrefix, r.Path)
+}
+
 func allowOK(allow []Allow, r *Request) bool {
 	if allow == nil {
 		return true
 	}
 	for _, a := range allow {
-		if a.Method == r.Method && (a.Host == "" || fold.ASCII(a.Host) == r.ConnectHost) && prefixOK(a.PathPrefix, r.Path) {
+		if a.matches(r) {
 			return true
 		}
 	}
 	return false
+}
+
+// Operation is the GraphQL operation a request Decide admitted is held to: the operation of the
+// rows of its kind's allow, or of its binding's, that admit it, where that list admits it by rows
+// of an operation alone; "" where each list admits it by a row of no operation, or has no allow.
+// The decision does not read it (allowOK): the proxy reads the request's body and holds it to the
+// operation. It shares the route match with allowOK so a body rule cannot be lifted by
+// an unrestricted row for a different raw query.
+func Operation(rules Rules, g Grant, r *Request) string {
+	b := rules.Lookup(g.Secret)
+	if b == nil {
+		return ""
+	}
+	var lists [][]Allow
+	if k := rules.KindOf(b); k != nil {
+		lists = append(lists, k.Allow)
+	}
+	for _, allow := range append(lists, b.Allow) {
+		operation := ""
+		for _, a := range allow {
+			if a.matches(r) {
+				if a.Operation == "" {
+					operation = ""
+					break
+				}
+				operation = a.Operation
+			}
+		}
+		if operation != "" {
+			return operation
+		}
+	}
+	return ""
 }
 
 // AllowHosts is the hosts an allow narrows its kind's to, and whether it narrows them, by
@@ -433,23 +567,32 @@ func PathUnder(prefix string, r *Request) bool {
 		!hasMethodOverride(r) && !hasMethodOverrideParameter(r.Query)
 }
 
-// Covers reports whether old covers row by the conservative cover rule, which may refuse a row
-// old does cover and never accepts one it does not: an old list that is missing (nil) covers
-// every row; otherwise a row of old of the same method covers it when the row's prefix equals the
-// old prefix or continues it at a "/" boundary (prefixOK), and the old row names no host or the
-// row's host. The policy load holds a profile's rows to its kind's allow by it, and `envoy-broker
-// profiles check --against` holds each served name's rows under the new file to its rows under the
-// old one.
+// Covers reports whether an unrestricted list or one valid old row contains all the
+// method, host, path, query and operation choices of row.
 func Covers(old []Allow, row Allow) bool {
+	if CheckRow(row) != nil {
+		return false
+	}
 	if old == nil {
 		return true
 	}
 	for _, o := range old {
-		if o.Method == row.Method && (o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) && prefixOK(o.PathPrefix, row.PathPrefix) {
+		if CheckRow(o) == nil &&
+			o.Method == row.Method &&
+			(o.Host == "" || fold.ASCII(o.Host) == fold.ASCII(row.Host)) &&
+			(o.Operation == "" || o.Operation == row.Operation) &&
+			o.coversRoute(row) {
 			return true
 		}
 	}
 	return false
+}
+
+func (a Allow) coversRoute(row Allow) bool {
+	if a.PathExact != "" {
+		return a.PathExact == row.PathExact && (!a.QueryExact.set || a.QueryExact == row.QueryExact)
+	}
+	return prefixOK(a.PathPrefix, row.path())
 }
 
 func Outside(old, rows []Allow) []Allow {
@@ -703,9 +846,6 @@ func check(rules Rules, g Grant, value string, r *Request) (*Kind, string) {
 	if k == nil {
 		return nil, why
 	}
-	// A request that already carries the real value learnt it somewhere other than this
-	// swap, so the airlock refuses it rather than forwarding it. The scan reads every
-	// header, not only the ones the kind names, and no way is exempt.
 	for _, h := range r.Headers {
 		if Carries(value, h[1]) {
 			return nil, "request already carries the value"

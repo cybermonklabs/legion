@@ -5,12 +5,12 @@ description: How pages are laid out, how to add one, how generated reference pag
 
 This site is an [Astro Starlight](https://starlight.astro.build/) project in `docs/site/` of the
 [Legion repository](https://github.com/cybermonklabs/legion). Every push to `main` publishes it to GitHub
-Pages, and every pull request that touches it builds it, so a broken page or link fails the pull
+Pages, and every merge group that touches it builds it, so a broken page or link stops the pull
 request before it can merge.
 
 ## Building it locally
 
-From the repository root, with Bun, Go and Node.js 22.12 or newer installed:
+From the repository root, with Bun, Bazel and Node.js 22.12 or newer installed:
 
 ```sh
 bun install --cwd docs/site
@@ -82,14 +82,19 @@ generators, and `bun run generate` (part of `dev` and `build`) runs them under t
   build.
 - **Invocation.** It runs from the repository root as `<generator> <absolute content dir>`, where
   the content directory is `docs/site/src/content/docs`. A `.ts` generator runs through Bun.
-- **Binaries.** Before any generator runs, `docs/site/scripts/build-binaries.sh` builds the Go
-  binaries from the same commit and puts them first on the generator's `PATH`: `legion`,
-  `envoy-dispatch`, `envoy-broker`, `agent-secrets` and `agent-secrets-helper`.
+- **Inputs.** Bazel builds the binaries from the same commit, and the generator runner puts them
+  first on `PATH`: `legion`, `legiond`, `envoy-dispatch`, `envoy-broker`, `agent-secrets` and
+  `agent-secrets-helper`.
+  Bazel runs `cipher-refgen` separately; the broker generator installs the pages it wrote.
 - **Output.** It writes its pages, with frontmatter like any other page, under
   `<content dir>/<section>/reference/`. That directory is emptied before the generators run and is
   ignored by git. The sidebar shows it as the section's **Reference** group.
 - **Failure.** A generator that exits non-zero, or exits zero without writing a page, fails the
   build.
+- **Route authentication.** The API generator describes every auth kind that
+  `packages/envoy/internal/dispatch/api/route_callers.go` declares, including routes that need a
+  person's current sign-in and refuse agent tokens. An unknown auth kind fails generation instead
+  of getting a default description.
 
 `generators/legion-skills.ts` is a small example: it lists every skill in `skills/` by the name and
 description in its `SKILL.md`, as [Skills](/legion/legion/reference/skills/).
@@ -97,7 +102,7 @@ description in its `SKILL.md`, as [Skills](/legion/legion/reference/skills/).
 ## Media
 
 The scripts that make screenshots and narrated walkthroughs live in `docs/site/media/`, and its
-README says how to run and extend them. Screenshots are taken in CI before every site build and
+README says how to run them. Screenshots are taken in CI before every site build and
 are not committed; videos are committed with their sources. Only their output goes in
 `docs/site/public/media/`, which the site publishes as it is. A file at `public/media/<path>` is
 published at `/legion/media/<path>`, so a page embeds a screenshot as

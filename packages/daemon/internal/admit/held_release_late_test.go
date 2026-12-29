@@ -7,14 +7,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A release clears the holds it applied in a hook its transaction runs once it has committed, and
-// that hook can run late: on the commit watcher's goroutine, when the store could say only later
-// that the release committed (pg.OnCommit). By then a newer event may have refreshed a held
-// key's summary, or a later Reconcile may have held the key again. Neither is what the release
-// applied, so each stays held for a release of its own.
-
-// lateRelease holds LEGION-1 and LEGION-2 for the Dispatch consumer to reach position 10, and
-// takes the snapshot of both that a release at that position applies.
 func lateRelease(t *testing.T) (*Admission, map[string]heldSummary) {
 	t.Helper()
 	admission := New(record.NewStore(), nil, 1, testProject, nil)
@@ -29,7 +21,6 @@ func lateRelease(t *testing.T) (*Admission, map[string]heldSummary) {
 	return admission, releasing
 }
 
-// stillHeld is the summary admission holds for each key.
 func stillHeld(admission *Admission) map[string]intake.DispatchIssue {
 	admission.mu.Lock()
 	defer admission.mu.Unlock()
@@ -55,7 +46,6 @@ func TestAReleaseClearsOnlyTheHoldsItApplied(t *testing.T) {
 	}
 }
 
-// The rehold writes the summary the release applied, so only the hold itself tells the two apart.
 func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 	t.Parallel()
 	admission, releasing := lateRelease(t)
@@ -68,5 +58,28 @@ func TestAReholdSinceTheReleaseStaysHeld(t *testing.T) {
 	}
 	if got, ok := held["LEGION-2"]; ok {
 		t.Errorf("LEGION-2 held = %+v, want it cleared: the release applied its summary", got)
+	}
+}
+
+func TestAQuietPositionProofCannotReleaseAReplacementHoldAtTheSameTarget(t *testing.T) {
+	t.Parallel()
+	admission, _ := lateRelease(t)
+	version, target := admission.HoldTarget()
+	confirmed := intake.DispatchConsumerPosition{CoveredThrough: target, HoldVersion: version}
+	if got := len(admission.releasable(confirmed)); got != 2 {
+		t.Fatalf("control: proof for hold version %d can release %d roots, want two", version, got)
+	}
+
+	admission.holdDeferred(map[string]intake.DispatchIssue{"LEGION-1": {Key: "LEGION-1", Status: "todo", Seq: 6}}, target)
+	next, sameTarget := admission.HoldTarget()
+	if next == version || sameTarget != target {
+		t.Fatalf("replacement hold = (%d, %d), want a new version at target %d", next, sameTarget, target)
+	}
+	if got := len(admission.releasable(confirmed)); got != 0 {
+		t.Fatalf("the old position can release %d roots after a replacement hold, want zero", got)
+	}
+	confirmed.HoldVersion = next
+	if got := len(admission.releasable(confirmed)); got != 2 {
+		t.Fatalf("confirmation for the replacement hold can release %d roots, want two", got)
 	}
 }

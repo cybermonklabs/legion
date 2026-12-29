@@ -1,12 +1,5 @@
 import type { StepRecord } from "./dispatch-api";
 
-/**
- * The model a step's role was set to and the models that answered its agent, as `dispatch steps`
- * prints them and the issue's Steps tab draws them, so both surfaces read a record alike.
- */
-
-/** What the two texts read of a step record. A Dispatch older than the set model and the answers
- *  sends neither key, so each may be absent. */
 export type StepRecordModels = Pick<StepRecord, "ended_at"> &
   Partial<Pick<StepRecord, "answers" | "set_model">>;
 

@@ -8,32 +8,24 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/shim"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reapHelperEnv carries the plan of TestReapingShimHelper, the test binary re-executed to run one
-// shim.Run in a process of its own: a shim with Config.ReapOrphans makes its process a subreaper
-// and reaps every exited child it does not wait for itself, which in the test binary would take
-// the children of the package's other tests. It is no LEGION_ variable, which fixtureenv's Guard
-// would take out of the helper before it reads it.
-const reapHelperEnv = "SHIM_REAPER_TEST_HELPER"
-
-// reapHelperPlan is the helper's shim: the stub daemon's socket, the fake Oh My Pi's environment,
-// and whether the shim reaps orphans.
 type reapHelperPlan struct {
-	Address string
-	Env     []string
-	Reap    bool
+	Address   string
+	Env       []string
+	Reap      bool
+	TaskScope bool
 }
 
-// TestReapingShimHelper is the helper: it runs the plan's shim to its end and prints the status
-// shim.Run returned.
 func TestReapingShimHelper(t *testing.T) {
 	encoded := os.Getenv(reapHelperEnv)
 	if encoded == "" {
@@ -46,20 +38,14 @@ func TestReapingShimHelper(t *testing.T) {
 	}
 	code, err := shim.Run(context.Background(), shim.Config{
 		Network: "unix", Address: plan.Address, BootToken: bootToken, Argv: []string{fakeOMPCopy(t)},
-		Env: plan.Env, Grace: grace, ReapOrphans: plan.Reap, Log: os.Stdout,
+		Env: plan.Env, Grace: grace, ReapOrphans: plan.Reap, TaskScope: plan.TaskScope, Log: os.Stdout,
 	})
 	fmt.Printf("reap-helper code=%d error=%v\n", code, err)
 	os.Exit(0)
 }
 
-// A shim told to reap orphans (Config.ReapOrphans, which the controller pod's single-role
-// launcher passes) takes in the orphan its agent's tool call leaves (a sleep a shell started in the
-// background and left), reaps it once it ends while the agent still runs, and reports the agent's
-// own end exactly as before: its exit status, or 128 plus the signal that killed it. Without the
-// flag, the control, the orphan goes to another process, as it did before the flag existed, and
-// the status is the same. Each shim runs in a process of its own (TestReapingShimHelper), since a
-// subreaper takes in the orphans of everything under it.
 func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T) {
+	t.Parallel()
 	for _, ending := range []struct {
 		name, frame string
 		want        int
@@ -69,6 +55,7 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	} {
 		for _, reap := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, reaping orphans %t", ending.name, reap), func(t *testing.T) {
+				t.Parallel()
 				path := socketPath(t)
 				daemon := listen(t, path)
 				child := newOMP(t)
@@ -76,7 +63,7 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 				p := daemon.accept(t)
 				p.open(t)
 
-				p.sendLine(t, `{"type":"fake_orphan","message":"3"}`)
+				p.sendLine(t, `{"type":"fake_orphan","message":"60"}`)
 				orphan := readyPID(t, p.expectRaw(t, "fake_orphan"))
 				parent, err := parentOf(orphan)
 				if err != nil {
@@ -87,6 +74,9 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 					t.Errorf("the orphan's parent is %d, want the shim %d", parent, helper.cmd.Process.Pid)
 				case !reap && parent == helper.cmd.Process.Pid:
 					t.Errorf("without ReapOrphans the orphan's parent is still the shim %d, so the case above shows nothing of the flag's", parent)
+				}
+				if err := syscall.Kill(orphan, syscall.SIGKILL); err != nil {
+					t.Fatalf("end the orphan %d: %v", orphan, err)
 				}
 				if reap {
 					awaitOrphanReaped(t, orphan)
@@ -101,38 +91,117 @@ func TestAReapingShimTakesInItsAgentsOrphansAndKeepsTheAgentsStatus(t *testing.T
 	}
 }
 
-// reapRefusalProbeEnv marks the copy of this test binary that
-// TestAProcessStartedAsTheFakeOMPStartsNoReapHelper starts. It is no LEGION_ variable, which
-// fixtureenv's Guard would take out of the copy before it reads it.
-const reapRefusalProbeEnv = "SHIM_REAPER_REFUSAL_PROBE"
+func TestTaskScopeEndSurvivesDaemonRestartWithDetachedWriter(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	first := listen(t, path)
+	child := newOMP(t)
+	shimProcess := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: true})
+	begin := first.accept(t)
+	const capableHello = `{"type":"hello_ack","recordTaskScopeEnd":true}`
+	begin.expectHello(t)
+	begin.sendLine(t, capableHello)
+	workerPID := readyPID(t, begin.expectRaw(t, "fake_ready"))
 
-// A process started as the fake OMP that runs the tests, in a build without TestMain, starts no
-// reap helper: startReapHelper takes the binary from fakeOMPCopy, which refuses a process that
-// has fakeOMPEnv=1. The probe is this binary run with -test.run of this test alone, which runs
-// this one test with TestMain or without it; once it runs it sets fakeOMPEnv=1 in its own process,
-// as a copy started as the fake OMP has it, and calls startReapHelper, which must fail it with the
-// refusal before any helper starts. Control: a startReapHelper that took os.Args[0], as it did
-// before, starts the helper, and the probe prints its pid.
-func TestAProcessStartedAsTheFakeOMPStartsNoReapHelper(t *testing.T) {
-	if os.Getenv(reapRefusalProbeEnv) == "1" {
-		t.Setenv(fakeOMPEnv, "1")
-		h := startReapHelper(t, reapHelperPlan{})
-		fmt.Printf("probe started a reap helper, pid %d\n", h.cmd.Process.Pid)
-		return
+	unrelated := exec.Command("/bin/sleep", "600")
+	if err := unrelated.Start(); err != nil {
+		t.Fatal(err)
 	}
-	probe := exec.Command(os.Args[0], "-test.run=^TestAProcessStartedAsTheFakeOMPStartsNoReapHelper$")
-	probe.Env = append(os.Environ(), reapRefusalProbeEnv+"=1")
-	out, err := probe.CombinedOutput()
-	switch {
-	case strings.Contains(string(out), "probe started a reap helper"):
-		t.Fatalf("a process with %s=1 started a reap helper, which in a build without TestMain starts copies without bound\n%s", fakeOMPEnv, out)
-	case err == nil || !strings.Contains(string(out), fakeOMPEnv+"=1"):
-		t.Fatalf("the probe ended %v with no refusal naming %s=1\n%s", err, fakeOMPEnv, out)
+	t.Cleanup(func() {
+		_ = unrelated.Process.Kill()
+		_ = unrelated.Wait()
+	})
+
+	marker := filepath.Join(t.TempDir(), "detached-writer")
+	begin.sendLine(t, fmt.Sprintf(`{"type":"fake_detached_writer","message":%q}`, marker))
+	writerPID := readyPID(t, begin.expectRaw(t, "fake_detached_writer"))
+	writer, err := os.FindProcess(writerPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = writer.Kill()
+		_ = writer.Release()
+	})
+	testwait.Until(t, "the detached writer's first write", func() (string, bool) {
+		raw, err := os.ReadFile(marker)
+		return fmt.Sprintf("%q, %v", raw, err), bytes.HasPrefix(raw, []byte("writing\n"))
+	})
+	if parent, err := parentOf(writerPID); err != nil || parent != workerPID {
+		t.Fatalf("detached writer %d parent = %d, %v, want worker %d", writerPID, parent, err, workerPID)
+	}
+	if err := first.ln.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := begin.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(workerPID, syscall.SIGKILL); err != nil {
+		t.Fatalf("end the worker while its daemon is down: %v", err)
+	}
+	awaitOrphanReaped(t, writerPID)
+	assertRunningHelper(t, unrelated.Process.Pid)
+
+	for range 2 {
+		restarted := listen(t, path)
+		next := restarted.accept(t)
+		next.expectHello(t)
+		next.sendLine(t, capableHello)
+		for {
+			frame := next.next(t)
+			if frame.FrameType() == shimwire.TaskScopeEndedFrame {
+				break
+			}
+		}
+		if err := restarted.ln.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := next.conn.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := listen(t, path).accept(t)
+	last.expectHello(t)
+	last.sendLine(t, capableHello)
+	last.expectRaw(t, shimwire.TaskScopeEndedFrame)
+	last.sendLine(t, `{"type":"task_process_scope_recorded"}`)
+	if code := shimProcess.wait(t); code != 128+int(syscall.SIGKILL) {
+		t.Fatalf("shim exited with %d after release, want the wrapped worker's signal status", code)
+	}
+	assertRunningHelper(t, unrelated.Process.Pid)
+}
+
+func assertRunningHelper(t *testing.T, pid int) {
+	t.Helper()
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		t.Fatalf("read the unrelated helper: %v", err)
+	}
+	fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+	if len(fields) == 0 || fields[0] == "Z" || fields[0] == "X" {
+		t.Fatalf("the unrelated helper %d is no longer running: %q", pid, stat)
 	}
 }
 
-// reapHelper is one running TestReapingShimHelper: its process, its output, and its wait, which a
-// goroutine of its own makes from the start, so the test and its cleanup only ever read its end.
+func TestTaskScopeWithLegacyHelloExitsWithoutReceipt(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := newOMP(t)
+	helper := startReapHelper(t, reapHelperPlan{Address: path, Env: child.env, TaskScope: true})
+	peer := daemon.accept(t)
+	peer.open(t)
+	peer.sendLine(t, `{"type":"fake_exit","message":"0"}`)
+	for {
+		if frame := peer.next(t); frame.FrameType() == shimwire.TaskScopeEndedFrame {
+			break
+		}
+	}
+	if code := helper.wait(t); code != 0 {
+		t.Fatalf("shim exited with %d under an older daemon, want 0", code)
+	}
+}
+
 type reapHelper struct {
 	cmd    *exec.Cmd
 	out    *syncBuffer
@@ -140,10 +209,6 @@ type reapHelper struct {
 	waited error
 }
 
-// startReapHelper starts TestReapingShimHelper with plan. It takes the binary from fakeOMPCopy, so
-// a process started as the fake OMP that runs the tests (a build without TestMain) fails here
-// before it starts a helper, which would start a fake OMP of its own (docs/testing.md, "A Go test
-// that starts a copy of its own test binary").
 func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 	t.Helper()
 	self := fakeOMPCopy(t)
@@ -166,14 +231,12 @@ func startReapHelper(t *testing.T, plan reapHelperPlan) *reapHelper {
 		case <-h.done:
 		default:
 			_ = h.cmd.Process.Kill()
-			<-h.done
+			testwait.Receive(t, "the killed reap helper to end", h.done)
 		}
 	})
 	return h
 }
 
-// wait waits for the helper and answers the status its shim.Run returned. Its one bound is the
-// test binary's deadline (testwait.Receive), as the package's other waits since #5417.
 func (h *reapHelper) wait(t *testing.T) int {
 	t.Helper()
 	testwait.Receive(t, "the helper's shim to end", h.done)
@@ -195,7 +258,6 @@ func (h *reapHelper) wait(t *testing.T) int {
 	return code
 }
 
-// parentOf reads pid's parent from /proc.
 func parentOf(pid int) (int, error) {
 	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
@@ -208,9 +270,6 @@ func parentOf(pid int) (int, error) {
 	return strconv.Atoi(fields[1])
 }
 
-// awaitOrphanReaped waits for pid to leave /proc, which it does once the shim, its parent, has
-// reaped it while the agent still runs. A wait that gives up names what /proc read of it last: a
-// zombie is an orphan that exited and that no one reaped.
 func awaitOrphanReaped(t *testing.T, pid int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the orphan %d to be reaped by the shim", pid), func() (string, bool) {

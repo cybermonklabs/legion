@@ -28,7 +28,7 @@ type nativeAnswerTransport struct {
 }
 
 func (f nativeAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/graphql" {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
 		return http.DefaultTransport.RoundTrip(request)
 	}
 	if f.err != nil {
@@ -103,7 +103,7 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 				token = "ghu_user_invented"
 				as = UserCredential(token, 77)
 			}
-			body, status, header, err := client.graphQLAs(ctx, as, "query { rateLimit { cost } }", nil, responseLimit)
+			body, status, header, _, err := client.graphQLAs(ctx, as, "query { rateLimit { cost } }", nil, responseLimit, GraphQLTargeted)
 			if row.transport.bodyError && (!errors.Is(err, errNativeBodyTransfer) || string(body) != row.transport.body ||
 				status != max(row.transport.status, http.StatusOK) || header.Get("X-RateLimit-Resource") != "graphql") {
 				t.Fatalf("received priced body or its error was lost: body %q, status %d, header %v, error %v", body, status, header, err)
@@ -154,6 +154,93 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 	}
 }
 
+type askedCostTransport struct{ cost int64 }
+
+func (f askedCostTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
+		return http.DefaultTransport.RoundTrip(request)
+	}
+	var sent struct {
+		Query string `json:"query"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+		return nil, err
+	}
+	body := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"SUCCESS",` +
+		`"description":"ok","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z"}}}}`
+	if strings.Contains(strings.Join(strings.Fields(sent.Query), ""), "rateLimit{cost}") {
+		body += `,"rateLimit":{"cost":` + strconv.FormatInt(f.cost, 10) + `}`
+	}
+	body += `}}`
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
+		Header: http.Header{"X-Ratelimit-Resource": {"graphql"}}}, nil
+}
+
+// The CI repair's status query is priced from its own answer: it asks for rateLimit { cost }, so its
+// receipt carries the cost GitHub names for that query, which a drain test records against the
+// GraphQL window. The fake names the cost only to a query that asks for it, as GitHub does, and
+// names 7 points, so a flat charge of one point for the query does not pass. The control: the
+// query without rateLimit { cost } leaves its receipt unpriced.
+func TestTheStatusQuerysReceiptIsPricedFromItsOwnAnswer(t *testing.T) {
+	variables := map[string]any{"owner": "acme", "name": "widgets", "oid": checkRunCommit, "context": "ci/marked"}
+	for _, row := range []struct {
+		name   string
+		query  func(ctx context.Context, client *Client, token string) error
+		priced bool
+	}{
+		{"the status query", func(ctx context.Context, client *Client, token string) error {
+			_, status, err := client.StatusContextJSON(ctx, token, "acme", "widgets", checkRunCommit, "ci/marked")
+			if err == nil && status != http.StatusOK {
+				return fmt.Errorf("StatusContextJSON answered %d", status)
+			}
+			return err
+		}, true},
+		{"the query without rateLimit { cost }", func(ctx context.Context, client *Client, token string) error {
+			_, _, _, err := client.GraphQL(ctx, token, strings.Replace(statusContextQuery, "rateLimit{cost}", "", 1), variables)
+			return err
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var out logtest.Buffer
+			stream := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "test-instance", Revision: "fixture-revision"},
+				slog.New(slog.NewJSONHandler(&out, nil)), time.Now)
+			counter := githubrate.NewCounter()
+			counter.SetReceiptStream(stream)
+			_, client := startRateGitHub(t, WithRateCounter(counter), WithHTTPClient(&http.Client{Transport: askedCostTransport{cost: 7}}))
+			token, err := client.Token(t.Context(), 7)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := row.query(githubrate.WithCaller(t.Context(), "ci_repair"), client, token); err != nil {
+				t.Fatal(err)
+			}
+			stream.Close()
+			var start, price githubrate.Receipt
+			for _, line := range logtest.JSONLines(t, out.String()) {
+				encoded, _ := json.Marshal(line)
+				var receipt githubrate.Receipt
+				if err := json.Unmarshal(encoded, &receipt); err != nil {
+					t.Fatal(err)
+				}
+				switch {
+				case receipt.Kind == "attempt" && receipt.API == "graphql":
+					start = receipt
+				case receipt.Kind == "price":
+					price = receipt
+				}
+			}
+			switch {
+			case start.Attempt == 0 || price.Attempt != start.Attempt:
+				t.Fatalf("the query's receipts: attempt %+v, price %+v, want a price for the attempt\n%s", start, price, out.String())
+			case row.priced && (price.Outcome != "priced" || price.Amount == nil || *price.Amount != 7):
+				t.Fatalf("the status query's price %+v, want the attempt priced at the 7 points its answer names\n%s", price, out.String())
+			case !row.priced && (price.Outcome != "unpriced" || price.Amount != nil):
+				t.Fatalf("the query without its cost's price %+v, want it unpriced\n%s", price, out.String())
+			}
+		})
+	}
+}
+
 type nativeCheckingBody struct {
 	io.ReadCloser
 	check func()
@@ -179,7 +266,7 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 			var calls RequestCounter
 			read := false
 			transport := restTransport(func(request *http.Request) (*http.Response, error) {
-				if request.URL.Path != "/repos/acme/widgets/pulls/1" {
+				if !strings.HasSuffix(request.URL.Path, "/repos/acme/widgets/pulls/1") {
 					return http.DefaultTransport.RoundTrip(request)
 				}
 				body := &nativeCheckingBody{ReadCloser: io.NopCloser(strings.NewReader(`{"id":1}`)), check: func() {
@@ -211,12 +298,10 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 	}
 }
 
-// tokenAnswerTransport answers the GraphQL calls made with userToken unpriced and every other one
-// priced at 7 points, and sends every other request on to the fake GitHub.
 type tokenAnswerTransport struct{ userToken string }
 
 func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if request.URL.Path != "/graphql" {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
 		return http.DefaultTransport.RoundTrip(request)
 	}
 	body := `{"data":{"rateLimit":{"cost":7},"repository":null}}`
@@ -226,15 +311,6 @@ func (f tokenAnswerTransport) RoundTrip(request *http.Request) (*http.Response, 
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"X-Ratelimit-Resource": {"graphql"}}}, nil
 }
 
-// A linked person's user-token reads, sent through the production client into the native receipt
-// stream and read back by githubrate.ReadNativeCost, leave an otherwise-complete installation-cost
-// interval complete: the judged caller's installation charges and budget verdicts are those of its
-// installation-token calls alone, and the user-token reads, made by the judged caller and by
-// another caller, the GraphQL ones unpriced, and one sent after more than the counter keeps a
-// registration, are totalled apart with no installation. The same token bytes sent as a credential
-// a fresh counter never registered still make the interval incomplete. The receipts, manifest and
-// membership are the test's artifacts (go test -artifacts), so the github-native-cost command can
-// read them too.
 func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -277,7 +353,6 @@ func TestNativeCostCountsALinkedUsersReadsAsNoInstallations(t *testing.T) {
 			if row.user {
 				as = UserCredential(userToken, 77)
 			}
-			// The answers are no repository's; only the receipts the reads leave matter here.
 			for _, caller := range []string{judged, other} {
 				ctx := githubrate.WithCaller(t.Context(), caller)
 				_, _ = client.RepositoryAuthorityREST(ctx, as, "acme", "widgets")

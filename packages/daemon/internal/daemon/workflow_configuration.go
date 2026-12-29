@@ -1,18 +1,104 @@
 package daemon
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// useRankWake lets a committed admission ask wake the reader without blocking the pass.
+func (w *workflowRuntime) configureTaskWorkflow(cfg config.Config, client *dispatch.HTTPClient) error {
+	deployment := cfg.Deployment()
+	project := cfg.Projects[cfg.Project]
+	var defaults []taskgraph.Role
+	for _, step := range project.RunsByDefault() {
+		role := deployment.Roles[step.Role]
+		together := step.Together || project.DefaultSteps == nil && step.Role == "reviewer"
+		defaults = append(defaults, taskgraph.Role{
+			Name: step.Role, Agent: step.Key, Type: string(role.Type), Model: role.Model, Together: together,
+		})
+	}
+	w.taskReady = make(chan struct{})
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		if err := w.recordEventPriorities(ctx, snapshot, hint); err != nil {
+			return err
+		}
+		return w.applyTaskSnapshot(ctx, snapshot, client, defaults)
+	})
+	if err != nil {
+		return err
+	}
+	queue.prepare = w.prepareTaskWorkflow
+	queue.offerClosedChildCheckNotice = w.offerClosedChildCheckNotice
+	queue.lifecycleHandlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	queue.retained = func(ctx context.Context, project string) ([]string, error) {
+		importing, err := w.bootStore.PendingTaskWorkflowImports(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		held, err := w.bootStore.HeldTaskIssues(ctx, project)
+		if err != nil {
+			return nil, err
+		}
+		slotted, err := store.ReadOnly(ctx, w.pool, "read the project's admitted task issues", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+			rows, err := tx.Query(ctx, `select s.issue from slots s join issues i on i.key = s.issue
+				where i.project = $1 order by s.index, s.issue`, project)
+			if err != nil {
+				return nil, err
+			}
+			return pgx.CollectRows(rows, pgx.RowTo[string])
+		})
+		return append(append(importing, held...), slotted...), err
+	}
+	queue.life = w.life
+	queue.ready = w.taskReady
+	queue.bootPass = w.bootRecord
+	w.taskIssues = queue
+	w.admission.UseTaskReader(func(issue string) {
+		w.readAdmittedTask(issue)
+		w.wakeAdmittedArchitect(issue)
+	})
+	w.admission.UseTaskAdmission(client.WorkflowSnapshot, w.wakeIssueReconcile)
+	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
+	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
+	w.admission.UseTaskGrantFence(func(ctx context.Context, r record.SlotReservation) (int64, error) {
+		check := func() (int64, error) {
+			return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, r.MoveToActive)
+		}
+		if !r.MoveToActive || r.LocalRevision > r.Revision {
+			return check()
+		}
+		var revision int64
+		var cleanupErr error
+		err := intake.WriteOwnStatus(ctx, w.pool, w.records, intake.OwnWrite{
+			Asker: record.OwnWriteAsker{Issue: r.Issue, ReadingSeq: r.Revision, Status: "in_progress",
+				Operation: "legion:admission:" + r.ID},
+			RetakesSameWrite: true,
+			Send: func(_ record.OwnWriteAsker, _ bool) (bool, error) {
+				var err error
+				revision, err = check()
+				return revision == 0 && err == nil, err
+			},
+			DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
+		})
+		return revision, errors.Join(err, cleanupErr)
+	})
+	return nil
+}
+
 func (w *workflowRuntime) useRankWake() {
 	w.rankWake = make(chan struct{}, 1)
 	w.admission.UseRankReads(func() {
@@ -23,72 +109,49 @@ func (w *workflowRuntime) useRankWake() {
 	})
 }
 
-// engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
-// login from its boot lease: its own project's production_check is the role that works the checks
-// a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
-// a step and each role of `roles`, each with its type, its model and its harness, and the listed
-// models) is the engine's, which a stored step takes the type of its role from, through
-// plan.RolesOf (the type the plan's own role gives, else the deployment's), and its own project's
-// declared experiments are what each issue the engine records is drawn for. hookPrompts are the
-// words boot read for the hooks that name a file (readBoot), which engineHooks puts in the place of
-// each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
-		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
-		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
+		Project: cfg.Project, Steps: cfg.Gates.Steps(),
+		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound,
+		GoalCheckInterval:   cfg.GoalCheckInterval,
+		TaskPluginFloor:     api.TaskPluginFloor(),
+		LaunchFailureLimit:  cfg.LaunchFailureLimit,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
 		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
+		CommentReviews:      project.CommentReviews,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
 	}
 }
 
-// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
-// the daemon's one clock (workflowAdmission), and the chain every fact applies through
-// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
-// tests composes its handlers with it too, so it runs the daemon's own chain.
-func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
-	engine := workflow.New(records, engineCfg, log)
+func promptReview(cfg config.Config) prompts.Review {
+	if cfg.Projects[cfg.Project].CommentReviews {
+		return prompts.ReviewComment
+	}
+	return prompts.ReviewApprove
+}
+
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, core workflow.CoreDoor, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	if len(cfg.CodexIssues) != 0 {
+		records = codexAdmissionRecords{Store: records, cfg: cfg}
+	}
+	engine := workflow.New(records, engineCfg, log, core)
 	admission := workflowAdmission(records, engine, cfg, clock, log)
 	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
 }
 
-// workflowAdmission is the workflow's admission over records and engine, as openWorkflow builds it
-// from cfg, on the daemon's one clock. The state's architect-stalled arms are this admission's
-// reading (source.architectStalls), so the state fixtures build theirs with it too
-// (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds).
 func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config.Config, clock func() time.Time, log *slog.Logger) *admit.Admission {
 	admission := admit.New(records, engine, cfg.AdmissionCap, cfg.Project, log)
-	// The admission stamps and measures on the same one clock as the engine, so the
-	// architect-stalled arms the state serves are judged at the state's own instant.
 	admission.UseClock(clock)
-	// The project's declared experiments decide what each unit admission records is drawn for.
-	// A project whose file writes neither the `memory` block nor an `experiments` key declares
-	// the memory experiment all the same, at mode off, whose draw records each new tree at no
-	// variant (config.Project.ExperimentsDeclared).
 	admission.UseExperiments(cfg.ExperimentsDeclared())
-	// `stalled_tree_notice_hours` is the bound the admission pass tells the controller a tree
-	// has stopped at: the loader gives six hours to a file that names no key, so the pass
-	// always runs under a number somebody chose.
-	admission.UseStalledTreeNotice(cfg.StalledTreeNotice)
-	// The bounds `worker_silence_minutes` and `worker_background_hours` set are what the tick's
-	// silent list is read against (admit's UseWorkerSilence, config.Config.WorkerSilence and
-	// config.Config.WorkerBackground).
-	admission.UseWorkerSilence(cfg.WorkerSilence, cfg.WorkerBackground)
-	// legion.yaml's P0 bound is the bound every pass admits under while no value set while the
-	// daemon runs stands (admit's UseP0Bound, config.Config.AdmissionP0Bound).
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
 	return admission
 }
 
-// engineHooks is the deployment's hooks as the engine runs them (workflow.Hook): each hook's own
-// words, from the key where it wrote them and from prompts where it named a file instead, so the
-// engine reads no file and holds no path. A deployment that configures no hook gets none.
 func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook {
 	if len(hooks) == 0 {
 		return nil
@@ -105,20 +168,4 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 		})
 	}
 	return running
-}
-
-// deploymentApps is each role the deployment defines with the App its github_app names: the
-// implement App for `implement`, the review App otherwise, review being the setting's default.
-// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
-// decision.
-func deploymentApps(roles []config.Role) appauth.DeploymentApps {
-	apps := make(appauth.DeploymentApps, len(roles))
-	for _, role := range roles {
-		app := appauth.Review
-		if role.GitHubApp == config.RoleAppImplement {
-			app = appauth.Implement
-		}
-		apps[role.Name] = app
-	}
-	return apps
 }

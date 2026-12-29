@@ -19,8 +19,12 @@ the script prints `usage: LOGGING_PROJECT=<project of the container logs> python
 This public repository names no such project, so the script refuses an unset or empty `LOGGING_PROJECT` before it reads anything:
 it prints `required environment variable LOGGING_PROJECT is unset or empty` on stderr and exits 2.
 
-For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the log lines that hold `method=<method> route=<route> `, with `--limit=200000` and `--format=value(textPayload)`, so `gcloud` prints one log line for each entry.
-The first five routes read the web app's requests alone, the lines that carry `web_build=` (the page's own build), which are the check's cohort;
+For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the access lines (`dispatch: request`) whose method and route are the route's, with `--limit=200000` and `--format=json`, so `gcloud` prints each entry whole.
+It reads each line by its members' names: a JSON object in the entry's `jsonPayload`, a flat JSON object encoded as the entry's `textPayload` string, or slog's historical `key=value` text in `textPayload`.
+Encoded objects may use JSON whitespace, any member order and escaped string contents, but no nested objects or arrays.
+The outgoing filter selects all three forms; the script then requires the JSON object's top-level `message`, or the historical text line's `msg`, to equal `dispatch: request` exactly.
+It keeps only lines whose own `method` and `route` match the route, so a warning or a line the filter matched inside another field, such as a quoted user agent, counts for nothing.
+The first five routes read the web app's requests alone, the lines that carry `web_build` (the page's own build), which are the check's cohort;
 the sixth reads the ask read for every caller.
 
 | label | cohort | request |
@@ -52,9 +56,9 @@ Each route's line then begins with the label padded to 26 characters, the cohort
   The count is of every line `gcloud` printed, before the `elapsed_ms` filter.
   The script still reads and prints every other route, and then exits 2.
 
-- `not read, gcloud exited <status>: <gcloud's error>`, or `not read, gcloud could not start: <the error>`
+- `not read, gcloud exited <status>: <gcloud's error>`, `not read, gcloud could not start: <the error>`, or `not read, gcloud printed no JSON: <the error>`
 
-  the `gcloud` read failed, or no `gcloud` could be started, so the route gives no figures.
+  the `gcloud` read failed, no `gcloud` could be started, or it printed no list of entries, so the route gives no figures.
   `gcloud`'s error output is printed on the route's line, its whitespace folded to single spaces.
   The script still reads and prints every other route, and then exits 2.
 
@@ -63,13 +67,9 @@ counted as 0, such a line can only lower the column's 90th percentile.
 A column that no line carries prints `n/a`, as in `db_wait_ms p90=n/a (25 left out)`.
 A route whose read is under the limit and whose lines all carry every key prints its line in the format earlier readings were printed in, byte for byte, so a reading compares with them.
 
-The script exits 0 when it measured every route or found it pending, and 2 when it could not measure a route: a read that reached the limit, or a `gcloud` read that failed.
+The script exits 0 when it measured every route or found it pending, and 2 when it could not measure a route: a read that reached the limit, a `gcloud` read that failed, or one that printed no JSON list of entries.
 It exits 2 too, before it reads anything, for a run without exactly two arguments or with an unset or empty `LOGGING_PROJECT`.
 It judges no bound: the check compares each route's 90th percentile with 100 ms.
 A `gcloud` read that succeeds passes its error output, such as a warning, through to stderr.
 
-## Its test
-
-`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints the log lines a row gives each route's query and records the arguments it was given.
-Its rows hold the nearest rank, for each percentile and for a database column, at sizes where an index of round(p × (n − 1)) picks another value (one rank low for the 90th percentile of 26, 28 and 29 values and the 99th of 70, one rank high for the 50th of 28); the limit; a `gcloud` that fails and one that cannot start; the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`; and the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script.
-`bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.
+`bazel test --config=ci //scripts/e2e/lib:dispatch_access_log_test` checks outgoing filters against a mixed historical-text, structured-JSON and encoded-JSON window, checks web and all-caller counts and percentiles, excludes warnings and fields inside quoted user agents, and rejects nonnumeric timing members.

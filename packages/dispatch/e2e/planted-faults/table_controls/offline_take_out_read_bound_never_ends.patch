@@ -6,12 +6,15 @@ selection bar never goes.
 
 --- a/packages/dispatch/web/src/api/read-bound.ts
 +++ b/packages/dispatch/web/src/api/read-bound.ts
-@@ -36,7 +36,7 @@ export function readWithinBound(read: Promise<unknown>): Promise<string | undefined> {
+@@ -16,10 +16,7 @@
+ 
+ export function readWithinBound(read: Promise<unknown>): Promise<string | undefined> {
    const { promise, resolve } = Promise.withResolvers<string | undefined>();
-   const bound = setTimeout(
-     () => resolve(unsettledReason(REQUEST_DEADLINE_MS)),
+-  const bound = setTimeout(
+-    () => resolve(unsettledReason(REQUEST_DEADLINE_MS)),
 -    REQUEST_DEADLINE_MS
-+    2_147_483_647
-   );
+-  );
++  const bound = setTimeout(() => resolve(unsettledReason(REQUEST_DEADLINE_MS)), 2_147_483_647);
    const settled = () => {
      clearTimeout(bound);
+     resolve(undefined);

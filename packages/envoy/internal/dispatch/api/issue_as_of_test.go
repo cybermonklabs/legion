@@ -1,6 +1,6 @@
 // issue_as_of_test.go holds two parts of the issue read and the issue listing at a cut that the
-// shadows do not give (issue_as_of.go): whether a priority was live at the cut, and the members
-// of a component attachment, which keep no history.
+// shadows do not give (issue_as_of.go): whether a priority was live at the cut, and the members of a
+// component attachment, which keep no history.
 package api
 
 import (
@@ -10,13 +10,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// newIssueAtCutServer is a test server with the test hooks in, and settle, which finishes what
-// the writes so far left running: the documents' settlements, the server's detached work and the
-// event horizon.
 func newIssueAtCutServer(t *testing.T) (http.Handler, *store.Store, func()) {
 	t.Helper()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
@@ -29,8 +27,6 @@ func newIssueAtCutServer(t *testing.T) (http.Handler, *store.Store, func()) {
 	return handler, database, settle
 }
 
-// readAsAlice reads target as alice and fails the test unless it answers 200. It answers the
-// decoded body and the members that Dispatch-As-Of-Absent names.
 func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, []string) {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -40,7 +36,6 @@ func readAsAlice[T any](t *testing.T, handler http.Handler, target string) (T, [
 	return decodeBody[T](t, response), absentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader))
 }
 
-// advanceIDs is the id of each priority that an issue or a listing row advances.
 func advanceIDs(advances []model.IssueAdvance) []string {
 	ids := make([]string, len(advances))
 	for index, advance := range advances {
@@ -49,11 +44,10 @@ func advanceIDs(advances []model.IssueAdvance) []string {
 	return ids
 }
 
-// listedRow is the listing row of key, and false when the listing holds none.
-func listedRow(rows []model.IssueSummary, key string) (model.IssueSummary, bool) {
-	index := slices.IndexFunc(rows, func(row model.IssueSummary) bool { return row.Key == key })
+func listedRow(rows []displaymodel.IssueSummary, key string) (displaymodel.IssueSummary, bool) {
+	index := slices.IndexFunc(rows, func(row displaymodel.IssueSummary) bool { return row.Key == key })
 	if index < 0 {
-		return model.IssueSummary{}, false
+		return displaymodel.IssueSummary{}, false
 	}
 	return rows[index], true
 }
@@ -88,19 +82,19 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 		t.Errorf("the issue read at the cut advances %v, want [%s]: the priority was live at the cut", advanceIDs(read.Advances), priority)
 	}
 
-	present, _ := readAsAlice[[]model.IssueSummary](t, handler, listTarget)
+	present, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, listTarget)
 	if row, listed := listedRow(present, issue.Key); !listed || len(row.Advances) != 0 {
 		t.Fatalf("the present listing row of %s is %+v (listed %t), want it with no advance", issue.Key, row, listed)
 	}
-	atCut, _ := readAsAlice[[]model.IssueSummary](t, handler, withAsOf(t, listTarget, cut))
+	atCut, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, withAsOf(t, listTarget, cut))
 	if row, listed := listedRow(atCut, issue.Key); !listed || !slices.Equal(advanceIDs(row.Advances), []string{priority}) {
 		t.Errorf("the listing row of %s at the cut advances %v (listed %t), want [%s]", issue.Key, advanceIDs(row.Advances), listed, priority)
 	}
 
-	if present, _ := readAsAlice[[]model.IssueSummary](t, handler, filterTarget); len(present) != 0 {
+	if present, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, filterTarget); len(present) != 0 {
 		t.Fatalf("the present listing of the work that advances %s lists %d issues, want none: the priority is gone", priority, len(present))
 	}
-	filtered, _ := readAsAlice[[]model.IssueSummary](t, handler, withAsOf(t, filterTarget, cut))
+	filtered, _ := readAsAlice[[]displaymodel.IssueSummary](t, handler, withAsOf(t, filterTarget, cut))
 	if _, listed := listedRow(filtered, issue.Key); !listed {
 		t.Errorf("the listing at the cut of the work that advances %s lists %d issues without %s: the issue advanced the live priority then", priority, len(filtered), issue.Key)
 	}
@@ -192,10 +186,6 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	}
 }
 
-// componentsAtCut says each way the components of answer, an issue read or a listing row at the
-// cut whose answer named absent, are not the attachment that stood then: mode and inherited_from
-// as given, and either ids and unknown left out, with pointer/ids and pointer/unknown named, or
-// both given as empty lists.
 func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inherits string, leftOut bool) []string {
 	components, _ := answer["components"].(map[string]any)
 	var problems []string
@@ -217,7 +207,6 @@ func componentsAtCut(answer map[string]any, absent []string, pointer, mode, inhe
 			problems = append(problems, "it gives "+member+" "+abbreviateValue(value)+" (given "+abbreviateValue(given)+"), want []: an attachment of mode none held no member then")
 		}
 	}
-	// In an issue read the pointers name this issue alone; in a listing they name every row.
 	if !leftOut && pointer == "/components" && slices.ContainsFunc(absent, func(named string) bool { return named == pointer+"/ids" || named == pointer+"/unknown" }) {
 		problems = append(problems, "it names "+abbreviateValue(absent)+" absent for an attachment of mode none")
 	}

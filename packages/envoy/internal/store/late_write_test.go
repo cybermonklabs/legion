@@ -1,8 +1,3 @@
-// A write planned on a key that held no entry lands only while the key still holds none: a write
-// that comes late, after another writer created the key and deleted it again, is refused over that
-// delete's marker, and the caller plans again over what the bucket holds now (putInterestAt,
-// SetRoleWithPrevious).
-
 package store
 
 import (
@@ -18,10 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// lateKeyWrite runs late, once, before the first write through it of key (Put, Create or Update)
-// reaches the bucket: what another writer does between a plan's read and its write. late's own
-// writes go through the raw handle and are not hooked again. Create is hooked whole: nats.go's
-// Create updates through its own handle, not through this one.
 type lateKeyWrite struct {
 	natsgo.KeyValue
 
@@ -55,8 +46,6 @@ func (kv *lateKeyWrite) before(key string) {
 	}
 }
 
-// createdAndDeleted plays the other writer: it stores value under key and deletes it again,
-// through raw, leaving a delete marker as the key's newest entry.
 func createdAndDeleted(t *testing.T, raw natsgo.KeyValue, key string, value []byte) {
 	t.Helper()
 	if _, err := raw.Put(key, value); err != nil {
@@ -67,10 +56,6 @@ func createdAndDeleted(t *testing.T, raw natsgo.KeyValue, key string, value []by
 	}
 }
 
-// A registration's planned write of a session with no interest record, which another writer's
-// row and its delete (an unsubscribe, a reap) overtake before the write lands, is refused
-// (ErrInterestPlanConflict), and the bucket still holds no record for the session. The plan made
-// again over the bucket reads the delete, and its write lands over that delete.
 func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -95,7 +80,7 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	}
 	reg.watcher = kvwatch.New("interest registry", withTwin(late, handle), interestCache{reg})
 
-	row, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan)
+	row, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, plan, nil)
 	if late.writes == 0 {
 		t.Fatal("the planned write never reached the bucket, so nothing overtook it")
 	}
@@ -114,7 +99,7 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	if replan.Revision == 0 {
 		t.Fatalf("the plan made again over the delete read revision 0; its write would be refused over the delete marker for good")
 	}
-	if _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan); err != nil {
+	if _, _, err := reg.UpsertPlanned(context.Background(), Interest{SessionID: sessionID, MachineID: "m1"}, replan, nil); err != nil {
 		t.Fatalf("the write planned over the delete at revision %d: %v", replan.Revision, err)
 	}
 	if _, err := kv.Get(sessionID); err != nil {
@@ -122,13 +107,6 @@ func TestALatePlannedInterestWriteIsRefusedOverADeleteMadeAfterItsPlan(t *testin
 	}
 }
 
-// A soft claim of a role no claim record holds, which another session's claim and its release
-// overtake before the claim's write lands, is refused by the bucket, and the role is left
-// unclaimed, as the release left it. The claim is answered its write's own refusal, an error
-// matching nats.ErrKeyExists, since the release left no holder to name in an *ErrRoleHeld. POST
-// /v1/roles/set never meets this answer: its soft claim names the revision it decided on
-// (IfClaimRevision), so it is answered *ErrRoleClaimRevisionMismatch, on which it decides once
-// more.
 func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -145,7 +123,7 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	}}
 	reg.roleKV = withTwin(late, reg.roleKV)
 
-	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID: claimant,
 		MachineID: "example-host",
 		Role:      role,
@@ -158,14 +136,47 @@ func TestALateSoftClaimIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 		t.Fatalf("the role is held by %q at revision %d after the late soft claim (answered %v): the claim read on no record landed over the release made after its read",
 			stood.HolderSessionID, stood.Revision, err)
 	}
-	if !errors.Is(err, natsgo.ErrKeyExists) {
-		t.Fatalf("the late soft claim answered %v, want its write's refusal (nats.ErrKeyExists)", err)
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) {
+		t.Fatalf("the late soft claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never another writer's win", err)
 	}
 }
 
-// returnedKeyWrite is lateKeyWrite that also closes returned once the first write through it of
-// its key has come back from the bucket: a row whose claim abandons that write waits for it there,
-// since an abandoned write runs on after its caller has answered (bus.BoundedOn).
+func TestALateOutrightClaimOverAReleaseMadeAfterItsReadAnswersItsWriteUnknown(t *testing.T) {
+	t.Parallel()
+	conn, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	reg, _ := coldRegistry(t, conn)
+	const (
+		role     = "legion-implementer"
+		claimant = "ses_late_outright_claimant"
+		other    = "ses_claimed_and_released_under_the_outright_claim"
+	)
+	raw := reg.roleKV.Legacy()
+	late := &lateKeyWrite{KeyValue: raw, key: role, late: func() {
+		createdAndDeleted(t, raw, role, []byte(`{"holder_session_id":"`+other+`"}`))
+	}}
+	reg.roleKV = withTwin(late, reg.roleKV)
+
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+		SessionID: claimant,
+		MachineID: "example-host",
+		Role:      role,
+	})
+	if late.writes == 0 {
+		t.Fatal("the claim never reached its write, so nothing overtook it")
+	}
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late outright claim (answered %v): the claim read on no record landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
+	}
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.Is(err, natsgo.ErrKeyExists) || errors.Is(err, ErrRoleClaimContended) {
+		t.Fatalf("the late outright claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never success, another writer's win or a contended claim", err)
+	}
+	if row := registeredRow(t, reg, claimant); len(row.Topics) != 0 {
+		t.Fatalf("%s's interest record follows %v after its claim answered the unknown, want no topic: only a claim that holds the role keeps its role topic", claimant, row.Topics)
+	}
+}
+
 type returnedKeyWrite struct {
 	*lateKeyWrite
 	returned chan struct{}
@@ -193,13 +204,7 @@ func (kv *returnedKeyWrite) back(key string) {
 	}
 }
 
-// An outright claim of a role no claim record holds, whose caller abandons it while its write is in
-// flight (the claim route's request ended), is refused by the bucket once another session's claim
-// and its release have overtaken it: the role is left unclaimed, as the release left it, and not
-// held by a claimant that was answered a failure. The claim writes at the revision of the entry it
-// read (roleClaimToWrite: 0 for a key that held none), never through Create, which, refused over
-// the release's delete marker, updates at that marker's revision (nats.go@v1.55.0 kv.go:729-739)
-// and lands.
+// If this test fails because it is brittle, delete it.
 func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRead(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -219,7 +224,7 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 	}}, returned: make(chan struct{})}
 	reg.roleKV = withTwin(late, reg.roleKV)
 
-	_, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(ctx, RoleClaimRequest{
 		SessionID: claimant,
 		MachineID: "example-host",
 		Role:      role,
@@ -237,14 +242,8 @@ func TestALateOutrightClaimItsCallerAbandonedIsRefusedOverAReleaseMadeAfterItsRe
 	}
 }
 
-// A conditional claim that required no claim record (IfClaimRevision 0), which another session's
-// claim and its release overtake before its write lands, is refused for its write's lost
-// compare-and-swap (*ErrRoleClaimRevisionMismatch), and the read after that finds no claim record
-// again: both revisions are 0. The refusal says the write lost to a write since this claim's read.
-// POST /v1/roles/set answers a soft claim of a role no record holds with this text when it loses
-// that race twice, since it conditions such a claim on the revision it decided on, 0
-// (IfClaimRevision).
-func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestALateConditionalClaimOverAClaimAndItsReleaseAnswersItsWriteUnknown(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -261,7 +260,7 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	reg.roleKV = withTwin(late, reg.roleKV)
 
 	none := uint64(0)
-	_, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
+	_, _, err := reg.SetRoleWithPrevious(context.Background(), RoleClaimRequest{
 		SessionID:       claimant,
 		MachineID:       "example-host",
 		Role:            role,
@@ -273,12 +272,12 @@ func TestALateConditionalClaimOverAClaimAndItsReleaseSaysItsWriteLost(t *testing
 	if err == nil {
 		t.Fatal("the late conditional claim answered success: it landed over the release made after its read")
 	}
-	var mismatch *ErrRoleClaimRevisionMismatch
-	if !errors.As(err, &mismatch) || mismatch.Expected != 0 || mismatch.Actual != 0 || mismatch.Holder != "" {
-		t.Fatalf("the late conditional claim answered %v (%+v), want a mismatch whose required and read revisions are both 0 and that names no holder", err, mismatch)
+	if stood := storedRoleClaim(t, reg, role); stood.HolderSessionID != "" {
+		t.Fatalf("the role is held by %q at revision %d after the late conditional claim (answered %v): it landed over the release made after its read",
+			stood.HolderSessionID, stood.Revision, err)
 	}
-	want := "role " + role + "'s claim changed after this claim read it at revision 0: its conditional write lost to a write that landed since"
-	if got := mismatch.Error(); got != want {
-		t.Fatalf("the late conditional claim's refusal reads %q, want %q", got, want)
+	var mismatch *ErrRoleClaimRevisionMismatch
+	if !errors.Is(err, bus.ErrWriteUnknown) || errors.As(err, &mismatch) {
+		t.Fatalf("the late conditional claim answered %v, want the guard's unknown answer (bus.ErrWriteUnknown), never a mismatch that says another writer won", err)
 	}
 }

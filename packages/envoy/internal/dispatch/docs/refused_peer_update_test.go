@@ -17,15 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A peer's update the room refuses leaves the room's document as every other peer of the room holds
-// it. The room refuses an update whose delete set would park more delete ranges than its pending
-// queue takes; a refusal that comes after the update has already deleted text the room holds leaves
-// the room with a deletion it told the sender failed and sent no other peer, so the document the room
-// stores and settles is no longer the one every open editor shows. Here one peer's update deletes
-// text the room holds and names one delete range more than the room's pending queue takes, for a
-// client the room has never seen; an ordinary keystroke the same connection sends next, which needs
-// nothing of the refused update, then reaches the other peer, and the room and that peer must read
-// the same document.
 func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -40,8 +31,6 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 		return fmt.Sprintf("alpha %q, beta %q", a, b), a == "hello world" && b == "hello world"
 	})
 
-	// The keystroke sent after the refused update is made on a copy of the room's document as the
-	// peers hold it now, so the room can integrate it whatever became of the refused one.
 	unrelated := crdt.New()
 	if err := crdt.ApplyUpdateV1(unrelated, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
@@ -88,9 +77,6 @@ func TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt(t *testing.T) {
 	}
 }
 
-// unknownDeleteRanges is an update holding only a delete set: ranges non-adjacent delete ranges of a
-// client no room has seen, each of which a room that receives it parks until the client's structs
-// arrive.
 func unknownDeleteRanges(ranges int) []byte {
 	far := crdt.New(crdt.WithClientID(0x7fff0001))
 	text := far.GetText("far")
@@ -102,7 +88,5 @@ func unknownDeleteRanges(ranges int) []byte {
 			text.Delete(txn, 2*index, 1)
 		}
 	}, nil)
-	// Encoded against the client's own state, the update carries none of its structs: the delete
-	// set alone.
 	return crdt.EncodeStateAsUpdateV1(far, far.StateVector())
 }

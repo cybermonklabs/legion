@@ -1,40 +1,8 @@
--- 20261105075455_repo_projects_renamed_to.up.sql — the repository a mapped repository was
--- renamed to.
---
---   renamed_to  the full `owner/name` this mapping's repository is called today, null for a
---               repository that was never renamed, which is every row this migration leaves.
---
--- INFRA-1240: one GitHub repository under two names is two names to Dispatch. `sjawhar/legion`
--- was renamed to `cybermonklabs/legion`, repo_projects maps both to project INFRA, and 243 of
--- INFRA's issues carry `repo = sjawhar/legion` of their own while 270 resolve to it. Such an
--- issue's pull request is on the new name, so the attribution compares two spellings of one
--- repository and holds nobody (delivery's attributionHeld), and the results route asks the App
--- about the old name, which answers 404 for its installation, so a `before_merge` result reads
--- `unknown`.
---
--- The pair lives on this row because this row is where Dispatch already holds the old name: it
--- is the operator's to write, through the same settings route and the same authority that
--- already set the mapping (`PUT /api/v1/settings/repo-projects/{owner}/{repo}`), and it needs no
--- table of its own for one nullable fact about a repository Dispatch already knows. Dispatch
--- asks GitHub nothing: GitHub answers 404 for `GET /repos/sjawhar/legion/installation`, so the
--- old name cannot be read at all, and no rename can be discovered — only declared.
---
--- The check makes "a repository is not renamed to itself" a fact of the database and not only of
--- the handler that writes one, so direct SQL and a repair by hand are held to it too: that is
--- the one cycle a single row can hold. The longer ones are the route's to refuse, and it does,
--- by refusing a pair whose target is itself renamed and by refusing to rename a row another row
--- already points at (api/repo_projects.go, putRepoProject) — so the canonical name of any
--- repository is reached in one step.
---
--- Adding a nullable column with no default writes the catalog alone, so the statement holds
--- repo_projects' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row; the check is
--- satisfied by every one of them, since each takes the null. repo_projects holds one row per
--- mapped repository — tens, not millions — so even a verifying scan of it is immaterial. The
--- release before this one neither reads nor writes the column and names its columns in every
--- insert (api/repo_projects.go), so it keeps writing mappings against this schema while it
--- still serves (cmd/dispatch/README.md, "Database migrations"). Its identifier is the UTC
--- moment it was written, as `migrationid` requires of every migration past the numbered series,
--- which closed at 0161.
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:dc96d18c7ec520c14cb571208d6ff778dd8f7df85dfe70db0ef408770f07cde5
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:575309776e727e9b35e8991025c3de96cf2914f4a67d7ea0d1820f0a9383450d
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:9bc0d7b08e6532862f013e0b38c7950b84cd4940846c881fca776d92c7812ab3
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:cd20a6de65d35b156e94b1996f1364a29067bf3cd86f51f9aa8de3dd7cc145ab
 alter table repo_projects
   add column renamed_to text
   check (renamed_to is null or renamed_to <> repo);

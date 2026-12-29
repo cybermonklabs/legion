@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  Dispatch supplies pull request evidence for Legion's workflow cutover. An existing implementer can read the recorded merge of the pull request assigned to its imported launch.
+custom:
+  Issue: "14262"

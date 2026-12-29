@@ -10,8 +10,9 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";
 import { answeredWithErrorGuidance, duplicateText, safeRetryGuidance } from "./delivery";
 import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMessageCard";
@@ -19,11 +20,26 @@ import { type TargetedMessageAttempt, TargetedMessageCard } from "./TargetedMess
 function attempt(overrides: Partial<TargetedMessageAttempt> = {}): TargetedMessageAttempt {
   return {
     attempt: 1,
-    // Inside the stream's duplicate window, where a same-mode retry can still be promised safe.
     createdAt: new Date(Date.now() - 60_000).toISOString(),
     delivery: "steer",
     state: "failed",
     ...overrides,
+  };
+}
+
+function failedDelivery(number: number, over: Partial<MessageDelivery>): MessageDelivery {
+  return {
+    ...messageDeliveryFields(),
+    attempt: number,
+    created_at: new Date(Date.now() - 60_000).toISOString(),
+    delivery: "steer",
+    envelope_id: null,
+    error: `${NO_LIVE_SESSION} s1`,
+    message_id: "message-1",
+    reply_id: null,
+    session_id: "planner",
+    state: "failed",
+    ...over,
   };
 }
 
@@ -34,14 +50,11 @@ function card(props: {
   onRetry?: (delivery: "aside" | "btw" | "steer") => void;
   targetName?: string;
 }) {
-  const capabilities = props.capabilities ?? ["aside", "btw", "steer"];
   return (
     <ul>
       <TargetedMessageCard
         body={<p>Ship it.</p>}
-        canAside={capabilities.includes("aside")}
-        canBtw={capabilities.includes("btw")}
-        canSteer={capabilities.includes("steer")}
+        capabilities={{ judged: props.capabilities ?? ["aside", "btw", "steer"] }}
         deleted={props.deleted ?? null}
         deliveries={props.attempts}
         header={null}
@@ -53,9 +66,6 @@ function card(props: {
   );
 }
 
-// LEGION-271, acceptance 7. The retry row offered only BTW and steer, so retrying an aside
-// attempt was always a mode change - a different idempotency key, a second delivery - offered
-// under a headline promising the retry was safe. Retry re-sends in the attempt's own mode.
 test("Retry re-sends an aside attempt as an aside", async () => {
   const user = userEvent.setup();
   const sent: string[] = [];
@@ -85,8 +95,32 @@ test("Retry re-sends a steer attempt as a steer, and the mode changes stay avail
   }
 });
 
-// Every other button in this row is disabled with a visible reason when the recipient does not
-// advertise its mode, so Retry cannot be the one that offers a send failing at resolution.
+test.each([
+  ["pending", {}, ["Use BTW instead"], null],
+  ["queued", {}, ["Use BTW instead"], null],
+  ["failed", {}, ["Retry", "Use BTW instead"], null],
+  ["sent", {}, ["Send again as BTW"], "The agent may see this again."],
+  ["sent", { delivery: "btw" }, ["Send again"], "The agent may see this again."],
+  [
+    "sent",
+    { delivery: "aside" },
+    ["Send again as BTW", "Send again"],
+    "The agent may see this again.",
+  ],
+  ["sent", { withdrawnAt: "2026-10-12T01:00:06Z" }, ["Use BTW instead"], null],
+] as const)("a %s attempt with %o offers %p", (state, more, labels, description) => {
+  const view = render(card({ attempts: [attempt({ delivery: "steer", state, ...more })] }));
+  try {
+    const buttons = screen.getAllByRole("button");
+    expect(buttons.map((button) => button.textContent)).toEqual([...labels]);
+    expect(buttons.map((button) => button.getAttribute("aria-description"))).toEqual(
+      labels.map(() => description)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Retry is disabled with a visible reason when the recipient dropped the attempt's mode", () => {
   const view = render(
     card({ attempts: [attempt({ delivery: "aside" })], capabilities: ["btw", "steer"] })
@@ -99,9 +133,6 @@ test("Retry is disabled with a visible reason when the recipient dropped the att
   }
 });
 
-// A reason that names a way out names only one the session takes: an aside-only session refuses
-// a BTW as well, so its "Use Send instead" is not told to use BTW, while a session that takes
-// BTW is.
 for (const [capabilities, reason] of [
   [["aside"], "planner does not support Send."],
   [["aside", "btw"], "planner does not support Send — use BTW."],
@@ -116,9 +147,6 @@ for (const [capabilities, reason] of [
   });
 }
 
-// LEGION-271, acceptance 7's duplicate half. An attempt that reached the listener and changed
-// nothing must not read as an ordinary send, or the history claims a delivery that never
-// happened.
 test("a duplicate attempt says the listener already had the message", () => {
   const view = render(
     card({ attempts: [attempt({ delivery: "steer", state: "sent", duplicate: true })] })
@@ -170,15 +198,10 @@ test("a delivery a stop withdrew says so in place of taken as a turn", () => {
   }
 });
 
-// LEGION-271. The stream recognises a repeated delivery for exactly its duplicate window; past
-// that a same-mode retry publishes a second frame. The card promises a safe retry, and offers the
-// button the promise describes, only inside that window.
 test("a failed attempt inside the duplicate window promises a safe retry and offers it", () => {
   const failure = `${NO_LIVE_SESSION} s1`;
   const view = render(card({ attempts: [attempt({ error: failure })] }));
   try {
-    // A cause with no trailing punctuation gets a separator, and a failure that never reached
-    // the listener is not told a different mode would deliver it "again".
     expect(
       screen.getByText(`Failed: ${failure}. ${safeRetryGuidance("card", failure)}`)
     ).toBeTruthy();
@@ -189,8 +212,6 @@ test("a failed attempt inside the duplicate window promises a safe retry and off
   }
 });
 
-// Only a send the listener may already have published earns the mode-change clause: that is the
-// one case where another mode genuinely delivers the message a second time.
 test("a receipt timeout is told what a mode change would do", () => {
   const view = render(card({ attempts: [attempt({ error: RECEIPT_TIMEOUT_CAUSE })] }));
   try {
@@ -205,9 +226,6 @@ test("a receipt timeout is told what a mode change would do", () => {
   }
 });
 
-// A send the listener answered 503 because it could not confirm the store may have been delivered
-// too. Its card names that cause in its own words, not the receipt timeout's, and gives it the same
-// mode-change warning. The control is a cause that cannot have landed: no warning.
 test("a send whose store the listener could not confirm is named as such and told what a mode change would do", () => {
   const view = render(card({ attempts: [attempt({ error: STORE_UNCONFIRMED_CAUSE })] }));
   try {
@@ -232,10 +250,6 @@ test("a send whose store the listener could not confirm is named as such and tol
   }
 });
 
-// A copy the listener kept for a role and dropped after a forward of it to the role's holder began
-// and was never confirmed may have been delivered too (the expiry notice's forward_unconfirmed).
-// Its card names that cause in its own words and gives it the same mode-change warning, beside the
-// Retry the attempt is still offered.
 test("a kept copy whose forward to the role's holder was not confirmed is warned what a mode change would do, beside Retry", () => {
   const view = render(card({ attempts: [attempt({ error: KEPT_FORWARD_UNCONFIRMED_CAUSE })] }));
   try {
@@ -262,16 +276,12 @@ test("a failed attempt past the duplicate window makes no promise and offers no 
   try {
     expect(screen.getByText(`Failed: ${NO_LIVE_SESSION} s1`)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    // The mode-change actions stay: they are a different key and genuinely deliver.
     expect(screen.getByRole("button", { name: "Use BTW instead" })).toBeTruthy();
   } finally {
     view.unmount();
   }
 });
 
-// A Retry of an attempt the session answered with an error repeats the key the stream already
-// stored, so a session the listener pushes to from the stream is never handed it. The card
-// offers the mode change, a new key, and names it only while that row is on screen.
 test("an attempt the session answered with an error points at a mode change instead of Retry", () => {
   const answered = attempt({
     answeredWithError: true,
@@ -290,12 +300,6 @@ test("an attempt the session answered with an error points at a mode change inst
   }
 });
 
-// A delete ends each send of its post still pending, with its own words, and Dispatch refuses
-// every new delivery of a deleted post (409 POST_DELETED). So the attempt the delete ended
-// offers no Retry and no mode change, and its line says only that the delete ended it, never
-// that it failed: a delete ends a send, the send did not fail. An earlier attempt that failed
-// still reads as failed, and a failed attempt of a message nobody deleted keeps its words and
-// its Retry.
 test("an attempt the message's delete ended offers no Retry or mode change and says the delete ended it", () => {
   const failed = attempt({ error: "no live session s1" });
   const ended = attempt({ attempt: 2, error: DELETED_POST_DELIVERY_ERROR });
@@ -326,8 +330,65 @@ test("an attempt the message's delete ended offers no Retry or mode change and s
   }
 });
 
-// A BTW recorded duplicate is still outstanding - the agent holds it and owes an answer - so the
-// card must keep saying an answer is expected rather than reporting it as merely delivered.
+test("a failed attempt says why, when Dispatch first tried it and when it stopped", () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const gaveUp = `Failed: not sent. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.`;
+  const attempts = deliveryAttempts(
+    [
+      failedDelivery(1, { error: "not sent", stopped_at: times.stopped_at }),
+      failedDelivery(2, {}),
+      failedDelivery(3, { ...times, error: DELETED_POST_DELIVERY_ERROR }),
+      failedDelivery(4, times),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toBe(
+      `Failed: ${NO_LIVE_SESSION} s1. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("card")}`
+    );
+    expect(
+      screen.getAllByText("Attempt", { exact: false }).map((line) => line.textContent)
+    ).toEqual([
+      `Attempt 1: ${gaveUp}`,
+      `Attempt 2: Failed: ${NO_LIVE_SESSION} s1`,
+      "Attempt 3: Ended by the post's delete",
+    ]);
+
+    view.rerender(card({ attempts: attempts.slice(0, 1) }));
+    expect(screen.getByText(/^Failed: /).textContent).toBe(gaveUp);
+    expect(screen.getByRole("button", { name: "Retry" })).toBeEnabled();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the times of a failed attempt stand in the reader's own zone", () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/Los_Angeles";
+  const attempts = deliveryAttempts(
+    [
+      failedDelivery(1, {
+        first_tried_at: "2026-12-27T10:02:30Z",
+        stopped_at: "2026-12-28T11:07:42Z",
+      }),
+    ],
+    "planner",
+    "session:planner"
+  );
+  const view = render(card({ attempts }));
+  try {
+    expect(screen.getByText(/^Failed: /).textContent).toMatch(
+      /First tried at 12\/27\/26, 2:02\sAM\. Dispatch gave up after 25 hours, at 12\/28\/26, 3:07\sAM\./
+    );
+  } finally {
+    view.unmount();
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+});
+
 test("a duplicate BTW still reads as waiting on an answer", () => {
   const view = render(
     card({ attempts: [attempt({ delivery: "btw", state: "sent", duplicate: true })] })
@@ -339,10 +400,6 @@ test("a duplicate BTW still reads as waiting on an answer", () => {
   }
 });
 
-// A role-routed message whose publish the listener kept for the role's first holder - its 202 to
-// publishForRole - waits for the role's next session, for one hour. The card says so, rather than
-// calling the role a stopped session that gets it within 72 hours, and offers no Retry: the
-// listener took the message, and a repeat would keep a second copy for the same role.
 test("a queued attempt kept for a role reads as kept for the role's next session, with no Retry", () => {
   const role = "role:legion-infra-infra-204-planner";
   const view = render(
@@ -364,8 +421,6 @@ test("a queued attempt kept for a role reads as kept for the role's next session
   }
 });
 
-// The session wording stays for a queued attempt stored for a session, and for an earlier
-// attempt the history lists beneath a later one, each attempt read on its own.
 test("a queued attempt stored for a session keeps the session wording, beside an earlier kept one", () => {
   const view = render(
     card({

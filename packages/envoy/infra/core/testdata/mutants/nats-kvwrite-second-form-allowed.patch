@@ -1,0 +1,13 @@
+# nats-kvwrite-second-form-allowed: KVWrite allows its bucket's second flow-control form too, so with js_ack_fc_v2 on the watcher's reply is no longer refused.
+# package: ./infra/core/
+# must fail: TestAnotherBucketsWatcherKeepsItsFlowControl/flag-on
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -536,6 +536,7 @@
+ 		jsAPI + "CONSUMER.CREATE." + stream + ".>",
+ 		jsAPI + "CONSUMER.DELETE." + stream + ".>",
+ 		jsFlow + stream + ".>",
++		jsFlow + "_.*." + stream + ".>",
+ 	}
+ }
+ 

@@ -1,30 +1,8 @@
--- 20261116094741_spec_check_results.up.sql
---
--- One row per result a CI job wrote for a check of the spec files of its commit
--- (POST /api/v1/projects/{key}/results, with a results token the secrets broker minted for the
--- job's run). The row holds who and what Dispatch read, never what the caller said of itself:
---   seq               Dispatch's record order, which the read orders by.
---   project_key       the project whose results the token writes.
---   repository        the run's repository, owner/name, as the token names it.
---   check_id          the check's id as the files hold it.
---   commit_sha        the 40-hex commit of the run's token, which the result is for.
---   procedure_digest  the check's digest as the files at that commit hold it.
---   job, leg          the name of the run's check run, cut at its last " (": the job, and its
---                     matrix values ('' with no matrix).
---   check_run_id, run_id, attempt
---                     the run's check run, workflow run and attempt, from the token.
---   verdict           'pass', 'fail' or 'could_not_run'.
---   attestation       the in-toto statement the read answers, whole.
---   session           the session of the token, its workflow's own.
---   recorded_at       when the row was written.
--- Nothing updates or deletes a row: a result is a record of one run, and another run, another
--- attempt or another leg is another row. One writer inserts them (insertSpecCheckResult). The
--- table has no foreign key, so no delete elsewhere removes a row and no write here locks another
--- table; the route has already found the project the token names.
---
--- A new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations"). The census answers 0, and rolling back past it is an image rollback alone.
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:5356fef3c095ed30edaa36d6c15bcf3b595861725c7a48eafc274ccaca75739c
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:bc79a2499618c4e68c5565f2c2ce845c4bbaf8a6fb40cc0311f8c4f4d7bb5018
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:1a1b3fce6c0d6ae0fdb733d15fe64fb1da7b612763c6752e466ab63a452538f8
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:6bb2fcff539d7fd6b5e074acb2f627a8474b1a56871db8841df4b60670f044d4
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:fa427f49df9006db033d29cfc666e0f0e8dede3d230d8655338bfdc834b13848
 create table spec_check_results (
     id uuid primary key default gen_random_uuid(),
     seq bigint generated always as identity unique,

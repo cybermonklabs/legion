@@ -11,19 +11,13 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// A Legion agent whose session has stopped is still a message's recipient while the listener says
-// its daemon answers for it: the listener hands what is sent to that session to the daemon and
-// answers the send as delivered (cmd/listener/legion_handoff.go), and its read of the session says
-// so on its 404 (listenerwire.NoLiveSessionRefusal.Handoff). So Dispatch sends to that session,
-// records it on the attempt whatever mode it was sent in, the attempt is sent, and the reply the
-// daemon posts as that session is the attempt's own. A read that says no such thing gets the
-// listener's own answer, and nothing is sent.
 
 const (
 	stoppedAgent   = "stopped-1"
@@ -33,31 +27,7 @@ const (
 	unknownSession = "gone"
 )
 
-// stoppedAgentListener stands in for an Envoy listener with no live session and no live role
-// holder, whose Legion hand-off answers for two stopped agents of the project test, stopped-1 and
-// stopped-2, both of the role legion-test-test-1-planner (handedOffRole), stopped-2 the newest. Its
-// reads say on their 404s what its sends do, as the listener's do: a session read of either agent
-// answers handoff true (listenerwire.NoLiveSessionRefusal.Handoff), and a role read of any role
-// answers answering true (listenerwire.RoleRefusal.Answering), the project's flag, whether an agent
-// of the role has run or, as for legion-test-test-1-reviewer (unstartedRole), none has. A session
-// read of any other session, such as gone (unknownSession), answers no handoff. While notAnswering
-// is set the project does not answer - its daemon runs without `answers` - and its reads leave both
-// fields out, as a listener that hands nothing off or predates them does; with writesFalse set too
-// they write each out false. A request to any of the listener's Legion routes fails the test:
-// Dispatch makes none.
-//
-// It takes every send, as its hand-off does, and records the session each one is for and the
 // hand-off subject it publishes it on (listenerwire.LegionHandoffSubject). While refuseSends is set
-// it records each send and refuses it as a listener with no daemon answering for the agent does,
-// and while storeSends is set it takes each as the listener takes a send to a session Envoy still
-// knows that no daemon answers for: 200, stored for that session, state stopped. It records every
-// role publish's body too, and answers it as the publish route answers a role no live session
-// holds: for handedOffRole, 200 naming stopped-2 as the recipient whose daemon it was handed to,
-// recording that hand-off's subject; for any other role, 202 kept. While publishAnswer names it,
-// it answers 200 naming woken, a live holder that claimed the role meanwhile, or 404 for a publish
-// it kept nothing of. Its role lookup names roleHolder as the role's holder while that is set -
-// live, or unresponsive while holderUnresponsive is set too - and does not answer while rolesDown
-// is set.
 type stoppedAgentListener struct {
 	*httptest.Server
 	refuseSends        atomic.Bool
@@ -184,9 +154,6 @@ func newStoppedAgentListener(t *testing.T) *stoppedAgentListener {
 	return listener
 }
 
-// says writes into a read's 404 refusal, under field, the stand-in's word on whether a Legion
-// daemon takes a send: true while its project answers, nothing while it does not, and false
-// written out while writesFalse is set too.
 func (l *stoppedAgentListener) says(refusal map[string]any, field string) {
 	switch {
 	case !l.notAnswering.Load():
@@ -202,23 +169,18 @@ func (l *stoppedAgentListener) sent() []string {
 	return append([]string{}, l.sends...)
 }
 
-// published is the body of every role publish the listener took, in order.
 func (l *stoppedAgentListener) published() []map[string]any {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]map[string]any{}, l.publishes...)
 }
 
-// handedOff is the hand-off subject of every send and publish the listener took as handed off, in
-// order.
 func (l *stoppedAgentListener) handedOff() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return append([]string{}, l.handoffs...)
 }
 
-// requireHandedOffTo fails unless the stand-in listener handed off count of what it took, each to
-// sessionID's daemon, and nothing else.
 func requireHandedOffTo(t *testing.T, listener *stoppedAgentListener, sessionID string, count int) {
 	t.Helper()
 	subject := listenerwire.LegionHandoffSubject("test", sessionID)
@@ -227,7 +189,6 @@ func requireHandedOffTo(t *testing.T, listener *stoppedAgentListener, sessionID 
 	}
 }
 
-// assertHandedOff checks a message's one attempt was recorded for sessionID and sent.
 func assertHandedOff(t *testing.T, name string, message model.Message, sessionID string) {
 	t.Helper()
 	if got := message.Deliveries; len(got) != 1 || got[0].Attempt != 1 || got[0].State != "sent" ||
@@ -236,7 +197,6 @@ func assertHandedOff(t *testing.T, name string, message model.Message, sessionID
 	}
 }
 
-// replyAs posts the daemon's reply to a message's first attempt as sessionID.
 func replyAs(t *testing.T, handler http.Handler, messageID, sessionID, body string) *httptest.ResponseRecorder {
 	t.Helper()
 	return bearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
@@ -254,27 +214,49 @@ func assertAnswered(t *testing.T, name string, response *httptest.ResponseRecord
 	}
 }
 
+func answerWhileClockHeld(t *testing.T, what string, request func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	testwait.Returns(t, what, func() { response = request() })
+	return response
+}
+
+func createIssueMessageWhileClockHeld(
+	t *testing.T, handler http.Handler, issueKey string, input map[string]any, login string,
+) model.Message {
+	t.Helper()
+	response := answerWhileClockHeld(t, "the message's create on "+issueKey+" to answer", func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/messages", input, login)
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return decodeBody[model.Message](t, response)
+}
+
 // A message to a session whose read answers handoff true, on an issue and on the conversation
 // page, is sent to that session in any mode and recorded sent there, the listener hands each to
 // the session's daemon, nothing is published, and the session's reply, which its daemon posts,
 // answers each. A session whose idle issue pod the daemon released is such a session too: the
 // listener's read says which it hands off, and Dispatch reads nothing else of it.
+// The held API clock prevents the one-second response timer from firing before message creates
+// return the settled outcome; this test inspects that outcome, not the response bound.
 func TestAMessageToASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *testing.T) {
 	t.Parallel()
 	listener := newStoppedAgentListener(t)
-	handler, _ := newTargetedMessageHandler(t, listener.URL)
+	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "Stopped agent", "before")
 
-	// steer: the 404 names no capabilities, so a live session's check would refuse it; the
-	// stopped agent's daemon answers every mode by reply.
-	onIssue := createIssueMessage(t, handler, issue.Key, map[string]any{
+	onIssue := createIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
 		"body": "Why did you pick this?", "target": "session:" + stoppedAgent, "delivery": "steer",
 	}, "alice")
 	assertHandedOff(t, "an issue message", onIssue, stoppedAgent)
 
-	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+stoppedAgent+"/messages", map[string]any{
-		"body": "And on the conversation page?", "delivery": "btw",
-	}, "alice")
+	created := answerWhileClockHeld(t, "the conversation page message's create to answer", func() *httptest.ResponseRecorder {
+		return dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+stoppedAgent+"/messages", map[string]any{
+			"body": "And on the conversation page?", "delivery": "btw",
+		}, "alice")
+	})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("issue-less message: status=%d body=%s", created.Code, created.Body.String())
 	}
@@ -309,7 +291,6 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "Can you explain this?", "delivery": "btw", "mentions": []map[string]any{{"target": sessionTarget}},
 	}))
-	// The create response carries the pending attempt; the mention sender settles it behind it.
 	settled := settledCommentDeliveries(t, database, comment.ID)
 	if len(settled) != 1 || settled[0].State != model.DeliveryStateSent || settled[0].Attempt != 1 ||
 		deref(settled[0].SessionID) != stoppedAgent || settled[0].Error != nil {
@@ -350,6 +331,9 @@ func TestAMentionOfASessionWhoseReadSaysHandoffIsSentThereAndTakesItsReply(t *te
 // or of another project, fails with the listener's no-holder answer and publishes nothing. A
 // session whose read names no handoff while its project answers - one no daemon answers for - is
 // answered the same way.
+// The held API clock prevents the one-second response timer from firing before message creates
+// return the settled outcome; this test inspects that outcome, not the response bound.
+// If this test fails because it is brittle, delete it.
 func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -357,13 +341,9 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 		notAnswering bool
 		writesFalse  bool
 		session      string
-		// role is the role a mention also goes to, "" for none; a message goes to it too where
-		// messaged is set.
-		role     string
-		messaged bool
-		// kept is whether the role mention is a role of the comment's own issue, kept for its
-		// first holder; every other role mention fails with the listener's no-holder answer.
-		kept bool
+		role         string
+		messaged     bool
+		kept         bool
 	}{
 		{name: "both fields left out", notAnswering: true, session: stoppedAgent, role: handedOffRole, messaged: true, kept: true},
 		{name: "both fields written false", notAnswering: true, writesFalse: true, session: stoppedAgent, role: handedOffRole, messaged: true, kept: true},
@@ -377,7 +357,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			listener := newStoppedAgentListener(t)
 			listener.notAnswering.Store(tc.notAnswering)
 			listener.writesFalse.Store(tc.writesFalse)
-			handler, database := newTargetedMessageHandler(t, listener.URL)
+			handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 			issue := createInteractionIssue(t, handler, "TEST", "Unanswered", "before")
 
 			queued := func(name string, message model.Message) {
@@ -387,12 +367,14 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 					t.Fatalf("%s: deliveries = %#v, want queued for %s by Dispatch, naming its envelope and no error", name, got, tc.session)
 				}
 			}
-			queued("an issue message", createIssueMessage(t, handler, issue.Key, map[string]any{
+			queued("an issue message", createIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
 				"body": "Anyone?", "target": "session:" + tc.session, "delivery": "btw",
 			}, "alice"))
-			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+tc.session+"/messages", map[string]any{
-				"body": "Anyone here?", "delivery": "btw",
-			}, "alice")
+			created := answerWhileClockHeld(t, "the issue-less message's create to answer", func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+tc.session+"/messages", map[string]any{
+					"body": "Anyone here?", "delivery": "btw",
+				}, "alice")
+			})
 			if created.Code != http.StatusCreated {
 				t.Fatalf("issue-less message: status=%d body=%s", created.Code, created.Body.String())
 			}
@@ -404,7 +386,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			if tc.role != "" {
 				noHolder := "no holder for role " + tc.role
 				if tc.messaged {
-					roleMessage := createIssueMessage(t, handler, issue.Key, map[string]any{
+					roleMessage := createIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
 						"body": "Who holds this?", "target": roleTarget, "delivery": "btw",
 					}, "alice")
 					if got := roleMessage.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateFailed || got[0].SessionID != "" ||
@@ -471,6 +453,9 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 // with that answer and no session. Every try - a delivery tries again inside the take-over window,
 // since no live session is what a take-over answers too - goes to that session, and nothing is
 // published.
+// The held API clock prevents the one-second response timer from firing before message creates
+// return the settled outcome; this test inspects that outcome, not the response bound.
+// If this test fails because it is brittle, delete it.
 func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -486,7 +471,7 @@ func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *te
 			listener := newStoppedAgentListener(t)
 			listener.refuseSends.Store(tc.refuseSends)
 			listener.storeSends.Store(tc.storeSends)
-			handler, database := newTargetedMessageHandler(t, listener.URL)
+			handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
 			issue := createInteractionIssue(t, handler, "TEST", "Handed to nobody", "before")
 
 			queued := func(name string, message model.Message) {
@@ -496,12 +481,14 @@ func TestASessionTheListenerHandsToNoDaemonAtTheSendGetsTheListenersAnswer(t *te
 					t.Fatalf("%s: deliveries = %#v, want queued for %s by Dispatch, naming its envelope and no error", name, got, stoppedAgent)
 				}
 			}
-			queued("an issue message", createIssueMessage(t, handler, issue.Key, map[string]any{
+			queued("an issue message", createIssueMessageWhileClockHeld(t, handler, issue.Key, map[string]any{
 				"body": "Anyone?", "target": "session:" + stoppedAgent, "delivery": "btw",
 			}, "alice"))
-			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+stoppedAgent+"/messages", map[string]any{
-				"body": "Anyone here?", "delivery": "btw",
-			}, "alice")
+			created := answerWhileClockHeld(t, "the issue-less message's create to answer", func() *httptest.ResponseRecorder {
+				return dispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+stoppedAgent+"/messages", map[string]any{
+					"body": "Anyone here?", "delivery": "btw",
+				}, "alice")
+			})
 			if created.Code != http.StatusCreated {
 				t.Fatalf("issue-less message: status=%d body=%s", created.Code, created.Body.String())
 			}

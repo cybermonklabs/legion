@@ -1,11 +1,5 @@
--- LEGION-761: 0109 kept delivery_settings.production_job_name through one rolling-release window,
--- for a task of the release before it, which read and wrote that column alone; its trigger set the
--- column to the first of production_job_names on every write. Every release from legion-envoy
--- v13.4.1, the one that added 0109, reads and writes production_job_names alone, so the trigger,
--- its function and the column go. The drop loses no value: the trigger kept the column equal to
--- production_job_names[1], which stays (the census counts any row where it did not). The trigger
--- goes before the function it runs, and both before the column the function names. Holds
--- delivery_settings, one row, ACCESS EXCLUSIVE for milliseconds: dropping a column rewrites no row.
+-- replaces: 0111_delivery_drop_production_job_name.up.sql sha256:c75ff18eef92eaa14ffe34b8313124e64357d001d8b503f1adafdd2fc0830528
+-- replaces: 0111_delivery_drop_production_job_name.up.sql sha256:82e147964e2173addec460185b0789ce0331392907f799ec4f392784cf6a8dfa
 drop trigger delivery_settings_production_job_names on delivery_settings;
 
 drop function delivery_settings_production_job_names();

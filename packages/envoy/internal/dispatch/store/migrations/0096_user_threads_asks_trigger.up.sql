@@ -1,10 +1,6 @@
--- 0096_user_threads_asks_trigger.up.sql
--- LEGION-687: an ask a person asked, and one they answered, are threads they wrote in. Asking
--- gives the asker a row read through the ask. Answering (the answer route, a change of answer, and
--- settlement's restoration of a retracted ask) is a write like a reply: it moves the answerer's
--- read mark to the answer's own time and makes every other participant's row unread, the asker's
--- among them, naming the ask itself as the write, which the page reads as its answer. Its own
--- migration, so the transaction holds asks' lock alone (0075's precedent).
+-- replaces: 0096_user_threads_asks_trigger.up.sql sha256:2a27450c0f497c9eea80145e8273084ba12e1078d453fd8bfe502b2cc6e63fc4
+-- replaces: 0096_user_threads_asks_trigger.up.sql sha256:f6ecf3b860ea7c3afdc14082216c9eb44e9d8b552b346cbd6530a681aa4025e9
+-- replaces: 0096_user_threads_asks_trigger.up.sql sha256:62be94dd4a821c3242c67392c5f1cc4738c99fe0d71d658cb3b7733540ade3ba
 create function user_threads_ask() returns trigger language plpgsql as $$
 begin
   if tg_op = 'INSERT' and new.author->>'kind' = 'user' then

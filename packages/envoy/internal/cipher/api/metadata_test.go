@@ -1,6 +1,3 @@
-// metadata_test.go drives GET /.well-known/oauth-authorization-server, the broker's RFC 8414
-// authorization server metadata, in both states a deployment can be in: one that serves the
-// device grant and one that does not, which is a broker started with no BROKER_MACHINE_LOGIN_URL.
 package api_test
 
 import (
@@ -8,22 +5,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// deviceCodeGrant is RFC 8628's grant type, which the library spells in a package its users
-// cannot import.
 const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
 
-// wireMetadata is the document as a client reads it, declared here rather than shared with the
-// broker's own type: a test that read the server's struct would pass whatever the server wrote.
 type wireMetadata struct {
 	Issuer                            string   `json:"issuer"`
 	TokenEndpoint                     string   `json:"token_endpoint"`
@@ -37,20 +30,23 @@ type wireMetadata struct {
 	SubjectTokenTypesSupported        []string `json:"subject_token_types_supported"`
 }
 
-// metadata reads the document with no credential at all, as a client that holds none does.
 func (ts *testServer) metadata(t *testing.T) wireMetadata {
 	t.Helper()
-	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
-	if status != http.StatusOK {
-		t.Fatalf("GET /.well-known/oauth-authorization-server = %d: %s", status, body)
+	resp, err := http.Get(ts.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatal(err)
 	}
-	return decode[wireMetadata](t, body)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
+		t.Fatalf("GET the metadata with no Authorization header = %d %q, want 200 application/json", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	var document wireMetadata
+	if err := json.NewDecoder(resp.Body).Decode(&document); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	return document
 }
 
-// TestTheMetadataDocumentNamesTheBrokersOwnEndpoints: the document is public, its issuer is the
-// broker's own public URL, every endpoint it names is built from that URL, and it says the
-// device grant, the refresh grant and the token exchange are served, that a client presents no
-// credential at the token endpoint, and which subject tokens the exchange takes.
 func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -77,13 +73,12 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	if !slices.Equal(document.TokenEndpointAuthMethodsSupported, []string{"none"}) {
 		t.Errorf("token_endpoint_auth_methods_supported = %v, want [none]: neither registered client presents a credential", document.TokenEndpointAuthMethodsSupported)
 	}
-	if !slices.Contains(document.DPoPSigningAlgValuesSupported, "ES256") {
-		t.Errorf("dpop_signing_alg_values_supported = %v, want the algorithms a DPoP proof may be signed with, ES256 among them: every token this broker issues is bound to one", document.DPoPSigningAlgValuesSupported)
+	if !slices.Equal(document.DPoPSigningAlgValuesSupported, []string{"ES256"}) {
+		t.Errorf("dpop_signing_alg_values_supported = %v, want [ES256]: every DPoP proof this broker accepts is signed with ES256 alone", document.DPoPSigningAlgValuesSupported)
 	}
-	// The rig's exchange is told about a cluster and GitHub and about no Google issuer, so it
-	// names those two kinds and the access token a dev box session presents, and no other.
 	wantSubjects := []string{
 		oauthwire.SubjectTokenTypeGitHub, oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeAccessToken,
+		oauthwire.SubjectTokenTypeRegisteredSession, oauthwire.SubjectTokenTypePaneSession,
 	}
 	slices.Sort(wantSubjects)
 	if !slices.Equal(document.SubjectTokenTypesSupported, wantSubjects) {
@@ -91,38 +86,33 @@ func TestTheMetadataDocumentNamesTheBrokersOwnEndpoints(t *testing.T) {
 	}
 }
 
-// TestTheMetadataDocumentIsJSONForAnyCaller pins that the route takes no credential and answers
-// JSON: it is what a client reads before it holds anything to present.
-func TestTheMetadataDocumentIsJSONForAnyCaller(t *testing.T) {
+func TestTheMetadataNamesNoJWKSURI(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
-	resp, err := http.Get(ts.URL + "/.well-known/oauth-authorization-server")
-	if err != nil {
-		t.Fatal(err)
+	status, body := ts.req(t, http.MethodGet, "/.well-known/oauth-authorization-server", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET /.well-known/oauth-authorization-server = %d: %s", status, body)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/json" {
-		t.Fatalf("GET the metadata with no Authorization header = %d %q, want 200 application/json", resp.StatusCode, resp.Header.Get("Content-Type"))
+	document := decode[map[string]json.RawMessage](t, body)
+	for member := range document {
+		if strings.Contains(member, "jwks") || (strings.HasSuffix(member, "_signing_alg_values_supported") && member != "dpop_signing_alg_values_supported") {
+			t.Errorf("the document names %s, want no key set and no token signature: the broker's tokens are opaque", member)
+		}
 	}
-	var fields map[string]json.RawMessage
-	if err := json.NewDecoder(resp.Body).Decode(&fields); err != nil {
-		t.Fatalf("decode the document: %v", err)
+	if got := ts.metadata(t).IntrospectionEndpoint; got != ts.URL+"/v1/oauth/introspect" {
+		t.Errorf("introspection_endpoint = %q, want %q: a resource server reads each token back there", got, ts.URL+"/v1/oauth/introspect")
 	}
 }
-
-// withoutTheDeviceGrant wires the OAuth provider with no verification URL, which is what a
-// broker started with no BROKER_MACHINE_LOGIN_URL builds: the same provider in every other way,
-// on the same database.
 func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
-		store.Reused = enroll.RevokeReusedCredential
-		secret, err := store.Secret(context.Background())
+		store.Reused = d.Enroll.RevokeReusedCredential
+		_, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)
 		}
 		provider, err := oauth.New(oauth.Config{
-			Secret: secret, DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
+			DeviceLifetime: 15 * time.Minute, AccessLifetime: 15 * time.Minute,
 			RefreshLifetime: time.Hour, ProofSkew: time.Minute,
 		}, store)
 		if err != nil {
@@ -136,10 +126,6 @@ func withoutTheDeviceGrant(t *testing.T) func(*api.Deps) {
 	}
 }
 
-// TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo: the two observable halves of a broker
-// that serves no device grant — the device authorization route is not mounted at all, so its
-// path is a 404, and the metadata names neither the device code nor the device authorization
-// endpoint — while the token endpoint, introspection and revocation are mounted as ever.
 func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, withoutTheDeviceGrant(t))
@@ -168,8 +154,6 @@ func TestWithNoDeviceGrantTheRouteIsGoneAndTheDocumentSaysSo(t *testing.T) {
 	}
 }
 
-// TestWithNoProviderThereIsNoMetadata: a broker wired with no OAuth provider serves neither the
-// OAuth routes nor a document that would name them.
 func TestWithNoProviderThereIsNoMetadata(t *testing.T) {
 	t.Parallel()
 	ts := newTestServerWith(t, func(d *api.Deps) { d.OAuth = nil })

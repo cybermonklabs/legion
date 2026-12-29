@@ -1,38 +1,6 @@
--- 20261102110100_asks_approval_documents.up.sql
---
--- One approval request can now name more than one document: a spec and its issue's Verification
--- document are approved together, in one Inbox card, and the answer writes a review on each.
--- asks.approval grows a documents array for it, one entry per document the request names:
---   artifact_id        the document.
---   name               its name as the question spells it.
---   version            the version the request names now; a later settled version of any of them
---                      moves the request to it, as one document's version moved it before.
---   requested_version  the version of that document its agent last handed to a human; below
---                      version, the request waits on the agent (api/ask_rows.go, approvalMoved).
--- The first entry is the document the request was opened on, and approval.artifact_id, name,
--- version and requested_version go on holding its four values: the release before this one reads
--- the request as the one-document request it has always read, and every index, join and query of
--- that release goes on finding it by its first document. A request that names two documents
--- reaches that release as a request on the first alone; it is the release this one replaces, and
--- only this one opens such a request.
---
--- The backfill writes the array every stored approval already implies, its one document. The
--- normalizing trigger writes it for a row the release before this one inserts or rewrites during
--- a rolling deploy, which carries the four top-level fields and no array - 0064's trigger for
--- requested_version, whose name it sorts after so that the value it defaults is the one copied
--- here, and before asks_written_version. So every approval row carries the array, which the
--- rebuilt asks_approval_kind_check requires: an array of at least one document, each with the
--- fields and bounds the top-level four have always been held to, its first naming the same
--- document as approval.artifact_id.
---
--- asks_open_approvals (0014) indexes the first document alone and stays as it is for the release
--- that reads it. asks_open_approval_documents indexes every document of an open request, so a
--- read by any of them - the open request on a document, and the request a new version moves -
--- seeks instead of scanning the open approvals.
---
--- Every statement locks asks alone, in this transaction; building the index takes SHARE, so ask
--- writes wait for it. It refuses no stored row (the census says why) and rewrites only the
--- approval blobs it fills in.
+-- replaces: 20261102110100_asks_approval_documents.up.sql sha256:ec942ea0a5b918284797c3e55eea037ab2ec95c68212cadefc3c12fa8239e99a
+-- replaces: 20261102110100_asks_approval_documents.up.sql sha256:cd85af568291d8bcd1287166673592b49ac8262d67b865c6cce41afe7205aaa9
+-- replaces: 20261102110100_asks_approval_documents.up.sql sha256:a24c6a4c5399bc2aacbe50f153dd17e31abc9517073a255eb9455d8371fa39a4
 update asks
 set approval = jsonb_set(approval, '{documents}', jsonb_build_array(jsonb_build_object(
     'artifact_id', approval -> 'artifact_id',

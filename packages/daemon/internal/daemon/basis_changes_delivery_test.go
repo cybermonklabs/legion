@@ -20,27 +20,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// A person's changes request on the version of an ancestor's document that a step of a root
-// stands open on is told to the root's architect and, keyed by the ancestor, to the ancestor's
-// architect (workflow's tellBasisChanges, dispatch://INFRA-3320 R3), and the ancestor's copy is
-// told only while it is still the person's word (dispatch://INFRA-3136/spec R2). That copy names
-// the ancestor's own document and carries Dispatch's mark of the review and the document reviewed,
-// so the workflow asks it of the ancestor's gates before it queues it, and the delivery asks again
-// of the gates as they stand when it runs (readNoticeTree's stillOwed). The root's copy names the
-// document of another issue than the root, which no gate of the root holds, so it stands however
-// the person's word on the ancestor's document has moved, and it is told.
-//
-// LEGION-208's spec step stands open on the person's approval of version 3 of LEGION-100's
-// document, which LEGION-100's own spec gate holds, and both trees run. The review, the ancestor's
-// version 4 and the person's approval of it reach the engine as Dispatch's artifact events do, so
-// the rows are the ones the workflow writes. Each row's first attempt finds no session holding its
-// architect's role, and waits. Where the approval lands while the ancestor's copy waits, that copy
-// finishes with nothing published and one line naming the row, the ancestor and both versions.
-// Where the approval reached the daemon before the changes request's event did, the workflow
-// queues no copy on the ancestor, and one line says so. The control is a request no approval
-// followed, which both architects are told.
 func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testing.T) {
 	t.Parallel()
 	asked := basisSeedApprovedAt.Add(time.Hour)
@@ -50,19 +32,13 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 		Mark: record.EventMark{Seq: 50, At: asked.Add(time.Hour)}}
 	approved := intake.DispatchArtifact{Key: basisSeedAncestor, ArtifactID: basisSeedDoc, Kind: intake.DispatchArtifactApproved, Version: 4,
 		Actor: basisSeedPerson, Mark: record.EventMark{Seq: 51, At: asked.Add(2 * time.Hour)}}
-	// Every copy names version 3 of the ancestor's document, the person, the review's mark and the
-	// document reviewed; the reason, which names the root's step, is other tests' to read.
 	want := record.Notice{Kind: "basis-changes-requested", Role: claim.RoleArchitect, Version: 3, Actor: "user:alice",
 		Ref: "dispatch://LEGION-100/spec", Review: changes.Mark, Artifact: basisSeedDoc}
 	const supersededAtDelivery = "outbox changes request finished without publishing: the person's approval followed it"
 	const supersededAtQueue = "workflow: the person's approval followed the changes request on the ancestor's document, so its architect is not told it"
 	for _, tc := range []struct {
-		name string
-		// queued are the facts applied before the first attempt, and waited those applied while
-		// the rows wait for their architects.
-		queued, waited []intake.Fact
-		// queuedOnAncestor is whether the workflow queues the ancestor's copy, and toldAncestor
-		// whether the ancestor's architect is told it.
+		name                           string
+		queued, waited                 []intake.Fact
 		queuedOnAncestor, toldAncestor bool
 	}{
 		{name: "the person approved a later version while the ancestor's copy waited",
@@ -81,7 +57,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			steps := config.DesignGateRootIssues.Steps()
 			var workflowLog bytes.Buffer
 			engine := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
-				slog.New(slog.NewTextHandler(&workflowLog, nil)))
+				slog.New(slog.NewTextHandler(&workflowLog, nil)), workflowtest.Core)
 			applyFacts(t, rig.pool, engine, tc.queued)
 
 			root, ancestor := basisChangesRows(t, rig.pool, basisSeedRoot), basisChangesRows(t, rig.pool, basisSeedAncestor)
@@ -115,8 +91,8 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			for _, key := range []string{basisSeedRoot, basisSeedAncestor} {
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
-					Role: claim.RoleArchitect, State: supervise.StateWorking}, ""); err != nil {
+				if _, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: mustClaimToken(t, key, claim.RoleArchitect), Project: "legion", Tree: key, Issue: key,
+					Role: claim.RoleArchitect, State: supervise.StateWorking}); err != nil {
 					t.Fatalf("create the architect claim of %s: %v", key, err)
 				}
 			}
@@ -125,7 +101,7 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 			var logged bytes.Buffer
 			clock := time.Now()
 			runner := &outbox{log: slog.New(slog.NewTextHandler(&logged, nil)), pool: rig.pool, dispatchProject: "LEGION", records: rig.records,
-				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, rig.pool), project: "legion", gatedSteps: steps, now: func() time.Time { return clock }}
+				notices: publisher, supervisor: sup, trees: outboxTreeStore(t, rig.pool), project: "legion", gatedSteps: steps, now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock }}
 			if err := runner.RunOnce(ctx); err != nil {
 				t.Fatalf("first attempt: %v", err)
 			}
@@ -178,8 +154,6 @@ func TestTheAncestorsCopyOfABasisChangesRequestIsToldOnlyWhileItStands(t *testin
 	}
 }
 
-// basisChangesRows is every basis-changes-requested notice row the outbox holds keyed by issue,
-// oldest first: its id and the notice it carries.
 func basisChangesRows(t *testing.T, pool *store.Pool, issue string) []queuedRow {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select id, kind, issue, payload from outbox
@@ -209,8 +183,6 @@ func basisChangesRows(t *testing.T, pool *store.Pool, issue string) []queuedRow 
 	return notices
 }
 
-// basisChangesTold is how many basis-changes-requested notices were published to the architect of
-// the root and to the architect of the ancestor, by the issue whose architect it is.
 func basisChangesTold(t *testing.T, publisher *holderPublisher) map[string]int {
 	t.Helper()
 	_, delivered := publisher.snapshot()

@@ -5,9 +5,6 @@ import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { queryScreenState, useQueriesOnScreen } from "./useQueriesOnScreen";
 
-// Two cards can hold one ask's thread: the query is on screen while either stands on screen or
-// near it, off screen while both stand farther off, and reported by nobody once neither is
-// mounted, whatever the last report said.
 test("a query two components report is on while either is on, off while both are off, and unreported once neither is mounted", () => {
   const screen = installIntersectionObserver();
   const queryClient = new QueryClient();
@@ -22,7 +19,6 @@ test("a query two components report is on while either is on, off while both are
   });
   const [first, second] = cards;
   try {
-    // Each counts as on screen until the browser first says where it stands.
     expect(state()).toBe("on");
     act(() => screen.hide(first.element));
     expect(first.hook.result.current[0]).toBe(false);
@@ -32,7 +28,6 @@ test("a query two components report is on while either is on, off while both are
     act(() => screen.show(first.element));
     expect(state()).toBe("on");
 
-    // The one that stood on screen goes, and the one left stands off it.
     first.hook.unmount();
     expect(state()).toBe("off");
     second.hook.unmount();
@@ -43,9 +38,6 @@ test("a query two components report is on while either is on, off while both are
   }
 });
 
-// One component can draw its query in two parts, such as a settled ask's record and the thread
-// under it: it stands near while either part does, so a report that one part stands off never
-// hides the other, and a part that detaches stops its own watch alone and takes its report with it.
 test("one component whose ref is on two elements is on while either is near, and a detached element's report leaves with it", () => {
   const screen = installIntersectionObserver();
   const queryClient = new QueryClient();
@@ -65,7 +57,6 @@ test("one component whose ref is on two elements is on while either is near, and
     act(() => screen.show(thread));
     expect(card.result.current[0]).toBe(true);
     expect(state()).toBe("on");
-    // A later report that the record stands off leaves the thread's standing.
     act(() => screen.hide(record));
     expect(state()).toBe("on");
     act(() => screen.hide(thread));
@@ -74,8 +65,6 @@ test("one component whose ref is on two elements is on while either is near, and
     act(() => screen.show(record));
     expect(state()).toBe("on");
 
-    // The record stood near and detaches: the card stands where its thread stands, off, and the
-    // record's watch has stopped while the thread's goes on.
     act(() => unwatchRecord?.());
     unwatchRecord = undefined;
     expect(card.result.current[0]).toBe(false);
@@ -94,10 +83,6 @@ test("one component whose ref is on two elements is on while either is near, and
   expect(state()).toBeUndefined();
 });
 
-// A page in a background tab is not laid out, and the browser reports no intersection until the
-// page is shown again. A card drawn there stands off screen until its first report, so the refresh
-// the shown page owes reads only the cards the browser then reports near, not every card the page
-// holds.
 test("a component mounted while the page is hidden stands off screen until the browser first reports it", () => {
   const screen = installIntersectionObserver();
   const queryClient = new QueryClient();

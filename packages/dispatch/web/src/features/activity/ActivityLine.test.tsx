@@ -1,24 +1,25 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  IssueClaimEventPayloadSchema,
+  IssueReleasedEventPayloadSchema,
+  IssueRoleHoldersChangedEventPayloadSchema,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
+import { eventDescription } from "../issue/event-description";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ActivityLine } from "./ActivityLine";
 import { activityDescription } from "./activity-model";
 import type { SentencePart } from "./SentenceParts";
 
-// The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
-// random order, so the file loads the engine before its first row, whichever row that is.
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-// This document is carried by an `artifact.created` frame below as well as read as a route's
-// answer, and a frame's payload states the kinds Dispatch writes where the route states a plain
-// string. It is written as the literal it is, so both readings take it.
 const uploaded = {
   created_at: "2026-09-15T00:00:00Z",
   created_by: { id: "session-1", kind: "session" } as const,
@@ -88,7 +89,7 @@ const issue: IssueDetails = {
   resolved_priority: null,
   project: "OPS",
   rank: "U",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   route: null,
   repo: null,
   resolved_repo: null,
@@ -104,7 +105,6 @@ const base = {
   notify: false,
 } as const;
 
-/** Draws `ActivityLine`, with `oneLine` where the row stands for the Activity tab's line. */
 function renderLine(
   event: DispatchEvent,
   description: readonly SentencePart[],
@@ -130,8 +130,6 @@ function renderLine(
   };
 }
 
-// The description comes from `activityDescription` itself, so each row holds the model and the
-// line to the same contract.
 test("an added artifact's name links to the artifact", () => {
   const event: DispatchEvent = {
     ...base,
@@ -151,8 +149,6 @@ test("an added artifact's name links to the artifact", () => {
   }
 });
 
-// A restore brings the document back under the slug it always had, so its line links the name to
-// the document's page, as a creation's does; a delete's line names it with no link.
 test("a restored document's line says restored and links its name to the document", () => {
   const restored: DispatchEvent = {
     ...base,
@@ -212,9 +208,6 @@ test("a saved version's name links to that version once the issue's artifacts ar
   }
 });
 
-// A correction's line names the document twice - `renamed <old> to <new>` - and the link is
-// the last reading of the name in the line's own words, the new title, which is the one that has
-// the page: an old title that holds the new one stays words.
 test("a renamed artifact's link lands on its new title, not on the old title that holds it", () => {
   const event: DispatchEvent = {
     ...base,
@@ -240,10 +233,6 @@ test("a renamed artifact's link lands on its new title, not on the old title tha
   }
 });
 
-// The quote beside the artifact names it too, and the first occurrence of the name is the quoted
-// one. The quote is a text of the record (`ProsePart`), which the link is never looked for in, so
-// the link lands on the artifact the line's own words name and the quoted name stays words. The
-// line is the Activity tab's, so the quote is the one-line preview.
 test("an artifact's link lands on the artifact though the quote beside it names it too", async () => {
   const event: DispatchEvent = {
     ...base,
@@ -274,7 +263,6 @@ test("an artifact's link lands on the artifact though the quote beside it names 
     const links = screen.getAllByRole("link");
     expect(links).toHaveLength(1);
     expect(links[0]?.getAttribute("href")).toBe("/issues/OPS-52/artifacts/cu-update-2026-09-15-md");
-    // The one link is in the sentence's own words, never the name the quote repeats before it.
     expect(links[0]?.closest("[data-markdown-preview]")).toBeNull();
     expect(view.container.textContent).toBe(
       "replied to “Does cu-update-2026-09-15.md replace the plan?” and added cu-update-2026-09-15.md"
@@ -284,9 +272,6 @@ test("an artifact's link lands on the artifact though the quote beside it names 
   }
 });
 
-// The quoted question is a part of its own (`ProsePart`), so the Activity tab's line draws it
-// through `MarkdownPreview` at one line: the reader sees bold words, never the `**` their author
-// typed.
 test("a quoted question is drawn as Markdown rather than as its source", async () => {
   const event = {
     ...base,
@@ -361,9 +346,6 @@ test("a comment activity keeps its view link", () => {
   }
 });
 
-// A comment's line and its view link are two words: an issue comment's line ends in "commented",
-// a word, so with nothing between them a person reads "commentedview", and the same for a
-// quoted line ("“Step one.”view").
 test("a comment activity's view link reads as a word of its own after the line", () => {
   for (const [description, line] of [
     ["commented", "commented view"],
@@ -400,8 +382,6 @@ test("a comment activity's view link reads as a word of its own after the line",
   }
 });
 
-// An agent the line names stays an agent until it is drawn: the claim it took names the
-// earlier holder through `AgentName`, a link to that session's live conversation.
 test("an agent the line names links to its live conversation", () => {
   const holder = {
     id: "session-one",
@@ -430,5 +410,313 @@ test("an agent the line names links to its live conversation", () => {
     );
   } finally {
     cleanup();
+  }
+});
+
+const sessionEvents = [
+  {
+    activity: "Unsubscribe requested for an agent",
+    description: "Unsubscribe requested for an agent",
+    publicActivity: "Unsubscribe requested for session:session-…",
+    publicDescription: "Unsubscribe requested for session:session-…",
+    payload: { by: base.actor, topics: [] },
+    type: "subscription.remove_requested",
+  },
+  {
+    activity: "Unsubscribe requested for an agent",
+    description: "Unsubscribe requested for an agent",
+    publicActivity: "Unsubscribe requested for session:session-…",
+    publicDescription: "Unsubscribe requested for session:session-…",
+    payload: { by: base.actor, topics: [] },
+    type: "subscription.removed",
+  },
+  {
+    activity: "Unsubscribed an agent",
+    description: "Unsubscribed an agent",
+    publicActivity: "Unsubscribed session:session-…",
+    publicDescription: "Unsubscribed session:session-…",
+    payload: { by: base.actor, reported: true, topics: [] },
+    type: "subscription.removed",
+  },
+  {
+    activity: "added an agent to an ask's followers",
+    description: "an agent follows an ask",
+    publicActivity: "added session:session-… to an ask's followers",
+    publicDescription: "session:session-… follows an ask",
+    payload: { ask_id: "ask-1", by: base.actor },
+    type: "ask.follower_added",
+  },
+  {
+    activity: "removed an agent from an ask's followers",
+    description: "an agent unfollowed an ask",
+    publicActivity: "removed session:session-… from an ask's followers",
+    publicDescription: "session:session-… unfollowed an ask",
+    payload: { ask_id: "ask-1", by: base.actor },
+    type: "ask.follower_removed",
+  },
+  {
+    activity: "added an agent to a thread's followers",
+    description: "an agent follows a thread",
+    publicActivity: "added session:session-… to a thread's followers",
+    publicDescription: "session:session-… follows a thread",
+    payload: { by: base.actor, comment_id: "comment-1" },
+    type: "thread.follower_added",
+  },
+  {
+    activity: "removed an agent from a thread's followers",
+    description: "an agent left a thread",
+    publicActivity: "removed session:session-… from a thread's followers",
+    publicDescription: "session:session-… left a thread",
+    payload: { by: base.actor, comment_id: "comment-1" },
+    type: "thread.follower_removed",
+  },
+] as const;
+
+test.each([...sessionEvents])(
+  "$type, $description: renders missing and empty sessions without links and keeps its public session reference",
+  (kind) => {
+    for (const sessionId of [undefined, "", "session-visible"]) {
+      const payload =
+        sessionId === undefined ? kind.payload : { ...kind.payload, session_id: sessionId };
+      const event = { ...base, id: 8, payload, seq: 8, type: kind.type } as DispatchEvent;
+      for (const [description, expected] of [
+        [activityDescription(event), sessionId ? kind.publicActivity : kind.activity],
+        [eventDescription(event), sessionId ? kind.publicDescription : kind.description],
+      ] as const) {
+        const line = renderLine(event, description);
+        try {
+          expect(line.view.container.textContent).toBe(expected);
+          if (sessionId) {
+            expect(screen.getByRole("link").getAttribute("href")).toBe(
+              "/agents/session-visible/live"
+            );
+          } else {
+            expect(screen.queryByRole("link")).toBeNull();
+          }
+        } finally {
+          line.cleanup();
+        }
+      }
+    }
+  }
+);
+
+const hiddenClaim = {
+  actor: { id: "dispatch", kind: "system" },
+  at: "2026-09-14T00:00:00Z",
+} as const;
+const publicClaim = {
+  actor: {
+    id: "session-visible",
+    kind: "session",
+    origin: { session_title: "Implementer" },
+  },
+  at: hiddenClaim.at,
+} as const;
+const claimPayload = {
+  key: "OPS-52",
+  status: "in_progress",
+  repo: null,
+  resolved_repo: null,
+  claim: null,
+} as const;
+
+const sessionClaimEvents = [
+  {
+    name: "a takeover from a hidden session",
+    activity: "took the claim from dispatch",
+    description: "Claim taken from dispatch",
+    event: {
+      ...base,
+      id: 10,
+      seq: 10,
+      type: "issue.claimed",
+      payload: IssueClaimEventPayloadSchema.parse({
+        ...claimPayload,
+        claim: { actor: base.actor, at: base.created_at },
+        previous_claim: hiddenClaim,
+        reason: "takeover",
+      }),
+    },
+    link: null,
+  },
+  {
+    name: "a takeover with everything public",
+    activity: "took the claim from Implementer",
+    description: "Claim taken from Implementer",
+    event: {
+      ...base,
+      id: 10,
+      seq: 10,
+      type: "issue.claimed",
+      payload: IssueClaimEventPayloadSchema.parse({
+        ...claimPayload,
+        claim: { actor: base.actor, at: base.created_at },
+        previous_claim: publicClaim,
+        reason: "takeover",
+      }),
+    },
+    link: "/agents/session-visible/live",
+  },
+  {
+    name: "a person's release of a hidden session's claim",
+    activity: "released dispatch's claim",
+    description: "Claim released",
+    event: {
+      ...base,
+      actor: { id: "alice", kind: "user" },
+      id: 11,
+      seq: 11,
+      type: "issue.released",
+      payload: IssueReleasedEventPayloadSchema.parse({
+        ...claimPayload,
+        previous_claim: hiddenClaim,
+        reason: "released",
+      }),
+    },
+    link: null,
+  },
+  {
+    name: "a person's release with everything public",
+    activity: "released Implementer's claim",
+    description: "Claim released",
+    event: {
+      ...base,
+      actor: { id: "alice", kind: "user" },
+      id: 11,
+      seq: 11,
+      type: "issue.released",
+      payload: IssueReleasedEventPayloadSchema.parse({
+        ...claimPayload,
+        previous_claim: publicClaim,
+        reason: "released",
+      }),
+    },
+    link: "/agents/session-visible/live",
+  },
+  ...[
+    { name: "a hidden session", claim: hiddenClaim },
+    { name: "a public session", claim: publicClaim },
+  ].flatMap(({ name, claim }) => [
+    {
+      name: `${name} releasing its own claim`,
+      activity: "released the claim",
+      description: "Claim released",
+      event: {
+        ...base,
+        actor: claim.actor,
+        id: 12,
+        seq: 12,
+        type: "issue.released" as const,
+        payload: IssueReleasedEventPayloadSchema.parse({
+          ...claimPayload,
+          previous_claim: claim,
+          reason: "released",
+        }),
+      },
+      link: null,
+    },
+    {
+      name: `${name}'s claim released on close`,
+      activity: "released the claim with the close",
+      description: "Claim released on close",
+      event: {
+        ...base,
+        id: 13,
+        seq: 13,
+        type: "issue.released" as const,
+        payload: IssueReleasedEventPayloadSchema.parse({
+          ...claimPayload,
+          status: "done",
+          previous_claim: claim,
+          reason: "closed",
+        }),
+      },
+      link: null,
+    },
+  ]),
+] satisfies readonly {
+  name: string;
+  activity: string;
+  description: string;
+  event: DispatchEvent;
+  link: string | null;
+}[];
+
+test.each(sessionClaimEvents)("$name renders in both event views", (kind) => {
+  for (const [description, expected, link] of [
+    [activityDescription(kind.event), kind.activity, kind.link],
+    [
+      eventDescription(kind.event),
+      kind.description,
+      kind.event.type === "issue.claimed" ? kind.link : null,
+    ],
+  ] as const) {
+    const line = renderLine(kind.event, description);
+    try {
+      expect(line.view.container.textContent).toBe(expected);
+      if (link === null) {
+        expect(screen.queryByRole("link")).toBeNull();
+      } else {
+        expect(screen.getByRole("link", { name: "Implementer" }).getAttribute("href")).toBe(link);
+      }
+    } finally {
+      line.cleanup();
+    }
+  }
+});
+
+test.each([
+  {
+    name: "no role holders left in the canonical outsider form",
+    holders: [],
+    previous_holders: [],
+    activity: "cleared the role holders",
+    description: "Role holders cleared",
+  },
+  {
+    name: "a visible role holder beside removed hidden holders",
+    holders: [{ role: "reviewer", session: "session-visible", recorded_at: base.created_at }],
+    previous_holders: [
+      { role: "architect", session: "session-earlier", recorded_at: hiddenClaim.at },
+    ],
+    activity: "gave the roles to reviewer session-visible",
+    description: "Roles given: reviewer session-visible",
+  },
+  {
+    name: "role holders with everything public",
+    holders: [
+      { role: "reviewer", session: "session-visible", recorded_at: base.created_at },
+      { role: "implementer", session: "session-private", recorded_at: base.created_at },
+    ],
+    previous_holders: [
+      { role: "architect", session: "session-earlier", recorded_at: hiddenClaim.at },
+    ],
+    activity: "gave the roles to reviewer session-visible, implementer session-private",
+    description: "Roles given: reviewer session-visible, implementer session-private",
+  },
+])("$name renders in both event views", (kind) => {
+  const event: DispatchEvent = {
+    ...base,
+    id: 14,
+    seq: 14,
+    type: "issue.role_holders_changed",
+    payload: IssueRoleHoldersChangedEventPayloadSchema.parse({
+      key: "OPS-52",
+      holders: kind.holders,
+      previous_holders: kind.previous_holders,
+    }),
+  };
+  for (const [description, expected] of [
+    [activityDescription(event), kind.activity],
+    [eventDescription(event), kind.description],
+  ] as const) {
+    const line = renderLine(event, description);
+    try {
+      expect(line.view.container.textContent).toBe(expected);
+      expect(screen.queryByRole("link")).toBeNull();
+    } finally {
+      line.cleanup();
+    }
   }
 });

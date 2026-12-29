@@ -1,34 +1,5 @@
--- 20261109051232_graph_supertags.up.sql
---
--- A type becomes data. Every supertag of the closed list is a node of the store, and every
--- attribute a supertag holds is a node of its own, tied to its supertag by an `attribute_of`
--- tuple. The server reads these nodes at start and installs the block schema it builds from
--- them (internal/dispatch/pmdoc/schemanodes), so `pmdoc/schema/blocks.json` is the seed of these
--- rows and nothing more: the file is no longer the only place a type exists. No route and no
--- command writes one of these nodes; a type changes by a migration, in the release of the binary
--- that handles its version.
---
--- The block schema's own text is copied in below rather than read from the file, because a
--- migration states what the database held at one version and must not change when the file does.
--- The test that holds the two together is
--- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt: it compares these nodes with
--- blocks.json field by field and fails in either direction, so a change to the file that ships
--- without a migration of its own is caught there.
---
--- It is read as `json` and not as `jsonb`: a JSON object has no order of its own in `jsonb`,
--- which sorts the keys, and an attribute's position is the order its type declares it in, which
--- is the order a typed block's opening line writes its attributes in. `json` keeps the text as
--- written, so `json_each ... with ordinality` reads that order back.
---
--- Running this file again writes the same rows: the node upsert moves every column but `made_at`
--- and `made_by`, as the store's own writer does, and each tuple insert appends only a fact the
--- node does not already carry. The seed records no event, so every tuple it writes carries the
--- `source_event` sentinel 0, whose rows the two repeat keys of 20261109013400 leave alone.
-
--- The channel a change to these nodes announces itself on at commit, which each server's
--- reinstall waits on (pmdoc/schemanodes.Channel). A notification carries no payload: the reader
--- reads the whole schema back, and Postgres delivers one notification per channel and payload
--- however many rows a transaction changed, so a seed of 48 rows wakes each process once.
+-- replaces: 20261109051232_graph_supertags.up.sql sha256:343caf256b3771cbcbb09056f16a9011692fd7d08a5c24ba903d150d487ca151
+-- replaces: 20261109051232_graph_supertags.up.sql sha256:46a171b9076552dd67bd1b778e3611e76d6fe8d52756f622749fe1aedf96c6c6
 create or replace function block_schema_changed() returns trigger language plpgsql as $$
 begin
   perform pg_notify('dispatch_block_schema', '');

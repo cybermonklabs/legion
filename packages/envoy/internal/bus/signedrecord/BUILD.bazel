@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "signedrecord_test",
+    size = "small",  # keep
     srcs = ["signedrecord_test.go"],
     deps = [":signedrecord"],
 )

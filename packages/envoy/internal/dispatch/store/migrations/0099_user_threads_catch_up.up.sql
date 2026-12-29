@@ -1,19 +1,7 @@
--- 0099_user_threads_catch_up.up.sql
--- LEGION-687: catches up the writes 0098's seed could not see. A write by someone else (a comment,
--- an issue message, an answer) that commits while 0098 runs, on a thread whose participant 0098
--- is still inserting, reaches no row: the trigger's update cannot see the seed's uncommitted row,
--- and the seed's snapshot cannot see the write. That participant's row was seeded read with the
--- write missing, so its reply would never surface.
---
--- Every write the seed saw is no newer than the replied_at it gave the row, and every write since
--- 0098 committed moved the row through its trigger, so a write by someone else newer than a row's
--- replied_at is one neither counted. This moves the row's replied_at and last_reply_id to the
--- newest such write, which makes the row unread when that write is past its read mark; greatest()
--- keeps a row a trigger moved meanwhile where the trigger left it. A write stored before the
--- deploy stays read: the seed saw it and read the row through it ("Everything read",
--- dispatch://LEGION-687/spec). The writes are read as 0098 reads them (user_threads_login keys a
--- person; a message's thread is the root its in_reply_to walk reaches in at most 64 steps).
--- Reads comments, asks and messages (ACCESS SHARE) and updates only user_threads.
+-- replaces: 0099_user_threads_catch_up.up.sql sha256:58ced261637890e323a9c83a9141a601bee4b3187f3ac15079587ae9e988bc45
+-- replaces: 0099_user_threads_catch_up.up.sql sha256:374a3862223e133cb69e1cd0ff51256862ec6c060b7ae074644a8e590f6efa71
+-- replaces: 0099_user_threads_catch_up.up.sql sha256:beaa0b44740beefa7d62a59200f3b3bfe50858f4a40016ceabfb8fdc6a700579
+-- replaces: 0099_user_threads_catch_up.up.sql sha256:c644dca5dc96a4e95d8e7f23f69ea70db65688916a9ad1ad0585b2c274eb0edd
 with recursive message_walk as (
   select id, id as ancestor, in_reply_to as parent, 0 as depth
   from messages where issue_key is not null

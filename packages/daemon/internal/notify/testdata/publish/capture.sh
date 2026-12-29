@@ -11,19 +11,20 @@
 #
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
-# With no answer id it makes every answer of a listener that confirms a role message before it
-# answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
-# receipt, and is made only when it is named:
+# With no answer id it attempts every confirming-listener answer in its list, retaining
+# mismatches and continuing to later answers. 504-receipt-timeout, an older listener's answer, and
+# 403-reserved-key, which a listener gives only under ENVOY_LEGION_KEY_POLICY=enforce, are
+# attempted only when named:
 #
-#   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
+#   capture.sh 69d535656cbbd4b0138e0e5fd0f265ccd727a8bf 413-forward-too-large 413-forward-relay-room
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
 #
-# It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
-# once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl,
-# python3 and jq, and the loopback ports 4221-4251, 6231-6233, 8221-8251 and 19020-19059 free; it
-# fetches the nats CLI it uses (natscli v0.5.2, the natscli row of .github/ci-tools.yaml, with
-# .github/scripts/fetch-ci-tool.sh). Every listener and NATS server it starts listens on loopback
-# alone.
+# It is heavy work: it compiles the listener, and for 403-reserved-key the listener's tests, and
+# runs up to five NATS servers and two listeners at once, so it runs in a build Job or a CI step,
+# never in an issue pod. It needs go, git, curl, python3 and jq, and the loopback ports 4221-4251,
+# 6231-6233, 8221-8251 and 19020-19059 free; it fetches the nats CLI it uses (natscli v0.5.2, the
+# natscli row of .github/ci-tools.yaml, with scripts/fetch-ci-tool.sh). Every listener and NATS
+# server it starts listens on loopback alone.
 #
 # A listener of a commit whose tree holds packages/envoy/internal/testnats/cmd/fixturebuckets
 # creates none of the buckets it copies, and keeps its /v1 shut until its NATS server holds them.
@@ -37,31 +38,37 @@
 # Environment:
 #   CAPTURE_RUN   required: what each fixture's run holds, a placeholder for the run that made it
 #                 (job/<capture-job>), which names no host and no private name
-#   CAPTURE_OUT   where the fixtures are written (default: fixtures/ in CAPTURE_WORK); copy them
-#                 into this directory after the run
 #   CAPTURE_WORK  scratch directory, kept with every process's log (default: a new mktemp -d);
 #                 set beneath the Job's collected output, separately for each command
 #
 # Each fixture names the checkout's HEAD as the commit the capture program was built at (base),
 # and the program and the notify test binary are built from the checkout's packages/daemon, whose
-# go.mod replaces github.com/sjawhar/envoy with ../envoy. So the script refuses to start when git
-# status shows a change under packages/daemon or packages/envoy, before it builds anything.
+# go.mod replaces github.com/sjawhar/envoy with ../envoy, and the listener test binary from its
+# packages/envoy. So the script refuses to start when git status shows a change under
+# packages/daemon or packages/envoy, before it builds anything, but to a fixture of this directory
+# (<id>.json, <id>.request.json.gz), which a run writes and no binary is built from.
 #
-# Each capture removes its fixture from CAPTURE_OUT before it publishes, so a capture that writes
-# no fixture leaves none to judge. Each fixture is written whatever the listener answered, and then
-# judged by the rules of ../../publish_answers_test.go, their one copy: the notify test binary,
-# built once from this checkout, runs TestEveryAnswerOfThePublishRouteHasACapturedFixture's subtest
-# of the fixture's id over a directory that holds that fixture alone, and the fixture passes only
-# where the binary exits 0 and prints the PASS line of that test and of that subtest (judge). The
-# run exits 0 when every fixture passed; 1 when one did not, or a capture wrote none, after it has
-# written every fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or
-# a change under packages/daemon or packages/envoy); and, when a step of the run fails, 1 where the
-# script stops the run itself (die), else the status of the command that failed (set -e).
+# Each capture writes its fixture into this directory, where the tests read it, and first removes
+# the fixture of its id there, the committed one included, so a capture that writes no fixture
+# leaves none to judge. Each fixture is written whatever the listener answered, and then judged by
+# the tests that read it (judge): the notify test binary, built once from this checkout, runs the
+# subtest of the fixture's id of TestPublishSendsTheCapturedRequest and of
+# TestPublishAnswersTheHolderTheListenerForwardedTo (../../publish_request_test.go), whose subtests
+# are the ids of capturedAnswerRules (../../publish_answers_test.go); for 403-reserved-key the
+# listener test binary, built once from the same checkout, also runs
+# TestCallerKeyReservedKeyAnswerIsTheCapturedFixture (packages/envoy/cmd/listener). The fixture
+# passes only where each binary exits 0 and prints the PASS line of each test and of each subtest
+# of its id. The run exits 0 when every fixture passed; 1 when one did not, a capture wrote none, or
+# the relay-room search met an answer it cannot use (relay_band_answer), after it has written every
+# fixture it could; 2 when it refuses to start (no listener commit, no CAPTURE_RUN, or a change
+# under packages/daemon or packages/envoy); and, when a step of the run fails, such as a server
+# that does not start within its bound, 1 where the script stops the run itself (die), else the
+# status of the command that failed (set -e).
 set -euo pipefail
 
 usage() {
 	echo "usage: CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]" >&2
-	echo "  writes the fixtures to CAPTURE_OUT, else to fixtures/ in CAPTURE_WORK; copy them into testdata/publish after the run" >&2
+	echo "  writes each fixture into testdata/publish, where the tests that judge it read it" >&2
 }
 
 die() {
@@ -81,9 +88,11 @@ die() {
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
-changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy)
+fixtures=$(git -C "$here" rev-parse --show-prefix)
+changed=$(git -C "$repo" status --porcelain -- packages/daemon packages/envoy \
+	":(exclude)${fixtures}*.json" ":(exclude)${fixtures}*.request.json.gz")
 [ -z "$changed" ] || {
-	echo "capture.sh: the checkout's packages/daemon and packages/envoy must be as HEAD holds them, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
+	echo "capture.sh: the checkout's packages/daemon and packages/envoy must be as HEAD holds them, but for the fixtures of $fixtures, since each fixture names HEAD as the commit its capture program was built at; commit or remove these changes first:" >&2
 	printf '%s\n' "$changed" >&2
 	exit 2
 }
@@ -93,25 +102,27 @@ base_commit=$(git -C "$repo" rev-parse HEAD)
 command="capture.sh $listener_commit${*:+ $*}"
 run=$CAPTURE_RUN
 work=${CAPTURE_WORK:-$(mktemp -d)}
-out=${CAPTURE_OUT:-$work/fixtures}
+out=$here
 bin=$work/bin
 logs=$work/logs
-mkdir -p "$bin" "$logs" "$work/setup" "$out"
+mkdir -p "$bin" "$logs" "$work/setup"
 
 # The answers this script makes, each listed once, under the listener that makes it: main_ids
 # the main listener's and those of the listeners started beside it, cluster_ids the frozen
 # cluster's and full_ids the full stream's, which together, confirming, are every answer of a
 # listener that confirms a role message before it answers and 400-forward-refused, which the run
-# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
-# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
-# refuses one of an id it does not hold.
+# tries (forward_refused); receipt_ids the older listener's; and reserved_ids that of a listener
+# started beside the main one under ENVOY_LEGION_KEY_POLICY=enforce. Which answers the route
+# gives is the test's list (capturedAnswerRules), whose ids name the subtests that judge each
+# fixture (judge), so a fixture of an id it does not hold fails.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
-	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
-	503-bus-unanswered 503-stored-copy-unreadable)
+	403-publish-denied 413-forward-too-large 413-forward-relay-room 400-forward-refused
+	500-claim-unreadable 503-bus-unanswered 503-stored-copy-unreadable)
 cluster_ids=(503-maybe-stored-in-process)
 full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored)
 receipt_ids=(504-receipt-timeout)
+reserved_ids=(403-reserved-key)
 confirming=("${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}")
 if [ $# -eq 0 ]; then
 	wanted=("${confirming[@]}")
@@ -119,7 +130,7 @@ else
 	wanted=("$@")
 fi
 for id in "${wanted[@]}"; do
-	case " ${confirming[*]} ${receipt_ids[*]} " in
+	case " ${confirming[*]} ${receipt_ids[*]} ${reserved_ids[*]} " in
 	*" $id "*) ;;
 	*) die "$id is no answer this script makes" ;;
 	esac
@@ -219,10 +230,15 @@ nats_server_version=$(cd "$work/listener/packages/envoy" && GOWORK=off go list -
 # shellcheck source=scripts/e2e/lib/nats-server.sh
 source "$repo/scripts/e2e/lib/nats-server.sh"
 build_nats_server "$work/listener/packages/envoy" "$nats_server_version" "$bin/nats-server"
-"$repo/.github/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
+"$repo/scripts/fetch-ci-tool.sh" natscli "$bin/nats"
 (cd "$repo/packages/daemon" && go build -o "$bin/capture" ./internal/notify/publishcapture)
 (cd "$repo/packages/daemon" && go test -c -o "$bin/notify.test" ./internal/notify)
-echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program and the notify test binary, and fetched natscli v0.5.2"
+listener_test=
+if wants 403-reserved-key; then
+	(cd "$repo/packages/envoy" && go test -c -o "$bin/listener.test" ./cmd/listener)
+	listener_test=", the listener test binary"
+fi
+echo "capture.sh: built the listener${fixturebuckets:+ and its fixturebuckets}, nats-server $nats_server_version, the capture program, the notify test binary$listener_test, and fetched natscli v0.5.2"
 
 # --- NATS and the listener -----------------------------------------------------------------------
 
@@ -355,9 +371,10 @@ claim() {
 }
 
 # capture <id> <listener URL> [capture flags...] makes one publish with the capture's bearer and
-# writes its fixture; a -token-file among the flags sends that file's bearer instead. It first
-# removes the fixture of id and its gzipped body from CAPTURE_OUT, so where this publish writes
-# no fixture, judge finds none, and no fixture an earlier run or try wrote passes for it.
+# writes its fixture into this directory; a -token-file among the flags sends that file's bearer
+# instead. It first removes the fixture of id and its gzipped body there, the committed ones
+# included, so where this publish writes no fixture, judge finds none, and no fixture a commit, an
+# earlier run or a try left passes for it.
 capture() {
 	local id=$1 url=$2
 	shift 2
@@ -379,40 +396,27 @@ setup_publish() {
 
 mismatched=()
 
-# judged_test is the test of ../../publish_answers_test.go that judges each fixture.
-judged_test=TestEveryAnswerOfThePublishRouteHasACapturedFixture
+judged_tests=(TestPublishSendsTheCapturedRequest TestPublishAnswersTheHolderTheListenerForwardedTo)
 
-# judge <id> is whether the fixture of id holds the answer id names, as the test judges it: the
-# notify test binary runs judged_test's subtest of id over judged/<id>, a directory that holds
-# that fixture and its gzipped body alone, which LEGION_TEST_PUBLISH_FIXTURES names, so a fixture
-# of an id the test's list does not hold is refused too, and so is an id with no fixture. Beside
-# it, LEGION_TEST_PUBLISH_LISTENER_REVISION names listener_commit, the full commit this run built
-# its listener at: the test holds the fixture's listener, and the commit its command names, to
-# that commit rather than to the one its list pins for the committed fixture of id, holds it to
-# every other rule of the answer as it holds the committed fixtures, and refuses the directory
-# without the commit. The fixture passes only where the binary exits 0 and its -test.v output
-# holds the PASS line of judged_test and of its subtest id: the binary also exits 0 where
-# -test.run matches no test, as after judged_test is renamed, printing neither line, and where it
-# matches judged_test but none of its subtests, as after the subtests are named otherwise, printing
-# judged_test's line alone. The test's output goes to logs/<id>.judged.log.
+replay_test=TestCallerKeyReservedKeyAnswerIsTheCapturedFixture
+
+# Go's test binary also succeeds when a filter matches nothing.
+# Require each behavioral subtest's PASS line so a renamed or missing case cannot pass a capture.
 judge() {
-	local id=$1 dir=$work/judged/$1 log=$logs/$1.judged.log
-	rm -rf "$dir"
-	mkdir -p "$dir"
-	if [ -f "$out/$id.json" ]; then
-		cp "$out/$id.json" "$dir/"
-	fi
-	if [ -f "$out/$id.request.json.gz" ]; then
-		cp "$out/$id.request.json.gz" "$dir/"
-	fi
-	LEGION_TEST_PUBLISH_FIXTURES=$dir LEGION_TEST_PUBLISH_LISTENER_REVISION=$listener_commit \
-		"$bin/notify.test" -test.v -test.run "^$judged_test\$/^$id\$" >"$log" 2>&1 &&
-		grep -qE "^--- PASS: $judged_test \(" "$log" &&
-		grep -qE "^ +--- PASS: $judged_test/$id \(" "$log"
+	local id=$1 log=$logs/$1.judged.log tests test
+	tests=$(IFS='|' && echo "${judged_tests[*]}")
+	(cd "$repo/packages/daemon/internal/notify" && "$bin/notify.test" -test.v -test.run "^($tests)\$/^$id\$") >"$log" 2>&1 || return 1
+	for test in "${judged_tests[@]}"; do
+		grep -qE "^--- PASS: $test \(" "$log" || return 1
+		grep -qE "^ +--- PASS: $test/$id \(" "$log" || return 1
+	done
+	[ "$id" = 403-reserved-key ] || return 0
+	(cd "$repo/packages/envoy/cmd/listener" && "$bin/listener.test" -test.v -test.run "^$replay_test\$") >>"$log" 2>&1 &&
+		grep -qE "^--- PASS: $replay_test \(" "$log"
 }
 
 # expect <id> records whether the fixture of id holds the answer id names (judge), and prints the
-# test's judgment where it does not.
+# tests' judgment where it does not.
 expect() {
 	if judge "$1"; then
 		echo "capture.sh: $1: captured"
@@ -476,7 +480,111 @@ authorization {
 	claim "$main_port" ses_capture_deleted ACME-9003
 }
 
-# main_answers makes every answer of the main listener but the two that wait or stop it.
+# relay_band_probe <task bytes> records one real publish under scratch, not in this directory. Its
+# caller owns the row counter and probe directory; all rows, including the final capture's, have
+# six digits so each forward's dedupe key and stored headers keep the same serialized length.
+# A fresh row is essential: a confirmed key can return 200 before the forward's size check.
+# It leaves the answer's status in probe_status, except a 200 that is not a new forward to the
+# live holder, which it leaves as 200-not-new, so no caller takes it as accepted; every other
+# answer is its caller's to judge. It stops the run (die) only where its rows run out or the
+# capture program wrote no answer.
+relay_band_probe() {
+	local bytes=$1 out
+	relay_row=$((relay_row + 1))
+	[ "$relay_row" -le 999999 ] || die "the relay-band probes exhausted their six-digit rows"
+	probe_dir=$band/$relay_row
+	out=$probe_dir
+	mkdir -p "$out"
+	printf '%s\t%s\n' "$relay_row" "$bytes" >>"$band/inputs.tsv"
+	capture probe "$main_url" -issue ACME-9001 -row "$relay_row" -task-bytes "$bytes" \
+		>"$probe_dir/capture.log" 2>&1 || die "the relay-band probe wrote no answer: $probe_dir/capture.log"
+	probe_status=$(jq -er '.response.status' "$probe_dir/probe.json")
+	jq -r --arg row "$relay_row" --arg bytes "$bytes" \
+		'[$row, $bytes, .response.status, .request.body_sha256] | @tsv' \
+		"$probe_dir/probe.json" >>"$band/answers.tsv"
+	if [ "$probe_status" = 200 ]; then
+		jq -e '.response.body | fromjson |
+			.holder == "ses_capture_holder" and .holder_state == "live" and (has("duplicate") | not)' \
+			"$probe_dir/probe.json" >/dev/null ||
+			probe_status=200-not-new
+	fi
+}
+
+# relay_band_mismatch <probe directory> <what the search needed> records 413-forward-relay-room
+# as a mismatch where an answer of the search is not the one it needs: it prints that probe's
+# answer, whose fixture stays in the probe directory, as expect prints a fixture's, and adds the
+# id to mismatched, so the run goes on to every later answer and exits 1 at its end.
+relay_band_mismatch() {
+	echo "capture.sh: MISMATCH: 413-forward-relay-room: $2; $1 answered $(jq -c '.response | {status, body}' "$1/probe.json" 2>/dev/null | cut -c1-800)"
+	mismatched+=(413-forward-relay-room)
+}
+
+# relay_band_answer bisects real Publisher/listener exchanges, from an ordinary 200 to the
+# existing physical-413 input. Above its original length, -task-bytes adds one ASCII byte to
+# the notice's task and therefore to the serialized forward; no envelope or header is rebuilt
+# here. The first refused byte must name the relay frame, whose check follows the physical
+# check, and the adjacent smaller input must still reach this same live holder. It first removes
+# the fixture of 413-forward-relay-room from this directory, as capture does. Where an answer is not
+# the one the search needs, such as an older listener's physical 413, whose error lacks "its
+# headers included", it records the mismatch (relay_band_mismatch), captures nothing under that
+# id and returns, so main_answers goes on to its later answers.
+relay_band_answer() {
+	local low=0 high=$((1536 * 1024)) mid relay_row=800000
+	local band probe_dir probe_status refused
+	rm -f "$out/413-forward-relay-room.json" "$out/413-forward-relay-room.request.json.gz"
+	band=$(mktemp -d "$work/relay-band.XXXXXX")
+	printf 'row\ttask_bytes\n' >"$band/inputs.tsv"
+	printf 'row\ttask_bytes\tstatus\tbody_sha256\n' >"$band/answers.tsv"
+	relay_band_probe "$low"
+	if [ "$probe_status" != 200 ]; then
+		relay_band_mismatch "$probe_dir" "the ordinary input of $low task bytes was not a new forward to the live holder"
+		return 0
+	fi
+	relay_band_probe "$high"
+	if ! jq -e '.response.status == 413 and
+		(.response.body | fromjson | .error | contains("bytes, its headers included, against the server'\''s max payload of"))' \
+		"$probe_dir/probe.json" >/dev/null; then
+		relay_band_mismatch "$probe_dir" "the upper input of $high task bytes was not the physical 413"
+		return 0
+	fi
+	refused=$probe_dir
+	while [ $((high - low)) -gt 1 ]; do
+		mid=$(((low + high) / 2))
+		relay_band_probe "$mid"
+		case "$probe_status" in
+		200) low=$mid ;;
+		413)
+			high=$mid
+			refused=$probe_dir
+			;;
+		*)
+			relay_band_mismatch "$probe_dir" "the input of $mid task bytes was neither a new forward to the live holder nor a 413"
+			return 0
+			;;
+		esac
+	done
+	if ! jq -e '.response.status == 413 and
+		(.response.body | fromjson | .error | contains("which reaches a session in a relay frame of"))' \
+		"$refused/probe.json" >/dev/null; then
+		relay_band_mismatch "$refused" "the first refused input, $high task bytes, was not the relay-room 413"
+		return 0
+	fi
+	relay_band_probe "$low"
+	if [ "$probe_status" != 200 ]; then
+		relay_band_mismatch "$probe_dir" "the adjacent smaller input of $low task bytes was not a new forward to the live holder"
+		return 0
+	fi
+	relay_row=$((relay_row + 1))
+	[ "$relay_row" -le 999999 ] || die "the relay-band capture exhausted its six-digit rows"
+	printf 'accepted_task_bytes\t%s\nrefused_task_bytes\t%s\naccepted_probe\t%s\nrefused_probe\t%s\ncapture_row\t%s\n' \
+		"$low" "$high" "$probe_dir" "$refused" "$relay_row" >"$band/boundary.tsv"
+	echo "capture.sh: relay-room task bytes $high, adjacent accepted $low; evidence: $band"
+	capture 413-forward-relay-room "$main_url" -issue ACME-9001 -row "$relay_row" -task-bytes "$high"
+	expect 413-forward-relay-room
+}
+
+# main_answers makes every answer of the main listener and of the listeners started beside it but
+# the two that wait or stop the main one.
 main_answers() {
 	if wants 503-starting; then
 		# A listener whose NATS user's password is wrong: the server refuses the credential, the
@@ -514,6 +622,15 @@ main_answers() {
 		stop "$open"
 		expect 421-host
 	fi
+	if wants 403-reserved-key; then
+		listener reserved 19024 NATS_URLS="$(nats_login_url listener capture-listener 4221)" \
+			ENVOY_API_TOKEN="$token" ENVOY_LEGION_KEY_POLICY=enforce
+		local reserved=$started
+		await_v1 19024 "$logs/reserved.log"
+		capture 403-reserved-key http://127.0.0.1:19024 -issue ACME-9001 -row 122
+		stop "$reserved"
+		expect 403-reserved-key
+	fi
 	if wants 413-body; then
 		# A payload of 4.5 MiB, past the 4 MiB the listener reads of a body. The listener answers
 		# before it reads the body; a connection the listener closed before the answer came back
@@ -536,6 +653,9 @@ main_answers() {
 		# of 1 MiB.
 		capture 413-forward-too-large "$main_url" -issue ACME-9001 -row 113 -task-bytes $((1536 * 1024))
 		expect 413-forward-too-large
+	fi
+	if wants 413-forward-relay-room; then
+		relay_band_answer
 	fi
 	if wants 403-capability; then
 		# A payload whose delivery mode the holder, registered with no capability, does not advertise.
@@ -596,8 +716,8 @@ stored_forward() {
 # --jetstream, and the NATS server decides. Where the server takes no such record, or the listener
 # answers the publish with anything but the 400, no fixture is written, and the evidence stays in
 # the logs (400-forward-refused.*). Where the listener answers the 400, the fixture is written and
-# the run fails, since the test refuses a fixture of no answer of its list: that answer then
-# belongs in the list.
+# the run fails, since no test judges a fixture of an answer the list does not hold: that answer
+# then belongs in the list.
 forward_refused() {
 	local dotted=ses_capture..dotted now record held
 	now=$(($(date +%s) * 1000))
@@ -789,7 +909,7 @@ full_listener() {
 fill() {
 	local size n
 	for size in 262144 16384 1024 64 1; do
-		for n in $(seq 1 200); do
+		for ((n = 0; n < 200; n++)); do
 			head -c "$size" /dev/zero | tr '\0' x |
 				full_nats pub --jetstream --force-stdin --quiet notifications.team.capturefill >>"$logs/fill.log" 2>&1 || break
 		done
@@ -878,8 +998,9 @@ jetstream { store_dir: \"$work/receipt-nats\" }"
 # --- The run -------------------------------------------------------------------------------------
 
 # The main listener's silent holder waits out the live window while the cluster and the full
-# stream make theirs.
-if wants_any "${main_ids[@]}"; then
+# stream make theirs. The enforcing listener reads the main server, where main_open puts the
+# role it is sent to in its state.
+if wants_any "${main_ids[@]}" "${reserved_ids[@]}"; then
 	main_open
 	main_answers
 fi
@@ -889,7 +1010,7 @@ fi
 if wants_any "${full_ids[@]}"; then
 	full_answers
 fi
-if wants_any "${main_ids[@]}"; then
+if wants_any "${main_ids[@]}" "${reserved_ids[@]}"; then
 	main_close
 fi
 if wants_any "${receipt_ids[@]}"; then
@@ -900,4 +1021,4 @@ if [ ${#mismatched[@]} -gt 0 ]; then
 	echo "capture.sh: not the answers their ids name: ${mismatched[*]} (logs in $logs)" >&2
 	exit 1
 fi
-echo "capture.sh: every answer captured: ${wanted[*]}; the fixtures are in $out, to be copied into $here"
+echo "capture.sh: every answer captured: ${wanted[*]}; the fixtures are in $here"

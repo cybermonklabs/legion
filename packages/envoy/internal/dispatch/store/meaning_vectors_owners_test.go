@@ -5,7 +5,6 @@ import (
 	"testing"
 )
 
-// Each item kind's vector follows its own author, project and source vector.
 func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -88,7 +87,6 @@ func TestMeaningVectorOwnersAndChanges(t *testing.T) {
 	if n := count(`select count(*) from meaning_vectors where kind = 'message_block' and owner_id = $1`, message); n != 1 {
 		t.Fatalf("control: disabled embedding-delete trigger did not leave the window")
 	}
-	// The control catches a missing owner trigger, rather than repeating its derivation.
 	exec(`alter table comments disable trigger meaning_vectors_comment_changed`)
 	exec(`update comments set issue_key = 'LABL-1', artifact_id = null, author = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {

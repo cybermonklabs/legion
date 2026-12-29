@@ -10,10 +10,6 @@ import (
 	"testing"
 )
 
-// On this machine's real /proc, one scan raises a real child of the test process to 1000, a write
-// to another process's oom_score_adj that needs no privilege, while the test process, which the
-// classifier names the role's agent, keeps its score. The classifier names no other process, so the
-// scan writes no score but these two's.
 func TestGuestRaisesARealChild(t *testing.T) {
 	self := filepath.Join("/proc", "self", "oom_score_adj")
 	start, err := readScore(self, make([]byte, 64))

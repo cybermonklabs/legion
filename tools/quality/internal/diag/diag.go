@@ -1,42 +1,29 @@
-// Package diag holds one tool's findings and compares a base side's with a head side's.
 package diag
 
 import (
 	"bytes"
 	"cmp"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 )
 
-// Finding is one diagnostic of one tool, on one side.
 type Finding struct {
 	Tool    string
-	Rule    string // "errcheck", "SC2086", "AM09", "TS2322", "no-circular", "exports", "MD001", "truthy"
-	Path    string // repository-relative, slash-separated
-	Line    int    // 1-based; 0 when the tool names no line
+	Rule    string
+	Path    string
+	Line    int
 	Message string
-	Anchor  string // the flagged line's text with surrounding white space trimmed; for a finding with no line, the tool's own identity (a cycle, an export name)
+	Anchor  string
 }
 
-// Delta is what a change did to one tool's findings. New and Unchanged carry head values;
-// Fixed carries base values.
 type Delta struct {
 	New, Fixed, Unchanged []Finding
 }
 
-// Key is a finding's identity on both sides: its tool, rule, path, message and anchor, joined
-// with NUL. The line is not part of it, so a line inserted above a finding keeps it the same
-// finding.
 func (f Finding) Key() string {
 	return strings.Join([]string{f.Tool, f.Rule, f.Path, f.Message, f.Anchor}, "\x00")
 }
 
-// Compare matches base and head findings as multisets of Key, after mapping each base Path
-// through renames (old path to new path). Of b equal findings at the base and h at the head,
-// min(b, h) are unchanged, the other head ones new and the other base ones fixed. Each list is in
-// path and line order, and within one key the findings earliest in the file are the matched ones.
 func Compare(base, head []Finding, renames map[string]string) Delta {
 	base, head = sorted(base), sorted(head)
 	baseKeys := make([]string, len(base))
@@ -58,8 +45,6 @@ func Compare(base, head []Finding, renames map[string]string) Delta {
 			d.New = append(d.New, f)
 		}
 	}
-	// What is left of each key's count is the base findings no head finding matched: the last
-	// ones of the key in file order.
 	seen := make(map[string]int, len(unmatched))
 	total := make(map[string]int, len(unmatched))
 	for _, k := range baseKeys {
@@ -89,22 +74,6 @@ func sorted(findings []Finding) []Finding {
 	return out
 }
 
-// AnchorAt is the text of line line of the file path under root, with surrounding white space
-// trimmed: the anchor of a finding a tool placed on that line. Line 0 gives "" and reads no file;
-// a line past the file's end gives "".
-func AnchorAt(root, path string, line int) (string, error) {
-	if line <= 0 {
-		return "", nil
-	}
-	content, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-	if err != nil {
-		return "", err
-	}
-	return AnchorIn(content, line), nil
-}
-
-// AnchorIn is AnchorAt over a file's content already read, for a caller that anchors many
-// findings of one file.
 func AnchorIn(content []byte, line int) string {
 	if line <= 0 {
 		return ""

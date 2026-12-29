@@ -1,3 +1,7 @@
+-- replaces: 0129_document_edit_notices.up.sql sha256:df5ab374696779217dcfe5d2317225e0482d798524406a07ed524769f5ff6656
+-- replaces: 0129_document_edit_notices.up.sql sha256:6e9e522823424e212f4ceaa72ecbce78b38451778d5b1a4d3103b248709104f8
+-- replaces: 0129_document_edit_notices.up.sql sha256:8f3eb238610f8090c391cfe4745a3ddb3cd751a807aeb946e081cc997c02970a
+-- replaces: 0129_document_edit_notices.up.sql sha256:0c33289476ee90be62d53b721b105c3f625cff8809e66e71aefaf878ff974963
 -- A person's pending edit notice, one row per document. When a person's browser edit
 -- settles into a version, the settlement opens this row, or moves it on, in its own transaction
 -- (docs.recordEditNotice): from_version is the version before the first person's version of the
@@ -7,23 +11,6 @@
 -- one artifact.human_edited event for it in the same transaction. The window is a row, not a
 -- timer in memory, so a notice still pending when a process stops is sent by the next sweep of
 -- any process.
---
--- A row with no last_editor and no due_at is a window no person can be named for yet: its
--- versions list people, but the sender of each one's latest edit is unknown (two peers were
--- connected). The sweep never sends it. The next version whose latest edit has a known person
--- sender names that person and sets due_at, and its notice then covers every version of the row.
--- The check holds the two columns together.
---
--- A new table: no existing row is read or rewritten, and the release before this one neither
--- reads nor writes it. It is not lock-free, though: the foreign key takes ShareRowExclusiveLock
--- on artifacts for the length of the migration, which holds off writes to artifacts (an
--- outside reviewer of #2137 measured about 11 ms for the table alone). The migration is one
--- transaction, so that lock is still held while the alter below waits for ACCESS EXCLUSIVE on
--- doc_settlements_pending, which every document append writes: a long transaction holding that
--- table can hold artifacts writes and every append behind it for up to pgmigrate.LockTimeout's
--- five seconds, after which the migration fails the boot. The foreign key's on
--- delete cascade keeps that release's artifact deletes working: a deleted document takes its
--- pending notice with it.
 create table document_edit_notices (
   artifact_id uuid primary key references artifacts(id) on delete cascade,
   from_version integer not null,

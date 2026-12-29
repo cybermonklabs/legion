@@ -1,3 +1,11 @@
+-- An operator's read-only audit over a window the operator chooses, run as the server's role,
+-- whose sessions start at the role's default statement_timeout. No measurement of its statements
+-- exists, so its transaction runs with no bound, as it did before that default. The set local
+-- holds for the one transaction both forms run (the subcommand's, and psql's
+-- --single-transaction), and writes nothing to the output: the subcommand writes nothing for it,
+-- and psql -q prints no SET tag.
+set local statement_timeout = 0;
+
 with window_comments as (
     select c.id, c.author, c.anchor, c.reply_to, c.ask_id, c.created_at,
            coalesce(c.issue_key, ar.issue_key) as owner_issue,
@@ -132,15 +140,36 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
-addressed as (
-    select distinct b.id as comment_id,
-           case
-               when d.subject like 'notifications.agent.%' then 'session:' || substr(d.subject, 21)
-               else 'role:' || substr(d.subject, 20)
-           end as target
+destinations as materialized (
+    select b.id as comment_id, d.subject,
+           case when starts_with(d.subject, 'notifications.agent.') then substr(d.subject, length('notifications.agent.') + 1)
+                when starts_with(d.subject, 'notifications.role.') then substr(d.subject, length('notifications.role.') + 1) end as name
     from base b
     cross join lateral unnest(b.destinations) as d(subject)
-    where d.subject like 'notifications.agent.%' or d.subject like 'notifications.role.%'
+),
+readings as (
+    select d.comment_id,
+           case
+               when starts_with(d.subject, 'notifications.agent.') then 'session:' || case
+                   when split_part(d.name, '.', -1) in ('', '*', '>') then null
+                   when strpos(d.name, '.') = 0 then d.name
+                   when d.name ~ '^([A-Z][A-Z0-9]{1,9}|_|\*)\.[^.]+$' then split_part(d.name, '.', -1)
+               end
+               when starts_with(d.subject, 'notifications.role.') then 'role:' || case
+                   when d.name = '' or strpos(d.name, '*') > 0 or strpos(d.name, '>') > 0 then null
+                   when strpos(d.name, '.') = 0 then d.name
+                   when d.name ~ '^(_|[A-Z][A-Z0-9]{1,9})\.[^.]+$'
+                        and (split_part(d.name, '.', 1) = '_'
+                             or split_part(d.name, '.', 2) ~ '^legion-[a-z][a-z0-9]{1,9}-.')
+                       then split_part(d.name, '.', 2)
+                   else d.name
+               end
+               when starts_with(d.subject, 'notifications.dispatch.agent.') then 'session:' || (case when d.subject ~ '^notifications\.dispatch\.agent\.(?:_|[A-Z][A-Z0-9]{1,9})\.[-/_=A-Za-z0-9]+$' and octet_length(split_part(d.subject, '.', -1)) <= 1905 then split_part(d.subject, '.', -1) end)
+           end as target
+    from destinations d
+),
+addressed as (
+    select distinct comment_id, target from readings where target is not null
 ),
 targets as (
     select o.comment_id, o.target, string_agg(distinct o.reason, ';' order by o.reason) as owed_reasons
@@ -169,11 +198,10 @@ select s.id::text as comment_id,
        coalesce(t.target, '') as target,
        coalesce(t.owed_reasons, '') as owed_reasons,
        case
-           when t.target like 'session:%' and 'notifications.agent.' || substr(t.target, 9) = any(s.destinations) then 'true'
-           when t.target like 'role:%' and 'notifications.role.' || substr(t.target, 6) = any(s.destinations) then 'true'
+           when exists (select 1 from addressed a where a.comment_id = s.id and a.target = t.target) then 'true'
            else 'false'
        end as addressed,
-       coalesce(m.resolved_session_id, '') as mention_session_id,
+       coalesce(m.resolved_session_id, attempts.named_session_id, '') as mention_session_id,
        coalesce(attempts.envelope_ids, '') as mention_envelope_ids,
        coalesce(attempts.btw_reply_id, '') as mention_btw_reply_id,
        coalesce(attempts.modes, '') as mention_modes,
@@ -198,7 +226,9 @@ left join targets t on t.comment_id = s.id
 -- and modes are both listed by attempt, one element per attempt, so the nth envelope id (empty
 -- for an attempt the listener minted none for) belongs to the nth mode. The state, error and
 -- session are the newest attempt's: an attempt Dispatch published for a role's first holder names
--- no session, whatever the mention resolved to when the comment was created.
+-- no session, whatever the mention resolved to. named_session_id is the newest attempt that names
+-- a session: a role mention's resolved_session_id is null, since the write resolves no holder and
+-- the relay names the holder on the attempt it sends (dispatch://INFRA-7343).
 left join comment_mentions m on m.comment_id = s.id and m.target = t.target
 left join lateral (
     select string_agg(coalesce(cd.envelope_id, ''), ',' order by cd.attempt) as envelope_ids,
@@ -207,7 +237,9 @@ left join lateral (
                filter (where cd.delivery = 'btw' and cd.reply_id is not null))[1] as btw_reply_id,
            (array_agg(cd.state order by cd.attempt desc))[1] as state,
            (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error,
-           (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id
+           (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id,
+           (array_agg(cd.session_id order by cd.attempt desc)
+               filter (where cd.session_id is not null and cd.session_id <> ''))[1] as named_session_id
     from comment_deliveries cd
     where cd.comment_id = s.id and cd.target = m.target
 ) attempts on true

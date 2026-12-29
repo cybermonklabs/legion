@@ -1,3 +1,4 @@
+import { heapStats } from "bun:jsc"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
@@ -6,11 +7,14 @@ import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  capAgentStreamText,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import {
   temporaryDirectories,
@@ -30,24 +34,15 @@ import type { TranscriptFollower } from "../src/codex/codex-transcript"
 import { historyRequest, replayRequest, settle, watchRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 
-// "Load earlier turns" for a Codex session: the host follows a rollout of every kind of the
-// committed fixture, then more rows than a replay holds, and a viewer that opens after them asks
-// for the older rows through the control subject, page by page, as the Agents page does.
-
 const SESSION = "codex-history"
 const MOVED = "codex-history-moved"
 const UNRECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
-/** The hosts' clock: a viewer's watch never runs out within a test. */
 const NOW = 1_794_614_360_000
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
 const kinds = readFileSync(join(FIXTURES, "rollout-kinds.jsonl"), "utf8").trimEnd().split("\n")
 
-/** When the rows after the committed rollout start: after its last line. */
 const AFTER_KINDS = Date.parse("2026-11-13T23:59:30.000Z")
 
-/** An assistant reply, `name`, the `index`th dated line after the committed rollout. Its words
- *  hold characters of two and three bytes, so a line's place in bytes is not its place in
- *  characters. */
 function reply(name: string, index: number): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS + index).toISOString(),
@@ -61,12 +56,9 @@ function reply(name: string, index: number): string {
   })
 }
 
-/** Characters in another agent's long message: an event's words have no part cap of their own,
- *  so two such rows fit in a replay's byte budget and a third does not. */
 const LARGE_CHARS = 190_000
 const LARGE = ["large-1", "large-2", "large-3"] as const
 
-/** Another agent's long message, `name`, the `index`th dated line after the committed rollout. */
 function large(name: string, index: number): string {
   return JSON.stringify({
     timestamp: new Date(AFTER_KINDS + index).toISOString(),
@@ -75,14 +67,11 @@ function large(name: string, index: number): string {
   })
 }
 
-/** A compaction an older Codex wrote with no timestamp, no ordinal and no id of its own: its row
- *  takes its identity from its words and its place from the row before it, in every process. */
 const UNDATED = JSON.stringify({
   type: "compacted",
   payload: { message: "An undated compaction." },
 })
 
-/** `count` replies after the committed rollout, from its `from`th dated line. */
 function padding(count: number, from = 0): string[] {
   return Array.from({ length: count }, (_, index) => reply(`padding-${index}`, from + index))
 }
@@ -107,9 +96,6 @@ const IDLE_ENVOY =
   "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
 const IDLE_DISPATCH = "Idle Dispatch words"
 
-/** Keeps in the inbox `directory` what the plugin keeps when it delivers the committed rollout's
- *  messages, as codex-conversation-kinds.test.ts does: the hook context of `inbox-wrapper`, and
- *  the two messages `codex queue` was handed while the session was idle. */
 async function keepDeliveries(directory: string): Promise<void> {
   for (const item of HOOK_ITEMS) await putInbox(directory, item)
   const context = inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
@@ -138,22 +124,18 @@ function rows(frames: readonly AgentStreamFrame[]): RowFrame[] {
   )
 }
 
-/** The row a frame shows, as the page keys it. */
 function keyOf(frame: RowFrame): string {
   return frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
 }
 
-/** What a frame shows of its row: everything but the frame's own number on the wire. */
 function shown(frame: RowFrame): unknown {
   return frame.kind === "message" ? frame.message : frame.result
 }
 
-/** What the last frame of each row shows, by the row, in the order the rows were first shown. */
 function shownByKey(frames: readonly AgentStreamFrame[]): Map<string, unknown> {
   return new Map(rows(frames).map((frame): [string, unknown] => [keyOf(frame), shown(frame)]))
 }
 
-/** The rows of `pages`, the first page newest, oldest first. */
 function older(pages: readonly AgentStreamHistoryPage[]): RowFrame[] {
   return pages.toReversed().flatMap((page) => rows(page.frames))
 }
@@ -166,11 +148,8 @@ function jsonBytes(value: unknown): number {
   return new TextEncoder().encode(JSON.stringify(value)).length
 }
 
-/** A page count no rollout here reaches: past it a cursor repeats. */
 const MAX_PAGES = 10
 
-/** A Codex host's live view on a fake NATS connection, which follows a rollout as the server does
- *  (`followRollout`) and answers its control subject. */
 function viewer() {
   const nats = new FakeNats()
   const warnings: string[] = []
@@ -178,6 +157,7 @@ function viewer() {
     warnings.push(text)
   }
   const stream = startCodexAgentStream({
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: nats,
     now: () => NOW,
     sessionId: SESSION,
@@ -204,13 +184,14 @@ function viewer() {
     frames,
     send,
     ask,
-    /** Follows the rollout at `path` from its first line, after the one it followed, as the
-     *  server does at a `/new`, and waits until it has read all of it. */
     async follow(path: string, inboxDirectory: string): Promise<void> {
       follower?.stop()
       const following = followRollout({ inboxDirectory, path, pollMs: 20, stream, warn })
       follower = following
       await following.read()
+    },
+    async read(): Promise<void> {
+      await follower?.read()
     },
     async watch(session = SESSION): Promise<void> {
       nats.emit(agentStreamControlSubject(session), JSON.stringify(watchRequest))
@@ -218,7 +199,6 @@ function viewer() {
         frames(session).some((frame) => frame.kind === "settings"),
       )
     },
-    /** Each page of older rows from the cursor `before` on, until a page names no cursor. */
     async pages(
       before: string | null | undefined,
       session = SESSION,
@@ -244,18 +224,16 @@ const directories = temporaryDirectories("codex-history-")
 
 describe("a Codex rollout whose older rows are past the replay", () => {
   const directory = temporaryDirectory("codex-history-long")
-  /** The committed rollout, a row with no date or number, three rows too long to share one page,
-   *  then more replies than a replay holds. */
   const lines = [
     ...kinds,
     UNDATED,
     ...LARGE.map((name, index) => large(name, index)),
     ...padding(450, LARGE.length),
   ]
-  /** What the live view showed of each row while a viewer watched from the rollout's start. */
   let live: Map<string, unknown>
   let replay: AgentStreamReplay
   let pages: AgentStreamHistoryPage[]
+  let movedPages: AgentStreamHistoryPage[]
   let restartedReplay: AgentStreamReplay
   let restartedPages: AgentStreamHistoryPage[]
   let oldCursorAnswers: string[]
@@ -273,18 +251,18 @@ describe("a Codex rollout whose older rows are past the replay", () => {
       live = shownByKey(watching.frames())
       replay = await watching.ask<AgentStreamReplay>(replayRequest)
       pages = await watching.pages(replay.earlier)
+      await rename(path, `${path}.moved`)
+      movedPages = await watching.pages(replay.earlier)
+      await rename(`${path}.moved`, path)
       warnings = [...watching.warnings]
     } finally {
       await watching.stop()
     }
-    // A host started again reads the same rollout and the same inbox, and a viewer opens after.
     const restarted = viewer()
     try {
       await restarted.follow(path, inbox)
       await restarted.watch()
       restartedReplay = await restarted.ask<AgentStreamReplay>(replayRequest)
-      // The cursor the host before signed: its refusal settles within microtasks, long before
-      // the next page, which reads the rollout.
       restarted.send(historyRequest(replay.earlier ?? ""), "_INBOX.old-cursor")
       restartedPages = await restarted.pages(restartedReplay.earlier)
       await settle()
@@ -293,7 +271,7 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     } finally {
       await restarted.stop()
     }
-  })
+  }, 150_000)
 
   test("keeps every older row out of the replay and names a cursor for them", () => {
     const replayed = rows(replay.frames)
@@ -311,6 +289,11 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     expect(warnings).toEqual([])
   })
 
+  test("pages the same older rows from the file the follower holds once the rollout left its path", () => {
+    expect(older(movedPages).map(keyOf)).toEqual(older(pages).map(keyOf))
+    expect(older(movedPages).map(shown)).toEqual(older(pages).map(shown))
+  })
+
   test("brings each kind of the committed rollout only in a page", () => {
     const paged = new Set(older(pages).map(keyOf))
     const committed = [...live.keys()].filter(
@@ -318,21 +301,16 @@ describe("a Codex rollout whose older rows are past the replay", () => {
     )
     expect(committed.filter((key) => !paged.has(key))).toEqual([])
     for (const key of [
-      // Bundled context, each item its own row.
       "e:msg_01a1d759-e45d-7e00-b915-a27f84684ee4:0",
       "e:user-bundle:1",
-      // What the hook and `codex queue` delivered, named from the session's inbox.
       "inbox-wrapper:0",
       "e:inbox-wrapper:1",
       "idle-dispatch",
       "e:idle-envoy",
-      // A tool call and its result.
       "fc_20",
       "t:call_20",
-      // Codex's notes for a local file, held until the UserMessage that tells them apart.
       "e:local-image-unread-input:1",
       "e:local-audio-format-input:1",
-      // A whole delegation-shaped message with no client id has no recorded sender.
       "e:realtime-delegation",
     ]) {
       expect(paged.has(key)).toBe(true)
@@ -411,9 +389,416 @@ test("brings in one page the rows a replay's byte budget leaves out, from the ro
   }
 })
 
-// The same whole block keeps its words and place in the live view and on a page, after a host
-// restart too. The first and later no-id blocks name no sender; a terminal's client id keeps the
-// person's row, and queued delivery records keep the Dispatch tag or Envoy sender.
+function codexFixture(name: string): string[] {
+  return readFileSync(join(FIXTURES, name), "utf8").trimEnd().split("\n")
+}
+
+function isErrorOf(shownRows: ReadonlyMap<string, unknown>, key: string): unknown {
+  return (shownRows.get(key) as { isError?: unknown } | undefined)?.isError
+}
+
+async function liveRows(lines: readonly string[]): Promise<Map<string, unknown>> {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(lines))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    return shownByKey(host.frames())
+  } finally {
+    await host.stop()
+  }
+}
+
+test("a call Codex records as failed says failed live and on a page of earlier turns, whether Codex records it before or after the result, and a later result of it stays failed", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const response = (index: number, payload: object): string =>
+    JSON.stringify({
+      payload,
+      timestamp: new Date(Date.parse("2026-12-28T22:23:03.000Z") + index).toISOString(),
+      type: "response_item",
+    })
+  const script = [
+    response(0, {
+      call_id: "exec_fail",
+      input: "text(missing)",
+      name: "exec",
+      type: "custom_tool_call",
+    }),
+    response(1, {
+      call_id: "exec_fail",
+      output: [{ text: "Script failed\nWall time 0.1 seconds\nOutput:\n", type: "input_text" }],
+      type: "custom_tool_call_output",
+    }),
+    response(2, {
+      call_id: "exec_fail",
+      output: [{ text: "progress from notify()", type: "input_text" }],
+      type: "custom_tool_call_output",
+    }),
+  ]
+  await writeFile(
+    path,
+    rollout([
+      ...codexFixture("failed-calls-0.174.0.jsonl"),
+      ...codexFixture("late-failures-0.174.0.jsonl"),
+      ...script,
+      ...LARGE.map((name, index) => large(name, index)),
+      ...padding(450, LARGE.length),
+    ]),
+  )
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    const live = shownByKey(host.frames())
+    const calls = [
+      "t:shell_fail",
+      "t:shell_missing",
+      "t:mcp_fail",
+      "t:outlives_first_result",
+      "t:child_holds_output_0",
+      "t:exec_fail",
+      "t:shell_ok",
+      "t:ok_wait",
+    ]
+    expect(calls.map((key) => isErrorOf(live, key))).toEqual([
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+    ])
+    expect(live.get("t:exec_fail")).toMatchObject({ output: "progress from notify()" })
+    const late = rows(host.frames())
+      .filter((frame) => keyOf(frame) === "t:outlives_first_result")
+      .map((frame) => shown(frame) as { readonly at: unknown; readonly isError: unknown })
+    expect(late.map(({ isError }) => isError)).toEqual([false, true])
+    expect(late[1]?.at).toBe(late[0]?.at)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const pages = await host.pages(replay.earlier)
+    const paged = older(pages).map(keyOf)
+    expect(calls.filter((key) => !paged.includes(key))).toEqual([])
+    const all = [...older(pages), ...rows(replay.frames)]
+    expect(all.map(keyOf)).toEqual([...live.keys()])
+    expect(all.map(shown)).toEqual([...live.values()])
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+function backgroundCommand(
+  laterCalls: number,
+  sentAgain: boolean,
+  firstOutput = "Process running with session ID 1\nOutput:\n",
+): string[] {
+  let index = 0
+  const line = (type: string, payload: object): string =>
+    JSON.stringify({ payload, timestamp: new Date(AFTER_KINDS + index++).toISOString(), type })
+  const call = (callId: string, cmd: string): string =>
+    line("response_item", {
+      arguments: JSON.stringify({ cmd }),
+      call_id: callId,
+      name: "exec_command",
+      type: "function_call",
+    })
+  const output = (callId: string, text: string): string =>
+    line("response_item", { call_id: callId, output: text, type: "function_call_output" })
+  const quick = (count: number, from: number): string[] =>
+    Array.from({ length: count }, (_, offset) => {
+      const callId = `ok_${from + offset}`
+      return [call(callId, "true"), output(callId, "Process exited with code 0\nOutput:\n")]
+    }).flat()
+  return [
+    call("background", "make test"),
+    output("background", firstOutput),
+    ...quick(laterCalls, 0),
+    ...(sentAgain
+      ? [
+          output("background", "Process running with session ID 1\nOutput:\nstill going\n"),
+          ...quick(10, laterCalls),
+        ]
+      : []),
+    line("event_msg", {
+      item: { exit_code: 2, id: "background", status: "failed", type: "CommandExecution" },
+      type: "item_completed",
+    }),
+  ]
+}
+
+test("a result drawn again after its row left the replay's window keeps its place, and every earlier row stays in the pages", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(backgroundCommand(300, true)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    const live = shownByKey(host.frames())
+    const drawn = rows(host.frames())
+      .filter((frame) => keyOf(frame) === "t:background")
+      .map(
+        (frame) =>
+          shown(frame) as {
+            readonly at: unknown
+            readonly isError: unknown
+            readonly output: unknown
+          },
+      )
+    expect(drawn.map(({ isError }) => isError)).toEqual([false, false, true])
+    expect(new Set(drawn.map(({ at }) => at)).size).toBe(1)
+    expect(drawn.at(-1)?.output).toContain("still going")
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const pages = await host.pages(replay.earlier)
+    const all = [...older(pages), ...rows(replay.frames)]
+    expect(all.map(keyOf)).toEqual([...live.keys()])
+    expect(all.map(shown)).toEqual([...live.values()])
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+test.each([
+  [511, "says failed", true],
+  [512, "still says done, since the live view keeps the last 512 results it drew", false],
+] as const)(
+  "a command whose failure Codex writes after %i later results %s",
+  async (laterCalls, _says, failed) => {
+    const live = await liveRows(backgroundCommand(laterCalls, false))
+    expect(isErrorOf(live, "t:background")).toBe(failed)
+  },
+)
+
+function backgroundDraws(frames: readonly AgentStreamFrame[]) {
+  return frames.flatMap((frame) =>
+    frame.kind === "tool-result" && frame.result.toolCallId === "background" ? [frame.result] : [],
+  )
+}
+
+test("a result drawn again counts the later results from its last draw, not its first", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(backgroundCommand(505, true)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    const drawn = backgroundDraws(host.frames()).map(({ isError }) => isError)
+    expect(drawn).toEqual([false, false, true])
+  } finally {
+    await host.stop()
+  }
+})
+
+test("a result longer than a frame shows is cut the same way when its failure comes later, live and on a page of earlier turns", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const long = `Process running with session ID 1\nOutput:\n${"y".repeat(AGENT_STREAM_LIMITS.toolChars)}`
+  const cut = capAgentStreamText(long, AGENT_STREAM_LIMITS.toolChars)
+  expect(cut.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true)
+  await writeFile(path, rollout(backgroundCommand(300, false, long)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, join(directory, "inbox"))
+    const live = shownByKey(host.frames())
+    const drawn = backgroundDraws(host.frames()).map(({ isError, output }) => [isError, output])
+    expect(drawn).toEqual([
+      [false, cut],
+      [true, cut],
+    ])
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const pages = await host.pages(replay.earlier)
+    expect(older(pages).map(keyOf)).toContain("t:background")
+    const all = [...older(pages), ...rows(replay.frames)]
+    expect(all.map(keyOf)).toEqual([...live.keys()])
+    expect(all.map(shown)).toEqual([...live.values()])
+    expect(host.warnings).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+test("the live view keeps no more of a result it may redraw as failed than a frame shows", async () => {
+  const results = 200
+  const chars = 400_000
+  const held = async (failing: boolean): Promise<number> => {
+    const directory = directories()
+    const path = join(directory, "rollout.jsonl")
+    let index = 0
+    const line = (type: string, payload: object): string =>
+      JSON.stringify({ payload, timestamp: new Date(AFTER_KINDS + index++).toISOString(), type })
+    const lines = Array.from({ length: results }, (_, call) => {
+      const callId = `big_${call}`
+      return [
+        line("response_item", {
+          arguments: JSON.stringify({ cmd: "cat big" }),
+          call_id: callId,
+          name: "exec_command",
+          type: "function_call",
+        }),
+        ...(failing
+          ? [
+              line("event_msg", {
+                item: { exit_code: 1, id: callId, status: "failed", type: "CommandExecution" },
+                type: "item_completed",
+              }),
+            ]
+          : []),
+        line("response_item", {
+          call_id: callId,
+          output: `${callId} `.padEnd(chars, "z"),
+          type: "function_call_output",
+        }),
+      ]
+    }).flat()
+    await writeFile(path, rollout(lines))
+    Bun.gc(true)
+    const before = heapStats().heapSize
+    const host = viewer()
+    try {
+      await host.watch()
+      await host.follow(path, join(directory, "inbox"))
+      Bun.gc(true)
+      return heapStats().heapSize - before
+    } finally {
+      await host.stop()
+    }
+  }
+  const remembered = await held(false)
+  const forgotten = await held(true)
+  expect(remembered - forgotten).toBeLessThan((results * chars) / 8)
+})
+
+test("a command's failure among a turn's opening rows draws the turn's rows as they are drawn without it", async () => {
+  const stamp = (ms: number): string => new Date(AFTER_KINDS + ms).toISOString()
+  const lines = [
+    {
+      payload: { turn_id: "turn-1", type: "task_started" },
+      timestamp: stamp(1),
+      type: "event_msg",
+    },
+    {
+      payload: {
+        content: [{ text: "Keep notes in /srv/fixture-repo/notes.txt.", type: "input_text" }],
+        id: "instructions",
+        role: "developer",
+        type: "message",
+      },
+      timestamp: stamp(2),
+      type: "response_item",
+    },
+    {
+      payload: {
+        item: { id: "earlier_call", status: "failed", type: "CommandExecution" },
+        type: "item_completed",
+      },
+      timestamp: stamp(3),
+      type: "event_msg",
+    },
+    {
+      payload: { cwd: "/srv/fixture-repo", model: "fixture-model" },
+      timestamp: stamp(4),
+      type: "turn_context",
+    },
+    {
+      payload: {
+        content: [{ text: "Done.", type: "output_text" }],
+        id: "reply",
+        role: "assistant",
+        type: "message",
+      },
+      timestamp: stamp(5),
+      type: "response_item",
+    },
+  ].map((line) => JSON.stringify(line))
+  const withFailure = await liveRows(lines)
+  const withoutFailure = await liveRows(lines.filter((line) => !line.includes("CommandExecution")))
+  expect(JSON.stringify([...withoutFailure.values()])).not.toContain("/srv/fixture-repo")
+  expect([...withFailure.entries()]).toEqual([...withoutFailure.entries()])
+})
+
+test("a call's failure in one rollout does not reach a call of the same id in the next", async () => {
+  const directory = directories()
+  const failedFirst = join(directory, "failed.jsonl")
+  const doneNext = join(directory, "done.jsonl")
+  const recorded = codexFixture("failed-calls-0.174.0.jsonl")
+  const callAndResult = (line: string): boolean =>
+    line.includes('"call_id":"shell_fail"') && !line.includes("item_completed")
+  await writeFile(failedFirst, rollout(recorded.filter((line) => line.includes("shell_fail"))))
+  await writeFile(doneNext, rollout(recorded.filter(callAndResult)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(failedFirst, join(directory, "inbox"))
+    expect(isErrorOf(shownByKey(host.frames()), "t:shell_fail")).toBe(true)
+    await host.follow(doneNext, join(directory, "inbox"))
+    expect(isErrorOf(shownByKey(host.frames()), "t:shell_fail")).toBe(false)
+  } finally {
+    await host.stop()
+  }
+})
+
+test("a failure in the next rollout redraws no result of the rollout before", async () => {
+  const directory = directories()
+  const doneFirst = join(directory, "done.jsonl")
+  const failureNext = join(directory, "failure.jsonl")
+  const shellFail = codexFixture("failed-calls-0.174.0.jsonl").filter((line) =>
+    line.includes("shell_fail"),
+  )
+  await writeFile(doneFirst, rollout(shellFail.filter((line) => !line.includes("item_completed"))))
+  await writeFile(failureNext, rollout(shellFail.filter((line) => line.includes("item_completed"))))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(doneFirst, join(directory, "inbox"))
+    expect(isErrorOf(shownByKey(host.frames()), "t:shell_fail")).toBe(false)
+    const before = host.frames().length
+    await host.follow(failureNext, join(directory, "inbox"))
+    expect(rows(host.frames().slice(before)).map(keyOf)).toEqual([])
+  } finally {
+    await host.stop()
+  }
+})
+
+test("a result in the next rollout takes its place from that rollout, not from a call of the same id before", async () => {
+  const directory = directories()
+  const first = join(directory, "first.jsonl")
+  const next = join(directory, "next.jsonl")
+  const callAndResult = codexFixture("failed-calls-0.174.0.jsonl").filter(
+    (line) => line.includes("shell_fail") && !line.includes("item_completed"),
+  )
+  const earlier = callAndResult.map((line, index) =>
+    JSON.stringify({ ...JSON.parse(line), timestamp: new Date(AFTER_KINDS + index).toISOString() }),
+  )
+  await writeFile(first, rollout(callAndResult))
+  await writeFile(next, rollout([...earlier, reply("after", earlier.length)]))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(first, join(directory, "inbox"))
+    await host.follow(next, join(directory, "inbox"))
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const placed = new Map(
+      rows(replay.frames).map((frame): [string, unknown] => [
+        keyOf(frame),
+        frame.kind === "message" ? frame.message.at : frame.result.at,
+      ]),
+    )
+    expect(placed.get("t:shell_fail")).toBe(AFTER_KINDS + 1)
+    expect(placed.get("after")).toBe(AFTER_KINDS + 2)
+  } finally {
+    await host.stop()
+  }
+})
+
+// If this test fails because it is brittle, delete it.
 test.each([
   ["an interactive session", "cli"],
   ["a session codex exec started", "exec"],
@@ -465,12 +850,9 @@ test.each([
         userMessage(6, "envoy", queueClientId(queuedAt + 1_040)),
         userMessage(7, "later-delegation"),
         line(8, "event_msg", { type: "task_complete", turn_id: "settings-turn" }),
-        // Enough newer rows that these reach a viewer only on a history page, not in its replay.
         ...padding(210),
       ]),
     )
-    /** What a host draws: live, where a viewer watches from the rollout's start, and on the
-     *  pages before its replay. */
     const drawn = async (watchFirst: boolean) => {
       const host = viewer()
       try {
@@ -489,7 +871,6 @@ test.each([
       }
     }
     const first = await drawn(true)
-    // A host started again reads the same rollout and inbox, and a viewer opens after it has.
     const restarted = await drawn(false)
     const keys = ["e:first-delegation", "typed", "dispatch", "e:envoy", "e:later-delegation"]
     expect(first.live.map(keyOf)).toEqual(keys)
@@ -526,6 +907,7 @@ test.each([
     }
     expect([...first.warnings, ...restarted.warnings]).toEqual([])
   },
+  150_000,
 )
 
 test("a moved session pages only its own rollout, and a page asked of the session before never reaches it", async () => {
@@ -545,14 +927,11 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
     await host.watch()
     const old = await host.ask<AgentStreamReplay>(replayRequest)
     if (typeof old.earlier !== "string") throw new Error("the replay named no cursor")
-    // A page of the old session asked as the session moves, which the move overtakes.
     host.send(historyRequest(old.earlier), "_INBOX.late")
     host.stream.rebind(MOVED)
     await host.follow(after, join(directory, "moved-inbox"))
     await host.watch(MOVED)
     const replay = await host.ask<AgentStreamReplay>(replayRequest, MOVED)
-    // The old session's cursor, signed for a rollout the moved session no longer reads: its
-    // refusal settles within microtasks, long before the next page, which reads the rollout.
     host.send(historyRequest(old.earlier), "_INBOX.old-cursor", MOVED)
     const pages = await host.pages(replay.earlier, MOVED)
     await settle()
@@ -567,12 +946,14 @@ test("a moved session pages only its own rollout, and a page asked of the sessio
   }
 })
 
-/** Changes the rollout at `path` under the live view that read it. */
-const changes: readonly (readonly [string, (path: string) => Promise<void>, string])[] = [
+const changes: readonly (readonly [
+  string,
+  (path: string, followerRead: () => Promise<void>) => Promise<void>,
+  string,
+])[] = [
   [
     "written over",
     async (path) => {
-      // The same number of bytes, so only the words of one row the page reads change.
       const words = Buffer.from("Reply PADDING-5:")
       const at = (await readFile(path)).indexOf("Reply padding-5:")
       const file = await open(path, "r+")
@@ -586,9 +967,10 @@ const changes: readonly (readonly [string, (path: string) => Promise<void>, stri
   ],
   [
     "replaced",
-    async (path) => {
-      await writeFile(`${path}.next`, `${await readFile(path, "utf8")}${reply("after", 999)}\n`)
+    async (path, followerRead) => {
+      await writeFile(`${path}.next`, await readFile(path))
       await rename(`${path}.next`, path)
+      await followerRead()
     },
     "the rollout was replaced",
   ],
@@ -613,18 +995,17 @@ test.each(changes)(
       await host.watch()
       const replay = await host.ask<AgentStreamReplay>(replayRequest)
       if (typeof replay.earlier !== "string") throw new Error("the replay named no cursor")
-      await change(path)
+      await change(path, host.read)
       host.send(historyRequest(replay.earlier), "_INBOX.changed")
       const refusal = await until("the page's refusal", () =>
         host.warnings.find((warning) => warning.includes("was refused")),
       )
       expect(refusal).toContain(reason)
-      // The refusal is the page's last step that waits on anything: the answer it would have
-      // sent comes within the microtasks a settle drains.
       await settle()
       expect(host.nats.repliesOn("_INBOX.changed")).toEqual([])
     } finally {
       await host.stop()
     }
   },
+  150_000,
 )

@@ -8,13 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// TestSameOriginComparesAsTheProofsHtuIs: two of the broker's addresses are one origin when a
-// DPoP proof made for one verifies at the other, as the library's htu check normalizes them: the
-// scheme and the host in any case, the scheme's default port written or not, and an empty path or
-// "/". Another scheme, host or port, a path, or something that is no absolute http(s) URL is
-// another origin, or none.
-//
-// The named revert: compare the two strings, and every row of the first list fails.
 func TestSameOriginComparesAsTheProofsHtuIs(t *testing.T) {
 	const address = "https://secrets.example"
 	for _, same := range []string{
@@ -50,14 +43,6 @@ func TestSameOriginComparesAsTheProofsHtuIs(t *testing.T) {
 	}
 }
 
-// TestAStoredRequestObjectIsReadByTheOriginOfItsAddressForItsKind: a stored record's request
-// object is this broker's when its aud names the broker's own address, in any spelling of its
-// origin; and, for a machine login alone, when it names the broker's edge address so. A session's
-// request signed for the edge is ErrAudienceMismatch, since the edge opens nothing else, and so
-// is either kind signed for a third address, or signed for the edge on a broker with no edge.
-//
-// The named reverts: compare the aud with each address as text, and the spelling rows fail; take
-// the edge address for every kind, and the session's request signed for the edge verifies.
 func TestAStoredRequestObjectIsReadByTheOriginOfItsAddressForItsKind(t *testing.T) {
 	const own, edge = "https://secrets.internal.example", "https://secrets.edge.example"
 	key, err := proof.NewKey()
@@ -107,8 +92,6 @@ func TestAStoredRequestObjectIsReadByTheOriginOfItsAddressForItsKind(t *testing.
 			}
 		})
 	}
-	// A new request is still held to its address exactly: VerifyRequestObject is the check
-	// Create and LoginDevice make, and it takes no other spelling.
 	if _, err := VerifyRequestObject(sign(own+":443", secretDetail()), own, time.Minute, now); !errors.Is(err, ErrAudienceMismatch) {
 		t.Fatalf("VerifyRequestObject(aud %s:443) for %s = %v, want ErrAudienceMismatch", own, own, err)
 	}

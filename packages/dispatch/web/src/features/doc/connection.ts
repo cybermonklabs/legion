@@ -18,43 +18,47 @@ const PRESENCE_COLOR_TOKENS = [
   "--color-presence-6",
 ] as const;
 
-/** What the page shows of a document's connection: the transport's status, or that the document
- *  could not load. */
 export type ConnectionState = ConnectionStatus | "failed";
 function savedEdits(count: number): string {
   return count === 1 ? "1 edit" : `${count} edits`;
 }
 
-/** What the page shows of this browser's unsent edits: the pending store's report, `refused`, how
- *  many of the person's edits the server's last refusal of an update cost, and `refusedKept`, how
- *  many of those the store keeps, all of them where it is absent. The connection that refusal
- *  closed is gone, so the page keeps both counts. */
-export type ShownPending = PendingState & { refused?: number; refusedKept?: number };
+export type ShownPending = PendingState & {
+  refused?: number;
+  refusedKept?: number;
+  refusedKeptInTab?: number;
+};
 
-/** Which of a refusal's `refused` edits the store keeps, `kept` of them, said of the edits the
- *  notice names: undefined where it keeps none. */
-function keptWords(refused: number, kept: number): string | undefined {
+function keptWords(refused: number, kept: number, inTab: number): string {
   if (kept === 0) {
-    return undefined;
+    if (refused === 1) {
+      return "It could not be kept in this browser.";
+    }
+    return refused === 2
+      ? "Neither could be kept in this browser."
+      : "None could be kept in this browser.";
   }
+  if (inTab > 0 && inTab < kept) {
+    const inBrowser = kept - inTab;
+    return `${inBrowser} of them ${inBrowser === 1 ? "is" : "are"} kept in this browser and ${inTab} in this tab.`;
+  }
+  const place = inTab === 0 ? "this browser" : "this tab";
   if (kept < refused) {
-    return `${kept} of them ${kept === 1 ? "is" : "are"} kept in this browser.`;
+    return `${kept} of them ${kept === 1 ? "is" : "are"} kept in ${place}.`;
   }
   if (refused === 1) {
-    return "It is kept in this browser.";
+    return `It is kept in ${place}.`;
   }
-  return refused === 2 ? "Both are kept in this browser." : "All are kept in this browser.";
+  return refused === 2 ? `Both are kept in ${place}.` : `All are kept in ${place}.`;
 }
 
-/** The notice of a refusal that cost `pending.refused` edits: the refused edit, then each later
- *  edit that built on it, then which of them this browser keeps as rows the page cannot send,
- *  which the kept edits' link shows (`KeptEditsLink`); none when no refusal cost an edit. */
 function refusedNotice(pending: ShownPending): string | undefined {
   const refused = pending.refused ?? 0;
   if (refused === 0) {
     return undefined;
   }
   const later = refused - 1;
+  const kept = Math.min(pending.refusedKept ?? refused, refused);
   const words = [
     "Your last edit was not saved: it holds content this document does not take.",
     later === 0
@@ -62,18 +66,11 @@ function refusedNotice(pending: ShownPending): string | undefined {
       : later === 1
         ? "1 later edit that builds on it was not saved either."
         : `${later} later edits that build on it were not saved either.`,
-    keptWords(refused, Math.min(pending.refusedKept ?? refused, refused)),
+    keptWords(refused, kept, Math.min(pending.refusedKeptInTab ?? 0, kept)),
   ];
   return words.filter((sentence) => sentence !== undefined).join(" ");
 }
 
-/** Whether the document is connected and the edits this browser keeps for it wait on nothing but
- *  the room's acknowledgement: kept (`stored`), sendable, and some held. A row the page keeps but
- *  cannot send, one that parks or one stamped below the document's count of deletes, is no such
- *  edit, and `PendingState.count` leaves it out. The notice says so of them only once that wait
- *  is late (`pendingNotice`'s `acknowledgementLate`), which its host times, `SEND_DEADLINE_MS`,
- *  from when the oldest edit still unacknowledged was recorded (`PendingState.oldestAt`,
- *  `ConnectionDot`). */
 export function awaitsAcknowledgement(
   connection: ConnectionState,
   pending: PendingState | undefined
@@ -83,9 +80,6 @@ export function awaitsAcknowledgement(
   );
 }
 
-/** The notice that can outlast later refusals of this page's edits, when one applies: a read-only
- *  admission's stands for as long as the admission, and a browser that cannot open IndexedDB for
- *  one connection rarely can for the next. */
 function standingNotice(pending: ShownPending): string | undefined {
   if (pending.readOnly) {
     return pending.count > 0
@@ -95,9 +89,6 @@ function standingNotice(pending: ShownPending): string | undefined {
   return pending.stored ? undefined : "Edits typed now will not survive a reload.";
 }
 
-/** The notice of the edits this browser holds for the document that the page can send, and of a
- *  refusal that cost the person edits. The rows it keeps and cannot send are reached by their own
- *  link (`KeptEditsLink`). */
 export function pendingNotice(
   connection: ConnectionState,
   pending: ShownPending | undefined,
@@ -120,7 +111,6 @@ export function pendingNotice(
   return refusal;
 }
 
-/** The connection's name, followed by the pending-edit notice when there is one. */
 export function connectionLabel(
   connection: ConnectionState,
   notice: string | undefined = undefined
@@ -159,9 +149,6 @@ export function wsUrl(artifactId: string): string {
   return `${protocol}//${window.location.host}/ws/doc/${encodeURIComponent(artifactId)}`;
 }
 
-// Hocuspocus and Yjs load with the first document that connects, not with the issue route: the
-// same lazy boundary `createEditor` puts around the editor itself. The connect they resolve to is
-// synchronous, so a host has one place to react to the connection.
 export async function loadDocumentTransport(): Promise<ConnectDocument> {
   const { createDocumentConnection } = await importWhenOnline(
     () => import("@legion/proof-editor/transport")

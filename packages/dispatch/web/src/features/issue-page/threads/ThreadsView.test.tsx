@@ -7,7 +7,7 @@ import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
@@ -17,15 +17,8 @@ import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
-/**
- * The Threads view over the server's answers captured at the stack base (`fixtures/README.md`),
- * with a query client: the widths (R2) and load, failure, an older build and empty.
- */
-
-/** The newest thread of All's first pages, the reader's comment: a record a page holds. */
 const FIRST = (commentsInBody as unknown as CommentThreadPage).threads?.[0]?.comment.id ?? "";
 
-/** The widths the cases read: a desktop's, past R2's 1024 px, and a phone's, below it. */
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
 

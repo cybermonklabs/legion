@@ -1,28 +1,28 @@
-// legion_observations.go serves GET /api/v1/projects/{key}/legion/observations and GET
-// /api/v2/projects/{key}/legion/observations, one both-version Legion row (OfINFRA979):
-// the recorded changes of one project's Legion fields within one or two time
-// windows, paged by SQL. The common /api/v2 decoder reads neither mount, so the handler validates
-// its own query.
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// legionObservationsQuery is the query the row declares for the OpenAPI documents; the handler
-// reads the same keys itself (readLegionObservationsQuery). It does not embed pageQuery, whose
-// bounds belong to a row the decoder reads.
 type legionObservationsQuery struct {
 	From        time.Time  `query:"from" required:"true"`
 	To          time.Time  `query:"to" required:"true"`
@@ -34,9 +34,6 @@ type legionObservationsQuery struct {
 	Offset      int        `query:"offset" min:"0" default:"0"`
 }
 
-// legionObservationItem is one recorded change: its issue key (empty for the project's own
-// fields), its field, the JSON value the daemon reported (null for a field that left), and when
-// Dispatch recorded it. The internal id that breaks ties between equal times is not part of it.
 type legionObservationItem struct {
 	Issue      string          `json:"issue"`
 	Field      string          `json:"field"`
@@ -46,10 +43,6 @@ type legionObservationItem struct {
 
 const legionObservationsMaxLimit = 1000
 
-// legionObservationsFrom selects the union of two half-open windows with one disjunction, so a
-// row in both is read once. A second window left out binds NULL, which makes its arm false.
-// Both arms are bounded by the project and the time of the existing (project, observed_at)
-// index. There is no issue join: a key Dispatch does not hold is still recorded history.
 const legionObservationsFrom = `
   from legion_observations
  where project = $1
@@ -58,24 +51,51 @@ const legionObservationsFrom = `
    and ($4::text is null or issue_key = $4)
    and ($5::text is null or field = $5)`
 
-// LegionObservationsCountQuery counts every row the page query selects before its paging.
-// The handler and the real-process scenario's plan evidence share both texts.
-const LegionObservationsCountQuery = `select count(*)` + legionObservationsFrom
+const legionObservationsWithoutSettings = legionObservationsFrom + `
+   and field <> '` + legion.FieldSettings + `'`
 
-// LegionObservationsPageQuery reads one page in time order, equal times in insertion order.
-const LegionObservationsPageQuery = `select issue_key, field, value, observed_at` + legionObservationsFrom + `
+const (
+	legionObservationsCount = `select count(*)`
+	legionObservationsPage  = `select issue_key, field, value, observed_at`
+	legionObservationsOrder = `
  order by observed_at, id
  limit $8 offset $9`
+)
 
-// listLegionObservations answers both mounts of the row. It reads stored history only: no
-// daemon is called and nothing is written. Its two statements are read-committed statements of
-// their own, so the page and the total are not one snapshot.
+const LegionObservationsCountQuery = legionObservationsCount + legionObservationsFrom
+
+const LegionObservationsPageQuery = legionObservationsPage + legionObservationsFrom + legionObservationsOrder
+
+const (
+	legionSeenObservationsCount = legionObservationsCount + legionObservationsWithoutSettings + `
+   and issue_key = any($8::text[]) and id <> all($9::bigint[])`
+	legionSeenObservationsPage = legionObservationsPage + legionObservationsWithoutSettings + `
+   and issue_key = any($10::text[]) and id <> all($11::bigint[])` + legionObservationsOrder
+)
+
+const legionObservationForm = `case
+	when field in ('` + legion.FieldPhase + `', '` + legion.FieldStepRole + `') or starts_with(field, '` + legion.ClaimFieldPrefix + `') then 'string'
+	when field in ('` + legion.FieldSlot + `', '` + legion.FieldGeneration + `') then 'number'
+	when starts_with(field, '` + legion.InTurnFieldPrefix + `') then 'boolean'
+end`
+
+const legionObservationsBatch = 100
+
+const legionObservationsBefore = `
+declare repeated_observations no scroll cursor for
+select held.id, held.issue_key, held.field, held.value, earlier.value
+  from (select id, project, issue_key, field, value, observed_at` + legionObservationsWithoutSettings + `
+           and issue_key = any($8::text[])
+           and jsonb_typeof(value) is distinct from ` + legionObservationForm + `) held
+ cross join lateral (
+       select o.value
+         from legion_observations o
+        where o.project = held.project and o.issue_key = held.issue_key and o.field = held.field
+          and o.observed_at < held.observed_at
+        order by o.observed_at desc
+        limit 1) earlier`
+
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
-	// Ahead of the project check, which reads the pool too: a server with no store is answered
-	// DATABASE_UNAVAILABLE rather than a read of a pool it does not have.
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -90,23 +110,19 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	arguments := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo, query.Limit, query.Offset}
-	var total int
-	if err := pool.QueryRow(r.Context(), LegionObservationsCountQuery, arguments[:7]...).Scan(&total); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	rows, err := pool.Query(r.Context(), LegionObservationsPageQuery, arguments...)
+	window := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo}
+	reader, err := s.requestViewer(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (legionObservationItem, error) {
-		var item legionObservationItem
-		err := row.Scan(&item.Issue, &item.Field, &item.Value, &item.ObservedAt)
-		item.ObservedAt = item.ObservedAt.UTC()
-		return item, err
-	})
+	var items []legionObservationItem
+	var total int
+	if access.SeesEveryRow(reader) {
+		items, total, err = readLegionObservations(r.Context(), pool, LegionObservationsCountQuery, LegionObservationsPageQuery, query, window)
+	} else {
+		items, total, err = readSeenLegionObservations(r.Context(), pool, project, query, window)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -114,10 +130,175 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
 }
 
-// readLegionObservationsQuery reads the query as the /api/v2 decoder reads it: a query string
-// that does not parse is 400 INVALID_QUERY, a single-valued key given twice is refused under its
-// own code. A key the row does not declare is ignored, as on the other both-version Legion
-// rows. The windows are required; issue and field are exact when present, an empty value included.
+func readLegionObservations(ctx context.Context, q store.Queryer, count, page string, query legionObservationsQuery, window []any, sight ...any) ([]legionObservationItem, int, error) {
+	var total int
+	if err := q.QueryRow(ctx, count, slices.Concat(window, sight)...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	rows, err := q.Query(ctx, page, slices.Concat(window, []any{query.Limit, query.Offset}, sight)...)
+	if err != nil {
+		return nil, 0, err
+	}
+	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (legionObservationItem, error) {
+		var item legionObservationItem
+		err := row.Scan(&item.Issue, &item.Field, &item.Value, &item.ObservedAt)
+		item.ObservedAt = item.ObservedAt.UTC()
+		return item, err
+	})
+	return items, total, err
+}
+
+func readSeenLegionObservations(ctx context.Context, pool *store.Pool, project string, query legionObservationsQuery, window []any) ([]legionObservationItem, int, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, 0, err
+	}
+	defer tx.Rollback(ctx)
+	ctx, reader, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !viewerReads(reader, project) {
+		return nil, 0, errProjectNotFound()
+	}
+	misses, err := missesProject(ctx, tx, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !misses {
+		return readLegionObservations(ctx, tx, LegionObservationsCountQuery, LegionObservationsPageQuery, query, window)
+	}
+	issues, err := seenObservedIssues(ctx, tx, window)
+	if err != nil {
+		return nil, 0, err
+	}
+	repeated, err := repeatedObservations(ctx, tx, reader, slices.Concat(window, []any{issues}))
+	if err != nil {
+		return nil, 0, err
+	}
+	items, total, err := readLegionObservations(ctx, tx, legionSeenObservationsCount, legionSeenObservationsPage, query, window, issues, repeated)
+	if err != nil {
+		return nil, 0, err
+	}
+	return items, total, holdObservationsToSight(ctx, tx, reader, items)
+}
+
+func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]string, error) {
+	rows, err := q.Query(ctx, `select distinct issue_key`+legionObservationsFrom, window...)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	seen, err := seenIssueKeys(ctx, q, slices.DeleteFunc(keys, func(key string) bool { return key == legion.AdmissionKey }))
+	return append(seen, legion.AdmissionKey), err
+}
+
+func repeatedObservations(ctx context.Context, tx pgx.Tx, reader model.Viewer, window []any) ([]int64, error) {
+	if _, err := tx.Exec(ctx, legionObservationsBefore, window...); err != nil {
+		return nil, fmt.Errorf("walk the observations that a reader may find unchanged: %w", err)
+	}
+	repeated := []int64{}
+	for {
+		rows, err := tx.Query(ctx, fmt.Sprintf(`fetch %d from repeated_observations`, legionObservationsBatch), pgx.QueryExecModeExec)
+		if err != nil {
+			return nil, err
+		}
+		var pairs []legionObservationItem
+		ids, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (int64, error) {
+			var id int64
+			var held, earlier legionObservationItem
+			err := row.Scan(&id, &held.Issue, &held.Field, &held.Value, &earlier.Value)
+			earlier.Issue, earlier.Field = held.Issue, held.Field
+			pairs = append(pairs, held, earlier)
+			return id, err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := holdObservationsToSight(ctx, tx, reader, pairs); err != nil {
+			return nil, err
+		}
+		for index, id := range ids {
+			if bytes.Equal(pairs[2*index].Value, pairs[2*index+1].Value) {
+				repeated = append(repeated, id)
+			}
+		}
+		if len(ids) < legionObservationsBatch {
+			return repeated, nil
+		}
+	}
+}
+
+func holdObservationsToSight(ctx context.Context, q store.Queryer, reader model.Viewer, items []legionObservationItem) error {
+	admissions, waits := make([]*legion.Admission, len(items)), make([]*daemonWait, len(items))
+	var keys, asks []string
+	for index, item := range items {
+		if observedNothing(item.Value) {
+			continue
+		}
+		switch item.Field {
+		case legion.FieldAdmission:
+			admissions[index] = legion.AdmissionOf(item.Value)
+			keys = append(keys, legionAdmissionIssueKeys(admissions[index])...)
+		case legion.FieldTree:
+			keys = append(keys, legion.JSONString(item.Value))
+		case legion.FieldWaitingOn:
+			if waits[index] = daemonWaitOf(item.Issue, item.Value); waits[index] != nil {
+				asks = append(asks, waits[index].Ask)
+			}
+		}
+	}
+	seenKeys, err := seenIssues(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	seenAsks, err := asksSeen(ctx, q, reader, asks)
+	if err != nil {
+		return err
+	}
+	for index := range items {
+		item := &items[index]
+		if observedNothing(item.Value) {
+			continue
+		}
+		shown := false
+		switch field := item.Field; {
+		case field == legion.FieldAdmission:
+			filterLegionAdmission(admissions[index], seenKeys, nil)
+			item.Value, shown = legion.AdmissionValue(admissions[index]), true
+		case field == legion.FieldWaitingOn:
+			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {
+				if item.Value, err = json.Marshal(wait); err != nil {
+					return err
+				}
+				shown = true
+			}
+		case field == legion.FieldTree:
+			shown = decodesAs[string](item.Value) && seenKeys[legion.JSONString(item.Value)]
+		case field == legion.FieldPhase, field == legion.FieldStepRole, strings.HasPrefix(field, legion.ClaimFieldPrefix):
+			shown = decodesAs[string](item.Value)
+		case field == legion.FieldSlot, field == legion.FieldGeneration:
+			shown = decodesAs[int64](item.Value)
+		case strings.HasPrefix(field, legion.InTurnFieldPrefix):
+			shown = decodesAs[bool](item.Value)
+		}
+		if !shown {
+			item.Value = json.RawMessage("null")
+		}
+	}
+	return nil
+}
+
+func observedNothing(value json.RawMessage) bool { return string(value) == "null" }
+
+func decodesAs[T any](value json.RawMessage) bool {
+	var decoded T
+	return json.Unmarshal(value, &decoded) == nil
+}
+
 func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, error) {
 	query := legionObservationsQuery{Limit: legionObservationsMaxLimit}
 	given, err := url.ParseQuery(r.URL.RawQuery)
@@ -209,22 +390,15 @@ func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, erro
 	return query, nil
 }
 
-// legionObservationBound is one RFC3339 bound with every fractional digit it was written with.
-// time.Time keeps nanoseconds only, and PostgreSQL stores microseconds, so a bound is compared
-// at the exact moment it names and then rounded up to the next stored microsecond.
 type legionObservationBound struct {
 	whole    time.Time
 	fraction string
 }
 
-// time.Parse also reads comma fractions, one-digit hours and out-of-range zone offsets.
-// Check the RFC3339 shape first, without limiting the number of fractional digits.
 var legionObservationBoundRFC3339 = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 var errLegionObservationBoundShape = errors.New("the bound does not have the RFC3339 shape")
 
-// parseLegionObservationBound reads an RFC3339 time, with or without fractional seconds of any
-// length. Its fraction has no trailing zeros, so 0.5 and 0.500000000 are one moment.
 func parseLegionObservationBound(raw string) (legionObservationBound, error) {
 	if !legionObservationBoundRFC3339.MatchString(raw) {
 		return legionObservationBound{}, errLegionObservationBoundShape
@@ -244,19 +418,13 @@ func parseLegionObservationBound(raw string) (legionObservationBound, error) {
 	return legionObservationBound{whole: parsed.UTC().Truncate(time.Second), fraction: fraction}, nil
 }
 
-// after reports whether the bound names a later moment than other.
 func (b legionObservationBound) after(other legionObservationBound) bool {
 	if !b.whole.Equal(other.whole) {
 		return b.whole.After(other.whole)
 	}
-	// With trailing zeros removed, lexicographic digit order is fractional numeric order;
-	// a strict prefix is the smaller fraction.
 	return b.fraction > other.fraction
 }
 
-// ceilToMicrosecond is the least stored microsecond at or after the bound: the bound itself when
-// it has no digit past the sixth, else the next microsecond. The driver truncates a finer time
-// down, which would admit a row stamped before a lower bound and refuse one before an upper bound.
 func (b legionObservationBound) ceilToMicrosecond() time.Time {
 	count := 0
 	for index := range 6 {

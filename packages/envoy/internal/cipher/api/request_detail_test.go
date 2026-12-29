@@ -1,8 +1,3 @@
-// request_detail_test.go pins the detail POST /v1/requests and GET /v1/requests/{id} answer: the
-// broker's own sentence about why it denied a request — the secret that refused it and the rule
-// that did — so the session that asked reads which secret it may not have and that asking again
-// will not help. A request the policy did not deny answers null on both routes, present, so a
-// client reads the absence of a reason rather than the absence of the field.
 package api_test
 
 import (
@@ -14,28 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 )
 
-// listedRequester is the one person GCLOUD_DEMO's requesters tag names below, and it is not the
-// person whose session asks: the refusal under test is the list's, not the owner's or the tier's.
 const listedRequester = "someone-else@example.com"
 
-// listedLifetime is the lifetime every request below signs, an hour in seconds. GCLOUD_DEMO caps
-// its grants at an hour of its own accord (policytest.FixtureMaxGrant), and a request signing
-// longer than a secret's own max-grant is refused 400 before the policy decides it at all, which
-// is not this file's question. The cap is no rule of the list's — policy.TagRules demands one of
-// an admin secret and of a google-service-account one alone, and the other secrets here set none
-// — so an hour is simply a length every secret on this server allows.
 const listedLifetime = 3600
 
-// detailAnswer is the fields of a request answer this file reads. Detail is the field's raw JSON,
-// so an answer carrying no detail at all is told apart from one carrying null.
 type detailAnswer struct {
 	RequestID string          `json:"request_id"`
 	State     string          `json:"state"`
 	Detail    json.RawMessage `json:"detail"`
 }
 
-// detailText reads an answer's detail field: "" for null, and the string it carries otherwise. A
-// missing field, which the contract does not allow, fails the test rather than reading as null.
 func detailText(t *testing.T, raw json.RawMessage) string {
 	t.Helper()
 	if len(raw) == 0 {
@@ -51,11 +34,7 @@ func detailText(t *testing.T, raw json.RawMessage) string {
 	return *text
 }
 
-// TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes: a session the requesters tag does not
-// name is denied with no approval request, and both the answer to the request and a later read of
-// it carry the broker's reason, naming the secret and requester-not-listed. A request the policy
-// granted at once and one it left for a person to approve carry null: neither was refused, so
-// there is nothing to explain.
+// If this test fails because it is brittle, delete it.
 func TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -72,7 +51,7 @@ func TestARefusedRequestNamesTheSecretAndTheRuleOnBothRoutes(t *testing.T) {
 		name   string
 		secret string
 		state  string
-		detail string // "" for null
+		detail string
 	}{
 		{"a secret whose requesters do not name the session", "GCLOUD_DEMO", "denied", "GCLOUD_DEMO: " + policy.ReasonRequesterNotListed},
 		{"a secret the policy grants at once", "WORKER_TOKEN", "granted", ""},

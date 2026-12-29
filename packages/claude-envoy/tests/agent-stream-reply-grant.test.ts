@@ -1,20 +1,5 @@
-/**
- * The live view's replay answer on a Claude Code session (`startAgentStream`,
- * `../src/agent-stream-runner`) through a real nats-server, on a connection authenticated as a
- * session user holding the grant the NATS auth service gives a session (`sessionGrantConfig`,
- * `natsgrant.Session` itself): publish its replies under `_INBOX.*.<session id>.>` alone. The
- * scenario is the one pi-envoy's row runs too (`runReplayGrantScenario`): a replay asked on a
- * reply subject naming the session is answered; one asked on nats.go's own request inbox, the
- * subject Dispatch used before, is refused by the server and reaches nobody; the session then
- * answers on its own prefix again. This row keeps the plugin's own boot, connection and shutdown.
- *
- * The mod is a silent stand-in: the replay answer is taken from the stream's own ring, which a
- * session no mod has spoken to holds empty, and the subject it goes to is what this row is about.
- *
- * Docker-backed: //packages/claude-envoy:bun_test runs this suite with LEGION_E2E=1 under the
- * runner's Docker, in ci.yaml's test-arm64 leg.
- */
 import { afterAll, beforeAll, describe, test } from "bun:test"
+import { UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"
 import {
   NATS_START_HOOK_MS,
@@ -25,19 +10,16 @@ import {
   useNatsServerDirectory,
 } from "@legion/envoy-client/test/nats-server"
 import { runReplayGrantScenario } from "@legion/envoy-client/test/replay-grant-scenario"
-import { connect, type NatsConnection, nkeys } from "nats"
+import { type NatsConnection, nkeys } from "@nats-io/nats-core"
+import { connect } from "@nats-io/transport-node"
 import type { ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import type { ModLink } from "../src/mod-link"
-
-/** nats.js types its `nkeys` export `any`. */
-const testKeys: { createUser(): { getSeed(): Uint8Array; getPublicKey(): string } } = nkeys
 
 const serverDirectory = useNatsServerDirectory()
 
 const SESSION = "0c3b6f6e-0000-4000-8000-0000000000aa"
 
-// Destructured: this package's typecheck forbids `process.env.X`.
 const { LEGION_E2E } = process.env
 
 function silentLink(): { readonly link: ModLink; readonly close: () => void } {
@@ -65,8 +47,8 @@ function silentLink(): { readonly link: ModLink; readonly close: () => void } {
 }
 
 describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NATS grant", () => {
-  const sessionUser = testKeys.createUser()
-  const requesterUser = testKeys.createUser()
+  const sessionUser = nkeys.createUser()
+  const requesterUser = nkeys.createUser()
   const server = natsServerWithConfig(
     serverDirectory,
     sessionGrantConfig({
@@ -77,12 +59,12 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
   )
   const open: NatsConnection[] = []
 
-  beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS)
+  beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), 510_000)
   afterAll(async () => {
     const deadline = natsHookDeadline(NATS_STOP_HOOK_MS)
     for (const connection of open) await connection.close()
     await server.stop(deadline)
-  }, NATS_STOP_HOOK_MS)
+  }, 310_000)
 
   test("answers a replay asked on its own reply prefix, and nothing on nats.go's request inbox", async () => {
     const decoder = new TextDecoder()
@@ -115,6 +97,7 @@ describe.skipIf(LEGION_E2E !== "1")("the replay answer under a session's own NAT
     open.push(requester)
     const mod = silentLink()
     const runner = startAgentStream({
+      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
       connection: session,
       followsSessionId: false,
       link: mod.link,

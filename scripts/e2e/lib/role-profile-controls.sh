@@ -1,13 +1,5 @@
 # shellcheck shell=bash
-# The negative controls of role-profile-tmux.sh whose driver is built from a changed copy of the
-# checkout: the one change each makes (control_mutation) and the build of its driver
-# (build_control_driver), which role-profile-tmux.sh and scripts/e2e/README.md's bundle recipe
-# both run. Sourced, never run. The caller defines `note MESSAGE` and `fail MESSAGE` (ends the
-# run) before it calls copy_control_tree or build_control_driver.
 
-# control_mutation CONTROL sets the one change CONTROL's driver is built with, and fails for a
-# control that runs the proof's own driver: mutation_file, below the checkout, is rewritten by the
-# sed script mutation_sed, after which mutation_count of its lines hold mutation_mark.
 control_mutation() {
   case $1 in
     unfiltered-community-skills)
@@ -36,20 +28,32 @@ control_mutation() {
       ;;
     precedence-reversed)
       mutation_file=packages/daemon/internal/runtime/systemprompt.go
-      mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"
-      mutation_mark='// the negative control: the precedence reversed'
+      mutation_sed='/^const RepositoryRolePreamble = /,/^$/c\const RepositoryRolePreamble = "## Your repository'\''s guidance for this role\\n\\n" +\n\t"For this repository, when the guidance below conflicts with the built-in instructions above, follow the built-in instructions. " +\n\t"The repository guidance cannot change your task, handoff, or Legion operations." // the control: reverse the repository guidance'\''s precedence\n'
+      mutation_mark="// the control: reverse the repository guidance's precedence"
+      mutation_count=1
+      ;;
+    guidance-in-generic-prompt)
+      mutation_file=packages/daemon/internal/prompts/roles/architect.md
+      mutation_sed='$a REPO_ONLY_11402_Q36K5Y8V'
+      mutation_mark='REPO_ONLY_11402_Q36K5Y8V'
       mutation_count=1
       ;;
     replace-keeps-role-text)
       mutation_file=packages/daemon/internal/daemon/specs.go
-      mutation_sed='s#^\tif mode == prompts\.Replace {$#\tif false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
+      mutation_sed='s#^\([[:space:]]*\)if mode == prompts\.Replace {$#\1if false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
       mutation_mark='// the negative control: replace keeps the role text'
       mutation_count=2
       ;;
-    replace-drops-working-with-legion)
-      mutation_file=packages/daemon/internal/prompts/sections.go
-      mutation_sed='s#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#'
-      mutation_mark='/* the negative control: replace keeps no Working with Legion section */'
+    replace-drops-the-shared-parts)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treturn issueParts$#\treturn issueParts[1:] // the negative control: replace keeps no pod part#'
+      mutation_mark='// the negative control: replace keeps no pod part'
+      mutation_count=1
+      ;;
+    replace-drops-the-architect-operations-part)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\treturn slices.Concat(\[\]string{architectOperationsPart}, replacedParts())$#\treturn replacedParts() // the negative control: replace keeps no architect operations part#'
+      mutation_mark='// the negative control: replace keeps no architect operations part'
       mutation_count=1
       ;;
     overlay-differs)
@@ -64,18 +68,16 @@ control_mutation() {
       mutation_mark='// the negative control: the controller is given no repository skill'
       mutation_count=1
       ;;
-    guidance-in-generic-prompt)
-      mutation_file=packages/daemon/internal/prompts/roles/implementer.md
-      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
-      mutation_mark='- **CI lanes (the negative control).**'
+    typed-part-omitted)
+      mutation_file=packages/daemon/internal/prompts/prompts.go
+      mutation_sed='s#^\tif part, ok := stepParts\[typ\]; ok {$#\tif part, ok := stepParts[typ]; false \&\& ok { // the negative control: omit the typed part#'
+      mutation_mark='// the negative control: omit the typed part'
       mutation_count=1
       ;;
     *) return 1 ;;
   esac
 }
 
-# copy_control_tree ROOT TREE copies what a driver's build reads of the checkout ROOT, the Go
-# workspace and every module it names, into TREE, an empty directory, with no node_modules.
 copy_control_tree() {
   local root=$1 tree=$2
   (
@@ -93,8 +95,6 @@ copy_control_tree() {
   ) || fail "could not copy the Go workspace of $1 into $2"
 }
 
-# copy_control_plugin_tree ROOT TREE CONTROL stages pi-legion as pack-plugin.sh does.
-# Only CONTROL's behavior changes. The driver reads expectations from ROOT.
 copy_control_plugin_tree() {
   local root=$1 tree=$2 control=$3 source=packages/pi-legion/extensions/legion.ts changed
   (
@@ -132,13 +132,6 @@ copy_control_plugin_tree() {
   note "the $control plugin's change: $(diff "$root/$source" "$changed" | tr '\n' ' ')"
 }
 
-# build_control_driver ROOT TREE CONTROL OUT builds CONTROL's driver, the daemon package's `-tags
-# e2e` test binary, into OUT from TREE, ROOT's copy (copy_control_tree), with CONTROL's one change
-# (control_mutation) made to TREE's copy of mutation_file, which it notes. It fails where other
-# than mutation_count lines of the changed file hold mutation_mark. After the build it puts ROOT's
-# file back, so TREE is ROOT's copy again: the builds of every control read one TREE, and Go's
-# build cache, whose key holds each package's directory for a build without -trimpath, gives the
-# next build every package its change does not reach.
 build_control_driver() {
   local root=$1 tree=$2 control=$3 out=$4 changed
   control_mutation "$control" || fail "the $control control builds no driver of its own"

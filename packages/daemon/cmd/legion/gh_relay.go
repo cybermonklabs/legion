@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -24,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/tlstimeout"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
@@ -32,7 +32,6 @@ const ghRoutedDirVar = "LEGION_GH_ROUTED_DIR"
 
 var ghRelayRoots = sync.OnceValue(ghRelaySystemRoots)
 
-// ghRoutedDir is the bundle directory legion reads, not gh's relay configuration.
 func ghRoutedDir(environ []string) string {
 	if dir := envValue(environ, ghRoutedDirVar); dir != "" {
 		return dir
@@ -40,8 +39,6 @@ func ghRoutedDir(environ []string) string {
 	return envValue(environ, "GH_CONFIG_DIR")
 }
 
-// ghRoutedEnviron recovers the bundle directory for legion readers in gh's process tree.
-// Only gh reads the relay configuration; legion still validates and reads the routed files.
 func ghRoutedEnviron(environ []string) []string {
 	if dir := ghRoutedDir(environ); dir != envValue(environ, "GH_CONFIG_DIR") {
 		return append(slices.Clone(environ), "GH_CONFIG_DIR="+dir)
@@ -49,19 +46,16 @@ func ghRoutedEnviron(environ []string) []string {
 	return environ
 }
 
-// ghRelays belongs to one call. Each distinct filtered child environment and route kind gets
-// its own socket and transport. No token is written here: hosts.yml links to the routed file.
-// close must run before the call's final counts are read, so no request outlives its record.
 type ghRelays struct {
-	stderr io.Writer
-	cache  *ghRelayCache
-	call   *ghCallRecord
-	// writes journals the comments the call's gh posts (ghKeyedWrites), nil where the call has
-	// no agent session or state home.
-	writes *ghKeyedWrites
+	stderr  io.Writer
+	cache   *ghRelayCache
+	call    *ghCallRecord
+	writes  *ghKeyedWrites
+	configs ghConfigs
 
 	mu       sync.Mutex
 	dir      string
+	helpDir  string
 	children []*ghRelay
 	closed   bool
 	failures []string
@@ -74,6 +68,9 @@ type ghRelay struct {
 	configDir string
 	socket    string
 	transport *http.Transport
+	roots     func() *x509.CertPool
+	trusted   sync.Once
+	quota     ghRelayQuota
 	server    *http.Server
 	cancel    context.CancelFunc
 	done      chan struct{}
@@ -84,8 +81,6 @@ func newGhRelays(stderr io.Writer, call *ghCallRecord) *ghRelays {
 	return &ghRelays{stderr: stderr, cache: newGhRelayCache(), call: call, writes: newGhKeyedWrites(call.env, stderr)}
 }
 
-// child takes ghChildEnviron's result BEFORE GH_CONFIG_DIR is replaced. In particular, the
-// routed token has already decided whether this child may use the airlock's proxy and roots.
 func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -97,21 +92,17 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 			return child.environment(), nil
 		}
 	}
-	transport, err := ghRelayTransport(environ)
+	transport, roots, err := ghRelayTransport(environ)
 	if err != nil {
 		return nil, err
 	}
-	if r.dir == "" {
-		if r.dir, err = ghRelayDirectory(); err != nil {
-			return nil, err
-		}
-	}
-	dir := filepath.Join(r.dir, fmt.Sprintf("c%d", len(r.children)))
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	dir, err := r.directory(fmt.Sprintf("c%d", len(r.children)))
+	if err != nil {
 		return nil, err
 	}
 	socket := filepath.Join(dir, "s")
-	if err := ghRelayConfig(dir, envValue(environ, "GH_CONFIG_DIR"), socket); err != nil {
+	routed := envValue(environ, "GH_CONFIG_DIR")
+	if err := r.relayConfig(dir, routed, socket); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
@@ -120,17 +111,14 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	// gh owns its connection until it exits, including after a forwarded signal.
-	// Main's context can cancel before that signal arrives; it must not send gh EOF first.
 	ctx, cancel := context.WithCancel(context.Background())
+	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
-		configDir: dir, socket: socket, transport: transport, cancel: cancel, done: make(chan struct{})}
+		configDir: dir, socket: socket, transport: transport, roots: roots, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
 	child.server = &http.Server{
 		Handler:     child,
 		BaseContext: func(net.Listener) context.Context { return ctx },
-		// ErrAbortHandler deliberately closes unanswered requests without an HTTP response.
-		// The upstream cause is reported after the user's gh exits, never through this log.
-		ErrorLog: log.New(io.Discard, "", 0),
+		ErrorLog:    log.New(io.Discard, "", 0),
 		ConnState: func(_ net.Conn, state http.ConnState) {
 			switch state {
 			case http.StateNew:
@@ -153,24 +141,56 @@ func (r *ghRelay) environment() []string {
 		ghRoutedDirVar+"="+envValue(r.environ, "GH_CONFIG_DIR"), "GH_CONFIG_DIR="+r.configDir)
 }
 
+func (r *ghRelays) helpEnviron(environ []string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, errors.New("the gh relay is closed")
+	}
+	if r.helpDir == "" {
+		routed := envValue(environ, "GH_CONFIG_DIR")
+		config, err := r.configs.judged(routed)
+		if err != nil {
+			return nil, err
+		}
+		dir, err := r.directory("help")
+		if err != nil {
+			return nil, err
+		}
+		if err := ghCopyConfig(dir, routed, config); err != nil {
+			return nil, err
+		}
+		r.helpDir = dir
+	}
+	return append(slices.Clone(environ), "GH_CONFIG_DIR="+r.helpDir), nil
+}
+
+func (r *ghRelays) directory(name string) (string, error) {
+	if r.dir == "" {
+		dir, err := ghRelayDirectory()
+		if err != nil {
+			return "", err
+		}
+		r.dir = dir
+	}
+	dir := filepath.Join(r.dir, name)
+	return dir, os.Mkdir(dir, 0o700)
+}
+
 func ghRelayDirectory() (string, error) {
-	// Role-init mounts /tmp separately for each role. TMPDIR is shared by all pod roles.
 	return os.MkdirTemp("/tmp", "legion-gh-")
 }
 
-func ghRelayConfig(dir, routed, socket string) error {
-	if err := ghConfigShape(routed); err != nil {
-		return err
-	}
-	data, err := ghconfig.ReadRegular(filepath.Join(routed, ghconfig.ConfigFile))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+func (r *ghRelays) relayConfig(dir, routed, socket string) error {
+	data, err := r.configs.judged(routed)
+	if err != nil {
 		return err
 	}
 	var config yaml.Node
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return errors.New("gh's routed config.yml does not parse as YAML")
 	}
-	if len(config.Content) == 0 || config.Content[0].Tag == "!!null" {
+	if len(config.Content) == 0 {
 		config = yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{{Kind: yaml.MappingNode, Tag: "!!map"}}}
 	}
 	config.Content[0].Content = append(config.Content[0].Content,
@@ -180,8 +200,14 @@ func ghRelayConfig(dir, routed, socket string) error {
 	if err != nil {
 		return errors.New("gh's routed config.yml cannot be written for the relay")
 	}
-	if err := os.WriteFile(filepath.Join(dir, ghconfig.ConfigFile), encoded, 0o600); err != nil {
-		return err
+	return ghCopyConfig(dir, routed, encoded)
+}
+
+func ghCopyConfig(dir, routed string, config []byte) error {
+	if config != nil {
+		if err := os.WriteFile(filepath.Join(dir, ghconfig.ConfigFile), config, 0o600); err != nil {
+			return err
+		}
 	}
 	absolute, err := filepath.Abs(routed)
 	if err != nil {
@@ -190,8 +216,8 @@ func ghRelayConfig(dir, routed, socket string) error {
 	return os.Symlink(filepath.Join(absolute, ghconfig.HostsFile), filepath.Join(dir, ghconfig.HostsFile))
 }
 
-func ghRelayTransport(environ []string) (*http.Transport, error) {
-	env := environmentOf(environ)
+func ghRelayTransport(environ []string) (*http.Transport, func() *x509.CertPool, error) {
+	env := clicmd.EnvironmentOf(environ)
 	first := func(upper, lower string) string {
 		if env[upper] != "" {
 			return env[upper]
@@ -202,28 +228,40 @@ func ghRelayTransport(environ []string) (*http.Transport, error) {
 		HTTPProxy: first("HTTP_PROXY", "http_proxy"), HTTPSProxy: first("HTTPS_PROXY", "https_proxy"),
 		NoProxy: first("NO_PROXY", "no_proxy"), CGI: env["REQUEST_METHOD"] != "",
 	}).ProxyFunc()
-	roots := ghRelayRoots()
+	roots := ghRelayRoots
 	if path := env["SSL_CERT_FILE"]; path != "" {
 		pem, err := os.ReadFile(path)
 		if err != nil {
-			return nil, fmt.Errorf("read gh's SSL_CERT_FILE: %w", err)
+			return nil, nil, fmt.Errorf("read gh's SSL_CERT_FILE: %w", err)
 		}
-		if roots == nil {
-			roots = x509.NewCertPool()
-		} else {
-			roots = roots.Clone()
+		if !x509.NewCertPool().AppendCertsFromPEM(pem) {
+			return nil, nil, errors.New("gh's SSL_CERT_FILE holds no certificates")
 		}
-		if !roots.AppendCertsFromPEM(pem) {
-			return nil, errors.New("gh's SSL_CERT_FILE holds no certificates")
+		roots = func() *x509.CertPool {
+			pool := x509.NewCertPool()
+			if system := ghRelayRoots(); system != nil {
+				pool = system.Clone()
+			}
+			pool.AppendCertsFromPEM(pem)
+			return pool
 		}
 	}
 	return &http.Transport{
 		Proxy:           func(request *http.Request) (*url.URL, error) { return proxy(request.URL) },
 		DialContext:     (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true,
+		TLSClientConfig: &tls.Config{}, ForceAttemptHTTP2: true,
 		MaxIdleConns: 100, IdleConnTimeout: 90 * time.Second, TLSHandshakeTimeout: 10 * time.Second,
 		ExpectContinueTimeout: time.Second, DisableCompression: true,
-	}, nil
+	}, roots, nil
+}
+
+func (r *ghRelay) upstream() *http.Transport {
+	r.trusted.Do(func() {
+		if r.roots != nil {
+			r.transport.TLSClientConfig.RootCAs = r.roots()
+		}
+	})
+	return r.transport
 }
 
 func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
@@ -246,19 +284,11 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	if upstream.Context().Err() != nil {
 		panic(http.ErrAbortHandler)
 	}
-	response, err := r.transport.RoundTrip(upstream)
-	r.owner.call.observe(r.kind, upstream, response, err)
+	response, err := r.roundTrip(upstream)
 	if err != nil {
 		r.failed(upstream, err)
-		// Returning normally would make net/http send an empty 200. gh must see EOF so the
-		// guard can try curl, just as it did after a failure of gh's own transport.
 		panic(http.ErrAbortHandler)
 	}
-	// A 422 to a keyed dispatch may be the key's fault. The relay reads the workflow again: where
-	// it still takes the key, the 422 is the agent's own and goes to gh as it is. Otherwise that
-	// send started no run, so the agent's own body goes once more, unkeyed, and gh reads GitHub's
-	// answer to it, or, where that answer is lost or a 5xx, the relay's own that its outcome is
-	// unknown, which carries the 422's message: its body is read for that, then closed.
 	if write.refusedForKey(response.StatusCode) {
 		if stale, shown := write.staleKey(r, upstream); stale {
 			refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
@@ -277,7 +307,6 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		w.Header().Add("Trailer", name)
 	}
 	w.WriteHeader(response.StatusCode)
-	// Unknown-length responses and event streams must reach gh before the upstream body ends.
 	streaming := response.ContentLength < 0 || strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream")
 	controller := http.NewResponseController(w)
 	if streaming {
@@ -311,37 +340,26 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	if write != nil {
-		// A keyed write is answered only once GitHub's whole answer has left for gh.
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 		write.answered(upstream.Context(), response.StatusCode)
 	}
-	// net/http can hold a known-length tail until this handler returns.
-	// Deliver it before a contended cache store waits for its finalization deadline.
 	if capture != nil && !streaming {
 		if err := controller.Flush(); err != nil {
 			panic(http.ErrAbortHandler)
 		}
 	}
-	// Stay in this handler: close waits for finalization before final counts and cleanup.
 	capture.store()
 	for name, values := range response.Trailer {
 		w.Header()[name] = values
 	}
 }
 
-// 1 MiB holds a 65,536-character text body even after JSON escaping. Larger bodies, including
-// uploads and caller-supplied GraphQL requests, stream without replay.
 const ghRelayReplayBound = 1 << 20
 
-// The read's own error is not wrapped: it can quote a trailer line gh sent.
 var errGhRelayBodyUnread = errors.New("read gh's request body: it could not be read: its chunked framing or trailer is malformed, or the connection failed")
 
-// ghRelayReplayable reads a body of up to ghRelayReplayBound bytes whole and sets GetBody, so that
-// Go's HTTP/2 transport can send the request again after the server refused its stream
-// (REFUSED_STREAM) or closed the connection before processing it (GOAWAY). A longer body streams:
-// the bytes already read go first, then the rest. A request with no body is left as it is.
 func ghRelayReplayable(request *http.Request) error {
 	if request.Body == nil || request.Body == http.NoBody || request.ContentLength > ghRelayReplayBound {
 		return nil
@@ -370,9 +388,6 @@ func ghRelayReplayable(request *http.Request) error {
 	return nil
 }
 
-// ghRelayStreamedBody is the rest of gh's body past ghRelayReplayBound, which the transport reads
-// as it sends it and whose read error it returns from RoundTrip. That error can quote a trailer
-// line gh sent, so any read error but io.EOF is errGhRelayBodyUnread.
 type ghRelayStreamedBody struct{ body io.Reader }
 
 func (b ghRelayStreamedBody) Read(p []byte) (int, error) {
@@ -404,8 +419,6 @@ func (r *ghRelay) failed(request *http.Request, err error) {
 	if r.kind == ghKindGuardRead {
 		return
 	}
-	// RoundTrip (not Client.Do) supplies only the cause, not a URL with the request's query.
-	// Still apply the common URL rule: a proxy error may itself name its proxy URL.
 	cause := redact.URLCredentials(err.Error())
 	var withheld []redact.Word
 	for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization"} {
@@ -464,7 +477,7 @@ func (r *ghRelays) close() {
 		_ = child.server.Close()
 	}
 	for _, child := range children {
-		<-child.done // Serve can no longer add a connection to conns.
+		<-child.done
 		child.conns.Wait()
 		child.transport.CloseIdleConnections()
 	}
@@ -473,7 +486,6 @@ func (r *ghRelays) close() {
 	}
 }
 
-// reportFailures is called only after the user's gh has ended with a non-zero status.
 func (r *ghRelays) reportFailures() {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -1,32 +1,5 @@
--- 20261120020130_route_roster_session_projects.up.sql — the listener projects SessionClause reads.
---
--- A session that has no session_projects pair is judged by the projects its listener record names.
--- SessionClause runs in every graph reader, so reading route_roster there made one stored-row scan
--- an InitPlan of unrelated statements: a roster table a route-status test made unreadable then
--- broke an issue read, and every backlink count paid its scan. This one-row projection precomputes
--- the jsonb object from each session id to its projects. session_clause_visible, below, reaches the
--- row through its primary key; it never names route_roster or expands every listener row in the
--- statement that reads a graph.
---
--- The object holds a session only when its listener record lists its projects: a list, [] for a
--- credential that lists none. A record with no projects key, or a null one, is a listener that does
--- not know the session's projects, which is not a credential that lists none, so the object leaves
--- that session out, and SessionClause passes it to no viewer but its own while a project is
--- private.
---
--- The trigger follows every old and new writer of route_roster, including a release that does not
--- name this table and test fixtures that insert the row directly. The insert below copies the one
--- row an earlier release may already hold. Each trigger replacement is in the roster writer's
--- transaction, so a reader sees the preceding answer or the new answer, never a partly copied one.
--- The projection's row references the roster's, so a delete of the stored roster takes the
--- projection with it (on delete cascade), and Postgres refuses a truncate of route_roster alone
--- (truncate ... cascade empties both): no session keeps a listener record the roster no longer
--- holds.
---
--- This creates a new table and a trigger on route_roster. It neither rewrites route_roster nor
--- refuses its rows. The release before this one keeps writing route_roster and the trigger keeps
--- the projection current during a rolling deploy. The census answers 0, and rollback is an image
--- rollback alone.
+-- replaces: 20261120020130_route_roster_session_projects.up.sql sha256:c465f4039ebb3b76a27806513971aa346b73adc2aec1a1690a9baf2fc85f7a8b
+-- replaces: 20261120020130_route_roster_session_projects.up.sql sha256:30143e7496e985222ac5e85989a4df2969fef92d54f4f5bb1fe07da373d22952
 create table route_roster_session_projects (
     id boolean primary key default true check (id) references route_roster (id) on delete cascade,
     projects jsonb not null

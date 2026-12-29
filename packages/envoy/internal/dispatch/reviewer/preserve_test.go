@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -156,7 +157,6 @@ func TestARewriteOfFewerThanAThirdOfTheWordsIsNotApplied(t *testing.T) {
 	if got := Preserve(Record{Text: ask}, "", stub); got == nil || got.Rule != KeepMostWords || got.Reason != "the rewrite has 1 word, fewer than a third of the text's 23" {
 		t.Errorf("Preserve of a stub ask = %+v", got)
 	}
-	// An issue counts its title with its spec.
 	issue := Text{Kind: KindIssue, Title: "Land the reviewer before the release", Body: "This names the problem."}
 	if got := Preserve(Record{Text: issue}, "", Text{Kind: KindIssue, Title: "Land the reviewer", Body: "Today."}); got != nil {
 		t.Errorf("an issue's rewrite of 4 of its 10 words, most in its title: %v", got)
@@ -189,7 +189,6 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 		t.Fatalf("Preserve = %+v, want the option line the document keeps", got)
 	}
 
-	// The block's own options keep their count, order, labels and choice first.
 	fewer := record.Text
 	fewer.Options = fewer.Options[:1]
 	if got := Preserve(record, "", fewer); got == nil || got.Rule != KeepOptionCount {
@@ -199,7 +198,6 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 	if got := Preserve(Record{Text: record.Text}, "", marked); got != nil {
 		t.Errorf("Preserve with no document = %v", got)
 	}
-	// A block the document does not hold is not applied either.
 	missing := record
 	missing.Document = &Document{Markdown: "# Plan\n", Holds: true, BlockID: "blk"}
 	if got := Preserve(missing, "", marked); got == nil || got.Rule != KeepOptionLines || !strings.HasPrefix(got.Reason, "the decision block cannot be read in its document") {
@@ -213,7 +211,7 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 	body := "The store keeps one row for each run, and the test waits for the store to answer."
 	for _, test := range []struct{ name, rewrite, reason string }{
-		{"the whole record", body + "\n\n" + askRecord().input(extra{readerWords: true}),
+		{"the whole record", body + "\n\n" + askRecord().message(extra{readerWords: true}),
 			`the rewrite holds "<text>", a tag of the record, which the text does not hold`},
 		{"the issue", body + "\n\n<issue key=\"PRJ-1\">\nShip the reviewer\n</issue>",
 			`the rewrite holds "<issue>", a tag of the record, which the text does not hold`},
@@ -235,7 +233,6 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 			}
 		}
 	}
-	// An ask's options are weighed with its question.
 	ask := pictureAsk()
 	ask.Options[1].Description = "Wait <writer_answer>The node is the test server.</writer_answer>"
 	if got := Preserve(Record{Text: pictureAsk()}, "", ask); got == nil || got.Rule != KeepNoRecordTags {
@@ -260,11 +257,11 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	full := askRecord()
 	full.Project = "Project One"
-	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}}
+	x := extra{readerWords: true, question: "What is the node?", answer: "The test server.", words: []string{"node"}, instructions: "Make it shorter."}
 	issue := Record{Text: Text{Kind: KindIssue, Title: "Land it", Body: "The spec."}}
 	opening := regexp.MustCompile(`<([a-z_]+)[\s>]`)
 	written := map[string]bool{}
-	for _, input := range []string{full.input(x), issue.input(extra{})} {
+	for _, input := range []string{full.message(x), issue.message(extra{})} {
 		for _, match := range opening.FindAllStringSubmatch(input, -1) {
 			written[match[1]] = true
 		}
@@ -321,7 +318,6 @@ func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 	if got := Preserve(record, "", with(strings.Join(specWords[:recordRunWords+1], " "))); got == nil || got.Rule != KeepNoRecordRun {
 		t.Errorf("a run one word past recordRunWords: Preserve = %+v, want not applied", got)
 	}
-	// The text quotes the record itself, so its rewrite may keep the quote.
 	quoting := Record{Text: with(spec), Document: record.Document}
 	if got := Preserve(quoting, "", Text{Kind: KindComment, Body: "The design is at dispatch://PRJ-1/artifact/design.\n\n" + spec}); got != nil {
 		t.Errorf("a rewrite that keeps the text's own quote of the record: %v", got)
@@ -410,5 +406,51 @@ func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	if got := Preserve(Record{Text: ask}, "", rewrite); got == nil || got.Rule != KeepRefLine ||
 		got.Reason != `the rewrite drops or changes the line "\ufeffRef: dispatch://PRJ-1/comment/c1"` {
 		t.Errorf("a rewrite of the Ref: line behind a byte order mark: Preserve = %+v, want not applied", got)
+	}
+}
+
+// A rule with no sentence of its own leaves Told with Preserve's reason alone and the prompt of the
+// rewrite with an empty line.
+func TestEachRuleARewriteKeepsHasItsOwnSentenceAndAnUnknownRuleHasNone(t *testing.T) {
+	ruleOf := map[string]Keep{}
+	rules := map[Keep]bool{}
+	for _, kind := range Kinds {
+		for _, rule := range keptRules(kind) {
+			if rules[rule] {
+				continue
+			}
+			rules[rule] = true
+			sentence := rule.Sentence()
+			if sentence == "" || !unicode.IsUpper([]rune(sentence)[0]) || !strings.HasSuffix(sentence, ".") {
+				t.Errorf("%s: sentence %q, want one that starts with a capital and ends with a full stop", rule, sentence)
+			}
+			if other, ok := ruleOf[sentence]; ok {
+				t.Errorf("%s and %s share the sentence %q", rule, other, sentence)
+			}
+			ruleOf[sentence] = rule
+		}
+	}
+	if len(rules) == 0 {
+		t.Fatal("no kind of text has a rule of what a rewrite keeps, so the test read no sentence")
+	}
+	t.Logf("read the sentence of each of %d rules", len(rules))
+	if got := Keep("no_such_rule").Sentence(); got != "" {
+		t.Errorf("a rule preserve.go does not declare: sentence %q, want none", got)
+	}
+}
+
+// A rule that stops a rewrite with instructions is told as its sentence, then Preserve's reason
+// as a sentence of its own.
+func TestARuleThatStopsARewriteIsToldAsItsSentenceThenItsReason(t *testing.T) {
+	rewrite := pictureAsk()
+	rewrite.Options = slices.Clone(rewrite.Options)
+	rewrite.Options[1].Label = "Hold it"
+	got := Preserve(Record{Text: pictureAsk()}, "", rewrite)
+	if got == nil || got.Rule != KeepOptionLabels {
+		t.Fatalf("Preserve = %+v, want not applied for %s", got, KeepOptionLabels)
+	}
+	want := KeepOptionLabels.Sentence() + ` Option 2 has the label "Hold it" in the rewrite, and "Hold" in the ask.`
+	if told := got.Told(); told != want {
+		t.Errorf("Told = %q, want %q", told, want)
 	}
 }

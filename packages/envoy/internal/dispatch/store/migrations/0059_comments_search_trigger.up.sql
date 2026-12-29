@@ -1,15 +1,6 @@
--- 0059_comments_search_trigger.up.sql
--- LEGION-465 part 4 of 7: comments.search is filled by a trigger, not generated.
---
--- The generated column cannot take the new expression in place on Postgres 16 (SET EXPRESSION is
--- Postgres 17), and dropping and re-adding one rewrites the table under ACCESS EXCLUSIVE for as
--- long as every row's vector takes (29 s per 100 MB of text). DROP EXPRESSION is a catalog change
--- that keeps every value, so the column becomes a plain one that this BEFORE trigger fills on every
--- insert and on every update of the body, exactly as the generated expression did
--- (to_tsvector('english', body)) with search_text applied. No application code writes search. Its
--- own migration, so the transaction holds this table's ACCESS EXCLUSIVE lock alone, for
--- milliseconds, and never while waiting for another table's; 0062 re-indexes the rows the new
--- expression changes.
+-- replaces: 0059_comments_search_trigger.up.sql sha256:2c7b39e5f44400c960e82a48b2ab1b28e52dba8659638a82ea89a35af4ef21b9
+-- replaces: 0059_comments_search_trigger.up.sql sha256:a24f64b857641a80150a72fd7e40250084fbc601d503fb1243ce925f0766cb69
+-- replaces: 0059_comments_search_trigger.up.sql sha256:846366f122454bdc9ceeca81015e41d8a9f13ae3f388ff20112c852d7140b64c
 alter table comments alter column search drop expression;
 create function comments_search() returns trigger language plpgsql as $$
 begin

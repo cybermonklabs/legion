@@ -40,9 +40,6 @@ func forbid(resource string) k8stesting.ReactionFunc {
 	}
 }
 
-// The boot refusal names every missing piece, whether the API says it is absent, forbids reading
-// it — under a resourceNames grant a Deployment that does not exist is forbidden, not absent — or
-// the controller has no available replica (N8); an installed Agent Sandbox passes.
 func TestCheckInstalledNamesEveryMissingPiece(t *testing.T) {
 	t.Parallel()
 	crdPiece := "the Sandbox CRD sandboxes.agents.x-k8s.io"
@@ -71,9 +68,9 @@ func TestCheckInstalledNamesEveryMissingPiece(t *testing.T) {
 				crds = append(crds, tc.crd)
 			}
 			dyn := newDynamic(t, crds...)
-			kube := kubefake.NewClientset()
+			kube := kubefake.NewSimpleClientset()
 			if tc.deployment != nil {
-				kube = kubefake.NewClientset(tc.deployment)
+				kube = kubefake.NewSimpleClientset(tc.deployment)
 			}
 			if tc.forbidCRD {
 				dyn.PrependReactor("get", "customresourcedefinitions", forbid("customresourcedefinitions"))

@@ -1,9 +1,3 @@
-// packages/envoy/internal/cipher/proxy/prefix_alone_test.go
-//
-// The leftover-placeholder refusal (leftoverPlaceholder) is about placeholders: the prefix and the
-// placeholder.Length letters and digits the broker mints after it. A request whose path or query
-// holds the prefix with no placeholder after it - a code search for the prefix itself, which an
-// agent working on the broker makes - carries no proxy password and must reach the service.
 package proxy
 
 import (
@@ -19,6 +13,7 @@ import (
 // them in its query, beside the own grant's placeholder in the swapped header, is swapped and sent
 // with its query as the command wrote it. The control, in the same run: the prefix followed by a
 // whole placeholder's worth of letters and digits that no grant holds is still refused.
+// If this test fails because it is brittle, delete it.
 func TestThePrefixWithNoPlaceholderAfterItIsNotRefused(t *testing.T) {
 	r := newRuledRig(t, enrollmentRules(), Options{})
 	client := r.client(workerPlaceholder)

@@ -13,7 +13,6 @@ interface Evidence {
 
 export type GraphAct =
   | { type: "close"; status: CloseStatus; evidence: Evidence }
-  /** One write: an issue's Link:, a pull request's URL, or a covering ask's dispatch:// reference. */
   | { type: "link"; urls: string[] }
   | { type: "hand_on"; via: "comment" | "issue"; url: string; to: string; tracked_by: string }
   | {
@@ -27,11 +26,6 @@ export type GraphAct =
       drafts: string[];
     };
 
-/**
- * One step of one judgement of one graph record. Every entry of a judgement carries the same
- * `id`, which the wake that lists the item mints and which names the judgement's graph write
- * (`CTX_SESSION=owner-proxy.graph_items.<id>`).
- */
 export interface GraphEntry {
   kind: "graph_items";
   id: string;
@@ -58,14 +52,9 @@ const VERDICTS: readonly GraphVerdict[] = ["close", "link", "hand_on", "ask"];
 const CLOSE_STATUSES: readonly CloseStatus[] = ["completed", "answered", "decided", "closed"];
 const STATES: readonly EntryState[] = ["in_progress", "final", "retry", "unknown", "reversed"];
 const HASH = /^[0-9a-f]{64}$/;
-/**
- * The longest id, within ctx's 128-character session id once `owner-proxy.graph_items.` is put
- * before it, and the longest session, so the answer's size limit can measure an entry at its widest.
- */
 export const MAX_ID = 100;
 const ID = new RegExp(`^[A-Za-z0-9._:-]{1,${MAX_ID}}$`);
 const ID_FORM = `1 to ${MAX_ID} ASCII letters, digits, '.', '_', ':' or '-'`;
-/** `toISOString`'s form: the latest entry is chosen by comparing `at` as text, so one form only. */
 const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 function fail(message: string): never {
@@ -163,7 +152,6 @@ function parseGraphAct(value: unknown): GraphAct {
 
 type JudgedFields = { verdict: unknown; act: unknown; evidence: unknown; reason: unknown };
 
-/** The judge-controlled fields of an entry; only a final entry needs its verdict and act. */
 function judgedOf(raw: JudgedFields): {
   verdict: GraphVerdict | null;
   act: GraphAct | null;
@@ -183,7 +171,6 @@ function judgedOf(raw: JudgedFields): {
   };
 }
 
-/** The judge-controlled part of a final entry: its verdict, act, evidence and reason. */
 export function parseJudgedAct(raw: JudgedFields): {
   verdict: GraphVerdict;
   act: GraphAct;
@@ -237,26 +224,16 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   };
 }
 
-/**
- * Untrusted text on the entry's one line, as one code span: folded to single spaces, so it cannot
- * open a markdown block (an ask, a code fence) in the record document, and inside a run of
- * backticks longer than any it holds, so no inline markdown of it (an image whose URL carries
- * packet text, a link) takes effect when Dispatch draws the document. The whole text is in the
- * entry's JSON.
- */
 function codeSpan(text: string): string {
   const flat = text.replace(/\s+/g, " ").trim();
   let longest = 0;
   for (const run of flat.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
   const ticks = "`".repeat(longest + 1);
-  // A span takes one space off each end, so text that starts or ends with a backtick gets one, and
-  // empty text is one space: an empty pair of backticks would open a span a later one closes.
   if (flat === "") return `${ticks} ${ticks}`;
   const pad = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
   return `${ticks}${pad}${flat}${pad}${ticks}`;
 }
 
-/** The entry as the owner reads it in the day's record: one line, then the entry as JSON. */
 export function renderGraphEntry(entry: GraphEntry): string {
   let line = `**graph_items** ${codeSpan(entry.item)} · ${entry.verdict ?? entry.state} (${entry.mode}) · ${codeSpan(entry.reason)}`;
   if (entry.reverse !== null) line += ` · reverse: ${codeSpan(entry.reverse)}`;
@@ -264,12 +241,10 @@ export function renderGraphEntry(entry: GraphEntry): string {
   if (entry.state === "unknown") {
     lines.push("", `Write not confirmed: the record should read sha256 ${entry.sha_expected}.`);
   }
-  // Compact: the day's document has a size limit, and indentation adds to every entry.
   lines.push("", "```json", JSON.stringify(entry), "```", "");
   return lines.join("\n");
 }
 
-/** The newest entry of each item, among the entries `keep` admits. */
 export function latestEntries(
   entries: readonly GraphEntry[],
   keep: (entry: GraphEntry) => boolean = () => true

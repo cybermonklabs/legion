@@ -1,5 +1,5 @@
--- Old readers replay status, headers and response verbatim, but strip the space-bearing
--- successor metadata prefix. Keep negotiation metadata there, outside the public answer.
+-- replaces: 20261212234329_request_key_wire_answers.up.sql sha256:19dc0f0fcb2447cfda033b9a52b7c8ca0c3d566fd3c32a964591c5d4bb2d411e
+-- replaces: 20261212234329_request_key_wire_answers.up.sql sha256:0abfc43ee97647953a8e5c4059ed0145b9dc36e5d998f09ab6cb5a36c1ea3310
 create function request_keys_wire_answer() returns trigger
 language plpgsql as $$
 declare

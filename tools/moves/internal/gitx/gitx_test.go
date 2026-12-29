@@ -19,18 +19,16 @@ import (
 
 func open(t *testing.T, dir string) *gitx.Repo {
 	t.Helper()
-	r, err := gitx.Open(context.Background(), dir)
+	r, err := gitx.Open(testrepo.Context(context.Background()), dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return r
 }
 
-// EditTree moves a file, deletes one and adds a new blob through a temporary index, and leaves
-// the checkout's own index and work tree as they were.
 func TestEditTreeMovesAndDeletes(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n", "a/y.txt": "y\n", "b.txt": "b\n"})
 	r := open(t, dir)
 	tree := testrepo.Git(t, dir, "rev-parse", "HEAD^{tree}")
@@ -82,11 +80,9 @@ func TestEditTreeMovesAndDeletes(t *testing.T) {
 	}
 }
 
-// A bare store, as jj keeps when not colocated, has no work tree, and EditTree's deletions and
-// additions work there as in a checkout.
 func TestEditTreeInABareStore(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := testrepo.Init(t, map[string]string{"a/x.txt": "x\n", "b.txt": "b\n"})
 	bare := t.TempDir()
 	testrepo.Git(t, bare, "clone", "-q", "--bare", dir, ".")
@@ -102,14 +98,12 @@ func TestEditTreeInABareStore(t *testing.T) {
 	}
 }
 
-// MergeTree runs the one merge-tree of the carry and reads every unmerged entry from its output:
-// three stages for a two-sided content conflict, one for a directory-rename conflict, none for a
-// clean merge. Base and theirs are given as trees, as the carry gives T(B) and T(H).
 func TestMergeTreeReportsConflicts(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("two-sided content conflict gives stages 1, 2 and 3 with diff3 markers", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"f.txt": "l1\nl2\nl3\n"})
 		r := open(t, dir)
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -140,6 +134,7 @@ func TestMergeTreeReportsConflicts(t *testing.T) {
 	})
 
 	t.Run("directory-rename conflict gives one stage, at the path git suggests", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"old/a.txt": "a\n", "old/b.txt": "b\n", "keep.txt": "k\n"})
 		r := open(t, dir)
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -160,6 +155,7 @@ func TestMergeTreeReportsConflicts(t *testing.T) {
 	})
 
 	t.Run("clean merge gives no stage", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"f.txt": "l1\nl2\nl3\n", "g.txt": "g\n"})
 		r := open(t, dir)
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -179,12 +175,157 @@ func TestMergeTreeReportsConflicts(t *testing.T) {
 	})
 }
 
-// In a jj checkout that is not colocated, git cannot find a repository from the checkout's root,
-// and Open takes the store jj names.
+func TestPatchRenamesReadsGitHeaders(t *testing.T) {
+	t.Parallel()
+	const source = "from space\tquote\"back\\slash é.txt"
+	const destination = "to space\tquote\"back\\slash é.txt"
+	dir := testrepo.Init(t, map[string]string{"plain.txt": "plain\n", source: "quoted\n", "kept.txt": "kept\n", "edited.txt": "before\n"})
+	testrepo.Git(t, dir, "mv", "plain.txt", "moved plain.txt")
+	testrepo.Git(t, dir, "mv", source, destination)
+	testrepo.Write(t, dir, map[string]string{"copy.txt": "kept\n", "edited.txt": "after\n"})
+	testrepo.Git(t, dir, "add", "-A")
+	want := [][2]string{{"plain.txt", "moved plain.txt"}, {source, destination}}
+	for _, quotePath := range []string{"true", "false"} {
+		patch := testrepo.Git(t, dir, "-c", "core.quotePath="+quotePath, "diff", "--cached", "--full-index", "--find-renames", "--find-copies-harder") + "\n"
+		if !strings.Contains(patch, "\nrename to \"to space\\t") || !strings.Contains(patch, "\ncopy to copy.txt\n") || !strings.Contains(patch, "\n+after\n") {
+			t.Fatalf("core.quotePath=%s: fixture needs a quoted rename, a copy and an edit:\n%s", quotePath, patch)
+		}
+		got, err := gitx.PatchRenames([]byte(patch))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("core.quotePath=%s: PatchRenames = %+q, want %+q\n%s", quotePath, got, want, patch)
+		}
+	}
+}
+
+func TestPatchProbeKeepsCleanHunks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		binary, linked bool
+	}{
+		{name: "text"},
+		{name: "binary", binary: true},
+		{name: "text in a linked worktree", linked: true},
+		{name: "binary in a linked worktree", binary: true, linked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testrepo.Context(context.Background())
+			source := "choice=base\n" + strings.Repeat("spacer\n", 6) + "clean=base\n"
+			if tc.binary {
+				source = "\x00" + source
+			}
+			patched := strings.ReplaceAll(strings.ReplaceAll(source, "choice=base", "choice=patch"), "clean=base", "clean=patch")
+			branch := strings.ReplaceAll(source, "choice=base", "choice=branch")
+			dir := testrepo.Init(t, map[string]string{"f.txt": source})
+			baseOID := testrepo.Git(t, dir, "rev-parse", "HEAD:f.txt")
+			testrepo.Write(t, dir, map[string]string{"f.txt": patched})
+			patch := testrepo.Git(t, dir, "diff", "--full-index", "--binary") + "\n\n"
+			input := testrepo.Commit(t, dir, map[string]string{"f.txt": branch}, nil, "branch edit")
+			checkout := dir
+			if tc.linked {
+				checkout = filepath.Join(t.TempDir(), "linked")
+				testrepo.Git(t, dir, "worktree", "add", "-q", "--detach", checkout)
+			}
+			r := open(t, checkout)
+			postOID, err := r.HashBlob(ctx, []byte(patched))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := r.ApplyPatch(ctx, input, []byte(patch))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Clean || !slices.Equal(got.Conflicted, []string{"f.txt"}) {
+				t.Fatalf("ApplyPatch = %+v, want a native conflict at f.txt", got)
+			}
+			want := []gitx.Stage{
+				{Mode: "100644", OID: baseOID, Number: 1, Path: "f.txt"},
+				{Mode: "100644", OID: testrepo.Git(t, dir, "rev-parse", input+":f.txt"), Number: 2, Path: "f.txt"},
+				{Mode: "100644", OID: postOID, Number: 3, Path: "f.txt"},
+			}
+			if !slices.Equal(got.Stages, want) {
+				t.Fatalf("native stages changed: %+v, want %+v", got.Stages, want)
+			}
+			probe, err := r.Blob(ctx, got.Tree+":f.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := branch
+			if !tc.binary {
+				expected = strings.ReplaceAll(expected, "clean=base", "clean=patch")
+			}
+			if string(probe) != expected {
+				t.Fatalf("probe lost input or clean hunks: %q, want %q", probe, expected)
+			}
+			if status := testrepo.Git(t, checkout, "status", "--porcelain"); status != "" {
+				t.Fatalf("probe wrote checkout: %s", status)
+			}
+		})
+	}
+}
+
+func TestMergeFileKeepsBytes(t *testing.T) {
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
+	dir := testrepo.Init(t, map[string]string{".gitattributes": "* text eol=crlf\n"})
+	testrepo.Git(t, dir, "config", "core.autocrlf", "true")
+	r := open(t, dir)
+	for _, tc := range []struct {
+		name, ours, base, theirs, favor, want string
+		unmerged                              bool
+	}{
+		{name: "no final newline", ours: "A\n2\n3\n4\n5", base: "1\n2\n3\n4\n5", theirs: "1\n2\n3\n4\nB", want: "A\n2\n3\n4\nB"},
+		{name: "blank lines at the end", ours: "A\n2\n3\n4\n\n\n", base: "1\n2\n3\n4\n\n\n", theirs: "1\n2\n3\nB\n\n\n", want: "A\n2\n3\nB\n\n\n"},
+		{name: "CRLF beside LF", ours: "A\r\n2\n3\n4\n5\r\n", base: "1\r\n2\n3\n4\n5\r\n", theirs: "1\r\n2\n3\n4\nB\r\n", want: "A\r\n2\n3\n4\nB\r\n"},
+		{name: "empty result", ours: "", base: "1\n", theirs: "1\n", want: ""},
+		{name: "conflict", ours: "A\n", base: "1\n", theirs: "B\n", unmerged: true},
+		{name: "conflict for ours", ours: "A\n", base: "1\n", theirs: "B\n", favor: "--ours", want: "A\n"},
+		{name: "conflict for theirs", ours: "A\n", base: "1\n", theirs: "B\n", favor: "--theirs", want: "B\n"},
+		{name: "binary ours", ours: "\x00A\n", base: "1\n", theirs: "1\n", favor: "--ours", unmerged: true},
+		{name: "binary theirs", ours: "1\n", base: "1\n", theirs: "\x00B\n", unmerged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ids, err := r.HashBlobs(ctx, [][]byte{[]byte(tc.ours), []byte(tc.base), []byte(tc.theirs)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			merged, err := r.MergeFile(ctx, ids[0], ids[1], ids[2], tc.favor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.unmerged {
+				if merged != "" {
+					t.Fatalf("MergeFile = %s, want no blob", merged)
+				}
+				return
+			}
+			if got, err := r.Blob(ctx, merged); err != nil || string(got) != tc.want {
+				t.Fatalf("MergeFile = %q holding %q, %v; want a blob holding %q", merged, got, err, tc.want)
+			}
+		})
+	}
+
+	t.Run("missing blob", func(t *testing.T) {
+		t.Parallel()
+		held, err := r.HashBlob(ctx, []byte("1\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if merged, err := r.MergeFile(ctx, held, held, strings.Repeat("1", len(held)), ""); err == nil {
+			t.Fatalf("MergeFile = %q for a blob the repository does not hold, want an error", merged)
+		}
+	})
+}
+
 func TestOpenNonColocatedJJ(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := t.TempDir()
 	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
 	testrepo.Write(t, dir, map[string]string{"f.txt": "f\n"})
@@ -215,6 +356,7 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("missing checkout", func(t *testing.T) {
+		t.Parallel()
 		dir := filepath.Join(t.TempDir(), "checkout-水")
 
 		_, err := gitx.Open(ctx, dir)
@@ -269,7 +411,7 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 	})
 
 	t.Run("Git argument", func(t *testing.T) {
-		testrepo.Isolate(t)
+		t.Parallel()
 		r := open(t, testrepo.Init(t, map[string]string{"f.txt": "f\n"}))
 
 		_, err := r.Run(ctx, nil, "show", "missing-水")
@@ -284,7 +426,6 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 }
 
 func TestRunReportsTerminatingSignal(t *testing.T) {
-	testrepo.Isolate(t)
 	r := open(t, testrepo.Init(t, nil))
 	bin := fakeProgram(t, "git", "#!/bin/sh\nkill -TERM \"$$\"\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -301,7 +442,6 @@ func TestRunReportsTerminatingSignal(t *testing.T) {
 }
 
 func TestLsTreeEscapesMalformedOutput(t *testing.T) {
-	testrepo.Isolate(t)
 	r := open(t, testrepo.Init(t, nil))
 	bin := fakeProgram(t, "git", "#!/bin/sh\nprintf 'not an entry: café\\000'\n")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -323,8 +463,8 @@ func fakeProgram(t *testing.T, name, body string) string {
 
 func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 	dir := t.TempDir()
 	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
 	r := open(t, dir)
@@ -350,6 +490,7 @@ func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
 	}
 
 	t.Run("a shallow non-colocated store needs a complete checkout", func(t *testing.T) {
+		t.Parallel()
 		src := testrepo.Init(t, map[string]string{"f.txt": "first\n"})
 		old := testrepo.Git(t, src, "rev-parse", "HEAD")
 		testrepo.Git(t, src, "commit", "--allow-empty", "-m", "second")
@@ -371,10 +512,11 @@ func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
 }
 
 func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("unrelated complete histories", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
 		r := open(t, dir)
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -391,6 +533,7 @@ func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
 	})
 
 	t.Run("unreadable history", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
 		r := open(t, dir)
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -403,6 +546,7 @@ func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
 	})
 
 	t.Run("multiple bases", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
 		r := open(t, dir)
 		root := testrepo.Git(t, dir, "rev-parse", "HEAD")
@@ -431,6 +575,7 @@ func TestSingleMergeBaseClassifiesHistory(t *testing.T) {
 	})
 
 	t.Run("shallow hidden base without a remote", func(t *testing.T) {
+		t.Parallel()
 		dir := testrepo.Init(t, map[string]string{"f.txt": "base\n"})
 		r := open(t, dir)
 		base := testrepo.Git(t, dir, "rev-parse", "HEAD")

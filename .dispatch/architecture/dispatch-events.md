@@ -1,6 +1,13 @@
 ---
-title: Event broker and outbound Envoy client
+title: Event log, its safe horizon and the Envoy listener client
 parent: dispatch-platform
-depends_on: [contracts, dispatch-model, dispatch-store]
+depends_on:
+  clock: build
+  contracts: build
+  dispatch-lib: build
+  dispatch-model: build
+  dispatch-store: build
+  envoy: build
+  envoy-listener: build
 paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatch/envoy]
 ---

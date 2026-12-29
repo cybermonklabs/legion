@@ -1,21 +1,6 @@
--- 0140_issue_embedding_spec.up.sql
--- An issue's vector is its title and its spec, not its title alone, so the related-item
--- check, which embeds a new issue's title and spec, compares like with like, and an issue whose
--- title is terse is still found by what its spec says. The spec is the markdown of the latest
--- version of the issue's primary document, raw, ask-block markup included, as 0074 embeds every
--- document, so an issue's vector and its spec's stay comparable.
---
--- Two triggers enqueue the issue's text: 0073's on issues, still on an insert or a title update,
--- whose function this migration replaces, and a new one on artifact_versions for a new version of
--- an issue's primary document (a spec edit). Replacing a function's body locks no table, so the
--- migration takes one table's lock, artifact_versions', for its trigger, as 0073-0077 each do.
---
--- internal/dispatch/embedqueue's coverage pass builds the same text (issueRows), so once an
--- embedder runs it re-queues every existing issue, whose stored text is its title alone.
-
--- The text an issue embeds: its title alone when the spec is null or holds only white space (an
--- issue created without a spec has an empty primary document), else the title, a blank line and
--- the spec. White space is embedqueue's nothingToEmbed test.
+-- replaces: 0140_issue_embedding_spec.up.sql sha256:10d7bcbada474e05e39a9033143ce513994a29b593f2a487d455f19f84c892ea
+-- replaces: 0140_issue_embedding_spec.up.sql sha256:e16e589694d3628d3157da0f17215bc9c6db3ba4cb5e42d1d7548906e0aa3b4a
+-- replaces: 0140_issue_embedding_spec.up.sql sha256:b26b68c854549854113d8dd4d3a5f28365aa5c033358a531c1310e75f8607279
 create function issue_embedding_text(title text, spec text) returns text
 language sql immutable parallel safe as $$
   select case when spec is null or spec !~ '[^[:space:]]' then title else title || E'\n\n' || spec end

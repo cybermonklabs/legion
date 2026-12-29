@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
-// A force-cancel GitHub answered 202 or 409 is never asked again, by the pass that asked, by a
-// pass that took the event over, or by another event's pass, even on the row exactly as it stands.
-// One answered another status, or not answered, is asked again; one whose request has not been
-// answered refuses a second; and none is asked after its pass's claim or request deadline has
-// passed.
 func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{202, 409} {
@@ -103,9 +98,6 @@ func TestAnAcceptedForceCancelIsNeverAskedAgain(t *testing.T) {
 	})
 }
 
-// A pass that takes an event over marks unknown each call its delivery's earlier pass left
-// attempting, and leaves an answered call, and a call another live pass is attempting, as they
-// stand. The old pass's late answer is refused once the new one has asked again.
 func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)
@@ -162,12 +154,6 @@ func TestATakeoverMarksThePriorAttemptUnknown(t *testing.T) {
 	}
 }
 
-// A pass records its attempt of a run's force-cancel only on the run's row exactly as it read it
-// (cancel.RecordAttempt, a compare-and-set): where it read no row, none may stand; where it read
-// one, every column must stand as read, its attempt owner and times as well as its state. A row
-// another pass inserted, attempted and left unknown again, answered or deleted since is never
-// overwritten into a new attempt on that read: the refusal changes nothing and answers the row as
-// it stands, on which the pass then records.
 func TestAnAttemptIsRecordedOnlyOnTheRowAsThePassReadIt(t *testing.T) {
 	t.Parallel()
 	pool, ctx := openPool(t)

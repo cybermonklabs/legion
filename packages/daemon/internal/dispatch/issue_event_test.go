@@ -18,11 +18,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherclient"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
-// feedCapture is one answer of Dispatch's event feed to GET /api/v1/issues/{key}/events?ids={id},
-// as a real Dispatch served it: intake's testdata/dispatch-readback, whose README names each file,
-// the build that served it and the write that made its event.
 func feedCapture(t *testing.T, name string) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "intake", "testdata", "dispatch-readback", name))
@@ -32,7 +31,6 @@ func feedCapture(t *testing.T, name string) []byte {
 	return body
 }
 
-// capturedFeedEvent is the one event of a captured feed answer, in the bytes Dispatch served.
 func capturedFeedEvent(t *testing.T, name string) json.RawMessage {
 	t.Helper()
 	var events []json.RawMessage
@@ -42,8 +40,6 @@ func capturedFeedEvent(t *testing.T, name string) json.RawMessage {
 	return events[0]
 }
 
-// withoutField is event, a JSON object, with key taken out; the event must hold key, so the key is
-// the whole of the change.
 func withoutField(t *testing.T, event json.RawMessage, key string) []byte {
 	t.Helper()
 	var fields map[string]json.RawMessage
@@ -61,8 +57,6 @@ func withoutField(t *testing.T, event json.RawMessage, key string) []byte {
 	return changed
 }
 
-// feedRequest is one request a stand-in of Dispatch's event feed was sent: its method, path, query
-// and body, and the DPoP proof it carried.
 type feedRequest struct {
 	method, path, query, body, proof string
 }
@@ -71,8 +65,6 @@ func (r feedRequest) String() string {
 	return fmt.Sprintf("%s %s?%s with a body of %d bytes", r.method, r.path, r.query, len(r.body))
 }
 
-// feedServer is a stand-in Dispatch that answers every request through answer, the attempt's
-// number among them counted from 1, and keeps each request it was sent.
 type feedServer struct {
 	*httptest.Server
 	mu       sync.Mutex
@@ -104,7 +96,6 @@ func (f *feedServer) sent() []feedRequest {
 	return append([]feedRequest(nil), f.requests...)
 }
 
-// answering answers every request with status and body, a JSON document.
 func answering(status int, body []byte) func(w http.ResponseWriter, r *http.Request, attempt int) {
 	return func(w http.ResponseWriter, _ *http.Request, _ int) {
 		w.Header().Set("Content-Type", "application/json")
@@ -113,8 +104,6 @@ func answering(status int, body []byte) func(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-// requireOneRead fails t unless feed was sent exactly one request, the read of event id of issue
-// key: GET /api/v1/issues/{key}/events?ids={id}, with no other query and no body.
 func requireOneRead(t *testing.T, feed *feedServer, key string, id int64) {
 	t.Helper()
 	want := feedRequest{method: http.MethodGet, path: "/api/v1/issues/" + key + "/events", query: fmt.Sprintf("ids=%d", id)}
@@ -123,26 +112,14 @@ func requireOneRead(t *testing.T, feed *feedServer, key string, id int64) {
 	}
 }
 
-// The daemon reads one stored Dispatch event back by its issue and its id:
-// GET /api/v1/issues/{key}/events?ids={id} and nothing more, which Dispatch
-// answers with a bare array of the issue's events of that id, `[]` for an id it does not store, an
-// id of another issue and an issue nobody holds (the captures not-stored-id and not-stored-issue).
-// One event of the id and the issue asked is a hit; `[]` is a miss; every other answer is a failed
-// read, an error that is neither, since it is no evidence either way: one event of another id
-// or of another issue, two events, `null`, a body that is no array, an event that names no id or no
-// issue, a status that is not 2xx, and a redirect, which the read does not follow, so a redirect to
-// an answer of `[]` reads as no miss. An id below 1 names no event Dispatch stores and is refused
-// with no request. The read through the signing transport the daemon's broker path wraps is one
-// IssueEvent call: Dispatch's `use_dpop_nonce` challenge and the retry with its nonce are
-// two attempts at the server, and the read is a hit.
 func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	ctx := context.Background()
-	updated := capturedFeedEvent(t, "issue-updated.ids.json") // event 4 of ACME-1
-	created := capturedFeedEvent(t, "issue-created.ids.json") // event 3 of ACME-1
+	updated := capturedFeedEvent(t, "issue-updated.ids.json")
+	created := capturedFeedEvent(t, "issue-created.ids.json")
 
 	t.Run("one event of the id and the issue asked is a hit", func(t *testing.T) {
 		feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "issue-updated.ids.json")))
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
 		if err != nil || !found || !bytes.Equal(event, updated) {
 			t.Errorf("IssueEvent(ACME-1, 4) = %s, %t, %v; want the stored event %s, found", event, found, err, updated)
 		}
@@ -158,7 +135,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, tc.capture)))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
 			if err != nil || found || event != nil {
 				t.Errorf("IssueEvent(%s, %d) over Dispatch's [] = %s, %t, %v; want no event, not found, no error", tc.key, tc.id, event, found, err)
 			}
@@ -186,7 +163,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	} {
 		t.Run(tc.name+" is a failed read", func(t *testing.T) {
 			feed := newFeedServer(t, answering(tc.status, tc.body))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, tc.key, tc.id)
 			if err == nil || found || event != nil {
 				t.Errorf("IssueEvent(%s, %d) over %d %s = %s, %t, %v; want an error, neither a hit nor a miss", tc.key, tc.id, tc.status, tc.body, event, found, err)
 			}
@@ -203,7 +180,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 			w.Header().Set("Location", "/elsewhere/events?ids=4")
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		})
-		event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
+		event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", 4)
 		var refusal *Error
 		if !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect || found || event != nil {
 			t.Errorf("IssueEvent(ACME-1, 4) over a 307 to [] = %s, %t, %v; want Dispatch's 307 as an error, neither a hit nor a miss", event, found, err)
@@ -214,7 +191,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 	for _, id := range []int64{0, -1} {
 		t.Run(fmt.Sprintf("an id of %d is refused with no request", id), func(t *testing.T) {
 			feed := newFeedServer(t, answering(http.StatusOK, feedCapture(t, "issue-updated.ids.json")))
-			event, found, err := New(feed.URL, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", id)
+			event, found, err := New(feed.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).IssueEvent(ctx, "ACME-1", id)
 			if err == nil || found || event != nil {
 				t.Errorf("IssueEvent(ACME-1, %d) = %s, %t, %v; want it refused", id, event, found, err)
 			}
@@ -238,7 +215,7 @@ func TestTheClientReadsOneStoredEventByItsIssueAndID(t *testing.T) {
 			}
 			answering(http.StatusOK, feedCapture(t, "issue-updated.ids.json"))(w, r, attempt)
 		})
-		event, found, err := New(feed.URL, cipherclient.NewDPoPTransport(key, http.DefaultTransport)).IssueEvent(ctx, "ACME-1", 4)
+		event, found, err := New(feed.URL, dispatchtest.Contract, cipherclient.NewDPoPTransport(key, http.DefaultTransport)).IssueEvent(ctx, "ACME-1", 4)
 		if err != nil || !found || !bytes.Equal(event, updated) {
 			t.Errorf("IssueEvent(ACME-1, 4) through the signing transport = %s, %t, %v; want the stored event %s, found", event, found, err, updated)
 		}

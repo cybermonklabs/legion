@@ -1,13 +1,6 @@
--- 20261101144855_block_pointer_links.up.sql
---
--- A typed block's `block[]` attribute is a link of the attribute's kind from the block to each
--- block it names, and the attribute can limit the types it points at. The link is listed only
--- while its target has an allowed type, read at each listing, so retyping the target hides or
--- shows the link with no rewrite of the citing document's rows. Additive while the previous build
--- serves: a nullable column it neither reads nor writes (its rows keep null: no limit), a
--- function, and the view restated with its block_refs arm filtered.
-
--- The block types the link may point at, the attribute's targets; null points at any block.
+-- replaces: 20261101144855_block_pointer_links.up.sql sha256:28b5021e0cf353c37c278f3df0146918208bb85583a6cad142e29437699c102f
+-- replaces: 20261101144855_block_pointer_links.up.sql sha256:7156dfbfb1cd5bdf64dde86897194484d879a22e212475804680da90756a2a4b
+-- replaces: 20261101144855_block_pointer_links.up.sql sha256:4b1fd0243ec698993282144c3e621386129b4cb6889c6e171faa6df73f6a9114
 alter table block_refs add column to_types text[];
 
 -- Whether a block link is listed: it has no limit, or no current block row of its target has a

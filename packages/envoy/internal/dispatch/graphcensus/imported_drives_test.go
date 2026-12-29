@@ -6,12 +6,17 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/going/eval"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -133,8 +138,10 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindComment, graphstore.TupleAnchoredTo}:     {graphstore.TupleAnchoredTo},
 		},
 	}, {
-		Name: "api/comment_delivery.go#completeCommentDelivery", Database: r.database,
-		Sites: []string{"api/comment_delivery.go#completeCommentDelivery", "graphstore/people.go#QueueReached",
+		// The relay's settle of the held mention's send, once the listener answers it: the session
+		// the attempt reached, recorded with its node.
+		Name: "api/relay_intent.go#settleRelayIntent, over the held mention", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "graphstore/people.go#QueueReached",
 			"graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.release()
@@ -174,9 +181,9 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message the request stores on the issue, targeted at a session the listener takes the
 		// send of at once: the message's node, in the issue's project, and the session's node the
-		// settle of its attempt records.
-		Name: "api/message_delivery.go#completeMessageDelivery", Database: r.database,
-		Sites: []string{"api/message_delivery.go#completeMessageDelivery", "api/messages.go#createStoredMessage",
+		// relay's settle of its attempt records.
+		Name: "api/relay_intent.go#settleRelayIntent, over a targeted message", Database: r.database,
+		Sites: []string{"api/relay_intent.go#settleRelayIntent", "api/messages.go#createStoredMessage",
 			"graphstore/people.go#QueueReached", "graphstore/people.go#QueueSessionRecorded"},
 		Drive: func(t *testing.T) {
 			r.message = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages", map[string]any{
@@ -213,6 +220,62 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				t.Fatalf("broadcast answered recipients %+v, want one copy for %s", broadcast.Recipients, messageSession)
 			}
 			r.settledAttempts(t, "message", broadcast.Recipients[0].Message.ID, model.DeliveryStateSent)
+		},
+		Counts: map[graphcensus.StoredKind][]string{
+			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeState}:      {graphstore.KindMessage},
+			{graphstore.KindMessage, graphstore.AttributeParties}:    {graphstore.KindMessage},
+		},
+	}, {
+		Name:  "api/task_dependent_notices.go#appendTaskNoticeMessages",
+		Sites: []string{"api/task_dependent_notices.go#appendTaskNoticeMessages"}, Database: r.database,
+		Ready: func(t *testing.T) {
+			plan, attempt := uuid.NewString(), uuid.NewString()
+			r.putTaskPlan(t, plan, map[string]any{
+				"source": "default", "generation": 1, "tasks": []map[string]string{
+					{"id": "keep", "role": "implementer"}, {"id": "drop", "role": "implementer"},
+				},
+			})
+			// The plan has a live launch that has yet to report.
+			tx, err := r.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if _, err := tx.Exec(t.Context(), `
+				with attempt as (
+					insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+					select issue_key, $2, task_key, task_id, gen_random_uuid(), 'SIZE', $3, 0,
+					       jsonb_build_object('id', task_id, 'role', 'implementer')
+					from workflow_task_slots where issue_key = $1 and task_id = 'drop'
+					returning issue_key, id, task_key, task_id
+				), held as (
+					update workflow_task_slots s set attempt = a.id from attempt a
+					where s.issue_key = a.issue_key and s.task_key = a.task_key
+				)
+				insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+				select issue_key, id, 1, task_id, 'task', 0, 1, $4, gen_random_uuid() from attempt`,
+				r.issue, attempt, plan, refusedSession); err != nil {
+				t.Fatalf("seed the running task: %v", err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the running task: %v", err)
+			}
+		},
+		Drive: func(t *testing.T) {
+			const reason = "The selected plan no longer needs this work."
+			r.putTaskPlan(t, uuid.NewString(), map[string]any{
+				"source": "default", "generation": 2,
+				"tasks":         []map[string]string{{"id": "keep", "role": "implementer"}},
+				"cancellations": []map[string]string{{"task": "drop", "reason": reason}},
+			})
+			var message string
+			if err := r.database.Pool.QueryRow(t.Context(), `
+				select id::text from messages where issue_key is null and target = $1 and body = $2`,
+				"session:"+refusedSession, "Task `drop` was cancelled. Reason: "+reason).Scan(&message); err != nil {
+				t.Fatalf("read the cancellation notice: %v", err)
+			}
+			r.settledAttempts(t, "message", message, model.DeliveryStateFailed)
 		},
 		Counts: map[graphcensus.StoredKind][]string{
 			{graphstore.KindMessage, graphstore.AttributeVisibility}: {graphstore.KindMessage},
@@ -607,7 +670,35 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				map[string]any{"state": graphstore.StateOvertaken}, "alice", http.StatusOK)
 		},
 		Counts: map[graphcensus.StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
-	}}, askDrives(t, r)...)
+	}}, append(askDrives(t, r), evalSeedDrive(t))...)
+}
+
+func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
+	t.Helper()
+	database := storetest.Open(t)
+	return graphcensus.StoreDrive{
+		Name: "command bar evaluation seed", Database: database,
+		Sites: []string{"going/eval/write.go#writeDocumentVersion", "going/eval/write.go#writeComment"},
+		Drive: func(t *testing.T) {
+			at := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+			seed := &eval.Seed{
+				Now: at, People: []eval.Person{{Login: "alice"}}, Projects: []eval.Project{{Key: "EVAL", Name: "Evaluation"}},
+				Issues:   []eval.Issue{{Key: "EVAL-1", Title: "Example issue", Status: "todo", CreatedAt: at, Spec: "A paragraph.\n"}},
+				Comments: []eval.Comment{{ID: "note", Owner: "EVAL-1", Author: "alice", Body: "A comment.", CreatedAt: at}},
+			}
+			if wrote, err := eval.WriteSeed(t.Context(), database, seed); err != nil || !wrote {
+				t.Fatalf("write evaluation seed: wrote=%t, err=%v", wrote, err)
+			}
+		},
+		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
+			{graphstore.KindComment, graphstore.TupleAuthoredBy}:     {graphstore.TupleAuthoredBy},
+			{graphstore.KindPerson, graphstore.AttributeVisibility}:  {graphstore.KindPerson},
+			{graphstore.KindPerson, graphstore.AttributeState}:       {graphstore.KindPerson},
+		}),
+	}
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its

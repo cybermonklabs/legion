@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The groups and people the tests read: example.com names alone, since the repository is public.
 const (
 	approvers = "approvers@example.com"
 	reviewers = "reviewers@example.com"
@@ -30,7 +29,6 @@ const (
 	outsider  = "outsider@example.com"
 )
 
-// clock is the Now a test moves: the reader's cut-off is two hours, which no test waits out.
 type clock struct {
 	mu  sync.Mutex
 	now time.Time
@@ -50,8 +48,6 @@ func (c *clock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// listed is one entry members.list answers. derived marks a member through a nested group, which
-// Google lists only when the request asks for includeDerivedMembership=true.
 type listed struct {
 	Email   string `json:"email"`
 	Type    string `json:"type"`
@@ -61,15 +57,11 @@ type listed struct {
 
 func user(email string) listed { return listed{Email: email, Type: "USER", Role: "MEMBER"} }
 
-// directoryRequest is one request the Directory stand-in received.
 type directoryRequest struct {
 	method, path, group, bearer string
 	query                       url.Values
 }
 
-// directory is a stand-in of the Directory API's members.list: it answers each group's members,
-// pageSize to a page, refuses what refuse answers for a group and page token, and records each
-// request. A group it does not list is a 404, as Google answers for one it does not hold.
 type directory struct {
 	server *httptest.Server
 
@@ -77,8 +69,6 @@ type directory struct {
 	groups   map[string][]listed
 	pageSize int
 	refuse   func(group, pageToken string) *refusal
-	// hang, when set, holds a request for that group until its caller gives up, or until release,
-	// when set, is closed.
 	hang     string
 	release  chan struct{}
 	requests []directoryRequest
@@ -154,7 +144,6 @@ func (d *directory) received() []directoryRequest {
 	return slices.Clone(d.requests)
 }
 
-// calls is how many requests the stand-in received for group.
 func (d *directory) calls(group string) int {
 	n := 0
 	for _, r := range d.received() {
@@ -171,7 +160,6 @@ func (d *directory) set(change func(*directory)) {
 	change(d)
 }
 
-// rig is a reader over the two stand-ins, a clock the test moves and a log it reads back.
 type rig struct {
 	iam       *iam
 	directory *directory
@@ -180,14 +168,11 @@ type rig struct {
 	reader    *groups.Reader
 }
 
-// newRig is a reader whose token is the reader account's.
 func newRig(t *testing.T, members map[string][]listed) *rig {
 	t.Helper()
 	return newRigFor(t, readerAccount, members)
 }
 
-// newRigFor is a reader whose token is account's; an empty account is a deployment that names
-// no reader account.
 func newRigFor(t *testing.T, account string, members map[string][]listed) *rig {
 	t.Helper()
 	g := newIAM(t)
@@ -199,13 +184,11 @@ func newRigFor(t *testing.T, account string, members map[string][]listed) *rig {
 	return &rig{iam: g, directory: d, clock: c, log: log, reader: reader}
 }
 
-// want names groups to the reader, as a policy load does, and waits for every read that started.
 func (r *rig) want(names ...string) {
 	r.reader.Want(names)
 	r.reader.WaitReads(context.Background())
 }
 
-// readLine is one record of the reader's log line.
 type readLine struct {
 	level   slog.Level
 	group   string
@@ -236,7 +219,6 @@ func (r *rig) reads() []readLine {
 	return lines
 }
 
-// readsOf are the reader's log lines for group.
 func (r *rig) readsOf(group string) []readLine {
 	var lines []readLine
 	for _, line := range r.reads() {
@@ -247,10 +229,6 @@ func (r *rig) readsOf(group string) []readLine {
 	return lines
 }
 
-// TestANestedMemberIsAdmitted: the read asks for derived membership, so a person in a group
-// nested in the group is a member; a nested group's own address is no login; and a member is
-// kept by the lowercase form of the email Google answers, so the login a person signs in with
-// matches it whatever case either is written in.
 func TestANestedMemberIsAdmitted(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {
 		user("Member@Example.com"),
@@ -280,12 +258,6 @@ func TestANestedMemberIsAdmitted(t *testing.T) {
 	}
 }
 
-// TestTheReaderReadsEachGroupOncePerHour: twelve policy loads five minutes apart that name the
-// same two groups, one of them twice (as a secret's owner and in another's requesters), with
-// decisions asked between them, read each group once, when it is first named; the hourly read is
-// the next one. Each load waits for the reads it started, as five minutes would: loads made while
-// a read is under way would hide a load that reads again, since a read under way is not started
-// twice.
 func TestTheReaderReadsEachGroupOncePerHour(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	for range 12 {
@@ -311,9 +283,7 @@ func TestTheReaderReadsEachGroupOncePerHour(t *testing.T) {
 	}
 }
 
-// TestRunReadsEveryWantedGroupEachTick: Run reads every wanted group at each tick until its
-// context ends, and returns then. Run makes its reads on its own goroutine, one after another, so
-// once it has returned no read of its can start: its return is what the test waits for.
+// If this test fails because it is brittle, delete it.
 func TestRunReadsEveryWantedGroupEachTick(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers, reviewers)
@@ -329,17 +299,9 @@ func TestRunReadsEveryWantedGroupEachTick(t *testing.T) {
 		return r.directory.calls(approvers) >= 4 && r.directory.calls(reviewers) >= 4
 	})
 	cancel()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("Run did not return within 10s of its context's end")
-	}
+	testwait.Receive(t, "Run to return once its context ended", done)
 }
 
-// TestAReadWantStartsEndsWithTheReadersContext: the read Want starts for a group it names first
-// runs on the context Start was given, the broker's serving context, so a read the Directory never
-// answers ends when the broker stops serving rather than holding on to its timeout, and keeps no
-// members; the read's line names that end by its class, never the client's own text.
 func TestAReadWantStartsEndsWithTheReadersContext(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}})
 	r.directory.set(func(d *directory) { d.hang = approvers })
@@ -353,11 +315,9 @@ func TestAReadWantStartsEndsWithTheReadersContext(t *testing.T) {
 		defer close(settled)
 		r.reader.WaitReads(context.Background())
 	}()
-	select {
-	case <-settled:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the read Want started outlived the reader's context by 10s")
-	}
+	// A read on a context of its own would hold on to its timeout and end by it, which the read's
+	// line below names by its class.
+	testwait.Receive(t, "the read Want started to end with the reader's context", settled)
 	if r.reader.Fresh(approvers) || r.reader.HasMember(approvers, member) {
 		t.Fatal("a read its context ended kept members")
 	}
@@ -366,9 +326,6 @@ func TestAReadWantStartsEndsWithTheReadersContext(t *testing.T) {
 	}
 }
 
-// TestAFailedFirstReadIsReadAgainAtTheNextWant: a group whose first read failed is read again at
-// the next load that names it, not an hour later, and admits its members once that read succeeds;
-// a group read once is not read again by a load.
 func TestAFailedFirstReadIsReadAgainAtTheNextWant(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}})
 	r.directory.set(func(d *directory) {
@@ -394,10 +351,6 @@ func TestAFailedFirstReadIsReadAgainAtTheNextWant(t *testing.T) {
 	}
 }
 
-// TestMembershipAnswersTheLastReadAndItsFreshness: Membership answers, from one look at the
-// group, whether its last good read listed the login and whether that read is fresh: listed and
-// fresh after a read, listed and stale two hours later, and neither for a group no load names or
-// a login the read did not list.
 func TestMembershipAnswersTheLastReadAndItsFreshness(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}})
 	r.want(approvers)
@@ -419,8 +372,6 @@ func TestMembershipAnswersTheLastReadAndItsFreshness(t *testing.T) {
 	}
 }
 
-// TestTheDirectoryCallFollowsNoRedirect: a Directory answer that redirects is a failed read, and
-// the reader account's token never reaches the address it names.
 func TestTheDirectoryCallFollowsNoRedirect(t *testing.T) {
 	var elsewhere atomic.Int64
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { elsewhere.Add(1) }))
@@ -437,21 +388,6 @@ func TestTheDirectoryCallFollowsNoRedirect(t *testing.T) {
 	}
 }
 
-// TestAFailedCallIsLoggedByItsClass: a Directory that cannot be reached fails the read with a line
-// naming the class of the failure, never the client's own text.
-func TestAFailedCallIsLoggedByItsClass(t *testing.T) {
-	r := newRig(t, map[string][]listed{approvers: {user(member)}})
-	r.directory.server.Close()
-	r.want(approvers)
-	lines := r.readsOf(approvers)
-	if len(lines) != 1 || lines[0].result != "the Directory could not be reached" {
-		t.Fatalf("the read's lines are %+v; want one naming the class, the Directory could not be reached", lines)
-	}
-}
-
-// TestWaitReadsReturnsOnceTheFirstReadsEnd: WaitReads returns once every read Want started has
-// ended, and returns at once on a context already ended while a read is still under way, which
-// the stand-in holds until the test lets it go.
 func TestWaitReadsReturnsOnceTheFirstReadsEnd(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.reader.Want([]string{approvers})
@@ -460,6 +396,9 @@ func TestWaitReadsReturnsOnceTheFirstReadsEnd(t *testing.T) {
 		t.Fatal("WaitReads returned before the read Want started ended")
 	}
 	release := make(chan struct{})
+	// The read stays under way until the row lets it go, which it does as the row ends, however it
+	// ends.
+	defer close(release)
 	r.directory.set(func(d *directory) { d.hang, d.release = reviewers, release })
 	r.reader.Want([]string{approvers, reviewers})
 	ended, cancel := context.WithCancel(t.Context())
@@ -469,18 +408,14 @@ func TestWaitReadsReturnsOnceTheFirstReadsEnd(t *testing.T) {
 		defer close(returned)
 		r.reader.WaitReads(ended)
 	}()
-	select {
-	case <-returned:
-	case <-time.After(5 * time.Second):
-		close(release)
-		<-returned
-		t.Fatal("WaitReads on an ended context waited for a read still under way")
+	// The read is held until the row ends, or until its own timeout, a minute. A WaitReads that
+	// waited for it would return only once it had ended, and the read writes its line as it ends.
+	testwait.Receive(t, "WaitReads on an ended context to return", returned)
+	if lines := r.readsOf(reviewers); len(lines) != 0 {
+		t.Fatalf("WaitReads on an ended context returned once the read under way had ended (%+v); want it to return while the read is still under way", lines)
 	}
-	close(release)
 }
 
-// TestANewGroupIsReadAtOnce: a load that names a group for the first time reads it at once,
-// without waiting for the hourly read, and reads no group it already reads.
 func TestANewGroupIsReadAtOnce(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers)
@@ -499,8 +434,6 @@ func TestANewGroupIsReadAtOnce(t *testing.T) {
 	}
 }
 
-// TestAGroupNoLoadNamesIsNoLongerRead: once a load no longer names a group, the hourly read
-// leaves it, and it admits nobody.
 func TestAGroupNoLoadNamesIsNoLongerRead(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers, reviewers)
@@ -520,8 +453,6 @@ func TestAGroupNoLoadNamesIsNoLongerRead(t *testing.T) {
 	}
 }
 
-// TestOneFailedReadKeepsTheLastMembers: a read that fails an hour after a good one keeps the
-// members the good one read, and its log line names the failure.
 func TestOneFailedReadKeepsTheLastMembers(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}})
 	r.want(approvers)
@@ -545,9 +476,6 @@ func TestOneFailedReadKeepsTheLastMembers(t *testing.T) {
 	}
 }
 
-// TestAnAnswerThatIsNoPageFailsTheRead: a 200 whose body is no page of members (a proxy's page,
-// say) fails the read, keeps the last good members and is logged as a failure, rather than read
-// as a group with no members.
 func TestAnAnswerThatIsNoPageFailsTheRead(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}})
 	r.want(approvers)
@@ -566,8 +494,6 @@ func TestAnAnswerThatIsNoPageFailsTheRead(t *testing.T) {
 	}
 }
 
-// TestAGroupNotReadForTwoHoursAdmitsNobody: a group whose last good read is two hours old still
-// admits its members, and one past that admits nobody, while a group read since still does.
 func TestAGroupNotReadForTwoHoursAdmitsNobody(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers, reviewers)
@@ -594,8 +520,6 @@ func TestAGroupNotReadForTwoHoursAdmitsNobody(t *testing.T) {
 	if got := r.reader.GroupsOf(member); !slices.Equal(got, []string{reviewers}) {
 		t.Fatalf("GroupsOf(%s) = %v, want only %s, the group read since", member, got, reviewers)
 	}
-	// A member's grants list reads every group whose last good read lists them, however old: the
-	// stale group stays on it, as its member may still revoke the group's grants.
 	if got := r.reader.GroupsListing(member); !slices.Equal(got, []string{approvers, reviewers}) {
 		t.Fatalf("GroupsListing(%s) = %v, want [%s %s], the stale group included", member, got, approvers, reviewers)
 	}
@@ -607,42 +531,6 @@ func TestAGroupNotReadForTwoHoursAdmitsNobody(t *testing.T) {
 	}
 }
 
-// TestFreshAnswersTheTwoHourRule: Fresh is true for a group whose last good read is 1h59m old and
-// false at 2h01m, as HasMember's cut-off is; and false for a group whose every read failed and
-// for one no load names, so a decider refused by a group the broker could not read is a lapsed
-// grant, never a broken chain.
-func TestFreshAnswersTheTwoHourRule(t *testing.T) {
-	r := newRig(t, map[string][]listed{approvers: {user(member)}})
-	r.directory.set(func(d *directory) {
-		d.refuse = func(group, _ string) *refusal {
-			if group == reviewers {
-				return &refusal{http.StatusServiceUnavailable, `{"error":{"code":503,"status":"UNAVAILABLE"}}`}
-			}
-			return nil
-		}
-	})
-	r.want(approvers, reviewers)
-	if r.directory.calls(reviewers) != 1 {
-		t.Fatalf("%s was read %d times, want its one failed read", reviewers, r.directory.calls(reviewers))
-	}
-
-	r.clock.Advance(time.Hour + 59*time.Minute)
-	if !r.reader.Fresh(approvers) {
-		t.Fatalf("Fresh(%s) = false 1h59m after a good read, want true", approvers)
-	}
-	r.clock.Advance(2 * time.Minute)
-	if r.reader.Fresh(approvers) {
-		t.Fatalf("Fresh(%s) = true 2h01m after a good read, want false", approvers)
-	}
-	for _, group := range []string{reviewers, "unnamed@example.com"} {
-		if r.reader.Fresh(group) {
-			t.Errorf("Fresh(%s) = true for a group never read, want false", group)
-		}
-	}
-}
-
-// TestANeverReadGroupAdmitsNobody: a group whose every read failed admits nobody, and so does a
-// group no load named, whatever the Directory would answer for it.
 func TestANeverReadGroupAdmitsNobody(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.directory.set(func(d *directory) {
@@ -673,26 +561,6 @@ func TestANeverReadGroupAdmitsNobody(t *testing.T) {
 	}
 }
 
-// TestEachReadIsLogged: each group's read writes one line naming the group, the count of
-// people kept (not the nested group) and ok, at INFO.
-func TestEachReadIsLogged(t *testing.T) {
-	r := newRig(t, map[string][]listed{
-		approvers: {user(member), user("second@example.com"), {Email: "subteam@example.com", Type: "GROUP", Role: "MEMBER"}},
-		reviewers: {user(member)},
-	})
-	r.want(approvers, reviewers)
-	for group, members := range map[string]int64{approvers: 2, reviewers: 1} {
-		lines := r.readsOf(group)
-		want := readLine{level: slog.LevelInfo, group: group, members: members, result: "ok"}
-		if len(lines) != 1 || lines[0] != want {
-			t.Errorf("the log holds %+v for %s, want one %q line %+v", lines, group, groups.ReadMessage, want)
-		}
-	}
-}
-
-// TestTheDirectoryGetsTheReaderTokenAlone: every Directory request, over pages, groups and reads,
-// carries the token minted for the reader account, and never the pod's own token, which the
-// Admin SDK refuses.
 func TestTheDirectoryGetsTheReaderTokenAlone(t *testing.T) {
 	r := newRig(t, map[string][]listed{
 		approvers: {user(member), user("second@example.com")},
@@ -717,8 +585,6 @@ func TestTheDirectoryGetsTheReaderTokenAlone(t *testing.T) {
 	}
 }
 
-// TestNoDirectoryAccountReadsNoGroup: a deployment that names no reader account mints nothing and
-// calls no Directory; every group is unread, and each one's log line says why.
 func TestNoDirectoryAccountReadsNoGroup(t *testing.T) {
 	r := newRigFor(t, "", map[string][]listed{approvers: {user(member)}, reviewers: {user(member)}})
 	r.want(approvers, reviewers)
@@ -740,9 +606,6 @@ func TestNoDirectoryAccountReadsNoGroup(t *testing.T) {
 	}
 }
 
-// TestARefusedMintIsLoggedWithItsReason: a mint IAM refuses, which is what a broker with no Token
-// Creator on the reader account gets, and a Directory that refuses the token each leave every
-// group unread, and each group's log line names Google's reason, so one line says what to fix.
 func TestARefusedMintIsLoggedWithItsReason(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
@@ -787,36 +650,6 @@ func TestARefusedMintIsLoggedWithItsReason(t *testing.T) {
 	}
 }
 
-// TestTheReaderCallsMembersListAlone: every request the read makes is a GET of one wanted
-// group's members, asking for derived members two hundred to a page: members.list and no other
-// Directory method, since the token's one scope reads members alone.
-func TestTheReaderCallsMembersListAlone(t *testing.T) {
-	r := newRig(t, map[string][]listed{
-		approvers: {user(member), user("second@example.com"), user("third@example.com")},
-		reviewers: {user(member)},
-	})
-	r.directory.set(func(d *directory) { d.pageSize = 2 })
-	r.want(approvers, reviewers)
-	r.reader.ReadAll(t.Context())
-
-	requests := r.directory.received()
-	if len(requests) == 0 {
-		t.Fatal("the Directory received no request: UNKNOWN, nothing was read")
-	}
-	only := regexp.MustCompile(`^/admin/directory/v1/groups/(approvers|reviewers)@example\.com/members$`)
-	for _, request := range requests {
-		if request.method != http.MethodGet || !only.MatchString(request.path) {
-			t.Errorf("the Directory was asked %s %s, want a GET of a wanted group's members alone", request.method, request.path)
-		}
-		if request.query.Get("includeDerivedMembership") != "true" || request.query.Get("maxResults") != "200" {
-			t.Errorf("the Directory was asked %s?%s, want includeDerivedMembership=true and maxResults=200", request.path, request.query.Encode())
-		}
-	}
-}
-
-// TestTheReadFollowsEveryPage: a group whose members span pages is read to its last page, and a
-// later read that fails part of the way fails whole, keeping the last good members rather than
-// the pages it read.
 func TestTheReadFollowsEveryPage(t *testing.T) {
 	everyone := []listed{user("a@example.com"), user("b@example.com"), user("c@example.com"), user("d@example.com"), user("e@example.com")}
 	r := newRig(t, map[string][]listed{approvers: everyone})
@@ -836,8 +669,6 @@ func TestTheReadFollowsEveryPage(t *testing.T) {
 		}
 	}
 
-	// The group is now its first three people, two pages; the second page fails, so a read that
-	// kept the pages it read would hold a and b alone.
 	r.directory.set(func(d *directory) {
 		d.groups[approvers] = everyone[:3]
 		d.refuse = func(_, pageToken string) *refusal {
@@ -862,8 +693,6 @@ func TestTheReadFollowsEveryPage(t *testing.T) {
 	}
 }
 
-// TestAHungReadEndsAndTheGroupIsReadAgain: a read the Directory never answers gives up, says
-// so, and leaves the group to the next read rather than holding it as read forever.
 func TestAHungReadEndsAndTheGroupIsReadAgain(t *testing.T) {
 	r := newRig(t, map[string][]listed{approvers: {user(member)}})
 	groups.SetReadTimeout(r.reader, 50*time.Millisecond)

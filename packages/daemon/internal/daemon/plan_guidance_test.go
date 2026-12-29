@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,11 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// The deployment's plan guidance reaches the composed prompt of each owner, a tree's root
-// architect and a sub-architect, after its own addressing and before the deployment's
-// instructions, and no other agent's. Each launch is built twice, by a daemon whose deployment
-// sets the guidance and by one that sets none. A phase worker's prompt is the same text in both
-// builds, byte for byte: a deployment that sets the guidance changes no other agent's prompt.
 func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -27,13 +23,17 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	stateDir := t.TempDir()
 	const (
 		planted    = "Plant 7f3a: give each review to another model family."
-		header     = "# Plan guidance of this deployment (s1)"
 		deployment = "Deployment rule 7f3a."
 	)
 	if err := config.WritePlanGuidance([]byte(planted+"\n"), stateDir, "s1"); err != nil {
 		t.Fatalf("WritePlanGuidance: %v", err)
 	}
 	guidance := config.PlanGuidanceCopy(stateDir)
+	data, err := os.ReadFile(guidance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guidanceText := strings.TrimRight(string(data), "\n")
 	if err := config.WriteDeploymentInstructions([]byte(deployment+"\n"), stateDir, "s1"); err != nil {
 		t.Fatalf("WriteDeploymentInstructions: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 				if guided {
 					want = 1
 				}
-				for _, phrase := range []string{header, planted} {
+				for _, phrase := range []string{guidanceText, planted} {
 					if held := strings.Count(text, phrase); held != want {
 						t.Errorf("the prompt holds %q %d times, want %d: once in an owner's prompt of a deployment that sets the guidance, and nowhere else", phrase, held, want)
 					}
@@ -93,12 +93,10 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 				if !guided {
 					return
 				}
-				// The order anchors on the launch's own addressing, which no role part holds, and on
-				// text the guidance copy alone holds: the guidance starts after the addressing ends,
-				// and the deployment's instructions start after the guidance ends.
 				addressing := spec.Prompt.Addressing
 				addressingEnds := strings.Index(text, addressing) + len(addressing)
-				guidanceStarts, guidanceEnds := strings.Index(text, header), strings.Index(text, planted)+len(planted)
+				guidanceStarts := strings.Index(text, guidanceText)
+				guidanceEnds := guidanceStarts + len(guidanceText)
 				deploymentStarts := strings.Index(text, deployment)
 				if addressing == "" || strings.Count(text, addressing) != 1 || addressingEnds > guidanceStarts || guidanceEnds > deploymentStarts {
 					t.Errorf("the guidance is not between the launch's addressing and the deployment's instructions: the addressing (held %d times) ends at byte %d, the guidance runs from %d to %d, the deployment's instructions start at %d",
@@ -114,12 +112,6 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	}
 }
 
-// The plan guidance is an operator's file of the same kind as the instructions, so a running
-// daemon reads it again before each launch, as it reads them (instructionsCopies): an edit reaches
-// the next owner's launch with no restart, and an owner already running keeps the prompt it
-// launched with. An edit that leaves the file blank, which boot would refuse, stops no launch: each
-// owner launches with the text last read, and the daemon logs once at WARN that it launches with
-// the instructions it last read, naming the file and the refusal.
 func TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)

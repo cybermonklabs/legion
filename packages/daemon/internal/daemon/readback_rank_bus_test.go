@@ -11,32 +11,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Each row starts the whole daemon and lets its rank reader accept Dispatch's decision. The
-// read set watches both a project and a foreign issue. Subsequent rank reads stay held, so the
-// persisted read-to-unread transition cannot be hidden by a replacement decision. The future
-// project's give-up uses hold_release_test.go's controlled consumers on the same durable and
-// database, with real NATS deliveries and the real HTTP client, not a production timing switch.
 func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 	t.Parallel()
 	t.Run("a forged future project update", func(t *testing.T) {
 		r, read, release := newRankCueBus(t)
 		id := r.freshID()
 		r.board.setLogHorizon(id - 1)
-		// A stored higher event is not readable yet either: the log must honor its horizon,
-		// not simply return the next stored event and misclassify this future id as a gap.
 		higher := r.issueUpdated("ELSE-1", "todo", 2)
 		r.store(higher)
 		seq := r.publishProjectUpdate(id, r.projectUpdate(id, 50))
 		marker := rankCueMarker(r, id)
-		// The exemption control commits a marker instead of reading HTTP. Either that effect
-		// or a second lookup ends the barrier, so the control fails on state, not a timeout.
 		testwait.Eventually(t, "the future cue to retry or commit a forged marker", func() bool {
 			return r.processedAs("dispatch", marker) || len(r.board.logReadsAfter(id-1)) >= 2
 		})
@@ -51,8 +42,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		}
 
 		giveUpFutureRankCue(t, r, seq, id, read)
-		// Boot the whole daemon again, with the event still absent, and let its own reader
-		// restore the accepted decision and in-memory foreign watch after the restart.
 		beforeRestart := r.board.rankReadCount()
 		release()
 		r.restart(nil)
@@ -68,8 +57,6 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 	t.Run("a gap id", func(t *testing.T) {
 		r, read, _ := newRankCueBus(t)
 		id := r.board.skipEventID()
-		// The next event belongs to an unrelated issue, not the subject's project. A global
-		// log must include it and prove this gap, rather than answer an empty project feed.
 		higher := r.issueUpdated("ELSE-1", "todo", 2)
 		var event map[string]any
 		if err := json.Unmarshal(higher.raw(), &event); err != nil {
@@ -119,6 +106,69 @@ func TestAForgedRankCueLeavesTheRealCueItsInvalidation(t *testing.T) {
 		requireRealRankCue(t, r, event.ID, read, func() uint64 { return r.publishForeign(event) },
 			"A newer Dispatch observation changed OTHER-1.")
 	})
+
+	for _, hasAccessRow := range []bool{false, true} {
+		name := "scoped visibility event invalidates rank"
+		if !hasAccessRow {
+			name = "without the access filter the visibility event leaves rank unchanged"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newBusRig(t)
+			r.cfg.ScopedNATSIntake = true
+			r.board.rankInputs = dispatch.RankReadSet{
+				Projects: map[string]int64{r.cfg.Project: 1, "OTHER": 1},
+				Issues:   map[string]int64{"OTHER-1": 1},
+			}
+			r.boot()
+			read := waitRankCueDecision(t, r, 0, time.Time{})
+			release := r.board.holdRankReads()
+			defer release()
+			ctx := t.Context()
+			const stream = "ENVOY_NOTIFICATIONS"
+			stem := "legion-go-" + r.cfg.Project
+			if !hasAccessRow {
+				consumer, err := r.js.Consumer(ctx, stream, stem+"-project-access")
+				if err != nil {
+					t.Fatal(err)
+				}
+				cfg := consumer.CachedInfo().Config
+				cfg.FilterSubject = "notifications.dispatch.project.NOTWATCHED.project.access_changed"
+				if _, err := r.js.UpdateConsumer(ctx, stream, cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := r.freshID()
+			var event map[string]any
+			if err := json.Unmarshal(r.projectUpdate(id, 2), &event); err != nil {
+				t.Fatal(err)
+			}
+			event["type"] = "project.access_changed"
+			event["payload"] = map[string]any{"project": r.cfg.Project, "change": "visibility", "visibility": "public", "rank_revision": 2}
+			raw, err := json.Marshal(event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.board.storeEvent("", id, raw)
+			r.board.setLogHorizon(id)
+			subject := "notifications.dispatch.project." + r.cfg.Project + ".project.access_changed"
+			r.publishEnvelope(subject, dispatchEnvelope(subject, id, raw))
+			if hasAccessRow {
+				r.waitProcessedAs("dispatch", rankCueMarker(r, id))
+				state := r.rankState()
+				if state.Unread == nil || !strings.Contains(state.Unread.Reason, "rank setting of "+r.cfg.Project+".") {
+					t.Fatalf("visibility event did not invalidate the accepted rank: %+v", state)
+				}
+				return
+			}
+			barrierSubject := "notifications.dispatch.project.ELSE.project.updated"
+			barrier := r.publishEnvelope(barrierSubject, dispatchEnvelope(barrierSubject, id+1, raw))
+			testwait.Eventually(t, "the public rank durable to acknowledge the unrelated project event", func() bool {
+				consumer, err := r.js.Consumer(ctx, stream, stem+"-project")
+				return err == nil && consumer.CachedInfo().AckFloor.Stream >= barrier
+			})
+			requireRankCueAbsent(t, r, id, read)
+		})
+	}
 }
 
 func rankCueMarker(r *busRig, id int64) string {
@@ -171,8 +221,6 @@ func requireRealRankCue(t *testing.T, r *busRig, id int64, read record.RankState
 	if !reflect.DeepEqual(state.Decision, read.Decision) || state.Unread == nil || state.Unread.Reason != reason {
 		t.Fatalf("real cue dispatch-%d left rank unread %+v; want the held decision invalidated by %q", id, state.Unread, reason)
 	}
-	// Deliver it again: the scoped marker must leave the accepted decision and its first
-	// invalidation unchanged. Count persisted applications, never HTTP calls or callbacks.
 	r.handled(publish())
 	if again := r.rankState(); !reflect.DeepEqual(again, state) {
 		t.Fatalf("duplicate cue dispatch-%d changed the rank state: %+v, want %+v", id, again, state)
@@ -186,18 +234,14 @@ func requireRealRankCue(t *testing.T, r *busRig, id int64, read record.RankState
 	}
 }
 
-// The existing controlled-consumer give-up harness shortens only ConsumerSpec's test bounds.
-// It takes over the stopped daemon's durable and failed delivery, retaining the actual bus,
-// HTTP project-event reader and database failure journal. The whole daemon is restarted by
-// the caller before the real event is stored and delivered.
 func giveUpFutureRankCue(t *testing.T, r *busRig, seq uint64, id int64, read record.RankState) {
 	t.Helper()
 	r.d.stop()
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
-	client := dispatch.New(r.board.url, transport)
+	client := dispatch.New(r.board.url, api.DaemonAPIVersion(), transport)
 	consumers, err := intake.OpenConsumers(t.Context(), r.js, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Repositories: []ghrepo.Repository{ghrepo.MustParse(liveRepo)},
+		Project: r.cfg.Project,
 		AckWait: time.Second, Logger: slog.New(slog.NewJSONHandler(r.logs, nil)),
 		NakDelay: 10 * time.Millisecond, NakDelayCap: 40 * time.Millisecond,
 		GiveUpDeliveries: 3, GiveUpAfter: 300 * time.Millisecond,

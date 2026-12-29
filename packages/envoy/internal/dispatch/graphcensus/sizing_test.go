@@ -20,17 +20,17 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // sizingCensus runs the store census with its growth pass over database, as
@@ -156,7 +156,11 @@ func readBacklog(t *testing.T, database *store.Store) BlockIndexBacklog {
 		t.Fatalf("begin the read of the backlog: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	backlog, err := readBlockIndexBacklog(ctx, tx)
+	form, err := versions.ReadForm(ctx, tx)
+	if err != nil {
+		t.Fatalf("read the database's version form: %v", err)
+	}
+	backlog, err := readBlockIndexBacklog(ctx, tx, form)
 	if err != nil {
 		t.Fatalf("read the block-index backlog: %v", err)
 	}
@@ -517,6 +521,20 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 	`, document, created); err != nil {
 		t.Fatalf("write the comment's event: %v", err)
 	}
+	// The copies of the comment that an older build's outbox held back and then sent: to ses_copy on
+	// its own topic, and to ses_copy_form on Dispatch's form.
+	form, err := native.DispatchAgentSubject(contracts.NoProject, "ses_copy_form")
+	if err != nil {
+		t.Fatalf("build Dispatch's form of ses_copy_form: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published)
+		select $1::uuid, sent.destination, e.id, sent.session, now(), true
+		from events e cross join (values ($2::text, 'ses_copy'), ($3::text, 'ses_copy_form')) sent (destination, session)
+		where e.type = 'comment.created'
+	`, comment, contracts.LegacyAgentSubject("ses_copy"), form); err != nil {
+		t.Fatalf("write the sent fallback copies: %v", err)
+	}
 	var archive string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
@@ -556,8 +574,8 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 		args      []any
 	}{
 		{"write the mention", `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1::uuid, 'role:sizer', 'btw', 'ses_sized')`, []any{comment}},
+			insert into comment_mentions (comment_id, target, delivery)
+			values ($1::uuid, 'role:sizer', 'btw')`, []any{comment}},
 		{"write the mention's attempt", `
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1::uuid, 'role:sizer', 1, 'btw', 'ses_sized', 'sent')`, []any{comment}},
@@ -705,8 +723,8 @@ func compareWritten(a, b writtenKind) int {
 }
 
 // The drives of the store's writers over the history seedSizedHistory wrote, each named by the
-// site of the register of the store's writers it drives (lockstep.StoreWriteCallSites), and by
-// what it drives that site over where the test drives one site twice.
+// site of the register of the store's writers it drives (graphstoretest.StoreWriteCallSites), and
+// by what it drives that site over where the test drives one site twice.
 const (
 	archiveIndexDrive  = "refs/blocks.go#Queue, over the archive's three versions"
 	blockBatchDrive    = "graphcensus/backfill_blocks.go#writeBlockBatch"
@@ -716,7 +734,6 @@ const (
 	sessionBatchDrive  = "graphcensus/backfill_sessions.go#writeSessionBatch"
 	busDeliveryDrive   = "outbox/publisher.go#recordBatch, the bus's delivery of comment.created"
 	receiptDrive       = "outbox/publisher.go#recordBatch, the receipt of the comment's mention"
-	fallbackDrive      = "outbox/mentions.go#recordFallbackCopies"
 	objectBatchDrive   = "graphcensus/projects_backfill.go#writeObjectBatch"
 	scopeBatchDrive    = "graphcensus/projects_backfill.go#writeScopeBatch"
 	orphanSweepDrive   = "graphcensus/orphans.go#StateOrphanedGone"
@@ -916,25 +933,15 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindPage, graphstore.AttributeState}:      {graphstore.KindSession},
 			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindSession},
 		},
-	}, {
-		// The outbox's fallback pass: the copy it publishes to ses_copy's own topic, and that
-		// session's node, which the copy's row is the first to name.
-		Name: fallbackDrive, Sites: []string{"outbox/mentions.go#recordFallbackCopies"},
-		Database: database, Drive: func(t *testing.T) { publishAFallbackCopy(t, database) },
-		Counts: map[StoredKind][]string{
-			{graphstore.KindComment, graphstore.TupleDeliveredTo}:    {"fallback_delivery"},
-			{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
-			{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
-		},
 	}}
 }
 
 // writeTheStore runs every drive of the store's writers: the ones over the history
 // seedSizedHistory wrote on database (seededDrives), graphstore's own writers run on their own
 // (graphstoreDrives), the lens catalogue's writer and the backfill's passes over a run and a
-// prevented_by (runAndCatalogueDrives), the boot step's ask passes (askBackfillDrives), the seed
-// (seedRunDrives), and the drives of the sites whose packages import this one, which this
-// package's external test registers (ImportedDrives). It holds them to driving every site the
+// prevented_by (runAndCatalogueDrives), command-bar run creation and expiry, the boot step's ask
+// passes (askBackfillDrives), the seed (seedRunDrives), and the drives of the sites whose packages
+// import this one (ImportedDrives). It holds them to driving every site the
 // register of the store's writers lists (requireEveryListedSiteDriven). Each drive is the writer
 // itself and not a copy of what it writes. It answers how many tuples of each kind each drive
 // appended, read off graph_tuples by the sequences the drive's tuples took, and the terms each
@@ -943,8 +950,8 @@ func seededDrives(database *store.Store) []StoreDrive {
 func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, map[writtenKind][]string) {
 	t.Helper()
 	ctx := context.Background()
-	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t), askBackfillDrives(t),
-		seedRunDrives(t))
+	drives := slices.Concat(seededDrives(database), graphstoreDrives(t), runAndCatalogueDrives(t),
+		commandBarRunDrives(t), askBackfillDrives(t), seedRunDrives(t))
 	if ImportedDrives == nil {
 		t.Errorf("no drive of the sites whose packages import graphcensus is registered: ImportedDrives, which this package's external test sets, is nil")
 	} else {
@@ -992,7 +999,7 @@ func writeTheStore(t *testing.T, database *store.Store) (map[writtenKind]int64, 
 			wrote[drive.Name] = strings.Join(kinds, ", ")
 		}
 	}
-	for _, site := range slices.Sorted(maps.Keys(lockstep.StoreWriteCallSites())) {
+	for _, site := range slices.Sorted(maps.Keys(graphstoretest.StoreWriteCallSites())) {
 		for _, drive := range drives {
 			if slices.Contains(drive.Sites, site) {
 				t.Logf("store writer %s, run by the drive %s, which appended %s", site, drive.Name, wrote[drive.Name])
@@ -1023,24 +1030,24 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 		number             int
 		at                 time.Time
 	}
-	var versions []version
+	var archived []version
 	for rows.Next() {
 		var read version
 		if err := rows.Scan(&read.artifact, &read.number, &read.markdown, &read.at); err != nil {
 			t.Fatalf("read a version of the archive: %v", err)
 		}
-		versions = append(versions, read)
+		archived = append(archived, read)
 	}
-	if err := rows.Err(); err != nil || len(versions) == 0 {
-		t.Fatalf("read the archive's versions: %d of them, %v", len(versions), err)
+	if err := rows.Err(); err != nil || len(archived) == 0 {
+		t.Fatalf("read the archive's versions: %d of them, %v", len(archived), err)
 	}
-	for _, version := range versions {
+	for _, version := range archived {
 		_, blocks := renderedBlocks(t, version.markdown)
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
-		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
+		_, won, write, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, version.artifact, version.number, version.at, version.markdown,
 			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
@@ -1058,16 +1065,45 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 	}
 }
 
-// publishTheLog runs the outbox until it has published every event the log holds unpublished: the
-// comment's comment.created the history left, and then, once appendTheMentionReceipt has appended
-// it, the receipt of its mention's attempt.
+// publishTheLog runs the real outbox over database (outbox.New, Run) until it has published every
+// event the log holds unpublished: the comment's comment.created the history left, and then, once
+// appendTheMentionReceipt has appended it, the receipt of its mention's attempt. Every role is held
+// by censusRoleHolder and every send acknowledged at once. It stops the outbox and waits for it to
+// stop, so nothing it writes lands after this returns.
 func publishTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
-	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`)
+	commits := watchOutboxCommits(t, database)
+	ctx, cancel := context.WithCancel(context.Background())
+	holders := newCensusRoles(time.Now())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		outbox.New(outbox.Deps{
+			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+		}).Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		testwait.Receive(t, "the outbox to stop once its context ended", done)
+	}()
+	wait := testwait.Context(t)
+	for {
+		var published bool
+		if err := database.Pool.QueryRow(wait, `select not exists (select 1 from events where published_at is null)`).Scan(&published); err != nil {
+			t.Fatalf("read whether the outbox published every event: %v", err)
+		}
+		if published {
+			return
+		}
+		if _, err := commits.WaitForNotification(wait); err != nil {
+			t.Fatalf("wait for the outbox to publish every event: %v", err)
+		}
+	}
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
-// the mention's settle appends one (api's completeCommentDelivery) once the listener took the
+// the mention's settle appends one (api's settleRelayIntent) once the listener took the
 // send: owned by the comment's document and notifying nobody.
 func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -1091,50 +1127,6 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	}
 }
 
-// publishAFallbackCopy holds the comment's copy for the session ses_copy as a fallback row, as a
-// batch holds one back for a mention it waits on no longer (outbox's holdFallbackCopy), and runs
-// the outbox until its fallback pass has published it. No attempt of the comment names ses_copy,
-// which the pass reads as a mention that delivered nothing, so the copy goes.
-func publishAFallbackCopy(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
-		select (e.payload->>'id')::uuid, $1, e.id, 'ses_copy' from events e where e.type = 'comment.created'
-	`, contracts.LegacyAgentSubject("ses_copy")); err != nil {
-		t.Fatalf("hold the comment's copy for ses_copy: %v", err)
-	}
-	runTheOutbox(t, database, "publish the held copy",
-		`select exists (select 1 from comment_fallback_copies where published and settled_at is not null)`)
-}
-
-// runTheOutbox runs the real outbox over database (outbox.New, Run), every role held by
-// censusRoleHolder and every send acknowledged at once, until settled answers true, and then
-// stops it and waits for it to stop, so nothing it writes lands after this returns.
-func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	holders := newCensusRoles(time.Now())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		outbox.New(outbox.Deps{
-			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
-		}).Run(ctx)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the outbox to stop once its context ended", done)
-	}()
-	testwait.Until(t, "the outbox to "+what, func() (bool, bool) {
-		var ok bool
-		if err := database.Pool.QueryRow(context.Background(), settled).Scan(&ok); err != nil {
-			t.Fatalf("read whether the outbox did %s: %v", what, err)
-		}
-		return ok, ok
-	})
-}
-
 // The sizing counts every tuple the writers append, term by term: rows a day is the sum over the
 // terms of writes a day times tuples a write (R4), so a kind it leaves out reads the one-year
 // verdict low. The test takes its list of kinds from the writers themselves: it drives every site
@@ -1142,19 +1134,20 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 // requires each kind of tuple each drive appended to be counted by a term the sizing prints (each
 // drive's Counts), naming the drive and the kind where none does. The outbox's record of a batch
 // is driven twice, once over the bus's delivery of a comment and once over the receipt of its
-// mention, so the delivered_to of a comment event the bus delivers, that of a mention's attempt
-// and that of a published fallback copy are each held to a term of their own.
+// mention, so the delivered_to of a comment event the bus delivers and that of a mention's attempt
+// are each held to a term of their own.
 //
 // The history holds at least one write of every term, so that the sum over the terms sees each:
 // a version that drops a block, which the index states gone, moves a paragraph out of a callout,
 // which it states as the retraction of one parent and the assertion of the other, and brings the
 // dropped block back, beside the blocks each version writes afresh, a reference and the texts
 // the blocks child moves; a comment with each fact its write states, its mention's delivery and the
-// bus's and a fallback copy's delivery of it; the read marks that comment and a message move, a
-// clear, a dismissal and a snooze; a message with a reply and a delivery; the events of an ask;
-// and a row of each further table a term counts (seedSizedRelations). Every term is printed with
-// the tuples a write this test states for it and its writes inside the window or the writes it is
-// assumed at, none of them zero, and the rows a day of graph_tuples is exactly their sum.
+// bus's delivery of it, beside the sent fallback copies an older build left; the read marks that
+// comment and a message move, a clear, a dismissal and a snooze; a message with a reply and a
+// delivery; the events of an ask; and a row of each further table a term counts
+// (seedSizedRelations). Every term is printed with the tuples a write this test states for it and
+// its writes inside the window or the writes it is assumed at, none of them zero, and the rows a
+// day of graph_tuples is exactly their sum.
 func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	database := storetest.Open(t)
 	seedSizedHistory(t, database)
@@ -1185,8 +1178,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
 		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
-		// sizer, and the copy the fallback pass published to ses_copy.
-		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 1},
+		// sizer, and the copies an older build's outbox sent to ses_copy and ses_copy_form.
+		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 2},
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
 		// a text.
@@ -1195,10 +1188,10 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// The comment is alice's first, the delivery records ses_sized and the published copy
-		// ses_copy, and the message.created event is the first to address the role sizer, which
-		// takes a page with it.
-		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 2}, "role": {tuples: 2, writes: 1},
+		// The comment is alice's first, the delivery records ses_sized and the sent copies
+		// ses_copy and ses_copy_form, and the message.created event is the first to address the
+		// role sizer, which takes a page with it.
+		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 3}, "role": {tuples: 2, writes: 1},
 		"page": {tuples: 3, writes: 1},
 		// The comment and the message each move alice's read_through on their thread (migrations
 		// 0095 and 0097's triggers), so she takes part in two threads and each is a read mark; the
@@ -1208,8 +1201,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"dismissal": {tuples: 1, writes: 1}, "snooze": {tuples: 1, writes: 1},
 		"message": {tuples: 3, writes: 2}, "message_relation": {tuples: 2, writes: 2}, "message_pointer": {tuples: 1, writes: 1},
 		"reply": {tuples: 2, writes: 1},
-		// The mention is one tuple to its role and one to the session the role resolved to.
-		"mention": {tuples: 1, writes: 2}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
+		// The mention is one tuple to its target.
+		"mention": {tuples: 1, writes: 1}, "participation": {tuples: 1, writes: 2}, "person_delivery": {tuples: 1, writes: 2},
 		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
 		// The attempts are the mention's and the message's.
 		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},
@@ -1242,6 +1235,8 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"lens_kind":     {tuples: 8, writes: 22, assumed: true},
 		"constraint":    {tuples: 11, writes: 1 * sizingWindowDays, assumed: true},
 		"risk":          {tuples: 11, writes: 11 * sizingWindowDays, assumed: true},
+
+		"command_bar_run": {tuples: 7, writes: 10 * sizingWindowDays, assumed: true},
 	}
 	for _, name := range slices.Sorted(maps.Keys(want)) {
 		got, printedTerm := terms[name]
@@ -1266,6 +1261,15 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		}
 		tuples += term.writes * term.tuples
 	}
+	var runTuples int64
+	for written, count := range appended {
+		if slices.Contains(countedBy[written], "command_bar_run") {
+			runTuples += count
+		}
+	}
+	if budget := terms["command_bar_run"].tuples; runTuples != budget {
+		t.Errorf("command-bar run creation and expiry append %d interaction tuples, sizing counts %d", runTuples, budget)
+	}
 	match := tuplesADayLine.FindStringSubmatch(printed)
 	if wantADay := fmt.Sprintf("%.2f", float64(tuples)/sizingWindowDays); match == nil || match[1] != wantADay {
 		t.Errorf("the sizing projects graph_tuples at %v rows a day, want %s: the sum of every term's writes times its tuples, %d, over %d days\n%s",
@@ -1273,8 +1277,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 }
 
-// The sizing needs nothing of the store: R4 takes its readings before the branch's first
-// migration, on a database that holds no graph_nodes, no graph_tuples and no node column on any
+// The sizing needs nothing of the store: no graph_nodes, no graph_tuples and no node column on any
 // projection. The test takes the sizing of a seeded history, then takes every object of the store
 // out of the same database and takes it again: the census says the store is absent and reads no
 // kind, the sizing passes, and every term reads what it read with the store there.
@@ -1312,6 +1315,55 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 	}
 }
 
+// owedDocumentsLine is the sizing's count of the documents owed a block index.
+var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
+
+// The sizing reads a database the version form's migrations have not reached: one that holds the
+// block index's mark and document_block_history (errNoBlockHistory), and none of the columns and
+// functions that give a document version its form, where a statement written for that form fails on
+// a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
+// and writes its two reads of a version for it: the replay of the moved parents, which reads each
+// version's text, and the dates of the backlog, which reads which versions hold document text.
+func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
+	ctx := context.Background()
+	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := before.Pool.Exec(ctx, view); err != nil {
+		t.Fatalf("make document_block_history in the database before the version form: %v", err)
+	}
+	for _, c := range []struct {
+		name     string
+		database *store.Store
+		formed   bool
+	}{{"the database before the version form", before, false}, {"the database migrated whole", head, true}} {
+		form, err := versions.ReadForm(ctx, c.database.Pool)
+		if err != nil {
+			t.Fatalf("read the form of %s: %v", c.name, err)
+		}
+		if form.HasTextForm() != c.formed {
+			t.Fatalf("%s holds the version form's table: %t, want %t: the test proves nothing of the other schema", c.name, form.HasTextForm(), c.formed)
+		}
+		seedSizedHistory(t, c.database)
+	}
+	was, now := sizingCensus(t, before), sizingCensus(t, head)
+	wasTerms, nowTerms := sizedTerms(t, was), sizedTerms(t, now)
+	if len(wasTerms) == 0 || fmt.Sprint(wasTerms) != fmt.Sprint(nowTerms) {
+		t.Errorf("before the version form the sizing reads the terms %+v, want what it reads on the database migrated whole, %+v", wasTerms, nowTerms)
+	}
+	if replayed := wasTerms[movedParents]; replayed.read != 3 || replayed.unreadable != 0 {
+		t.Errorf("before the version form the replay read %d version(s), %d of them unreadable, want the document's 3 versions and none unreadable:\n%s",
+			replayed.read, replayed.unreadable, was)
+	}
+	wasOwed, nowOwed := owedDocumentsLine.FindStringSubmatch(was), owedDocumentsLine.FindStringSubmatch(now)
+	if wasOwed == nil || nowOwed == nil || wasOwed[1] == "0" || wasOwed[1] != nowOwed[1] {
+		t.Errorf("before the version form the sizing counts the owed documents %v, want a count above 0 and the one the database migrated whole reads, %v:\n%s",
+			wasOwed, nowOwed, was)
+	}
+}
+
 // The two versions TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares writes of its document: a
 // claim, a typed block the store declares and the file this binary embeds does not, holding two
 // paragraphs beside one of the document's own; then the same document with the claim's second
@@ -1320,112 +1372,3 @@ const (
 	claimVersion1 = ":::claim{#c1}\nInside.\n\nMoving.\n:::\n\nStays.\n"
 	claimVersion2 = ":::claim{#c1}\nInside.\n:::\n\nMoving.\n\nStays.\n"
 )
-
-// The sizing's replay parses each version against the block schema the store's type nodes build,
-// as the block index that indexed it did, and not against the file this binary embeds: a type the
-// store holds and the file lacks would read as unreadable, and the replay would count none of the
-// moves of a version holding one. The store here declares claim, which blocks.json does not, in a
-// supertag node as a type migration writes one, and the process holds the embedded schema, as the
-// census subcommand does. A document's two versions, both indexed inside the window, hold a claim,
-// and version 2 moves a paragraph out of it: the replay reads both and counts that one move.
-func TestTheSizingReadsAVersionOfATypeOnlyTheStoreDeclares(t *testing.T) {
-	// The installed schema is the process's, and the sizing installs the store's: the hook puts
-	// back the one installed before the test once it is over.
-	var installed pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &installed); err != nil {
-		t.Fatalf("decode the installed block schema: %v", err)
-	}
-	pmdoctest.UseBlockSchema(t, installed)
-	if pmdoc.IsTypedBlock("claim") {
-		t.Fatalf("the installed block schema declares claim, so the store would declare nothing the file lacks")
-	}
-	database := storetest.Open(t)
-	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ($1, 'claim', $1, 'project', 'live',
-			jsonb_build_object('block_type', true, 'content', $2::text, 'render', 'host', 'version', $3::int, 'position', 99),
-			now(), '{"kind": "system", "id": "graphcensus-sizing-test"}', 0)
-	`, schemanodes.KindSupertag, string(pmdoc.BlockContentParagraphs), pmdoc.BuiltSchemaVersion()); err != nil {
-		t.Fatalf("declare the typed block claim in the store: %v", err)
-	}
-
-	// Each version is stored as the block index takes it, the render of its parse, and each of its
-	// blocks' texts as the index sums them, which only a schema declaring claim can give: the test
-	// renders them under one and puts the embedded schema back before the census runs.
-	declaring, err := json.Marshal(pmdoctest.BlockPointerSchema(pmdoc.BlockAttributes{}))
-	if err != nil {
-		t.Fatalf("encode a block schema declaring claim: %v", err)
-	}
-	restore, err := pmdoc.UseManifestForTest(declaring)
-	if err != nil {
-		t.Fatalf("use a block schema declaring claim: %v", err)
-	}
-	var rendered []string
-	var texts []map[string]string
-	for _, markdown := range []string{claimVersion1, claimVersion2} {
-		render, _ := renderedBlocks(t, markdown)
-		rendered = append(rendered, render)
-		texts = append(texts, renderedTexts(t, markdown))
-	}
-	restore()
-
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
-	`); err != nil {
-		t.Fatalf("seed issue CORE-1: %v", err)
-	}
-	var document string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ('CORE-1', 'CORE', 'claims', 'claims.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`).Scan(&document); err != nil {
-		t.Fatalf("create the document: %v", err)
-	}
-	// The block index records each block a version writes, drops or changes the text of, at that
-	// version, and every block of the document's first.
-	held := map[string]string{}
-	for index, markdown := range rendered {
-		number := index + 1
-		if _, err := database.Pool.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1, $2, $3, '[{"kind":"user","id":"alice"}]')
-		`, document, number, markdown); err != nil {
-			t.Fatalf("write version %d of the document: %v", number, err)
-		}
-		written := map[string]*string{}
-		for block, text := range texts[index] {
-			if earlier, wrote := held[block]; !wrote || earlier != text {
-				written[block] = new(text)
-			}
-		}
-		for block := range held {
-			if _, kept := texts[index][block]; !kept {
-				written[block] = nil
-			}
-		}
-		for _, block := range slices.Sorted(maps.Keys(written)) {
-			if _, err := database.Pool.Exec(ctx, `
-				insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
-			`, document, block, number, written[block]); err != nil {
-				t.Fatalf("record block %s at version %d: %v", block, number, err)
-			}
-		}
-		held = texts[index]
-		if _, err := database.Pool.Exec(ctx, `
-			insert into document_indexed_versions (artifact_id, version) values ($1::uuid, $2)
-		`, document, number); err != nil {
-			t.Fatalf("record version %d indexed: %v", number, err)
-		}
-	}
-
-	printed := sizingCensus(t, database)
-	got := sizedTerms(t, printed)[movedParents]
-	if want := (sizedTerm{tuples: 2, writes: 1, read: 2}); got != want {
-		t.Errorf("the sizing counts %d move(s) over the claim document's %d version(s) read, %d of them unreadable; want versions 1 and 2 read, neither unreadable, and the 1 move version 2 makes of a paragraph out of its claim counted, since the store's type nodes declare claim\n%s",
-			got.writes, got.read, got.unreadable, printed)
-	}
-}

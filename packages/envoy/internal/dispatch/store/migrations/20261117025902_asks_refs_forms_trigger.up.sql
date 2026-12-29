@@ -1,24 +1,6 @@
--- 20261117025902_asks_refs_forms_trigger.up.sql
--- An ask any build writes is owed an index with the forms 20261117025900 adds (refs_forms_owed),
--- on the writes 20261103205039's first two triggers owe refs_grammar_owed for: every write of the
--- question, and of the columns that say which document a `#id` in it resolves against (the
--- document its block is on, the anchor's artifact_id, the document that owns it, its issue). A
--- build that predates these forms re-reads the question on each such write and deletes the rows
--- they wrote, so each owes the text again, as the comments trigger before it says.
--- It owes every write of the options and of the answer as well, which 20261103205039 does not
--- watch: they are the ask's other parts (refs.AskParts), and a build that predates these forms
--- re-indexes every part with the grammar it knows on such a write - an answer through the one row
--- write its transition makes (`update asks set state = 'answered', answer = ...`, api's
--- closeAskTx), an edit of the options alone through the options - so a form the answer or a new
--- option holds is never indexed, and the part edges these forms wrote are deleted from
--- ask_block_refs. A resolution writes neither column; the part edges its re-index deletes owe the
--- ask through ask_block_refs' own trigger (20261117025910).
--- The scope triggers of 20261103205039 have no counterpart: these forms change no `#id`, so a
--- question block's settlement moves none of their edges.
--- The update is a trigger of its own with a WHEN of its own, and the insert one of its own, for
--- the comments trigger's reasons.
--- Both ride in one migration: they are triggers of one table, so one transaction holds asks' lock
--- once (0124's precedent).
+-- replaces: 20261117025902_asks_refs_forms_trigger.up.sql sha256:36f5a6665018459e49ccb41670cf84b3693a43d10e1929d5eef61c52fc9b965b
+-- replaces: 20261117025902_asks_refs_forms_trigger.up.sql sha256:79c8b2ebfce67136eade6c2da29ae9928ce49ad82d9287af912a4a63055e59bb
+-- replaces: 20261117025902_asks_refs_forms_trigger.up.sql sha256:d396dc1c42a8a12957140f17ba301e754c17ccbf0a480dff998a9827111a0718
 create trigger asks_refs_forms_owed_insert after insert on asks
   for each row execute function refs_forms_owe('ask');
 create trigger asks_refs_forms_owed_update

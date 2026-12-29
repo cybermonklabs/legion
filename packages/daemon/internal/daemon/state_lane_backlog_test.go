@@ -11,30 +11,25 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// stateProgressNotices records each publish through the rig's publisher before reporting its
-// progress, so a producer can wait for the drain without reading the publisher without its lock.
 type stateProgressNotices struct {
-	outboxNotices
+	notify.Roles
 	afterPublish func(context.Context)
 }
 
-func (p *stateProgressNotices) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
-	id, err := p.outboxNotices.Publish(ctx, topic, message, payload, key)
+func (p *stateProgressNotices) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
 	if err == nil {
 		p.afterPublish(ctx)
 	}
-	return id, err
+	return published, err
 }
 
-// The state lane drains an existing backlog while new transactions commit, publishing every row
-// once in contiguous sequence order. Each message keeps one transaction's events in their written
-// order; a transaction over stateMessageBound spans consecutive bounded messages with more only
-// on its non-final parts. New commits neither hold the backlog nor disappear when a drain ends.
 func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -55,8 +50,6 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 		want.oversized = i == backlogTransactions/2 || i == backlogTransactions+concurrentTransactions/2
 		want.messages = 1
 		if want.oversized {
-			// Two blocks fit in a message and a third does not. The issue key identifies the
-			// transaction and cap identifies each event's position within it.
 			for j := range 4 {
 				block, err := json.Marshal(map[string]any{"cap": j + 1, "waiting": slices.Repeat([]string{key}, 25_000)})
 				if err != nil {
@@ -120,11 +113,9 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	firstCommit := make(chan struct{})
 	committed := make(chan struct{}, 1)
 	producerDone := make(chan struct{})
-	r.runner.notices = &stateProgressNotices{outboxNotices: r.publisher, afterPublish: func(ctx context.Context) {
+	r.runner.notices = &stateProgressNotices{Roles: r.publisher, afterPublish: func(ctx context.Context) {
 		if publishedCount() == 50 {
 			close(publishing)
-			// Hold this publish until the first live transaction commits, so overlap does not
-			// depend on how quickly the scheduler runs the producer.
 			select {
 			case <-firstCommit:
 			case <-producerDone:
@@ -185,8 +176,6 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 			}
 			break
 		}
-		// A commit may follow the drain's empty read. Wait for that commit or the producer's
-		// end, then drain again, including one final drain after observing the producer end.
 		select {
 		case <-producerDone:
 			if producerErr != nil {
@@ -234,10 +223,10 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 					txIndex, part, messageIndex, len(state.events), message.FirstSeq, message.Seq, count, previousSeq+1, previousSeq+int64(count))
 			}
 			if message.Project != "LEGION" || message.Run != stateTestRun || message.StateID != stateID ||
-				state.key != record.OutboxKey(want.ids[offset]) || message.At != published[firstMessage].message.At {
+				state.key != r.key(t, want.ids[offset]) || message.At != published[firstMessage].message.At {
 				t.Fatalf("transaction %d part %d: project=%q run=%q stateId=%q key=%q at=%q, want LEGION / %s / %s / %s / %s",
 					txIndex, part, message.Project, message.Run, message.StateID, state.key, message.At,
-					stateTestRun, stateID, record.OutboxKey(want.ids[offset]), published[firstMessage].message.At)
+					stateTestRun, stateID, r.key(t, want.ids[offset]), published[firstMessage].message.At)
 			}
 			requireMoreAndBound(t, wire[messageIndex].payload, part == parts-1, fmt.Sprintf("transaction %d part %d", txIndex, part))
 			for i, event := range state.events {

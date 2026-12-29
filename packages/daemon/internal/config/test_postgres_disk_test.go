@@ -5,9 +5,6 @@ import (
 	"testing"
 )
 
-// test_postgres_disk settles as the size the file wrote, a bare YAML number included, so the
-// daemon gives each issue pod's test database a disk of that size; a file that sets none, or
-// sets the key with no value, keeps the test database on the pod's emptyDir.
 func TestPGDiskReadsAsTheSizeTheFileWrote(t *testing.T) {
 	for _, tc := range []struct {
 		name, block, want string
@@ -31,11 +28,6 @@ func TestPGDiskReadsAsTheSizeTheFileWrote(t *testing.T) {
 	}
 }
 
-// A value that is no positive size is refused naming the key, and so is a size under the least
-// one, naming the size it read and the least size, since the launcher would reset the test
-// database on such a disk at every check. A size for a test database no pod runs is refused
-// naming both keys: an operator who sets the disk and leaves test_postgres out must see that no
-// pod gets it, at `legion config check` as at boot.
 func TestPGDiskRefusesWhatIsNoDiskOfARunningTestDatabase(t *testing.T) {
 	const noSize = "runtime.kubernetes.test_postgres_disk must be a positive Kubernetes quantity"
 	const noDatabase = "runtime.kubernetes.test_postgres_disk is the disk of the pod's own test database, so it requires runtime.kubernetes.test_postgres: true"

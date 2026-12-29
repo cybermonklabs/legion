@@ -1,24 +1,7 @@
--- 20261103205038_comments_refs_grammar_trigger.up.sql
--- A comment any build writes is owed an index with the whole grammar (20261103205037's
--- refs_grammar_owed). It enqueues on every write of what the index reads, whatever that text
--- says: no cheap SQL predicate finds a bare issue key, a `#id` or a short id, which is what 0123's
--- `like '%#b-%'` could do for the block grammar, and 0122's document trigger is the precedent for
--- a trigger that enqueues every write. A write this build makes deletes the row in its own
--- transaction (refs.replaceRefs), so only a write of an older build stays owed.
--- What the index reads is the body and the document a `#id` in it resolves against
--- (refs.ScopeOf, refs.commentScope): the anchor's artifact_id, the document or the ask that owns
--- the comment, the comment it replies to, and its issue, whose spec a comment naming none belongs
--- to. A column that moves the scope of the ask or the parent comment it hangs on - that ask's
--- block, say - owes the document's whole scope instead (20261103205039's
--- asks_refs_grammar_scope_update), which re-indexes this comment with the rest of that scope.
--- The update is a trigger of its own with a WHEN of its own because `update of ... anchor` fires
--- on every anchor write, and the two anchor writes a settlement makes change no edge: docs/marks.go
--- rewrites anchor.quote and anchor.orphaned as a quote moves, and docs/anchor_blocks.go writes
--- anchor.block_id. Neither calls refs.replaceRefs, so without the WHEN each such row stays owed
--- until a drain re-indexes a text that has not changed. Only the anchor's artifact_id is read, so
--- only that part of it is compared. The insert is a trigger of its own because a WHEN clause of an
--- insert trigger may not name OLD.
--- Its own migration, so the transaction holds comments' lock alone (0123's precedent).
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:a1a972ac150c7936ec33722e1569e086220c5a30a14bc34068fbe3b9e7dfb010
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:df68af8255689eca3e41e4b19824077de006604ac7b2496d7020a07fe20068b9
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:dd5ffa567610056a06f663c0b954980386fcbb800a85d4693fdce4719201c8c5
+-- replaces: 20261103205038_comments_refs_grammar_trigger.up.sql sha256:6d40c0ee10e8dac30f95600f7aa9efa97c0c7c91a116ea0851e19d8e75d7a32c
 create trigger comments_refs_grammar_owed_insert after insert on comments
   for each row execute function refs_grammar_owe('comment');
 create trigger comments_refs_grammar_owed_update

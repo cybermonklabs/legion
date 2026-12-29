@@ -1,6 +1,3 @@
-/** Measures the first real document and entry response of a tested page/build side.
- *  Paths and environment values are join keys for native build/test-spawn evidence, not files a
- *  downstream reader opens. Equal body hashes identify bytes, not their source commit. */
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -21,8 +18,6 @@ const workerInvocation = randomUUID();
 const pages = new WeakMap<Page, string>();
 const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
 
-/** Preserve the original names and values, including unset inputs. Never copy the stack manifest:
- *  it contains database credentials. Native evidence supplies the build/source expectation. */
 const environmentNames = [
   "TEST_TARGET",
   "TEST_BINARY",
@@ -39,9 +34,6 @@ const environmentNames = [
   "GITHUB_JOB",
   "GITHUB_SHA",
   "DISPATCH_PREVIOUS_BUILD",
-  "DISPATCH_FIRST_ROLLOUT_BUILD",
-  "FIRST_ROLLOUT_COMMIT",
-  "DISPATCH_E2E_FIRST_ROLLOUT_COMMIT",
   "DISPATCH_E2E_BINARY_B",
   "DISPATCH_E2E_SERVER_BIN",
   "DISPATCH_E2E_WEB_DIST",
@@ -49,21 +41,11 @@ const environmentNames = [
   "DISPATCH_E2E_RETENTION_BUILD",
 ] as const;
 
-/** What ties a side's dist to a build, by the kind of dist the side serves. */
 type SourceBinding =
   | "native-test-spawn-declared-input-digests"
   | "build-dispatch-build-directory-commit-file"
   | "none";
 
-/** In a Bazel browser target, this tree's own dist (`webDistOf("a")`) is
- *  `//packages/dispatch:web_dist`, a Bazel build output and a declared input of the test spawn:
- *  Bazel records each of its files' digests among that spawn's inputs, and the build spawn that
- *  wrote it in the same execution log, so the dist is tied to the sources that build read. No
- *  browser target inherits `GITHUB_SHA`, so no expected commit comes from the test spawn's
- *  environment. A dist with a `COMMIT` beside it (`distCommit`) is a `build-dispatch-build.sh`
- *  directory, known by that file alone: a plain workflow step can write such a directory with no
- *  Bazel build spawn and no receipt, so its label claims neither. Any other dist has no binding.
- *  Neither label alone shows which sources were built. */
 function sourceBindingOf(dir: string): SourceBinding {
   const resolved = resolve(dir);
   if (resolved === webDistOf("a")) return "native-test-spawn-declared-input-digests";
@@ -77,7 +59,6 @@ export interface BrowserBuildSide {
   readonly assetProcess: DispatchProcess;
   readonly apiProcess: DispatchProcess;
   readonly runtimeRum: boolean;
-  /** Distinguishes the given pair from a retention override on the same process. */
   readonly side: string;
 }
 
@@ -93,9 +74,7 @@ interface RuntimeInsertion {
   readonly bytes_base64: string;
 }
 
-/** Raw served bytes and the build component they contain. Only the document can have the
- *  harness's runtime insertion; an entry's component hash is always its raw response hash. */
-export interface BrowserBodyMeasurement {
+interface BrowserBodyMeasurement {
   readonly url: string;
   readonly status: number;
   readonly body_bytes: number;
@@ -110,7 +89,7 @@ export interface BrowserBodyMeasurement {
   readonly proxy_request: ProxiedRequest | null;
 }
 
-export interface BrowserResponseExpectation {
+interface BrowserResponseExpectation {
   readonly component: string;
   readonly sha256: string | undefined;
   readonly process: DispatchProcess;
@@ -123,8 +102,6 @@ async function proxyRequests(origin: string): Promise<ProxiedRequest[]> {
   return (await response.json()) as ProxiedRequest[];
 }
 
-/** servePage inserts just this inert runtime configuration before the last </head>. Preserve the
- *  raw document too, so a native reader can recompute both hashes without opening a runner path. */
 function compiledDocument(bytes: Buffer): {
   readonly bytes: Buffer;
   readonly insertion: RuntimeInsertion;
@@ -178,10 +155,7 @@ function compiledDocument(bytes: Buffer): {
   };
 }
 
-/** Both the hash and attribution are read from this browser response, never from a second fetch.
- *  A fresh proxy log id is required: a cached or locally fulfilled response is not served evidence.
- *  Exported so the byte, runtime-insertion and attribution refusals have narrow controls. */
-export async function measureBrowserResponse(
+async function measureBrowserResponse(
   response: Pick<Response, "body" | "headerValue" | "url" | "status" | "fromServiceWorker">,
   {
     component,
@@ -263,9 +237,6 @@ export async function measureBrowserResponse(
   };
 }
 
-/** Install before the navigation. Call once per page/build side, before any of its entry bytes
- *  could be cached. Later same-side navigations keep their existing compatibility assertions;
- *  their cached entries cannot replace this first served-body measurement. */
 export async function measureBrowserLoad<T>(
   page: Page,
   side: BrowserBuildSide,

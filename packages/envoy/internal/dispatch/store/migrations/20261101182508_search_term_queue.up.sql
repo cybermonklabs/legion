@@ -1,18 +1,7 @@
--- 20261101182508_search_term_queue.up.sql
--- The items whose search text has changed since each project's word counts were last written,
--- which the related-terms refresh applies instead of counting every item of every project again
--- (api/related_terms.go). In the 24 hours to 2026-10-30 that refresh used 1,882 s of database
--- time, 20% of Dispatch's total, because ts_stat read every issue, document, comment, ask and
--- message of every project every 10 minutes while a handful of them had changed.
---
--- 20261101182522's triggers write one row here for each insert, each delete, and each update of
--- the columns an item's search vector is built from (0057-0061). A refresh pass reads the rows
--- its own snapshot sees, applies them to search_term_stats and search_term_totals, and deletes
--- exactly those.
---
--- No foreign key, to any table. A `references` makes the pre-deploy census size the table it
--- points at (internal/pgmigrate/touched.go), and a key to an item would also refuse the row a
--- delete queues, which is the row that takes a deleted item's words back out of the counts.
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:d28661f9d48152e8ce7c1b7f889b7e0c3ac59ad1fee01aa6a44da1badb4756f5
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:46b9c032194c58d6f4c3b20bea060fdd4cba35c3d63b4691006e7f42d57a8b64
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:a388e2adb8851a09a7565ba49d48b8bfa1e3158400d08fe5148b2efc355433f5
+-- replaces: 20261101182508_search_term_queue.up.sql sha256:f3357ae1b3e849d5684106623e4761c9867cf00b8a0d871f593528ea07a4203d
 create table search_term_queue (
   -- The order the changes were written in, which is the order a pass must read them in: of two
   -- rows for one item, the older one's old_search is the vector the stored counts hold. A writer

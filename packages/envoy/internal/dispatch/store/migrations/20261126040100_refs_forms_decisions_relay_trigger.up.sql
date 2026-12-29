@@ -1,41 +1,8 @@
--- 20261126040100_refs_forms_decisions_relay_trigger.up.sql
--- Every delete from refs_forms_owed (20261117025900) relays each row it removes into
--- refs_decisions_forms_owed (20261126040000), whoever sends the delete.
--- The release before this one settles a row of refs_forms_owed as soon as it has re-indexed the
--- text with the grammar it knows (refs.queueSettleSourceOwed and ItemIndexing.queueRecordIndexed
--- in that release), which is a delete from that table. A text holding `dispatch://CORE-45/decisions`
--- or the Decisions page's link, which that build reads as no reference and as the issue's retired
--- document, then has the issue's edge deleted and its row of refs_forms_owed deleted in the same
--- transaction, so nothing says the text was re-indexed without the edge. The relay is what does:
--- the row that build deletes is owed here, until a build that reads the page has indexed the text
--- itself.
--- This release deletes from refs_forms_owed too, in every transaction that indexes a source's
--- whole text, and clears the row the relay wrote in a statement of its own after that delete
--- (refs.queueSettleSourceOwed, ItemIndexing.queueRecordIndexed, refs.ForgetDocument): a statement
--- trigger fires at the end of its statement, so a delete of the relayed row in the statement that
--- relays it would run before the relay and leave the row for good.
---
--- A statement trigger over the deleted rows rather than a row trigger, as 20261117025906's: a
--- write settles one row, and the orphan sweep thousands, and the statement inserts once. A
--- statement that deletes no row inserts nothing.
--- Only the rows of a source that still exists are relayed, by the predicate of the orphan sweep
--- (refs.sweepOrphans: an issue message needs its issue), as 20261117025907-20261117025910 owe only
--- an owner that exists: a gone source owes no text, and the sweep's own delete from
--- refs_forms_owed relays nothing. The removal of a document deletes its row of refs_forms_owed
--- before the document's own row (refs.ForgetDocument, in the release before too), so the relay
--- writes a row for it that this release clears in the same transaction and the release before
--- leaves, which the drain settles as a document that is gone.
--- The insert keeps an owed row's enqueued_at (`do nothing`): a delete re-reads no text, it only
--- says the text is owed, and every path that sends it holds the row its source's writers hold (the
--- source row, or a document's owner row), so a drain that listed the row earlier either ran after
--- this delete committed and indexes the text as it stands, or ran before it and settled the row,
--- which this insert then writes again (20261117025906's reasoning).
---
--- Its own migration, so the transaction holds refs_forms_owed's lock alone: create trigger takes
--- SHARE ROW EXCLUSIVE, which waits for every writer of the table and holds each one's write back
--- until it commits, for milliseconds. Both builds' writes of a text insert into that table
--- (20261117025901-20261117025904), so the wait is bounded by the runner's lock timeout and tried
--- again, as every trigger migration's is. It touches no row.
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:2915c466d8cf4094d05071660ca0b9cd58b597fa119c87f7b96f4bcbcb2f35e0
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:6e999a39fa463b55bf734556b966549191dd97784f6aac6b3566d0eb32995fad
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:5b7d16ec15cf1ff08186383e517bd0a2c2e1f3db7e0a36664ac873708a298419
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:c455d64ff97de78f1017a5ce85b7b0cb8d54d6748d0039225bbf8765cb11c848
+-- replaces: 20261126040100_refs_forms_decisions_relay_trigger.up.sql sha256:20b8f512a161ed9f6d07999b4dc386b4c4c53487886ace9817ab7f708f9ea18e
 -- kept for one release: decisions-ref-repair
 create or replace function refs_decisions_forms_relay() returns trigger language plpgsql as $$
 begin

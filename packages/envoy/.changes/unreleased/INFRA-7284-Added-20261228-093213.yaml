@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The access lines of `GET /api/v1/issues/{key}/references` and
+  `GET /api/v2/issues/{key}/references` name the form of the read as `read_shape`, with the values
+  the route parsed from its query, which a replay sends to make the same read. On `/api/v1`, a
+  counts read names `counts=only`, and a page read names `direction=in` or `direction=out` with its
+  `limit` and `offset`, defaults included; either names `versions=latest` when the read asked for
+  it. A whole read of every version names no `read_shape`. On `/api/v2`, every read names its
+  `relation` (`members`, `links` or `linked_from`) and its page's `limit` and `offset`, defaults
+  included. The route notes the form before it reads, so a read of an issue that does not exist
+  still names it. A query that the route refuses names none.
+time: 2026-12-28T09:32:13Z
+custom:
+    Issue: INFRA-7284

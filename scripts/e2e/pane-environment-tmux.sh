@@ -1,58 +1,16 @@
 #!/usr/bin/env bash
-# The live proof of what a pane of the tmux runtime inherits: the operator's own environment,
-# changed only where Legion needs it.
-#
-# The run is lib/pane-rig.sh's: `legion start` under `runtime: tmux`, on a database, a nats-server
-# and a tmux server of the run's own, with a stub Oh My Pi that answers the boot gate and, in a
-# pane, writes a report of what it is and then sleeps. The daemon is started inside that outer
-# tmux server, so it holds a TMUX of its own as an operator's daemon does, and its environment
-# holds what this proof reads a pane for:
-#
-#   LEGION_POSTGRES_DSN   the URL of the run's own database, which no pane may hold
-#   PGPASSWORD            a password of the run's own, which no pane may hold
-#   ERRANDS_TOKEN         the bearer of an invented errand service: a credential-shaped name an
-#                         operator exported in the daemon's shell, which no pane may hold
-#   ERRANDS_HOME          that same service's home: an operator's own variable, which every pane
-#                         holds unchanged
-#   XDG_CONFIG_HOME       the operator's own configuration root, which every pane holds unchanged:
-#                         the runtime moves no XDG directory under the state directory
-#
-# The daemon's PATH and the `pane_env` PATH both lead with `<state_dir>/bin`, as boot requires of
-# both, and they are not the same string, so a pane that took the daemon's PATH is read as the
-# failure it is.
-#
-# The proof opens one pane with `legion claims spawn` and reads two environments from /proc: the
-# pane's own process, which is the shell tmux started and which execs the worker shim, and the
-# stub Oh My Pi the shim launched under it. Each condition is printed as it was observed, and the
-# first one that does not hold ends the run non-zero, naming it.
-#
-# Run it from a checkout on a Linux host with go, python3, jq, tmux, psql, curl and git, and jj in
-# a jj checkout, whose revision lib/built-from.sh reads with jj (the run's legion.yaml names no
-# project, so the daemon's boot resolves no git, jj or gh of the host's), as
-#   LEGION_E2E_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database> \
-#     bash scripts/e2e/pane-environment-tmux.sh
-# LEGION_E2E_PG_DSN is required and names a loopback PostgreSQL server the run creates its own
-# database on, which CI's service and a pod's own server both satisfy; the run starts no database
-# and no container. PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR (a fresh directory under TMPDIR by default,
-# kept and printed) keeps the transcript, the daemon's log, the nats-server's and each answer the
-# daemon served. The last line is `pane-environment-tmux: PASS` or `pane-environment-tmux: FAIL in
-# <check>`, after a `FAIL <check>: <what>` line where the run named what failed.
+
+
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/pane-rig.sh
 . "$root/scripts/e2e/lib/pane-rig.sh"
 
-# The tree this proof opens its one pane for. The run's database is its own, so the key is fixed.
 tree=PANE-1
 
-# value is where read_value leaves what it read: a function that read it into the caller through a
-# command substitution would run in a subshell, where its `fail` would end that subshell alone and
-# leave the run going.
 value=''
 
-# read_value PID NAME WHOSE reads the one value the environment of PID gives NAME into `value`,
-# and ends the run when that environment cannot be read (the process has gone) or holds no NAME.
 read_value() {
   local read=0 values
   values=$(env_of "$1" "$2") || read=$?
@@ -65,8 +23,6 @@ read_value() {
   value=${values%%$'\n'*}
 }
 
-# holds_no PID NAME WHOSE ends the run unless the environment of PID holds no NAME at all. A
-# missing environment is no answer, and is named as what it is.
 holds_no() {
   local read=0
   env_has "$1" "$2" || read=$?
@@ -77,15 +33,11 @@ holds_no() {
   esac
 }
 
-# socket_of TMUX is the tmux server a TMUX value names: the socket's path, which is its first
-# field, named by the file it is.
 socket_of() {
   local address=${1%%,*}
   printf '%s\n' "${address##*/}"
 }
 
-# the_pane_environment WHOSE PID reads every condition of the check from one process's own
-# environment, and prints each as it was observed.
 the_pane_environment() {
   local whose=$1 pid=$2
   read_value "$pid" ERRANDS_HOME "$whose"
@@ -121,8 +73,6 @@ pane_rig_setup pane-environment-tmux pane-environment-tmux "${PANE_ENVIRONMENT_T
 pane_rig_prerequisites
 pane_rig_build
 pane_rig_services
-# The empty name is "no pane user": this proof reads what a pane inherits, and every pane of it
-# runs as the daemon's own Unix user.
 pane_rig_daemon ""
 
 begin the-daemons-own-environment
@@ -167,8 +117,6 @@ the_pane_environment "pane's stub Oh My Pi" "$stub_pid"
 pass
 
 begin the-pane-is-ended
-# The one pane is the tree's root, which ends when its tree closes: a root claim is no claim to
-# stop, and this tree is backed by no workflow issue, so the operator's close is what ends it.
 pane_rig_close "$token"
 until_true 60 "the pane of the claim $token to be gone" pane_rig_exited "$pane_pid" "$pane_start"
 observed "the close of the tree whose root is $token ended the pane's process $pane_pid"

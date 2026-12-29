@@ -11,7 +11,7 @@ A daemon at this release refuses to boot while either layout's work is still in 
   — one whose claim template is named `tree`, not `issue` (the tree root's own Sandbox, or that layout's controller Sandbox), or a controller Sandbox of that layout owning no template at all
   — is refused by the same census (`treeVolumeLayout` in `install.go`), each named with its reason: `Sandbox <name> owns no volume;
   it is of the tree-volume layout before per-issue volumes, so drain and remove it as
-  docs/kubernetes.md's "Upgrading a deployment with running trees" says`, or `Sandbox <name> owns a
+  docs/kubernetes/upgrading-a-deployment-with-running-trees.md's "Upgrading a deployment with running trees" says`, or `Sandbox <name> owns a
   volume claim template named "tree", not "issue"; it is of the tree-volume layout …`.
   Such a Sandbox is never adopted: a root's volume holds every clone and workspace of its tree, which only this drain may take apart.
   That layout's *issue* Sandboxes own no template, which is this release's own shape, so the census passes over them by their volumes;
@@ -70,7 +70,7 @@ No migration turns a per-claim Sandbox or locator into an issue pod's, and nothi
 
 5. **Dump the database**, `PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files -T omp_session_files_parts -f <dump
    file> '<postgres_url>'`, with the daemon's database as [Reaching the daemon's database by hand](reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) gives it.
-   It is the only way back ([Rolling back](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade)).
+   It is the only way back.
    The two `-T` options leave out Oh My Pi's session tables:
    where they share the daemon's database under a login of their own, the daemon's login cannot read them and a `pg_dump` that names them exits 1 with `permission denied for table
    omp_session_files`.
@@ -82,12 +82,12 @@ No migration turns a per-claim Sandbox or locator into an issue pod's, and nothi
      `runtime.kubernetes.issue_volume` where the file set `tree_volume`, one `resources.issue` entry where it set a `resources.<role>` entry per workflow role, and `resources.controller` as `{cpu, memory}` (with `cpu_request` and `memory_request` below them where the requests were lower) where it set that entry's `requests` and `limits`, and a store that keeps sessions in a database with that store's key, both required
      — for a deployment today `session_store:
      postgres` with the `session_dsn_secret` key the providers Secret holds the database's URL under ([Configuration](configuration.md#configuration) and [Selecting the store](selecting-the-store.md#selecting-the-store) name each refusal);
-     keep a copy of the whole file as it was, since the earlier release refuses this release's shape key by key and a rollback puts that copy back ([Rolling back](../rollbacks/sections/rolling-back-the-upgrade.md#rolling-back-the-upgrade) names every refused key);
+     keep a copy of the whole file as it was, since the earlier release refuses this release's shape key by key and a rollback puts that copy back;
 
    - `runtime.kubernetes.image` pinned to a worker image built from it, since the image probe refuses a worker image whose `pi-legion` declares another daemon API contract (`ProbeImage` in `internal/runtime/sandbox/probe.go`); and
 
    - for an operator-launched controller, every operator's `legion` and `pi-legion` at this release's daemon API contract, the number on the first line of `legion version --contracts` of this release's `legion`.
-     `legion controller start` refuses a `pi-legion` speaking another contract (`probeAndMint` in `cmd/legion/controller.go`), and the daemon refuses a `legion` or `pi-legion` of another contract with 409 (`internal/api/controller.go`).
+     `legion controller start` refuses a `pi-legion` speaking another contract (`probeAndMint` in `internal/app/admincmd/controller.go`), and the daemon refuses a `legion` or `pi-legion` of another contract with 409 (`internal/api/controller.go`).
      That `pi-legion` release must be published before the rollout.
      Contract 20 adds the controller's credential route (`POST /legion/v1/controller/github-credential`) and the controller pod's `GH_*` environment variables (LEGION-668).
 
@@ -97,6 +97,6 @@ That loses every change in its working copies that was not pushed and, where tha
 Where it kept them in the table (`postgres`), a session copied there first ([Copying file sessions before turning it on](copying-file-sessions-before-turning-it-on.md#copying-file-sessions-before-turning-it-on)) is kept, and its agent resumes it in a workspace provisioned from its issue's pushed branch.
 A volume kept anyway is never mounted again:
 the earlier release names a tree's claim `tree-legion-<project>-<root issue>-architect`, from the root architect's own Sandbox (`SandboxName` and `TreeClaimName` in `names.go` at `legion-v10.0.0`), and an issue-pod build on a tree volume `tree-legion-<project>-<root issue>`, from the root issue's Sandbox, where this release gives an issue no claim of either name:
-its pod's disk is the pod's own ephemeral volume, named `<pod>-issue` and created with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, for a microVM pod under `keep_volume`, the claim `issue-legion-<project>-<issue>` of the issue's own Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), a name that `IssueClaimName` (`internal/runtime/sandbox/names.go`) gives the project controller's claim too.
+its pod's disk is the pod's own ephemeral volume, named `<pod>-issue` and created with the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)), or, for a non-virtual microVM pod under `keep_volume` or of an issue admitted under `codex_issues`, the claim `issue-legion-<project>-<issue>` of the issue's own Sandbox ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)), a name that `IssueClaimName` (`internal/runtime/sandbox/names.go`) gives the project controller's claim too.
 So no pod of this release ever mounts a claim of either earlier layout.
 Suspending the tree's claims on the earlier release instead (`legion claims suspend`) keeps their Sandboxes, `Suspended`, and the census refuses a suspended per-claim or tree-volume Sandbox all the same.

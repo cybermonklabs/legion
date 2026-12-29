@@ -58,7 +58,6 @@ Transcripts: --tq (requires --dispatch-url)
 
 Read credentials: DISPATCH_TOKEN_FILE or DISPATCH_TOKEN for the event journal and historical issue ask lists.
 DATADOG_DISPATCH_RUM_READ is required only with --rum. --check-record reads only FILE or stdin (-).
-See the Dispatch README for the deployment file, explicit environment settings and source query commands.
 `;
 
 const stringFlags = [
@@ -90,7 +89,6 @@ const stringFlags = [
 ] as const;
 type Flag = (typeof stringFlags)[number];
 const part = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-// Cloud Logging names its own buckets and views with a leading underscore, such as `_Default`.
 const logStore = /^_?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 const singleDeploymentFlags = [
   "server-build",
@@ -284,7 +282,6 @@ async function args(
             get("logging-namespace") === undefined ? "dispatch" : need("logging-namespace", part),
         }
       : undefined;
-  // In file-only mode, an inherited Dispatch URL must not silently enable a network read.
   const dispatch =
     logFile === undefined || values["dispatch-url"] !== undefined ? get("dispatch-url") : undefined;
   let origin: string | undefined;
@@ -301,9 +298,7 @@ async function args(
         !url.hash
       )
         origin = url.origin;
-    } catch {
-      // The error below never includes the supplied address.
-    }
+    } catch {}
     if (origin === undefined)
       fail("Set --dispatch-url to an HTTPS origin or a loopback HTTP origin.");
   }

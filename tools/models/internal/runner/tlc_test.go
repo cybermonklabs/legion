@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,8 +18,6 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-// tlcRun is what one TLC run was given: its wrapper module with the run's own name taken out,
-// its config, the directory of the transpiled module it extends, and its command line.
 type tlcRun struct {
 	wrapper, config, dir string
 	args                 []string
@@ -39,8 +39,6 @@ func readTLCRun(t *testing.T, c checker.Command) tlcRun {
 	}
 }
 
-// Every check of an entry runs TLC on the one transpile of that entry, each with the operator and
-// the config quint's own TLC backend would have given it.
 func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *testing.T) {
 	s, m := searchFixture(t)
 	s.env["JAVA_HOME"], s.env["QUINT_HOME"], s.env["QUINT"] = "/jdk", "/quint-home", "/quint"
@@ -78,7 +76,7 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 	}
 	c := transpiles[0]
 	if want := []string{"/quint", "compile", "--target=tlaplus", "--main", "main", "--invariant", "true", "--apalache-version", "0.62.4"}; !slices.Equal(c.Args[:len(want)], want) ||
-		!strings.HasPrefix(c.Args[len(want)], "--server-endpoint=localhost:") || !slices.Equal(c.Args[len(want)+1:], []string{"--verbosity=0", filepath.Join(c.Dir, "model.qnt")}) {
+		!strings.HasPrefix(c.Args[len(want)], "--server-endpoint=127.0.0.1:") || !slices.Equal(c.Args[len(want)+1:], []string{"--verbosity=0", filepath.Join(c.Dir, "model.qnt")}) {
 		t.Fatalf("transpile: %v", c.Args)
 	}
 	const head = "INIT q_init\nNEXT q_step\n"
@@ -112,7 +110,7 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 		meta := filepath.Join(got.dir, "<run>")
 		args := strings.Join(got.args, " ")
 		args = strings.ReplaceAll(args, filepath.Base(strings.TrimSuffix(got.args[len(got.args)-1], ".tla")), "<run>")
-		if wantArgs := "/jdk/bin/java -Xmx2G -Xss515m -Djava.io.tmpdir=" + meta + " -cp /quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar tlc2.TLC -deadlock -workers 1 -metadir " + meta + " " + meta + ".tla"; args != wantArgs {
+		if wantArgs := "/jdk/bin/java -Xmx2G -Xss515m -XX:+UseParallelGC -Djava.io.tmpdir=" + meta + " -Dutil.ExecutionStatisticsCollector.domain=[ -cp /quint-home/apalache-dist-0.62.4/apalache/lib/apalache.jar tlc2.TLC -deadlock -workers 1 -metadir " + meta + " " + meta + ".tla"; args != wantArgs {
 			t.Errorf("%s: TLC command\n%s\nwant\n%s", op, args, wantArgs)
 		}
 	}
@@ -129,7 +127,41 @@ func TestExhaustiveTranspilesAnEntryOnceAndGivesEachCheckItsWrapperAndConfig(t *
 	}
 }
 
-// A fault patches its own tree, so TLC checks the transpile of the patched text, not the baseline's.
+// A view names what TLC counts as one state: each invariant run's config names it, and a temporal
+// run's does not, as TLC checks no temporal property under a view.
+func TestTLCConfigHasView(t *testing.T) {
+	const head = "INIT q_init\nNEXT q_step\n"
+	for _, tc := range []struct{ view, invariant string }{
+		{"SymView", head + "INVARIANT q_inv\nVIEW SymView\n"},
+		{"", head + "INVARIANT q_inv\n"},
+	} {
+		t.Run(cmp.Or(tc.view, "no view"), func(t *testing.T) {
+			s, m := searchFixture(t)
+			m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "live", Kind: "hold", Temporal: true}}
+			m.Depths["ci"].Exhaustive.View = tc.view
+			configs := map[string]string{}
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				switch {
+				case c.Args[0] == "git":
+					return checker.Capture(ctx, c)
+				case isTranspile(c):
+					return transpiledFrom(t, c)
+				case isTLC(c):
+					configs[tlcCheckOf(t, c)] = tlcConfigOf(t, c)
+					return checker.Output{Text: tlcOK}
+				}
+				t.Fatalf("unexpected checker: %v", c.Args)
+				return checker.Output{}
+			}
+			s.runSearchForTest(t, *m, []string{"exhaustive"})
+			want := map[string]string{"q_inv == mutex": tc.invariant, "q_temporalProps == live": head + "PROPERTY q_temporalProps\n"}
+			if !maps.Equal(configs, want) {
+				t.Fatalf("configs %q, want %q", configs, want)
+			}
+		})
+	}
+}
+
 func TestFaultTreeGetsItsOwnTranspile(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate"}}
@@ -165,8 +197,6 @@ func TestFaultTreeGetsItsOwnTranspile(t *testing.T) {
 	}
 }
 
-// A run's wrapper module has a name no Quint module can have, so it cannot replace the transpile of
-// a main module that is named like a wrapper.
 func TestWrapperKeepsAMainModuleNamedLikeIt(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Quint.Module = "q_run_1"
@@ -196,8 +226,6 @@ func TestWrapperKeepsAMainModuleNamedLikeIt(t *testing.T) {
 	}
 }
 
-// A failed transpile decides no check of its entry: each one is NORESULT, naming the module, and
-// the entry is not transpiled again for each check.
 func TestTranspileFailureNamesTheModule(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -238,8 +266,6 @@ func TestTranspileFailureNamesTheModule(t *testing.T) {
 	}
 }
 
-// A model limit that stops the transpile records each of its checks as reaching the limit; an
-// interrupt records none of them and stops the stage.
 func TestTranspileStoppedByModelLimitOrInterrupt(t *testing.T) {
 	for _, limited := range []bool{false, true} {
 		t.Run(fmt.Sprintf("model-limit=%t", limited), func(t *testing.T) {
@@ -290,8 +316,6 @@ func TestTranspileStoppedByModelLimitOrInterrupt(t *testing.T) {
 	}
 }
 
-// A transpile is a checker command of the check that ran it, so its time counts once: in that
-// check's row and in the model's total, as quint verify's own transpile counted in each check.
 func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate"}, {Name: "live", Kind: "hold", Temporal: true}}
@@ -320,8 +344,6 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 		}
 		rows = append(rows, *row.Elapsed)
 	}
-	// The combined hold run transpiles main, the violate run reuses it, and the temporal run
-	// transpiles live.
 	if want := []time.Duration{11 * time.Second, time.Second, 11 * time.Second}; transpiles != 2 || !slices.Equal(rows, want) {
 		t.Fatalf("transpiles=%d row times %v, want 2 and %v", transpiles, rows, want)
 	}
@@ -334,13 +356,7 @@ func TestTranspileTimeCountsOnceInTheCheckThatRanIt(t *testing.T) {
 	}
 }
 
-// The transpile an entry's checks share has the `transpile` bound of the stage and each check's
-// TLC run has the whole of its own, so the order the checks reach the transpile in decides no
-// verdict: a check with a bound shorter than the transpile passes either way, and the transpile
-// is charged to the check that ran it.
 func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
-	// The pool runs the combined hold check first, so each case runs the short-bound check in a
-	// different place in the order.
 	for _, tc := range []struct{ name, hold, violate string }{
 		{"short check first", "1s", "10s"},
 		{"long check first", "10s", "1s"},
@@ -376,7 +392,6 @@ func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 				t.Fatalf("commands %q, want %q", commands, want)
 			}
 			rows := s.results.Rows
-			// The combined hold run transpiled the entry, so it carries that command's time.
 			if len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass || rows[1].Verdict.Status != verdict.Pass ||
 				*rows[0].Elapsed != 2500*time.Millisecond || *rows[1].Elapsed != 500*time.Millisecond {
 				t.Fatalf("rows: %+v", rows)
@@ -385,9 +400,6 @@ func TestSharedTranspileHasItsOwnBoundWhicheverCheckRunsIt(t *testing.T) {
 	}
 }
 
-// Without a `transpile` bound, the transpile has the stage's timeout, not the bound of the check
-// that runs it; a TLC run that reaches its check's bound reports that bound, and the transpile
-// before it is in the check's time without shortening its run.
 func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}
@@ -420,8 +432,6 @@ func TestCheckRunsTLCWithinItsWholeBound(t *testing.T) {
 	}
 }
 
-// A transpile that reaches its own bound is the result of every check of the entry, which names
-// the bound and the field that raises it, and the entry is not transpiled again.
 func TestTranspileThatReachesItsBoundFailsEveryCheckOfTheEntry(t *testing.T) {
 	s, m := searchFixture(t)
 	m.Properties = []manifest.Property{{Name: "mutex", Kind: "hold"}, {Name: "expected", Kind: "violate", Timeout: "9s"}}

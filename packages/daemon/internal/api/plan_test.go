@@ -5,22 +5,30 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -28,17 +36,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// planDoc is the plan document of the tree root LEGION-208 these tests give Legion, and childDoc
-// the plan document of LEGION-209, a child of that tree.
 const (
 	planDoc  = "6a1f0c3e-2b7d-4e5a-9c81-3d4f5e6a7b80"
 	childDoc = "7b2e1d4f-3c8e-4f6b-8d92-4e5f6a7b8c91"
 )
 
-// taskBlock is one `plan_task` block of a plan document as Dispatch gives it, naming steps when
-// steps is not empty.
 func taskBlock(id, steps string) dispatch.DocumentBlock {
 	attributes := map[string]string{}
 	if steps != "" {
@@ -47,24 +55,152 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Attributes: attributes, Text: "Do the change."}
 }
 
-// planHarness is the architect harness with the tree root LEGION-208 recorded at admitted in its
-// first run, before its gate opens: the window in which its owner gives the plan. Dispatch shows
-// planDoc at version 9 and childDoc at version 3, and holds no version of either until a case
-// gives one (givePlan).
-func planHarness(t *testing.T) (*harness, *factRecorder, *statusRecorder) {
+func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
-	h, facts, statuses := newArchitectHarness(t, nil, nil)
-	seedIssueAt(t, h, "LEGION-208", phase.Admitted)
-	statuses.documents = map[string]string{planDoc: "LEGION-208", childDoc: "LEGION-209"}
-	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
-	statuses.plans = map[string]dispatch.DocumentVersion{}
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
+	seedPlanIssue(t, h, statuses, "LEGION-208")
 	return h, facts, statuses
 }
 
-// givePlan makes version of the document artifactID hold blocks, on the issue the fake files the
-// document under.
+func seedPlanIssue(t *testing.T, h *harness, statuses *statusRecorder, issue string) {
+	t.Helper()
+	seedIssueAt(t, h, issue, phase.Admitted)
+	statuses.documents = map[string]string{planDoc: issue, childDoc: "LEGION-209"}
+	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9}, childDoc: {State: "none", LatestVersion: 3}}
+	statuses.plans = map[string]dispatch.DocumentVersion{}
+}
+
+func planIssue(t *testing.T, h *harness, issue string) (*factRecorder, *statusRecorder) {
+	t.Helper()
+	statuses := &statusRecorder{issues: map[string]dispatch.Issue{issue: {Key: issue, LastSeq: 7}}}
+	seedPlanIssue(t, h, statuses, issue)
+	return &factRecorder{}, statuses
+}
+
 func (r *statusRecorder) givePlan(artifactID string, version int, blocks ...dispatch.DocumentBlock) {
 	r.plans[planVersion(artifactID, version)] = dispatch.DocumentVersion{ArtifactID: artifactID, IssueKey: r.documents[artifactID], Version: version, Blocks: blocks}
+}
+
+func (r *statusRecorder) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return r.dispatchTaskPlans().WorkflowSnapshot(ctx, issue)
+}
+
+func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return r.dispatchTaskPlans().PutTaskPlan(ctx, issue, id, write)
+}
+
+func (r *statusRecorder) dispatchTaskPlans() *dispatch.HTTPClient {
+	return dispatch.New("http://dispatch.test", DaemonAPIVersion(), taskPlanRoutes{recorder: r})
+}
+
+type taskPlanRoutes struct{ recorder *statusRecorder }
+
+func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
+	path, routed := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	issue, operation, _ := strings.Cut(path, "/")
+	id, writes := strings.CutPrefix(operation, "plans/")
+	reads := r.Method == http.MethodGet && operation == "workflow"
+	if !routed || !reads && (!writes || r.Method != http.MethodPut) {
+		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+	}
+	var answer any
+	var err error
+	shown, found := d.recorder.issues[issue]
+	switch {
+	case !found:
+		err = &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no issue " + issue}
+	case reads:
+		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
+	default:
+		var write dispatch.TaskPlanWrite
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+			return nil, err
+		}
+		answer, err = d.recorder.selectDispatchTaskPlan(issue, id, write)
+	}
+	response := httptest.NewRecorder()
+	response.Header().Set("Content-Type", "application/json")
+	var refusal *dispatch.Error
+	if errors.As(err, &refusal) {
+		response.WriteHeader(refusal.Status)
+		answer = Failure{Code: refusal.Code, Error: refusal.Message}
+	} else if err != nil {
+		return nil, err
+	}
+	if err := json.NewEncoder(response).Encode(answer); err != nil {
+		return nil, err
+	}
+	return response.Result(), nil
+}
+
+func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch.TaskPlanWrite) (*dispatch.WorkflowPlan, error) {
+	if err := taskPlanInput(write.Tasks); err != nil {
+		return nil, err
+	}
+	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	if write.ProductionCheckRole != nil {
+		selected.ProductionCheckRole = *write.ProductionCheckRole
+	}
+	if document := write.PlanDocument; document != nil {
+		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
+	}
+	if held := r.taskPlans[issue]; held != nil && write.PreviousVersion != nil {
+		selected.Tasks, selected.TextEditBaseVersion = held.Tasks, write.PreviousVersion
+	}
+	if r.taskPlans == nil {
+		r.taskPlans = make(map[string]*dispatch.WorkflowPlan)
+	}
+	r.taskPlans[issue] = selected
+	return selected, nil
+}
+
+func taskPlanInput(tasks []dispatch.WorkflowTask) error {
+	refused := func(format string, args ...any) error {
+		return &dispatch.Error{Status: http.StatusBadRequest, Code: "PLAN_INPUT", Message: fmt.Sprintf(format, args...)}
+	}
+	byID := make(map[string]dispatch.WorkflowTask, len(tasks))
+	keys := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		key := task.BlockID
+		if key == "" {
+			key = "default/" + task.ID
+		}
+		if _, twice := byID[task.ID]; twice || task.ID == "" || keys[key] {
+			return refused("task %q needs a valid, unique id and block identity", task.ID)
+		}
+		if task.Role == "" {
+			return refused("task %s needs one role and no positional steps or attesters", task.ID)
+		}
+		byID[task.ID], keys[key] = task, true
+	}
+	visiting, visited := make(map[string]bool), make(map[string]bool)
+	var visit func(dispatch.WorkflowTask) error
+	visit = func(task dispatch.WorkflowTask) error {
+		if visiting[task.ID] {
+			return refused("task %s is in a cycle of dependencies", task.ID)
+		}
+		if visited[task.ID] {
+			return nil
+		}
+		visiting[task.ID] = true
+		for _, name := range slices.Concat(task.Needs, task.Attests) {
+			if other, local := byID[name]; local {
+				if err := visit(other); err != nil {
+					return err
+				}
+			}
+		}
+		delete(visiting, task.ID)
+		visited[task.ID] = true
+		return nil
+	}
+	for _, task := range tasks {
+		if err := visit(task); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func registerPlan(h *harness, grant, issue, artifactID string, version int) *httptest.ResponseRecorder {
@@ -73,8 +209,319 @@ func registerPlan(h *harness, grant, issue, artifactID string, version int) *htt
 	}, nil)
 }
 
-// assertPlanRefused holds the answer to a 409 PLAN_REFUSED with exactly reasons, in their order,
-// and the sentence that holds every one of them.
+type taskRegistrationDispatch struct {
+	*statusRecorder
+	snapshot dispatch.WorkflowSnapshot
+	writes   int
+}
+
+func (d *taskRegistrationDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	return d.snapshot, nil
+}
+
+func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowPlan{}, fmt.Errorf("unexpected issue %s", issue)
+	}
+	if write.PlanDocument == nil {
+		return dispatch.WorkflowPlan{}, errors.New("registration omitted the plan document")
+	}
+	d.writes++
+	selected := dispatch.WorkflowPlan{
+		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
+	}
+	d.snapshot.Plan = &selected
+	return selected, nil
+}
+
+func taskRegistrationHarness(t *testing.T) (*harness, *factRecorder, *taskRegistrationDispatch) {
+	t.Helper()
+	const issue = "LEGION-208"
+	client := &taskRegistrationDispatch{snapshot: dispatch.WorkflowSnapshot{Issue: issue}}
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
+		options.Dispatch = client
+		options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+	})
+	client.statusRecorder = statuses
+	seedIssueAt(t, h, issue, phase.Admitted)
+	statuses.documents = map[string]string{planDoc: issue}
+	statuses.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 2, Slug: "plan-md"}}
+	statuses.plans = map[string]dispatch.DocumentVersion{}
+	return h, facts, client
+}
+
+func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, facts, client := taskRegistrationHarness(t)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	build := dispatch.DocumentBlock{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Type: plan.TaskBlockType,
+		Attributes: map[string]string{"role": "implementer"}, Text: "Build the widget."}
+	check := dispatch.DocumentBlock{ID: "check", BlockID: "LEGION-208/plan-md#check@1", Type: plan.TaskBlockType,
+		Attributes: map[string]string{
+			"role": "tester", "needs": "dispatch://LEGION-208/artifact/plan-md#b-build", "attests": "build",
+		}, Text: "Test the widget."}
+	client.givePlan(planDoc, 1, build, check)
+	bad := check
+	bad.Attributes = map[string]string{"role": "tester", "needs": "missing"}
+	client.givePlan(planDoc, 2, build, bad)
+
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
+		PlanReason{Task: "check", Reason: "a task names a prerequisite or parent outside its selected plan"})
+	if client.writes != 0 || client.snapshot.Plan != nil {
+		t.Fatalf("a prerequisite outside the plan selected %+v", client.snapshot.Plan)
+	}
+	answer := registerPlan(h, grant, issue, planDoc, 1)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("register task form = %d %s", answer.Code, answer.Body)
+	}
+	selected := client.snapshot.Plan
+	wantTasks := []dispatch.WorkflowTask{
+		{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Role: "implementer", Type: "implementation", Needs: []string{}},
+		{ID: "check", BlockID: "LEGION-208/plan-md#check@1", Role: "tester", Type: "testing", Needs: []string{"build"}, Attests: []string{"build"}},
+	}
+	if client.writes != 1 || selected == nil || selected.Generation != 1 || selected.Source != "owner" ||
+		selected.ArtifactID == nil || *selected.ArtifactID != planDoc || selected.Version == nil || *selected.Version != 1 ||
+		!reflect.DeepEqual(selected.Tasks, wantTasks) {
+		t.Fatalf("Dispatch selected %+v, want version 1 with tasks %+v", selected, wantTasks)
+	}
+	body := answer.Body.String()
+	var got PlanRegisterResponse
+	decodeInto(t, answer, &got)
+	if got.Plan.Version != 1 || got.Plan.Added == nil || !slices.Equal(*got.Plan.Added, []string{"build", "check"}) ||
+		len(got.Plan.Tasks) != 2 {
+		t.Fatalf("registration response = %+v, want the two selected tasks", got.Plan)
+	}
+	for i, task := range got.Plan.Tasks {
+		if task.ID != wantTasks[i].ID || task.Role != wantTasks[i].Role || task.Steps == nil || len(task.Steps) != 0 ||
+			task.Needs == nil || !slices.Equal(*task.Needs, wantTasks[i].Needs) {
+			t.Errorf("registered task %d = %+v, want %s with role %s, steps: [] and needs %v. Response %s",
+				i, task, wantTasks[i].ID, wantTasks[i].Role, wantTasks[i].Needs, body)
+		}
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
+func TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, facts, client := taskRegistrationHarness(t)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"))
+	client.givePlan(planDoc, 2, taskBlock("change", "implementer tester"))
+	client.documents[childDoc] = issue
+	client.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "another-plan"}
+	client.givePlan(childDoc, 1, taskBlock("change", "implementer reviewer"))
+	refusal := PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."}
+
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 1), refusal)
+	if client.writes != 0 || client.snapshot.Plan != nil {
+		t.Fatalf("fresh positional submission selected %+v", client.snapshot.Plan)
+	}
+
+	artifact, version := planDoc, 1
+	imported := dispatch.WorkflowPlan{
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: &artifact, Version: &version,
+		Tasks: []dispatch.WorkflowTask{
+			{ID: "change", Role: "implementer", Type: "implementation"},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+		},
+	}
+	client.snapshot.Plan = &imported
+	answer := registerPlan(h, grant, issue, planDoc, 1)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("read imported version = %d %s", answer.Code, answer.Body)
+	}
+	body := answer.Body.String()
+	var got PlanRegisterResponse
+	decodeInto(t, answer, &got)
+	if got.Plan.Version != 1 || got.Plan.Added == nil || len(*got.Plan.Added) != 0 ||
+		len(got.Plan.Tasks) != 1 || got.Plan.Tasks[0].ID != "change" || !slices.Equal(got.Plan.Tasks[0].Steps, []string{"implementer", "reviewer"}) {
+		t.Fatalf("imported version response = %s, want the legacy task with both roles and no new tasks", body)
+	}
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2), refusal)
+	assertPlanRefused(t, registerPlan(h, grant, issue, childDoc, 1), refusal)
+	if client.writes != 0 || client.snapshot.Plan != &imported || *client.snapshot.Plan.Version != 1 || len(client.snapshot.Plan.Tasks) != 2 {
+		t.Fatalf("positional calls changed the imported selection: writes %d, plan %+v", client.writes, client.snapshot.Plan)
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
+func assertNoPositionalRegistration(t *testing.T, h *harness, facts *factRecorder, issue string) {
+	t.Helper()
+	if got := facts.recorded(); len(got) != 0 {
+		t.Errorf("registration produced legacy daemon facts %v", got)
+	}
+	legacy, err := store.ReadOnly(t.Context(), h.store.Pool(), "read the daemon's positional plan",
+		func(ctx context.Context, tx pgx.Tx) (*record.StoredPlan, error) {
+			return record.NewStore().Plan(ctx, tx, issue, 1)
+		})
+	if err != nil || legacy != nil {
+		t.Fatalf("positional daemon plan = %+v (%v), want no row", legacy, err)
+	}
+}
+
+const typedPlanIssue = "LEGION-208"
+
+func authoredPlanBlock(id, role string) dispatch.DocumentBlock {
+	block := taskBlock(id, "")
+	block.Attributes["role"] = role
+	return block
+}
+
+type planSelection struct {
+	issue, id string
+	write     dispatch.TaskPlanWrite
+}
+
+type authoredPlanDispatch struct {
+	*statusRecorder
+	dispatch.TaskPlanClient
+	snapshots   map[string]*dispatch.WorkflowPlan
+	workflow    dispatch.WorkflowSnapshot
+	requests    []planSelection
+	snapshotErr error
+	selectPlan  func(planSelection, *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error)
+	replyPlan   func(dispatch.WorkflowPlan) dispatch.WorkflowPlan
+}
+
+func (d *authoredPlanDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	return d.TaskPlanClient.WorkflowSnapshot(ctx, issue)
+}
+
+func (d *authoredPlanDispatch) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return d.TaskPlanClient.PutTaskPlan(ctx, issue, id, write)
+}
+
+func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+	issue, operation, found := strings.Cut(path, "/")
+	if !ok || !found {
+		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+	}
+	var answer any
+	var err error
+	switch {
+	case r.Method == http.MethodGet && operation == "workflow":
+		snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue)}
+		if d.workflow.Issue == issue {
+			snapshot = d.workflow
+		}
+		snapshot.Plan = d.snapshots[issue]
+		answer = snapshot
+		err = d.snapshotErr
+	case r.Method == http.MethodPut && strings.HasPrefix(operation, "plans/"):
+		var write dispatch.TaskPlanWrite
+		defer r.Body.Close()
+		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+			return nil, err
+		}
+		selected, putErr := d.selectTaskPlan(issue, strings.TrimPrefix(operation, "plans/"), write)
+		if putErr == nil && d.replyPlan != nil {
+			selected = d.replyPlan(selected)
+		}
+		answer, err = selected, putErr
+	default:
+		return nil, fmt.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.Path)
+	}
+	response := httptest.NewRecorder()
+	response.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		var refusal *dispatch.Error
+		if !errors.As(err, &refusal) {
+			return nil, err
+		}
+		response.WriteHeader(refusal.Status)
+		answer = Failure{Code: refusal.Code, Error: refusal.Message}
+	}
+	if err := json.NewEncoder(response).Encode(answer); err != nil {
+		return nil, err
+	}
+	return response.Result(), nil
+}
+
+func (d *authoredPlanDispatch) selectTaskPlan(issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	if write.PlanDocument == nil {
+		return dispatch.WorkflowPlan{}, errors.New("missing plan document")
+	}
+	request := planSelection{issue: issue, id: id, write: write}
+	d.requests = append(d.requests, request)
+	if d.selectPlan != nil {
+		if selected, err := d.selectPlan(request, d.snapshots[issue]); selected != nil || err != nil {
+			if selected != nil {
+				d.snapshots[issue] = selected
+				return *selected, err
+			}
+			return dispatch.WorkflowPlan{}, err
+		}
+	}
+	selected := selectedAuthoredPlan(request)
+	d.snapshots[issue] = selected
+	return *selected, nil
+}
+
+func selectedAuthoredPlan(request planSelection) *dispatch.WorkflowPlan {
+	write := request.write
+	return &dispatch.WorkflowPlan{
+		ID: request.id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
+		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
+	}
+}
+
+func (d *authoredPlanDispatch) giveAuthoredPlan(artifact string, version int, blocks ...dispatch.DocumentBlock) {
+	for i, block := range blocks {
+		if block.Type == plan.TaskBlockType && block.BlockID == "" {
+			blocks[i].BlockID = d.documents[artifact] + "/" + d.approvals[artifact].Slug + "#" + block.ID + "@1"
+		}
+	}
+	d.givePlan(artifact, version, blocks...)
+}
+
+func authoredPlanHarness(t *testing.T, configure ...func(*Options)) (*harness, *factRecorder, *authoredPlanDispatch) {
+	t.Helper()
+	d := &authoredPlanDispatch{snapshots: make(map[string]*dispatch.WorkflowPlan)}
+	d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
+	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, func(options *Options) {
+		options.Dispatch = d
+		options.Deployment = plan.Deployment{Roles: plan.BuiltinRoles()}
+		for _, change := range configure {
+			change(options)
+		}
+	})
+	d.statusRecorder = statuses
+	seedIssueAt(t, h, typedPlanIssue, phase.Admitted)
+	d.documents = map[string]string{planDoc: typedPlanIssue, childDoc: "LEGION-209"}
+	d.approvals = map[string]dispatch.Approval{planDoc: {State: "none", LatestVersion: 9, Slug: "plan-md"},
+		childDoc: {State: "none", LatestVersion: 3, Slug: "plan-md"}}
+	d.plans = make(map[string]dispatch.DocumentVersion)
+	return h, facts, d
+}
+
+func requireRegisteredPlan(t *testing.T, response *httptest.ResponseRecorder, version int, added ...string) RegisteredPlan {
+	t.Helper()
+	if response.Code != http.StatusOK {
+		t.Fatalf("register version %d = %d %s, want 200", version, response.Code, response.Body)
+	}
+	var decoded PlanRegisterResponse
+	decodeInto(t, response, &decoded)
+	got := decoded.Plan
+	if got.Version != version || got.Added == nil || !slices.Equal(*got.Added, added) {
+		t.Fatalf("registered version %d with additions %v, want %d with %v", got.Version, got.Added, version, added)
+	}
+	return got
+}
+
+func requireSelectedVersion(t *testing.T, d *authoredPlanDispatch, issue, artifact string, version int) *dispatch.WorkflowPlan {
+	t.Helper()
+	selected := d.snapshots[issue]
+	if selected == nil || selected.ArtifactID == nil || *selected.ArtifactID != artifact || selected.Version == nil || *selected.Version != version {
+		t.Fatalf("selected plan of %s = %+v, want %s version %d", issue, selected, artifact, version)
+	}
+	return selected
+}
+
 func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reasons ...PlanReason) {
 	t.Helper()
 	if recorder.Code != http.StatusConflict {
@@ -92,7 +539,6 @@ func assertPlanRefused(t *testing.T, recorder *httptest.ResponseRecorder, reason
 	}
 }
 
-// givenPlan is the fact a plan of one task a with steps records.
 func givenPlan(issue string, generation uint64, by claim.Token, artifactID string, version int, steps ...plan.Step) intake.PlanGiven {
 	return intake.PlanGiven{Issue: issue, Generation: generation, GivenBy: by, Plan: plan.Plan{ArtifactID: artifactID, Version: version,
 		Tasks: []plan.Task{{ID: "a", Steps: steps, Text: "Do the change."}}}}
@@ -100,267 +546,168 @@ func givenPlan(issue string, generation uint64, by claim.Token, artifactID strin
 
 var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 
-// register_plan takes a plan from the architect of the issue's tree alone, at a version Dispatch
-// has, and answers each cause of a plan this release does not carry out with its own reason
-// (plan.Supported) and a role nobody defines with plan.Validate's: both checks run, so a plan
-// with a cause of each kind is answered both, and none of them records anything. A plan of two
-// tasks that no task needs is refused for that reason, beside the reason of their two merges; a
-// plan of two tasks where b needs a, whose one task that no task needs is b, is taken. A plan both
-// checks take is recorded as the one fact the workflow reads (intake.PlanGiven) and answered with
-// its tasks, each with its needs, and the tasks the version added as the store recorded them,
-// none here. No id decides whether a registration given again is the one taken (intake.ApplyFact
-// applies every PlanGiven), so each registration reaches this handler, which stores nothing, under
-// the one id the route names it by, and is answered the same.
-//
-// The fault it catches is a plan of several tasks with one task that no task needs refused (its
-// control: the Supported of the release before, under which version 7 is refused for its two
-// tasks and for b's need of a, and versions 1, 3 and 6 each get the reason of their two tasks too).
-// The refusals and the taken versions run as two subtests, each on a harness of its own, so under
-// that control each reaches its own assertion: version 1's refusal holds a reason too many, and
-// version 7 is not taken.
-func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
-	// planVersionsHarness is a plan harness whose Dispatch holds every version of planDoc these
-	// cases give.
-	planVersionsHarness := func(t *testing.T) (*harness, *factRecorder, liveClaim, liveClaim) {
-		t.Helper()
-		h, facts, statuses := planHarness(t)
-		architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-		worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
-		statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer reviewer"))
-		statuses.givePlan(planDoc, 2, taskBlock("a", "implementer prober"))
-		statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), taskBlock("b", "implementer prober"))
-		statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
-		statuses.givePlan(planDoc, 5, taskBlock("a", ""))
-		statuses.givePlan(planDoc, 6, taskBlock(plan.DefaultTask, ""), taskBlock("a", "implementer reviewer"))
-		statuses.givePlan(planDoc, 7, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
-		return h, facts, architect, worker
+func TestRegisterPlanRefusesToMakeTheTesterAnImplementationRole(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	d.giveAuthoredPlan(planDoc, 1, roleBlock("tester", plan.TypeImplementation), authoredPlanBlock("a", "tester"))
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	if len(selected.Tasks) != 1 || selected.Tasks[0].Role != "tester" || selected.Tasks[0].Type != "testing" {
+		t.Fatalf("selected tasks = %+v, want the builtin tester with its testing type", selected.Tasks)
 	}
-
-	t.Run("the refused registrations", func(t *testing.T) {
-		h, facts, architect, worker := planVersionsHarness(t)
-		refused(t, registerPlan(h, worker.grant(t), "LEGION-208", planDoc, 4), http.StatusForbidden, "ARCHITECT_REQUIRED")
-		refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
-			"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
-		twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
-		twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
-		t.Run("version 1", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), twoSinks, twoMerges)
-		})
-		t.Run("version 2", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-				PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, which neither the deployment nor the plan defines."})
-		})
-		t.Run("version 3", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges,
-				PlanReason{Task: "b", Reason: "step 2 of task b names the role prober, which neither the deployment nor the plan defines."})
-		})
-		// A version that keeps the task of the default steps and adds a second that neither needs is a
-		// plan of two tasks whose work would each merge, like any other: the route refuses it, so the
-		// workflow never takes it.
-		t.Run("version 6", func(t *testing.T) {
-			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
-				PlanReason{Reason: "the plan has 2 tasks that no task needs (a, default), and this release allows only one such task. This release of Legion does not carry it out yet."},
-				PlanReason{Reason: "the plan has 2 tasks that merge (a, default), and this release merges one task of an issue. This release of Legion does not carry it out yet."})
-		})
-		if got := facts.recorded(); len(got) != 0 {
-			t.Fatalf("refused registrations recorded %#v, want nothing", got)
-		}
-	})
-
-	t.Run("the taken versions", func(t *testing.T) {
-		h, facts, architect, _ := planVersionsHarness(t)
-		for range 2 {
-			taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
-			if taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}` {
-				t.Fatalf("register version 4 = %d %s, want 200 with its one task and two steps", taken.Code, taken.Body)
-			}
-		}
-		// A task that names no steps runs the project's default steps when its work starts, and the
-		// answer says it names none rather than guessing what the project will run then.
-		if bare := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); bare.Code != http.StatusOK ||
-			strings.TrimSpace(bare.Body.String()) != `{"plan":{"version":5,"added":[],"tasks":[{"id":"a","steps":[],"needs":[]}]}}` {
-			t.Fatalf("register version 5 = %d %s, want 200 with task a naming no step", bare.Code, bare.Body)
-		}
-		const several = `{"plan":{"version":7,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
-			`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
-		if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 7); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != several {
-			t.Fatalf("register version 7 = %d %s, want 200 with %s: b needs a, and b alone is a task that no task needs", taken.Code, taken.Body, several)
-		}
-		want := []intake.Fact{
-			givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-			givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-			givenPlan("LEGION-208", 1, architect.token, planDoc, 5),
-		}
-		got := facts.recorded()
-		if len(got) != len(want)+1 || !reflect.DeepEqual(got[:len(want)], want) {
-			t.Fatalf("facts = %#v, want %#v and then version 7's: one for each registration, version 4's second among them", got, want)
-		}
-		if seven, ok := got[len(want)].(intake.PlanGiven); !ok || seven.Plan.Version != 7 || len(seven.Plan.Tasks) != 2 ||
-			seven.Plan.Tasks[1].ID != "b" || !slices.Equal(seven.Plan.Tasks[1].Needs, []string{"a"}) {
-			t.Fatalf("the fact of version 7 = %#v, want its tasks a and b, b needing a", got[len(want)])
-		}
-		assertProcessedEvent(t, h, "plan:LEGION-208:1:"+planDoc+":4")
-	})
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// deploymentWith is Legion's own roles of a step and one role of the deployment, name, of the
-// type typ.
-func deploymentWith(name string, typ plan.Type) plan.Deployment {
-	roles := plan.BuiltinRoles()
-	roles[name] = plan.RoleDef{Name: name, Type: typ}
-	return plan.Deployment{Roles: roles}
+func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	architect := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	worker := newLiveClaim(t, h, typedPlanIssue, claim.RoleImplementer).grant(t)
+	a := authoredPlanBlock("a", "implementer")
+	b := authoredPlanBlock("b", "implementer")
+	d.giveAuthoredPlan(planDoc, 1, a, b)
+	d.giveAuthoredPlan(planDoc, 2, a, needing(authoredPlanBlock("b", "implementer"), "missing"))
+	d.giveAuthoredPlan(planDoc, 3, a, needing(authoredPlanBlock("b", "implementer"), "a"))
+
+	refused(t, registerPlan(h, worker, typedPlanIssue, planDoc, 1), http.StatusForbidden, "ARCHITECT_REQUIRED")
+	refusedSaying(t, registerPlan(h, architect, typedPlanIssue, planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
+		"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
+	assertPlanRefused(t, registerPlan(h, architect, typedPlanIssue, planDoc, 2),
+		PlanReason{Task: "b", Reason: "a task names a prerequisite or parent outside its selected plan"})
+	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
+		t.Fatalf("invalid registration reached selection: %+v", d.requests)
+	}
+	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 1), 1, "a", "b")
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	if len(selected.Tasks) != 2 || selected.Tasks[0].ID != "a" || selected.Tasks[1].ID != "b" || len(selected.Tasks[0].Needs) != 0 || len(selected.Tasks[1].Needs) != 0 {
+		t.Fatalf("independent plan = %+v, want two tasks neither of which depends on the other", selected.Tasks)
+	}
+	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 1), 1)
+	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 3), 3)
+	selected = requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
+	if len(selected.Tasks) != 2 || !slices.Equal(selected.Tasks[1].Needs, []string{"a"}) {
+		t.Fatalf("dependent plan = %+v, want b to need a", selected.Tasks)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// register_plan judges a plan against the deployment the server is given (Options.Deployment):
-// with checker in it, `implementer checker` is taken; without it, the plan is refused naming
-// checker; and `reviewer implementer` is refused with the reason of a step that reads a pull
-// request before the implementer, whatever the deployment. A server given no deployment judges
-// against Legion's own roles alone, and answers as a server given them does: checker refused,
-// `reviewer implementer` refused, `implementer reviewer` taken. A role of the deployment of the
-// type implementation after the implementer is refused, since Legion's retro is done by the
-// implementer.
-func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
-	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
-	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
-	checker := deploymentWith("checker", plan.TypeTesting)
-	for _, tc := range []struct {
-		name       string
-		deployment plan.Deployment
-		steps      string
-		refused    []PlanReason
+func roleBlock(name string, typ plan.Type) dispatch.DocumentBlock {
+	return dispatch.DocumentBlock{ID: name, Type: plan.RoleBlockType, Attributes: map[string]string{"type": string(typ)}, Text: "# " + name}
+}
+
+func TestRegisterPlanJudgesAgainstTheServersDeployment(t *testing.T) {
+	t.Parallel()
+	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
+	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting, Model: "deployed-model"}
+	h := newHarness(t)
+	for i, tc := range []struct {
+		name                string
+		deployment          plan.Deployment
+		definition          []dispatch.DocumentBlock
+		wantType, wantModel string
 	}{
-		{"checker in the deployment", checker, "implementer checker", nil},
-		{"checker not in the deployment", plan.Deployment{Roles: plan.BuiltinRoles()}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer", checker, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
-		{"checker with no deployment given", plan.Deployment{}, "implementer checker", []PlanReason{checkerUndefined}},
-		{"a review before the implementer with no deployment given", plan.Deployment{}, "reviewer implementer", []PlanReason{readsBeforeTheImplementer}},
-		{"implementer reviewer with no deployment given", plan.Deployment{}, "implementer reviewer", nil},
-		{"a coder after the implementer", deploymentWith("coder", plan.TypeImplementation), "implementer coder",
-			[]PlanReason{{Task: "a", Reason: "task a names coder at step 2, a step of the type implementation after the step implementer at step 1, and Legion's retro is done by the implementer in this release. This release of Legion does not carry it out yet."}}},
+		{"deployed role", deployment, nil, "testing", "deployed-model"},
+		{"role authored in the plan", deployment, []dispatch.DocumentBlock{roleBlock("checker", plan.TypeReview)}, "review", ""},
+		{"unresolved role", plan.Deployment{}, nil, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts, statuses := planHarness(t)
-			h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
-				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-				Handlers: []intake.Handler{facts}, Dispatch: statuses, Deployment: tc.deployment}).Handler
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			statuses.givePlan(planDoc, 4, taskBlock("a", tc.steps))
-
-			answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
-
-			if tc.refused != nil {
-				assertPlanRefused(t, answer, tc.refused...)
-				return
+			issue := fmt.Sprintf("LEGION-%d", 300+i)
+			facts, statuses := planIssue(t, h, issue)
+			statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 9, Slug: "plan-md"}
+			d := &authoredPlanDispatch{statusRecorder: statuses, snapshots: make(map[string]*dispatch.WorkflowPlan)}
+			d.TaskPlanClient = dispatch.New("http://dispatch.test", DaemonAPIVersion(), d)
+			h.handler = NewServer("127.0.0.1", 8437, Options{
+				Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
+				OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(),
+				Record: record.NewStore(), Handlers: []intake.Handler{facts}, Dispatch: d, Deployment: tc.deployment,
+			}).Handler
+			grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+			d.giveAuthoredPlan(planDoc, 1, append(tc.definition, authoredPlanBlock("a", "checker"))...)
+			requireRegisteredPlan(t, registerPlan(h, grant, issue, planDoc, 1), 1, "a")
+			selected := requireSelectedVersion(t, d, issue, planDoc, 1)
+			if len(selected.Tasks) != 1 || selected.Tasks[0].Role != "checker" || selected.Tasks[0].Type != tc.wantType || selected.Tasks[0].Model != tc.wantModel {
+				t.Fatalf("selected tasks = %+v, want checker of type %q and model %q", selected.Tasks, tc.wantType, tc.wantModel)
 			}
-			if answer.Code != http.StatusOK {
-				t.Fatalf("register %s = %d %s, want 200", tc.steps, answer.Code, answer.Body)
-			}
+			assertNoPositionalRegistration(t, h, facts, issue)
 		})
 	}
 }
 
-// planReadFailing is the record store whose read of an issue's plan fails, as a database that
-// refuses the read would: before, while set, each read before a fact (register_plan's read of the
-// plan in force, heldAt), and after, while set, each read after one (its read of where the tasks
-// stand, runningAt). A read is after a fact where facts, the handler's record, holds a fact more
-// than it held at the read before it. Every other read and write is the store's own.
-type planReadFailing struct {
-	record.Store
-	facts         *factRecorder
-	before, after bool
-	seen          int
-}
+var fuzzer = plan.PlanRole{Name: "fuzzer", Type: plan.TypeTesting, Model: "fuzz-model", Prompt: "# Fuzzer\n\nFuzz the parser.\n"}
 
-func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (*record.StoredPlan, error) {
-	recorded := len(p.facts.recorded())
-	afterFact := recorded > p.seen
-	p.seen = recorded
-	if afterFact && p.after || !afterFact && p.before {
-		return nil, errors.New("the read of the plan failed")
+func TestFilePinnedKeepsOnlyRepositoryRoles(t *testing.T) {
+	t.Parallel()
+	storedCritic := plan.PlanRole{Name: "critic", Type: plan.TypeTesting, Prompt: "Stored critic"}
+	recorded := []plan.PlanRole{storedCritic, fuzzer}
+	blocks := []plan.PlanRole{{Name: "critic", Type: plan.TypeTesting, Prompt: "Block critic"}}
+	if got, want := filePinned(recorded, blocks), map[string]plan.PlanRole{"fuzzer": fuzzer}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("filePinned = %+v, want %+v", got, want)
 	}
-	return p.Store.Plan(ctx, tx, issue, generation)
 }
 
-// planReadFailingServer is the server of h with records as its record store, its facts recorded
-// by facts.
-func planReadFailingServer(h *harness, facts *factRecorder, statuses *statusRecorder, records record.Store) http.Handler {
-	return NewServer("127.0.0.1", 8437, Options{
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: []intake.Handler{facts}, Dispatch: statuses,
-	}).Handler
+func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
+	t.Parallel()
+	reads := 0
+	h, facts, d := authoredPlanHarness(t, func(o *Options) {
+		o.RepositoryRoles = func(context.Context, string, []string) ([]plan.PlanRole, map[string]plan.Refusal, error) {
+			reads++
+			return nil, nil, errors.New("repository temporarily unavailable")
+		}
+	})
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "fuzzer"))
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	if reads != 0 || len(selected.Tasks) != 1 || selected.Tasks[0].Role != "fuzzer" || selected.Tasks[0].Type != "" {
+		t.Fatalf("selection read role files %d times and stored %+v, want unresolved fuzzer for launch", reads, selected.Tasks)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// register_plan reads the plan in force before its fact (heldAt), which a later version is compared
-// with under the fact lock. When that read fails, the registration is answered 500
-// RECORD_UNAVAILABLE and records nothing: no fact reaches the handler. The fault is a registration
-// that skips that read and records its fact with no read of the plan in force, which the workflow
-// would refuse as one whose plan in force changed, or compare with nothing (its control: heldAt
-// answering no read, under which the registration is answered 200 and its fact recorded). The
-// control is the same registration once the read works: it is answered 200, with one fact.
 func TestARegistrationWhoseReadOfThePlanInForceFailsRecordsNothing(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	records := &planReadFailing{Store: record.NewStore(), facts: facts, before: true}
-	h.handler = planReadFailingServer(h, facts, statuses, records)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
-	const unread = "Legion could not read the plan in force of LEGION-208, which a later version is compared with; nothing was recorded. Give register_plan the same version again"
-
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("facts after the registration whose read of the plan in force failed = %#v, want none", got)
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
+	d.snapshotErr = errors.New("the workflow read failed")
+	refusedSaying(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
+		"Dispatch read of "+typedPlanIssue+" failed (GET /api/v2/issues/"+typedPlanIssue+"/workflow: no further detail is available); retry register_plan")
+	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
+		t.Fatalf("a failed workflow read reached selection: %+v", d.requests)
 	}
-	records.before = false
-	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK {
-		t.Fatalf("the retry once the read works = %d %s, want 200", again.Code, again.Body)
+	d.snapshotErr = nil
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+	if len(d.requests) != 1 {
+		t.Fatalf("got %d selection requests, want one after recovery", len(d.requests))
 	}
-	if got, want := facts.recorded(), []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts after the retry = %#v, want %#v", got, want)
-	}
+	requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// register_plan reads what the version added and where each task of the plan stands once the fact
-// is taken (takenAt), on the first registration and on its retry alike: the one path of `added`
-// and `running`. When that read fails, the registration is answered 500 RECORD_UNAVAILABLE with
-// the version taken, and a retry while the read still fails is answered the same. Each
-// registration reaches the handler, which stores
-// nothing here, under the one id the route names it by (intake.ApplyFact applies every PlanGiven,
-// and the workflow answers a give of the version in force as taken). The fault is a registration
-// answered 200 without `running`, which would tell the owner that no step of the plan runs. The
-// control is the same registration once the read works again: it is answered 200 with the plan.
 func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	records := &planReadFailing{Store: record.NewStore(), facts: facts, after: true}
-	h.handler = planReadFailingServer(h, facts, statuses, records)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
-	const unread = "Legion took version 4 of the plan, but could not read what it added and where its tasks stand; give register_plan the same version again to read them"
-	given := []intake.Fact{givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...)}
-
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
-	if got := facts.recorded(); !reflect.DeepEqual(got, given) {
-		t.Fatalf("facts after the first registration = %#v, want %#v: the version is taken though its answer could not be read", got, given)
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
+	d.selectPlan = func(request planSelection, held *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+		if held == nil {
+			return selectedAuthoredPlan(request), errors.New("lost the selection reply after commit")
+		}
+		return held, nil
 	}
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), http.StatusInternalServerError, "RECORD_UNAVAILABLE", unread)
-	records.after = false
-	const taken = `{"plan":{"version":4,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]}]}}`
-	if again := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != taken {
-		t.Fatalf("the retry once the read works = %d %s, want 200 with its one task", again.Code, again.Body)
+	refusedSaying(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), http.StatusBadGateway, "DISPATCH_UNAVAILABLE",
+		"Dispatch did not confirm the task plan selection")
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1)
+	if len(d.requests) != 2 || !reflect.DeepEqual(d.requests[0], d.requests[1]) || d.snapshots[typedPlanIssue] != selected {
+		t.Fatalf("retry changed the selected plan or request: %+v", d.requests)
 	}
-	if got, want := facts.recorded(), slices.Repeat(given, 3); !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: one for each registration of the one version", got, want)
-	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// The reader of 219 takes every field of register_plan's answer as optional, since no plugin code
-// reads one (legion-api.ts's LEGION_ANSWER_READS: a field that set does not name is optional). So
-// the reader takes a task written without `steps`, and the daemon holds what it does not check:
-// every task of the answer, as shapeAnswer writes it to a caller at OwnerPlanContract, carries
-// `steps` as a list, never null and never absent, a task whose block names none included. From
-// the several-tasks entry each task carries `needs` the same way, a task that needs none
-// included, and the plan carries `added`, a list for none too; a caller below it is served
-// neither. TestRegisterPlanTakesAPlanAndRefusesWithReasons holds the same through the route.
 func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
+	t.Parallel()
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 7,
 		Tasks: []plan.Task{{ID: "a"}, {ID: "b", Steps: []plan.Step{{Role: "implementer"}}}}}, nil, nil)}
 	for _, tc := range []struct {
@@ -382,11 +729,28 @@ func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 	}
 }
 
-// register_plan's answer names the act each running task stands at (the running-step entry), as
-// a list of one entry (record.StoredPlan.Running gives one for each running task): step 2 of task
-// a, the reviewer. A task that does not run, b, carries no `running` key at all, rather than an
-// empty or a null list.
+func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) {
+	t.Parallel()
+	answer := PlanRegisterResponse{Plan: RegisteredPlan{Version: 1, Tasks: []RegisteredTask{
+		{ID: "work", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
+	}}}
+	for _, tc := range []struct {
+		contract int
+		want     string
+	}{
+		{entryNumber(taskPlanRegistrationContract) - 1, `{"plan":{"version":1,"tasks":[{"id":"work","steps":[]}]}}`},
+		{DaemonAPIVersion(), `{"plan":{"version":1,"tasks":[{"id":"work","role":"implementer","agent":"deep","model":"opus","steps":[]}]}}`},
+	} {
+		shaped, _ := shapeAnswer(AnswerPlanRegister, answer, tc.contract, tc.contract)
+		body, err := json.Marshal(shaped)
+		if err != nil || string(body) != tc.want {
+			t.Errorf("register_plan for contract %d = %s, %v, want %s", tc.contract, body, err, tc.want)
+		}
+	}
+}
+
 func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
+	t.Parallel()
 	running := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: claim.RoleReviewer}}
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 3, Tasks: []plan.Task{
 		{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}, {ID: "b"}}}, running, nil)}
@@ -402,16 +766,9 @@ func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
 	}
 }
 
-// servedVersion is version 1 of the document artifactID as the real client
-// (dispatch.HTTPClient.PlanDocument) reads it from a Dispatch that answers with status and the
-// fixture name, an answer under packages/contracts/fixtures/dispatch-version-blocks that a real
-// Dispatch served for ACME-1's plan.md: the version, or that Dispatch's refusal of it.
 func servedVersion(t *testing.T, name string, status int, artifactID string) (dispatch.DocumentVersion, error) {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
-	if err != nil {
-		t.Fatalf("read the fixture %s: %v", name, err)
-	}
+	body := dispatchtest.VersionBlocksFixture(t, name)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -425,54 +782,81 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 		}
 	}))
 	defer server.Close()
-	return dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
+	return dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)).PlanDocument(t.Context(), artifactID, 1)
 }
 
-// What register_plan answers for a document it cannot read a plan from, each before anything is
-// recorded: Dispatch's version without blocks, a document of another issue, a failed read, an
-// older build's refusal of a version that holds `parent` (409 DOC_NEWER_CONTENT, read by the real
-// client from the body that build served), a block outside the plan's grammar and a document with
-// no task block. The refusal is a failed read the owner retries, never a refusal of the plan. Its
-// control is a planAt that reads a 409 as a version with no blocks: the answer is then 409
-// PLAN_REFUSED, the plan refused for having no task.
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
-	h, facts, statuses := planHarness(t)
+	t.Parallel()
+	var logs testlog.Buffer
+	h, facts, statuses := authoredPlanHarness(t, func(opts *Options) {
+		opts.Log = slog.New(slog.NewJSONHandler(&logs, redact.HandlerOptions(nil)))
+	})
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.givePlan(planDoc, 1, taskBlock("a", "Implementer!"))
+	bad := authoredPlanBlock("a", "implementer")
+	bad.Attributes["steps"] = "reviewer"
+	statuses.giveAuthoredPlan(planDoc, 1, bad)
 	statuses.givePlan(planDoc, 2, dispatch.DocumentBlock{ID: "note", Type: "callout", Attributes: map[string]string{}, Text: "No task here."})
 
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1),
-		PlanReason{Reason: `task a: the step "Implementer!" is neither a role nor a role:key, where each matches [a-z][a-z0-9-]*.`})
+		PlanReason{Reason: "task a needs one role without steps or an owner attribute."})
 	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-		PlanReason{Reason: "the plan has no task block, so it gives Legion no work."})
+		PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."})
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", childDoc, 1), http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE",
 		childDoc+" is not a document of LEGION-208")
 	statuses.planErr = dispatch.ErrNoBlocks
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "PLAN_UNREADABLE",
 		"Dispatch gave version 1 of "+planDoc+" without its blocks, so Legion cannot read a plan from it: that Dispatch predates the plan's blocks. "+
 			"Nothing was recorded; give the plan again once Dispatch is upgraded")
-	statuses.planErr = errors.New("connection reset")
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
+	const privateCode = "SYNTHETIC_TEST_CREDENTIAL_UPSTREAM_CODE"
+	const privateBody = "SYNTHETIC-TEST-CREDENTIAL-UPSTREAM-BODY"
+	assertReadFailure := func(causes ...string) {
+		t.Helper()
+		before := logs.Len()
+		refusal := refused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED")
+		for _, part := range append([]string{planDoc + " at version 1", "retry", "register_plan"}, causes...) {
+			if !strings.Contains(refusal, part) {
+				t.Errorf("the refusal %q does not name %q", refusal, part)
+			}
+		}
+		logged := logs.String()[before:]
+		if got := strings.Count(logged, `"level":"WARN"`); got != 1 {
+			t.Errorf("the failed read wrote %d warnings, want one", got)
+		}
+		for _, part := range append([]string{`"artifact":"` + planDoc + `"`, `"version":1`}, causes...) {
+			if !strings.Contains(logged, part) {
+				t.Errorf("the log %q does not name %q", logged, part)
+			}
+		}
+		for _, private := range []string{"fixture-password", privateCode, privateBody} {
+			if strings.Contains(refusal, private) || strings.Contains(logged, private) {
+				t.Error("the Dispatch read failure exposed a synthetic credential")
+			}
+		}
+	}
+	statuses.planErr = &dispatch.TransientError{Err: syscall.ECONNRESET}
+	assertReadFailure("connection reset")
+	statuses.planErr = fmt.Errorf("GET https://fixture-user:fixture-password@example.test/version: %w", context.DeadlineExceeded)
+	assertReadFailure("context deadline exceeded")
+	statuses.planErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: privateCode, Message: privateBody}
+	assertReadFailure("503")
 	if _, statuses.planErr = servedVersion(t, "older-build-newer-content.json", http.StatusConflict, planDoc); statuses.planErr == nil {
 		t.Fatal("the real client read the older build's refusal as a version")
 	}
-	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusBadGateway, "DISPATCH_FAILED",
-		"Dispatch read of "+planDoc+" at version 1 failed; retry register_plan")
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("unreadable documents recorded %#v, want nothing", got)
+	assertReadFailure("409", "DOC_NEWER_CONTENT")
+	if len(statuses.requests) != 0 {
+		t.Fatalf("unreadable documents reached selection: %+v", statuses.requests)
 	}
+	statuses.planErr = nil
+	statuses.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
+	retried := requireRegisteredPlan(t, registerPlan(h, architect.grant(t), typedPlanIssue, planDoc, 1), 1, "a")
+	if len(retried.Tasks) != 1 || retried.Tasks[0].ID != "a" || len(statuses.requests) != 1 {
+		t.Fatalf("registration after Dispatch recovered answered %+v and selected %+v, want one selection of task a", retried, statuses.requests)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// A version of plan.md that Dispatch serves as a stored file's bytes, as it serves each version a
-// document keeps from the file it was before a Markdown upload made it the plan, is refused 409
-// PLAN_VERSION_STORED_FILE, and nothing is recorded. The real client (dispatch.HTTPClient) reads
-// the answer, a file saved as JSON that spells a plan with no blocks under Content-Disposition:
-// attachment, as dispatch.ErrStoredFile. The refusal names the version and asks for a version
-// written as Markdown: a read of the same version again answers the same bytes, so it never asks
-// for the same call again. The control is a planAt that answers ErrStoredFile as a failed read:
-// the answer is then 502 DISPATCH_FAILED, "retry register_plan".
 func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -485,7 +869,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 		_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
 	}))
 	defer dispatchServer.Close()
-	read, err := dispatch.New(dispatchServer.URL, dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
+	read, err := dispatch.New(dispatchServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport)).PlanDocument(t.Context(), planDoc, 1)
 	if !errors.Is(err, dispatch.ErrStoredFile) {
 		t.Fatalf("the real client read the stored file as %+v, %v; want dispatch.ErrStoredFile", read, err)
 	}
@@ -498,361 +882,588 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	}
 }
 
-// register_plan reads each task block's `parent` against the document it registers (plan.ParentOf,
-// which plan.FromBlocks calls), as a reference to one of its blocks names it (dispatch.DocumentRef):
-// `dispatch://<KEY>/spec` for the issue's primary document, and `dispatch://<KEY>/artifact/<slug>`
-// for any other. So a
-// `parent` in the registered document's form puts its block under the block it names, and the
-// other form names another document, whatever its id. Validate's refusals of an element and of a
-// `parent` that names a block the version does not hold reach the answer among its reasons. A
-// `parent` that is not one reference, and task blocks under each other, are a plan Legion cannot
-// read, answered with one reason. None records anything. The fault is a route that reads a
-// `parent` against no document, or against the wrong one. The control is planAt given the artifact
-// form of the primary document: version 1 is refused as two tasks that no task needs, and version
-// 3 refused as an element with steps.
 func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
 	parented := func(block dispatch.DocumentBlock, parent string) dispatch.DocumentBlock {
 		block.Attributes["parent"] = parent
 		return block
 	}
-	const spec, artifact = "dispatch://LEGION-208/spec#b-a", "dispatch://LEGION-208/artifact/plan-md#b-a"
-	elementWithSteps := func(id string) PlanReason {
-		return PlanReason{Task: id, Reason: "task block " + id + " is an element of task a: it stands under a, which names no sub-owner. " +
-			"Legion does not carry out an element, so an element names no steps, owner, merges or issue, and " + id + " names steps."}
+	const local, other = "dispatch://LEGION-208/artifact/plan-md#b-a", "dispatch://LEGION-208/spec#b-a"
+	a := authoredPlanBlock("a", "implementer")
+	d.giveAuthoredPlan(planDoc, 1, a, parented(taskBlock("e1", ""), local))
+	d.giveAuthoredPlan(planDoc, 2, a, parented(authoredPlanBlock("e1", "implementer"), local))
+	d.giveAuthoredPlan(planDoc, 3, a, parented(authoredPlanBlock("b", "implementer"), other))
+	d.giveAuthoredPlan(planDoc, 4, a, parented(authoredPlanBlock("b", "implementer"), "dispatch://LEGION-208/artifact/plan-md#b-gone"))
+	d.giveAuthoredPlan(planDoc, 5, a, parented(authoredPlanBlock("b", "implementer"), local+" "+local))
+	d.giveAuthoredPlan(planDoc, 6, parented(authoredPlanBlock("a", "implementer"), "dispatch://LEGION-208/artifact/plan-md#b-b"),
+		parented(authoredPlanBlock("b", "implementer"), local))
+	got := requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+	if len(got.Tasks) != 1 || got.Tasks[0].ID != "a" {
+		t.Fatalf("registered %+v, want only runnable task a", got)
 	}
-	twoSinks := PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."}
-	twoMerges := PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."}
-	// The fake gives planDoc no slug, so it is the primary document of LEGION-208.
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"), parented(taskBlock("e1", ""), spec))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer reviewer"), parented(taskBlock("e1", "implementer"), spec))
-	statuses.givePlan(planDoc, 3, taskBlock("a", "implementer reviewer"), parented(taskBlock("b", "implementer reviewer"), artifact))
-	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"), parented(taskBlock("b", "implementer reviewer"), "dispatch://LEGION-208/spec#b-gone"))
-	statuses.givePlan(planDoc, 5, taskBlock("a", "implementer reviewer"), parented(taskBlock("b", "implementer reviewer"), spec+" "+spec))
-	statuses.givePlan(planDoc, 6, parented(taskBlock("a", "implementer reviewer"), "dispatch://LEGION-208/spec#b-b"), parented(taskBlock("b", "implementer reviewer"), spec))
-
-	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); taken.Code != http.StatusOK {
-		t.Fatalf("register version 1 = %d %s, want 200: e1 is an element of a, which names nothing only a task carries out", taken.Code, taken.Body)
+	assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 2), PlanReason{Reason: "detail block e1 cannot declare a runnable role."})
+	got = requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 3), 3, "b")
+	if len(got.Tasks) != 2 || got.Tasks[0].ID != "a" || got.Tasks[1].ID != "b" {
+		t.Fatalf("registered %+v, want both a and b when the parent is in another document", got)
 	}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2), elementWithSteps("e1"))
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), twoSinks, twoMerges)
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4), twoSinks, twoMerges,
-		PlanReason{Task: "b", Reason: "task block b names gone as its parent, which no typed block of version 4 of the plan holds. " +
-			"Name a typed block of this version in parent, or leave parent out."})
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5),
-		PlanReason{Reason: `task block b: its parent "` + spec + ` ` + spec + `" is not one dispatch:// reference.`})
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 6),
+	assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 4),
+		PlanReason{Task: "b", Reason: "a task names a prerequisite or parent outside its selected plan"})
+	assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 5),
+		PlanReason{Reason: `task block b: its parent "` + local + ` ` + local + `" is not one dispatch:// reference.`})
+	assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 6),
 		PlanReason{Reason: "task blocks a, b stand under each other, so none of them has a place in the plan."})
-
-	// The same document, filed under a slug and not as the primary one: the artifact form names it.
-	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 9, Slug: "plan-md"}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3), elementWithSteps("b"))
-
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("facts = %#v, want the one fact of version 1", got)
+	if len(d.requests) != 2 {
+		t.Fatalf("got %d selection requests, want only versions 1 and 3", len(d.requests))
 	}
-	given, ok := got[0].(intake.PlanGiven)
-	if want := []plan.Element{{ID: "e1", Of: "a", Under: "a"}}; !ok || len(given.Plan.Tasks) != 1 || given.Plan.Tasks[0].ID != "a" || !reflect.DeepEqual(given.Plan.Elements, want) {
-		t.Fatalf("the fact of version 1 = %#v, want the one task a and the element %+v", got[0], want)
-	}
+	requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// A real Dispatch's version of a plan whose t1, t2 and t3 stand under the owner's task default,
-// read through the real client (servedVersion), is a plan of one task: register_plan answers 200
-// with the task default alone, and records it with the three blocks as its elements. The fault is
-// an element read as a task, which Legion would carry out. The control is a FromBlocks with Places
-// taken out: the version is then refused as a plan of four tasks that no task needs.
 func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
-	const acmeDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
-	document, err := servedVersion(t, "plan-with-parent.json", http.StatusOK, acmeDoc)
+	t.Parallel()
+	const issue, artifact = "ACME-1", "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
+	document, err := servedVersion(t, "plan-with-parent.json", http.StatusOK, artifact)
 	if err != nil {
-		t.Fatalf("read the fixture's version through the client: %v", err)
+		t.Fatalf("read the older document: %v", err)
 	}
-	h, facts, statuses := planHarness(t)
-	seedIssueAt(t, h, "ACME-1", phase.Admitted)
-	architect := newLiveClaim(t, h, "ACME-1", claim.RoleArchitect)
-	statuses.documents[acmeDoc] = "ACME-1"
-	statuses.approvals[acmeDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
-	statuses.plans[planVersion(acmeDoc, 1)] = document
-
-	taken := registerPlan(h, architect.grant(t), "ACME-1", acmeDoc, 1)
-	if want := `{"plan":{"version":1,"added":[],"tasks":[{"id":"default","steps":[],"needs":[]}]}}`; taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != want {
-		t.Fatalf("register version 1 = %d %s, want 200 %s: t1, t2 and t3 are elements of default", taken.Code, taken.Body, want)
+	blocks := make([]plan.Block, len(document.Blocks))
+	for i, block := range document.Blocks {
+		blocks[i] = plan.Block(block)
 	}
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("facts = %#v, want the one fact of version 1", got)
-	}
-	given, ok := got[0].(intake.PlanGiven)
+	given, err := plan.FromBlocks(artifact, dispatch.DocumentRef(issue, false, "plan-md"), 1, blocks)
 	want := []plan.Element{{ID: "t1", Of: "default", Under: "default"}, {ID: "t2", Of: "default", Under: "default"}, {ID: "t3", Of: "default", Under: "default"}}
-	if !ok || len(given.Plan.Tasks) != 1 || given.Plan.Tasks[0].ID != plan.DefaultTask || given.Plan.Tasks[0].Text != "Ship the parser." || !reflect.DeepEqual(given.Plan.Elements, want) {
-		t.Fatalf("the fact of version 1 = %#v, want the one task default, its own text alone, and the elements %+v", got[0], want)
+	if err != nil || len(given.Tasks) != 1 || given.Tasks[0].ID != "default" || given.Tasks[0].Text != "Ship the parser." || !reflect.DeepEqual(given.Elements, want) {
+		t.Fatalf("older plan = %+v, %v, want one task default with its own text and elements %+v", given, err, want)
+	}
+	h, facts, d := authoredPlanHarness(t)
+	seedIssueAt(t, h, issue, phase.Admitted)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	d.documents[artifact] = issue
+	d.approvals[artifact] = dispatch.Approval{State: "none", LatestVersion: 2, Slug: "plan-md"}
+	d.plans[planVersion(artifact, 1)] = document
+	imported := &dispatch.WorkflowPlan{ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: new(artifact), Version: new(1), Tasks: []dispatch.WorkflowTask{{ID: "default", Role: "implementer", Type: "implementation"}}}
+	d.snapshots[issue] = imported
+	got := requireRegisteredPlan(t, registerPlan(h, grant, issue, artifact, 1), 1)
+	if len(got.Tasks) != 1 || got.Tasks[0].ID != "default" || got.Tasks[0].Steps == nil || len(got.Tasks[0].Steps) != 0 {
+		t.Fatalf("imported plan with details = %+v, want only task default", got)
+	}
+	d.givePlan(artifact, 2, document.Blocks...)
+	assertPlanRefused(t, registerPlan(h, grant, issue, artifact, 2),
+		PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."})
+	if len(d.requests) != 0 || d.snapshots[issue] != imported {
+		t.Fatalf("the older document changed its selected plan: %+v", d.snapshots[issue])
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
+type importedPlanReadClient struct {
+	*dispatch.HTTPClient
+	snapshot dispatch.WorkflowSnapshot
+}
+
+func importedHTTPPlan(client *dispatch.HTTPClient, issue, artifact string) *importedPlanReadClient {
+	return &importedPlanReadClient{HTTPClient: client, snapshot: dispatch.WorkflowSnapshot{
+		Issue: issue, Project: claim.ProjectOfKey(issue), Plan: &dispatch.WorkflowPlan{
+			ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+			ArtifactID: new(artifact), Version: new(1), Tasks: []dispatch.WorkflowTask{{ID: "default", Role: "implementer", Type: "implementation"}},
+		},
+	}}
+}
+
+func (d *importedPlanReadClient) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("unexpected workflow read of %s", issue)
+	}
+	return d.snapshot, nil
+}
+
+func TestRegisterPlanReadsItsDispatchDocument(t *testing.T) {
+	t.Parallel()
+	checkRegisterPlanDispatchReads(t)
+	checkRegisterPlanOwnershipReads(t)
+}
+
+func checkRegisterPlanOwnershipReads(t *testing.T) {
+	t.Helper()
+	const (
+		issue        = "LEGION-209"
+		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
+		approvalRead = "GET /api/v1/artifacts/" + planDoc
+		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
+		listRead     = "GET /api/v1/issues?project=LEGION"
+		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
+	)
+	const versionBody = `{"number":1,"markdown":":::plan_task{#default}\nShip the parser.\n:::","blocks":[{"id":"default","type":"plan_task","from":0,"to":43}]}`
+	for _, row := range []struct {
+		name        string
+		listStatus  int
+		issueInList bool
+	}{
+		{name: "issue read fails and project list omits the issue", listStatus: http.StatusOK},
+		{name: "issue read and project list both fail", listStatus: http.StatusBadGateway},
+		{name: "the project listing supplies the issue and the plan registers", listStatus: http.StatusOK, issueInList: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			httpServer := registrationDispatchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				request := r.Method + " " + r.URL.RequestURI()
+				mu.Lock()
+				requests = append(requests, request)
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				switch request {
+				case issueRead:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				case listRead:
+					if row.listStatus == http.StatusOK {
+						if row.issueInList {
+							_, _ = w.Write([]byte(`[{"key":"LEGION-209","parent":"LEGION-208","status":"todo"}]`))
+							return
+						}
+						_, _ = w.Write([]byte(`[{"key":"LEGION-208","status":"in_progress"}]`))
+						return
+					}
+					w.WriteHeader(row.listStatus)
+				case approvalRead:
+					_, _ = w.Write([]byte(`{"issue_key":"LEGION-209","slug":"plan-md","approval":{"state":"draft","latest_version":1}}`))
+					return
+				case versionRead:
+					_, _ = w.Write([]byte(versionBody))
+					return
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = w.Write([]byte(`{"error":"upstream fixture included a credential ` + marker + `"}`))
+			})
+			var logged lockedLog
+			log := slog.New(slog.NewTextHandler(&logged, nil))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
+				opts.Dispatch, opts.Log = importedHTTPPlan(client, issue, planDoc), log
+			})
+			seedTree(t, h, "LEGION-208")
+			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+			if kept := readIssue(t, h, issue); kept != nil {
+				t.Fatalf("the ownership fallback needs an unrecorded issue, found %s", issue)
+			}
+			answer := registerPlan(h, architect.grant(t), issue, planDoc, 1)
+
+			assertDispatchValueOmitted(t, answer, &logged, marker)
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			wantRequests := []string{issueRead, listRead}
+			if row.issueInList {
+				wantRequests = append(wantRequests, approvalRead, versionRead, approvalRead)
+			}
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Errorf("Dispatch requests = %q, want %q", gotRequests, wantRequests)
+			}
+			issueCause := regexp.QuoteMeta(issueRead) + `[^0-9]*\b503\b`
+			if row.issueInList {
+				if answer.Code != http.StatusOK {
+					t.Errorf("registration = %d %s, want HTTP 200 after the ownership fallback", answer.Code, answer.Body)
+				}
+				requireRegisteredPlan(t, answer, 1)
+				assertNoPositionalRegistration(t, h, facts, issue)
+				warnings := logged.lines("level=WARN")
+				if len(warnings) != 1 || !strings.Contains(warnings[0], "register_plan") || !regexp.MustCompile(issueCause).MatchString(warnings[0]) {
+					t.Errorf("warnings = %q, want one with the failed ownership GET and its 503 status", warnings)
+				}
+				return
+			}
+			want := []string{`\bregister_plan\b`, issueCause}
+			if row.listStatus != http.StatusOK {
+				want = append(want, regexp.QuoteMeta(listRead)+`[^0-9]*\b502\b`)
+			}
+			assertRegistrationReadFailure(t, answer, &logged, want...)
+			assertNoPositionalRegistration(t, h, facts, issue)
+		})
 	}
 }
 
-// needing is block with `needs` writing the words needs.
+func registrationDispatchServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	server := httptest.NewUnstartedServer(handler)
+	_ = server.Listener.Close()
+	listener, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	return server
+}
+
+func assertRegistrationReadFailure(t *testing.T, answer *httptest.ResponseRecorder, logged *lockedLog, want ...string) {
+	t.Helper()
+	refusal := refused(t, answer, http.StatusBadGateway, "DISPATCH_FAILED")
+	check := func(surface, text string) {
+		t.Helper()
+		for _, pattern := range want {
+			if !regexp.MustCompile(pattern).MatchString(text) {
+				t.Errorf("%s lacks %s: %q", surface, pattern, text)
+			}
+		}
+	}
+	check("response", refusal)
+	if warnings := logged.lines("level=WARN"); len(warnings) != 1 {
+		t.Errorf("Dispatch failure warnings = %d, want one", len(warnings))
+	} else {
+		check("warning", warnings[0])
+	}
+}
+
+func assertDispatchValueOmitted(t *testing.T, answer *httptest.ResponseRecorder, logged *lockedLog, marker string) {
+	t.Helper()
+	if strings.Contains(answer.Body.String(), marker) || strings.Contains(fmt.Sprint(answer.Header()), marker) {
+		t.Error("the response exposed the synthetic credential")
+	}
+	if strings.Contains(logged.String(), marker) {
+		t.Error("the log exposed the synthetic credential")
+	}
+}
+
+func checkRegisterPlanDispatchReads(t *testing.T) {
+	t.Helper()
+	const (
+		issue         = "ACME-1"
+		artifact      = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
+		artifactPath  = "/api/v1/artifacts/" + artifact
+		versionPath   = artifactPath + "/versions/1"
+		versionTarget = versionPath + "?blocks=true&task-identities=true"
+		approval      = `{"id":"` + artifact + `","issue_key":"ACME-1","slug":"plan-md","approval":{"state":"none","latest_version":1}}`
+		fakeSecret    = "SYNTHETIC-TEST-CREDENTIAL-plan-response"
+		requestBudget = 10 * time.Second
+	)
+	versionBody := dispatchtest.VersionBlocksFixture(t, "plan-with-parent.json")
+	for _, tc := range []struct {
+		name       string
+		failedRead int
+		path       string
+		status     int
+		cause      string
+		attachment bool
+		truncated  bool
+	}{
+		{name: "registers a version with elements", failedRead: -1},
+		{name: "version read reaches its deadline", failedRead: 1, path: versionPath, cause: `\bdeadline (exceeded|expired)\b`},
+		{name: "approval read returns a stored file", failedRead: 0, path: artifactPath, status: http.StatusOK, cause: `(?i)\bstored[ -]file\b`, attachment: true},
+		{name: "approval read returns 504 with a truncated body", failedRead: 0, path: artifactPath, status: http.StatusGatewayTimeout, cause: `\b504\b`, truncated: true},
+		{name: "version read returns 503", failedRead: 1, path: versionPath, status: http.StatusServiceUnavailable, cause: `\b503\b`},
+		{name: "artifact metadata read returns 500", failedRead: 2, path: artifactPath, status: http.StatusInternalServerError, cause: `\b500\b`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantRequests := []string{"GET " + artifactPath, "GET " + versionTarget, "GET " + artifactPath}
+			if tc.failedRead >= 0 {
+				wantRequests = wantRequests[:tc.failedRead+1]
+			}
+			deadline := tc.failedRead >= 0 && tc.status == 0
+			start := time.Now()
+			requestClock := clocktest.New(start)
+			canceled := make(chan error, 1)
+			wait := testwait.Context(t)
+			var mu sync.Mutex
+			var requests []string
+			dispatchServer := registrationDispatchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				target := r.URL.Path
+				if query := r.URL.Query().Encode(); query != "" {
+					target += "?" + query
+				}
+				request := r.Method + " " + target
+				mu.Lock()
+				index := len(requests)
+				requests = append(requests, request)
+				mu.Unlock()
+				if index >= len(wantRequests) || request != wantRequests[index] {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case index == tc.failedRead && deadline:
+					if armed := requestClock.Armed(); len(armed) != 1 || !armed[0].Equal(start.Add(requestBudget)) {
+						t.Errorf("Dispatch version request armed %v, want a single deadline ten seconds after %s", armed, start)
+						canceled <- nil
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					requestClock.Advance(requestBudget)
+					select {
+					case <-r.Context().Done():
+					case <-wait.Done():
+					}
+					canceled <- r.Context().Err()
+				case index == tc.failedRead:
+					body := `{"error":"backend authentication failed with token ` + fakeSecret + `"}`
+					if tc.attachment {
+						w.Header().Set("Content-Disposition", `attachment; filename="synthetic-fixture.md"`)
+						body = approval
+					}
+					if tc.truncated {
+						w.Header().Set("Content-Length", fmt.Sprint(len(body)))
+						body = strings.TrimSuffix(body, `"}`)
+					}
+					w.WriteHeader(tc.status)
+					_, _ = w.Write([]byte(body))
+				case target == versionTarget:
+					_, _ = w.Write(versionBody)
+				default:
+					_, _ = w.Write([]byte(approval))
+				}
+			})
+			var logged lockedLog
+			logger := slog.New(slog.NewTextHandler(&logged, nil))
+			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
+				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport), dispatch.Logs(logger),
+				dispatch.WithRequestClock(func(method, path string) clock.Clock {
+					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {
+						return requestClock
+					}
+					return nil
+				}))
+			h, _, facts := newWorkflowHarnessWith(t, workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, func(opts *Options) {
+				opts.Dispatch = importedHTTPPlan(client, issue, artifact)
+				opts.Log = logger
+			})
+			seedIssueAt(t, h, issue, phase.Admitted)
+			architect := newLiveClaim(t, h, issue, claim.RoleArchitect)
+			answer := registerPlan(h, architect.grant(t), issue, artifact, 1)
+
+			mu.Lock()
+			gotRequests := slices.Clone(requests)
+			mu.Unlock()
+			if !slices.Equal(gotRequests, wantRequests) {
+				t.Fatalf("Dispatch requests = %q, want %q", gotRequests, wantRequests)
+			}
+			if deadline {
+				if err := testwait.Receive(t, "the Dispatch version request to disconnect", canceled); !errors.Is(err, context.Canceled) {
+					t.Errorf("the Dispatch stub observed %v, want the version request canceled", err)
+				}
+			}
+			assertNoPositionalRegistration(t, h, facts, issue)
+			if tc.failedRead < 0 {
+				got := requireRegisteredPlan(t, answer, 1)
+				if len(got.Tasks) != 1 || got.Tasks[0].ID != "default" || got.Tasks[0].Steps == nil || len(got.Tasks[0].Steps) != 0 {
+					t.Fatalf("imported plan with details = %+v, want only task default", got)
+				}
+				return
+			}
+
+			assertDispatchValueOmitted(t, answer, &logged, fakeSecret)
+			message := refused(t, answer, http.StatusBadGateway, "DISPATCH_FAILED")
+			path := `(^|[[:space:]"'=])` + regexp.QuoteMeta(tc.path) + `([?[:space:]"',:]|$)`
+			type diagnosticFact struct{ name, pattern string }
+			diagnostic := []diagnosticFact{
+				{"artifact", regexp.QuoteMeta(artifact)},
+				{"version 1", `\b(version["=: ]+|versions/)1\b`},
+				{"HTTP method", `\bGET\b`},
+				{"Dispatch request path", path},
+				{"upstream cause", tc.cause},
+			}
+			if tc.path == versionPath {
+				diagnostic = append(diagnostic,
+					diagnosticFact{"block query", `[?&]blocks=true\b`},
+					diagnosticFact{"task identity query", `[?&]task-identities=true\b`})
+			}
+			if deadline {
+				diagnostic = append(diagnostic, diagnosticFact{"ten-second request budget", `\b10[[:space:]]*s(ec(ond)?s?)?\b`})
+			}
+			if tc.truncated {
+				diagnostic = append(diagnostic,
+					diagnosticFact{"incomplete response body", `(?i)\b(EOF|truncat\w*|incomplete|closed\b.+\b(response|body))\b`})
+			}
+			assertDiagnostic := func(surface, text string) {
+				t.Helper()
+				for _, fact := range diagnostic {
+					if !regexp.MustCompile(fact.pattern).MatchString(text) {
+						t.Errorf("%s omits %s (%s): %q", surface, fact.name, fact.pattern, text)
+					}
+				}
+			}
+			assertDiagnostic("response", message)
+			if lines := logged.lines("level=WARN"); len(lines) != 1 {
+				t.Errorf("got %d Dispatch failure warnings for %s, want one", len(lines), artifact)
+			} else {
+				assertDiagnostic("log record", lines[0])
+			}
+		})
+	}
+}
+
 func needing(block dispatch.DocumentBlock, needs string) dispatch.DocumentBlock {
 	block.Attributes["needs"] = needs
 	return block
 }
 
-// register_plan reads each need as the task it names (plan.FromBlocks) before either check, so a
-// task a reference names is needed and the plan recorded and answered names it by its id: the
-// first plan, b needing a by a reference, is taken, b alone ending it, and both its fact and its
-// answer say b needs ["a"]. A word that names no task gets the reason no release lifts, beside a
-// and b as two tasks that no task needs, and records nothing. The fault is a route that checks,
-// and records, the words as the blocks write them; the control is a FromBlocks that keeps each
-// word whole, under which the first plan is refused, its need of
-// a, written as a reference, naming no task of the plan.
-func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	// The words name plan.md as an artifact of LEGION-208, so the document is filed under that slug:
-	// a need is read against the plan's own document (plan.FromBlocks).
-	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 2, Slug: "plan-md"}
-	statuses.givePlan(planDoc, 1, taskBlock("a", "implementer reviewer"),
-		needing(taskBlock("b", "implementer reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-a"))
-	statuses.givePlan(planDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "x"))
-
-	const answered = `{"plan":{"version":1,"added":[],"tasks":[{"id":"a","steps":["implementer","reviewer"],"needs":[]},` +
-		`{"id":"b","steps":["implementer","reviewer"],"needs":["a"]}]}}`
-	if taken := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1); taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != answered {
-		t.Fatalf("register version 1 = %d %s, want 200 with %s: b needs a, and b alone ends the plan", taken.Code, taken.Body, answered)
-	}
-	assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 2),
-		PlanReason{Reason: "the plan has 2 tasks that no task needs (a, b), and this release allows only one such task. This release of Legion does not carry it out yet."},
-		PlanReason{Reason: "the plan has 2 tasks that merge (a, b), and this release merges one task of an issue. This release of Legion does not carry it out yet."},
-		PlanReason{Task: "b", Reason: "task b needs x, which names no task of this plan."})
-	got := facts.recorded()
-	if len(got) != 1 {
-		t.Fatalf("facts = %#v, want the one fact of version 1", got)
-	}
-	given, ok := got[0].(intake.PlanGiven)
-	if !ok || len(given.Plan.Tasks) != 2 || !slices.Equal(given.Plan.Tasks[1].Needs, []string{"a"}) {
-		t.Fatalf("the fact of version 1 = %#v, want b needing [a], the id of the task its reference names", got[0])
-	}
-}
-
-// childRef is the reference to the block id of childDoc filed under the slug plan-md, as Dispatch
-// writes a reference to a block of the child's plan.
 func childRef(id string) string { return "dispatch://LEGION-209/artifact/plan-md#b-" + id }
 
-// givesWithSlug files childDoc under the slug plan-md, so a need of its blocks written as a
-// reference to one of them (childRef) names a block of the plan's own document.
 func (w planWorld) givesWithSlug() {
 	w.h.handoffs.approvals[childDoc] = dispatch.Approval{State: "none", LatestVersion: 3, Slug: "plan-md"}
 }
 
-// register_plan of the plan of tasks a to e for the child, each need written as Dispatch writes a
-// reference to a block (c needs b, d needs a and c, e needs d), is taken by the daemon's own
-// workflow: it stores each need as the id of the task it names, so plan_tasks.needs of d reads
-// {a,c}, and the answer names each task's needs by id, d's ["a","c"] and [] for a task that needs
-// none, and every task as added, since it is the generation's first version. The steps of each
-// task name no key.
-//
-// The fault it catches is a plan recorded with the words of its needs, which no reader of a task
-// id reads (its control: plan.FromBlocks without its resolution of needs, under which the words
-// name no task id, so the five tasks are five that no task needs and the plan is refused).
 func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	const steps = "implementer reviewer"
-	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", steps), taskBlock("b", steps), needing(taskBlock("c", steps), childRef("b")),
-		needing(taskBlock("d", steps), childRef("a")+" "+childRef("c")), needing(taskBlock("e", steps), childRef("d")))
-
-	taken := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-	task := func(id, needs string) string {
-		return `{"id":"` + id + `","steps":["implementer","reviewer"],"needs":[` + needs + `]}`
+	t.Parallel()
+	const child = "LEGION-209"
+	h, facts, d := authoredPlanHarness(t)
+	seedMember(t, h, child, typedPlanIssue)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	work := func(id string) dispatch.DocumentBlock { return authoredPlanBlock(id, "implementer") }
+	d.giveAuthoredPlan(childDoc, 1, work("a"), work("b"), needing(work("c"), childRef("b")),
+		needing(work("d"), childRef("a")+" "+childRef("c")), needing(work("e"), childRef("d")))
+	got := requireRegisteredPlan(t, registerPlan(h, grant, child, childDoc, 1), 1, "a", "b", "c", "d", "e")
+	selected := requireSelectedVersion(t, d, child, childDoc, 1)
+	if len(got.Tasks) != 5 || len(selected.Tasks) != 5 {
+		t.Fatalf("child plan versions hold %+v and %+v, want five tasks", got.Tasks, selected.Tasks)
 	}
-	want := `{"plan":{"version":1,"added":["a","b","c","d","e"],"tasks":[` + strings.Join([]string{task("a", ""), task("b", ""), task("c", `"b"`),
-		task("d", `"a","c"`), task("e", `"d"`)}, ",") + `]}}`
-	if taken.Code != http.StatusOK || strings.TrimSpace(taken.Body.String()) != want {
-		t.Fatalf("register the plan of tasks a to e = %d %s, want 200 with %s", taken.Code, taken.Body, want)
+	for i, want := range [][]string{{}, {}, {"b"}, {"a", "c"}, {"d"}} {
+		registered, stored := got.Tasks[i], selected.Tasks[i]
+		id := string(rune('a' + i))
+		if registered.ID != id || stored.ID != id || stored.BlockID != child+"/plan-md#"+id+"@1" ||
+			registered.Needs == nil || !slices.Equal(*registered.Needs, want) || !slices.Equal(stored.Needs, want) {
+			t.Errorf("task %s: answer %+v, selected %+v, want stable block and needs %v", id, registered, stored, want)
+		}
 	}
-	var needs []string
-	if err := w.h.store.Pool().QueryRow(context.Background(), `select needs from plan_tasks where issue = 'LEGION-209' and generation = 1 and task = 'd'`).Scan(&needs); err != nil {
-		t.Fatalf("read the needs of task d: %v", err)
-	}
-	if !slices.Equal(needs, []string{"a", "c"}) {
-		t.Fatalf("plan_tasks.needs of d = %q, want {a,c}: each need stored as the id of the task it names", needs)
-	}
+	assertNoPositionalRegistration(t, h, facts, child)
 }
 
-// registeredAdded is the `added` of register_plan's answer to giver's give of version of childDoc
-// for the child: the test fails unless the answer is 200 naming that version and a list.
-func (w planWorld) registeredAdded(t *testing.T, giver liveClaim, version int) []string {
-	t.Helper()
-	taken := registerPlan(w.h, giver.grant(t), "LEGION-209", childDoc, version)
-	var answer struct {
-		Plan struct {
-			Version int       `json:"version"`
-			Added   *[]string `json:"added"`
-		} `json:"plan"`
+func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	build := authoredPlanBlock("build", "implementer")
+	require := func(needs string) dispatch.DocumentBlock {
+		review := needing(authoredPlanBlock("inspect", "reviewer"), needs)
+		review.Attributes["attests"] = "build"
+		return review
 	}
-	if taken.Code != http.StatusOK || json.Unmarshal(taken.Body.Bytes(), &answer) != nil || answer.Plan.Version != version {
-		t.Fatalf("register version %d of LEGION-209 = %d %s, want 200 with that version", version, taken.Code, taken.Body)
+	d.giveAuthoredPlan(planDoc, 1, build)
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "build")
+	d.giveAuthoredPlan(planDoc, 2, build, require("missing"))
+	assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 2),
+		PlanReason{Task: "inspect", Reason: "a task names a prerequisite or parent outside its selected plan"})
+	requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	d.giveAuthoredPlan(planDoc, 3, build, require("build"))
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 3), 3, "inspect")
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
+	if len(selected.Tasks) != 2 || selected.Tasks[1].Role != "reviewer" || !slices.Equal(selected.Tasks[1].Needs, []string{"build"}) ||
+		!slices.Equal(selected.Tasks[1].Attests, []string{"build"}) || len(d.requests) != 2 {
+		t.Fatalf("selected %+v, want the review to depend on and attest the separate build", selected.Tasks)
 	}
-	if answer.Plan.Added == nil {
-		t.Fatalf("register version %d of LEGION-209 answers %s, want it to name `added`, a list and never null", version, taken.Body)
-	}
-	return *answer.Plan.Added
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// register_plan's answer names each task its version adds over the version in force, in the plan's
-// order (`plan.added`), as the daemon's own workflow recorded it on the version when it took it
-// (record.PlanVersion.Added): every task of the generation's first version, the one task a later
-// version adds and no task beside it, and none, an empty list and never null, for a version that
-// changes a task's steps and adds no task. The version in force, given again, is answered with
-// what it first added, read back from the store (record.Store.PlanAdded) though the workflow
-// writes nothing of a give of it. A version below it is refused, even when the store still holds
-// that version.
-//
-// The fault it catches is an answer that names every task of the version given, as the given
-// document would (its control: workflow's addedTasks taking every task of the version as added,
-// under which version 2 answers a, b and c).
 func TestRegisterPlanNamesTheTasksItsVersionAdds(t *testing.T) {
-	w := newPlanWorld(t, true)
-	w.givesWithSlug()
-	const steps = "implementer reviewer"
-	w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", steps), needing(taskBlock("b", steps), childRef("a")))
-	w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", steps), needing(taskBlock("b", steps), childRef("a")), needing(taskBlock("c", steps), childRef("b")))
-	w.h.handoffs.givePlan(childDoc, 3, taskBlock("a", steps), needing(taskBlock("b", "implementer tester"), childRef("a")), needing(taskBlock("c", steps), childRef("b")))
-
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	a, b := authoredPlanBlock("a", "implementer"), needing(authoredPlanBlock("b", "reviewer"), "a")
+	c := needing(authoredPlanBlock("c", "implementer"), "b")
+	d.giveAuthoredPlan(planDoc, 1, a, b)
+	d.giveAuthoredPlan(planDoc, 2, a, b, c)
+	d.giveAuthoredPlan(planDoc, 3, a, needing(authoredPlanBlock("b", "tester"), "a"), c)
 	for _, tc := range []struct {
 		version int
-		want    []string
-		why     string
+		added   []string
 	}{
-		{1, []string{"a", "b"}, "the generation's first version adds every task"},
-		{1, []string{"a", "b"}, "the version in force given again is answered what it first added"},
-		{2, []string{"c"}, "version 2 adds c and keeps a and b as they were"},
-		{3, []string{}, "version 3 changes the steps of b and adds no task"},
+		{1, []string{"a", "b"}}, {1, nil}, {2, []string{"c"}}, {3, nil},
 	} {
-		if got := w.registeredAdded(t, w.root, tc.version); !slices.Equal(got, tc.want) {
-			t.Errorf("register version %d answers added %q, want %q: %s", tc.version, got, tc.want, tc.why)
+		requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, tc.version), tc.version, tc.added...)
+	}
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
+	if len(selected.Tasks) != 3 || selected.Tasks[1].Role != "tester" || selected.Tasks[1].BlockID != "LEGION-208/plan-md#b@1" {
+		t.Fatalf("selected %+v, want b's updated role and unchanged block identity", selected.Tasks)
+	}
+	d.selectPlan = func(_ planSelection, held *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) { return held, nil }
+	for _, version := range []int{2, 1} {
+		assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, version),
+			PlanReason{Reason: "Dispatch selected another document version."})
+		if d.snapshots[typedPlanIssue] != selected {
+			t.Fatal("a refused older version replaced the selection")
 		}
 	}
-	for _, version := range []int{2, 1} {
-		refusal := intake.PlanVersionOld("LEGION-209", 3, version)
-		refusedSaying(t, registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, version), refusal.Status, refusal.Code, refusal.Message)
-	}
-	if got := w.registeredAdded(t, w.root, 3); !slices.Equal(got, []string{}) {
-		t.Errorf("register version 3 given again answers added %q, want []: the version in force keeps its first answer", got)
-	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// A plan whose tasks need each other in a cycle is refused, and among its reasons is the cycle's,
-// which names the chain. The fault is a cycle taken, whose tasks would wait for each other for
-// ever; the control is Validate without its check of cycles, under which the plan is taken.
+func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	a := authoredPlanBlock("a", "implementer")
+	x := needing(authoredPlanBlock("x", "implementer"), "a")
+	d.giveAuthoredPlan(planDoc, 1, a)
+	d.giveAuthoredPlan(planDoc, 2, a, x)
+	x.Text = "Do the follow-up change."
+	d.giveAuthoredPlan(planDoc, 3, a, x)
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 2), 2, "x")
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 3), 3)
+	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
+	if len(selected.Tasks) != 2 || selected.Tasks[1].ID != "x" || selected.Tasks[1].Role != "implementer" ||
+		len(selected.Tasks[1].Attests) != 0 || !slices.Equal(selected.Tasks[1].Needs, []string{"a"}) ||
+		!reflect.DeepEqual(d.requests[1].write.Tasks, d.requests[2].write.Tasks) {
+		t.Fatalf("selected %+v, want the same unattested graph after a document text edit", selected.Tasks)
+	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
+}
 func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
-	h, facts, statuses := planHarness(t)
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
-	statuses.givePlan(planDoc, 1, needing(taskBlock("a", "implementer reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-b"),
-		needing(taskBlock("b", "implementer reviewer"), "dispatch://LEGION-208/artifact/plan-md#b-a"))
-
-	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
-	if answer.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+	t.Parallel()
+	h, facts, d := authoredPlanHarness(t)
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	a, b := authoredPlanBlock("a", "implementer"), authoredPlanBlock("b", "implementer")
+	d.giveAuthoredPlan(planDoc, 1, a, b)
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a", "b")
+	held := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+	d.giveAuthoredPlan(planDoc, 2, needing(a, "b"), needing(b, "a"))
+	const cycle = "task a is in a cycle of dependencies"
+	d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+		tasks := request.write.Tasks
+		if len(tasks) != 2 || tasks[0].ID != "a" || tasks[1].ID != "b" ||
+			!slices.Equal(tasks[0].Needs, []string{"b"}) || !slices.Equal(tasks[1].Needs, []string{"a"}) {
+			t.Fatalf("Dispatch received %+v, want the two cyclic edges", tasks)
+		}
+		return nil, &dispatch.Error{Status: http.StatusBadRequest, Message: cycle}
 	}
-	var refusal PlanRefusal
-	decodeInto(t, answer, &refusal)
-	cycle := PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
-	if refusal.Code != "PLAN_REFUSED" || !slices.Contains(refusal.Reasons, cycle) || !strings.Contains(refusal.Error, cycle.Reason) {
-		t.Fatalf("refusal = %+v, want PLAN_REFUSED holding the reason %+v", refusal, cycle)
+	assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 2), PlanReason{Reason: cycle})
+	if d.snapshots[typedPlanIssue] != held {
+		t.Fatal("the refused cycle changed the selected plan")
 	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("a refused registration recorded %#v, want nothing", got)
-	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
-// A refused plan's answer stays within a byte bound, whatever the plan holds. Repeated causes are
-// limited per kind by plan.MostReasons, with the remaining total in both `error` and `reasons`.
-// A task id longer than steprecord.TaskIDMax is refused; quoted values are cut to
-// plan.MostQuotedBytes and marked. Task-id lists and named cycle links are each limited to
-// plan.MostReasons. Every row checks HTTP 409 PLAN_REFUSED, bounded bytes and no recorded fact.
-// Rows with repeated causes also check their overflow totals in both answer fields, and rows
-// with long quoted values check their truncation marks. The aggregate number of reasons is not
-// part of this bound: independent validation rules can change which causes a plan meets.
-//
-// Three rows put 1 MiB of words in one plan_task attribute: 262,144 needs words that name no task,
-// 209,712 roles nobody defines, and 80,659 steps acceptance:k whose key acceptance does not take.
-// Four more exercise bounded lists, cycle chains and quotes: a ring of 40,000 tasks, 40,000 tasks
-// that no task needs, a task whose id is 900 KB, and a task whose one need is a word of 1 MiB.
-// The faults are an answer with a reason for every cause, or one quoting or listing values whole.
-// The controls remove the per-kind reason limit, or the cuts in quoted, listed and chainOf:
-// the corresponding rows must then fail their byte bounds.
 func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
-	// perKind is plan.MostReasons reasons of one kind and its count, each written twice (in
-	// `error` and in `reasons`) at under 200 bytes with its JSON.
-	const perKind = (plan.MostReasons + 1) * 2 * 200
-	// longReason is the longest reason: its sentence, under 300 bytes, and a list of
-	// plan.MostReasons pairs of task ids, `<id> needs <id>, ` (a cycle's chain), which is longer
-	// than a word cut to plan.MostQuotedBytes with its mark. perLongKind is plan.MostReasons such
-	// reasons and a count, each written twice with its task id and its JSON.
+	t.Parallel()
 	const longReason = 300 + plan.MostReasons*(2*steprecord.TaskIDMax+len(" needs , "))
 	const perLongKind = (plan.MostReasons + 1) * (2*longReason + steprecord.TaskIDMax + 50)
-	const mib = 1 << 20
-	// digits is i written in n digits of the base len(alphabet), the first digit the largest.
-	digits := func(i int, alphabet string, n int) string {
-		word := make([]byte, n)
-		for at := n - 1; at >= 0; at-- {
-			word[at] = alphabet[i%len(alphabet)]
-			i /= len(alphabet)
-		}
-		return string(word)
-	}
-	// Each three-character word over 64 characters, each a need that names no task.
-	words := make([]string, 64*64*64)
-	for i := range words {
-		words[i] = digits(i, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_", 3)
-	}
-	// The implementer, then roles of four characters, a letter and three of [a-z0-9-], each once.
-	const letters, rest = "abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz0123456789-"
-	roles := []string{"implementer"}
-	for i := range (mib - len("implementer ")) / len("abcd ") {
-		roles = append(roles, string(letters[i/(37*37*37)])+digits(i, rest, 3))
-	}
-	// A step of another role may name any key, and acceptance takes the key owner alone, so each
-	// step acceptance:k is refused for its key.
-	steps := mib / len("acceptance:k ")
-	keyed := strings.TrimSuffix(strings.Repeat("acceptance:k ", steps), " ")
-	// The ring: t00000 to t39999, each needing the next and the last the first; and the same 40,000
-	// tasks needing none.
-	const ringSize = 40_000
-	ring := make([]dispatch.DocumentBlock, ringSize)
-	free := make([]dispatch.DocumentBlock, ringSize)
-	for i := range ring {
-		ring[i] = needing(taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer"), fmt.Sprintf("t%05d", (i+1)%ringSize))
-		free[i] = taskBlock(fmt.Sprintf("t%05d", i), "implementer reviewer")
-	}
 	longID := strings.Repeat("a", 900<<10)
-	longNeed := strings.Repeat("x", mib)
+	const tasks = 40_000
+	unresolved := make([]dispatch.DocumentBlock, tasks)
+	for i := range unresolved {
+		id := fmt.Sprintf("t%05d", i)
+		unresolved[i] = needing(authoredPlanBlock(id, "implementer"), "missing")
+		unresolved[i].BlockID = "LEGION-208/plan-md#" + id + "@1"
+	}
+	outside := make([]PlanReason, plan.MostReasons)
+	for i := range outside {
+		outside[i] = PlanReason{Task: fmt.Sprintf("t%05d", i), Reason: "a task names a prerequisite or parent outside its selected plan"}
+	}
 	for _, tc := range []struct {
-		name   string
-		blocks []dispatch.DocumentBlock
-		bound  int
-		counts []int
-		cut    string // the mark of a value quoted in part, which the sentence holds
+		name    string
+		blocks  []dispatch.DocumentBlock
+		bound   int
+		cut     string
+		reasons []PlanReason
 	}{
-		{"262,144 needs words that name no task", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), strings.Join(words, " "))},
-			perKind, []int{len(words) - plan.MostReasons}, ""},
-		{"209,712 roles nobody defines", []dispatch.DocumentBlock{taskBlock("a", strings.Join(roles, " "))},
-			perKind, []int{len(roles) - 1 - plan.MostReasons}, ""},
-		// Repeated invalid acceptance keys exercise the per-kind limit within this byte budget.
-		{"80,659 steps acceptance:k", []dispatch.DocumentBlock{taskBlock("a", keyed)},
-			4 * perKind, []int{steps - plan.MostReasons}, ""},
-		// The cycle's chain is bounded.
-		{"a ring of 40,000 tasks", ring, perLongKind, nil, ""},
-		// The tasks that no task needs and the tasks that merge are each listed within the bound.
-		{"40,000 tasks that no task needs", free, 2 * perLongKind, []int{ringSize - plan.MostReasons}, ""},
-		// A long id must be quoted in part, even beside steps that would name it in their reasons.
 		{"a task whose id is 900 KB", []dispatch.DocumentBlock{taskBlock(longID, "tester:k tester:k")},
-			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longID))},
-		{"a task whose one need is a word of 1 MiB", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), longNeed)},
-			perLongKind, nil, fmt.Sprintf("… (cut from %d bytes)", len(longNeed))},
+			perLongKind, fmt.Sprintf("… (cut from %d bytes)", len(longID)), nil},
+		{"40,000 tasks of one role each with a need outside the plan", unresolved, perLongKind, "", outside},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := planHarness(t)
@@ -873,13 +1484,8 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 			if !strings.Contains(refusal.Error, tc.cut) {
 				t.Errorf("the sentence holds no mark %q of a value quoted in part: %.3000s", tc.cut, refusal.Error)
 			}
-			for _, left := range tc.counts {
-				count := fmt.Sprintf(" %d ", left)
-				if !strings.Contains(refusal.Error, count) || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-					return reason.Task == "" && strings.Contains(reason.Reason, count)
-				}) {
-					t.Errorf("no reason of the whole plan counts %d more, in `reasons` and in the sentence: %.3000s", left, refusal.Error)
-				}
+			if tc.reasons != nil && !reflect.DeepEqual(refusal.Reasons, tc.reasons) {
+				t.Errorf("the refusal gives the reasons %.3000v, want the first %d tasks each refused for its need outside the plan", refusal.Reasons, plan.MostReasons)
 			}
 			if got := facts.recorded(); len(got) != 0 {
 				t.Fatalf("a refused registration recorded %#v, want nothing", got)
@@ -888,21 +1494,12 @@ func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
 	}
 }
 
-// plantedUser is the user name a planted URL carries as its userinfo, 300 bytes, written as the
-// redact package's tests write theirs: a user name with no password, which a secret scanner takes
-// for no credential, and which redact.URLCredentials removes as it removes a password or a token.
-// plantedURL carries it, and redactedURL is what the URL rule (redact.URLCredentials) leaves of
-// plantedURL, read from the rule and never written out here, so that a rule that removes the
-// userinfo and one that writes a mark in place of the whole authority both leave the test true;
-// it is still past plan.MostQuotedBytes, so a reason quotes it cut.
 var (
 	plantedUser = strings.Repeat("planted-reader-", 20)
 	plantedURL  = "https://" + plantedUser + "@h.example/" + strings.Repeat("p", 200)
 	redactedURL = redact.URLCredentials(plantedURL)
 )
 
-// credentialIn is the first run of six bytes of plantedUser that text holds, and "" where it holds
-// none.
 func credentialIn(text string) string {
 	for at := 0; at+6 <= len(plantedUser); at++ {
 		if part := plantedUser[at : at+6]; strings.Contains(text, part) {
@@ -912,108 +1509,84 @@ func credentialIn(text string) string {
 	return ""
 }
 
-// register_plan's answer to a plan whose words carry a URL with a credential holds no byte of the
-// credential, in its `error` and in each of its `reasons`, however long the word: the plan
-// package reads each word it quotes whole through the URL rule before it cuts it, so the route's
-// own redaction of `error` has nothing left to find, and `reasons`, which the route writes as they
-// came, holds what the rule left. A need, a step whose role is the URL, a step whose key is the
-// URL, a task block's id, a role block's id and one id on two blocks each carry plantedURL. Each
-// answer quotes redactedURL cut and marked, in a reason of the task named and in the sentence, and
-// holds no run of six bytes of plantedUser. The fault is a cut made before the rule, which ends
-// inside the userinfo, before its "@", so the route's redaction of `error` finds no userinfo and
-// `reasons` are never redacted; the control is the plan package's quoted cutting first, under
-// which each answer keeps 120 bytes of plantedUser in both.
 func TestRegisterPlanQuotesNoByteOfAURLsCredential(t *testing.T) {
-	cut := func(word string) string {
-		return fmt.Sprintf("%s… (cut from %d bytes)", word[:plan.MostQuotedBytes], len(word))
-	}
-	quote := cut(redactedURL)
-	roleBlock := dispatch.DocumentBlock{ID: plantedURL, Type: plan.RoleBlockType, Attributes: map[string]string{}}
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		blocks []dispatch.DocumentBlock
-		task   string
-		quote  string
+		want   string
 	}{
-		{"a need", []dispatch.DocumentBlock{needing(taskBlock("a", "implementer reviewer"), plantedURL)}, "a", quote},
-		{"a step whose role is the URL", []dispatch.DocumentBlock{taskBlock("a", plantedURL)}, "", quote},
-		{"a step whose key is the URL", []dispatch.DocumentBlock{taskBlock("a", "implementer reviewer:"+plantedURL)}, "", cut("reviewer:" + redactedURL)},
-		{"a task block's id", []dispatch.DocumentBlock{taskBlock(plantedURL, "implementer reviewer")}, "", quote},
-		{"a role block's id", []dispatch.DocumentBlock{roleBlock, taskBlock("a", "implementer reviewer")}, "", quote},
-		{"one id on two blocks", []dispatch.DocumentBlock{roleBlock, taskBlock(plantedURL, "implementer reviewer")}, "", quote},
+		{"dependency", []dispatch.DocumentBlock{needing(authoredPlanBlock("a", "implementer"), plantedURL)}, "a task names a prerequisite or parent outside its selected plan"},
+		{"pull request", []dispatch.DocumentBlock{func() dispatch.DocumentBlock {
+			block := authoredPlanBlock("a", "reviewer")
+			block.Attributes["pull_request"] = "https://" + plantedUser + "@github.com/acme/widgets/pull/21"
+			return block
+		}()}, "pull_request needs a GitHub pull request URL"},
+		{"task ID", []dispatch.DocumentBlock{authoredPlanBlock(plantedURL, "implementer")}, "id outside the form of a task id"},
+		{"same task and role ID", []dispatch.DocumentBlock{roleBlock(plantedURL, plan.TypeReview), authoredPlanBlock(plantedURL, "reviewer")},
+			"so it names no one block"},
+		{"legacy role token", []dispatch.DocumentBlock{taskBlock("a", plantedURL)}, "is neither a role nor a role:key"},
+		{"legacy agent key", []dispatch.DocumentBlock{taskBlock("a", "implementer reviewer:"+plantedURL)}, "is neither a role nor a role:key"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, facts, statuses := planHarness(t)
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			statuses.givePlan(planDoc, 1, tc.blocks...)
-
-			answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1)
-			if answer.Code != http.StatusConflict {
-				t.Fatalf("status = %d, want 409; body %.2000s", answer.Code, answer.Body)
+			h, facts, d := authoredPlanHarness(t)
+			grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+			d.giveAuthoredPlan(planDoc, 1, tc.blocks...)
+			answer := registerPlan(h, grant, typedPlanIssue, planDoc, 1)
+			body := answer.Body.String()
+			if answer.Code != http.StatusConflict || !strings.Contains(body, "PLAN_REFUSED") || !strings.Contains(body, tc.want) {
+				t.Fatalf("credential-bearing input answered %d, want a refusal explaining %s", answer.Code, tc.want)
 			}
-			var refusal PlanRefusal
-			decodeInto(t, answer, &refusal)
-			if refusal.Code != "PLAN_REFUSED" || !strings.Contains(refusal.Error, tc.quote) || !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-				return reason.Task == tc.task && strings.Contains(reason.Reason, tc.quote)
-			}) {
-				t.Fatalf("refusal %.3000v, want PLAN_REFUSED quoting %.300q in its sentence and in a reason of task %q", refusal, tc.quote, tc.task)
+			if credentialIn(body) != "" {
+				t.Fatal("the refusal exposed a fragment of the URL credential")
 			}
-			if part := credentialIn(refusal.Error); part != "" {
-				t.Errorf("`error` %.2000q holds %q of the URL's credential", refusal.Error, part)
+			if tc.name != "dependency" && tc.name != "pull request" && !strings.Contains(body, redactedURL[:plan.MostQuotedBytes-len("reviewer:")]) {
+				t.Fatal("the refusal omitted the safe prefix of the malformed input")
 			}
-			for _, reason := range refusal.Reasons {
-				if part := credentialIn(reason.Reason); part != "" {
-					t.Errorf("the reason %.2000q holds %q of the URL's credential", reason.Reason, part)
-				}
+			if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
+				t.Fatal("credential-bearing input reached Dispatch selection")
 			}
-			if got := facts.recorded(); len(got) != 0 {
-				t.Fatalf("a refused registration recorded %#v, want nothing", got)
-			}
+			assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 		})
 	}
 }
 
-// The rules of a later version are the workflow's, which answers each refusal of them as
-// a committed refusal of the fact: the route writes it as it came, a refused plan with its
-// reasons beside the code.
 func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		refusal *intake.Refusal
+		status int
+		reason string
 	}{
-		{"a version that changes the running task beyond its text", intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")})},
-		{"a version at or below the one in force", intake.PlanVersionOld("LEGION-208", 4, 4)},
-		{"a version of another document", intake.PlanDocumentChanged("LEGION-208", childDoc)},
+		{http.StatusConflict, "the recorded plan experiment allows task text edits only"},
+		{http.StatusBadRequest, "task a workspace must be issue, worktree or pod"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, facts, statuses := planHarness(t)
-			facts.refusal = tc.refusal
-			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-			statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
-			recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
-			if tc.refusal.Reasons != nil {
-				assertPlanRefused(t, recorder, PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-					"Stop it with stop_task before you change any other part of it or remove it."})
-				return
+		t.Run(tc.reason, func(t *testing.T) {
+			h, facts, d := authoredPlanHarness(t)
+			grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+			d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "implementer"))
+			requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+			held := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
+			edited := authoredPlanBlock("a", "reviewer")
+			edited.Attributes["workspace"] = "invalid"
+			d.giveAuthoredPlan(planDoc, 2, edited)
+			d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
+				if request.write.PlanDocument.Version != 2 || request.id != held.ID {
+					t.Fatalf("unexpected plan selection request: %+v", request)
+				}
+				return nil, &dispatch.Error{Status: tc.status, Message: tc.reason}
 			}
-			refusedSaying(t, recorder, tc.refusal.Status, tc.refusal.Code, tc.refusal.Message)
+			assertPlanRefused(t, registerPlan(h, grant, typedPlanIssue, planDoc, 2), PlanReason{Reason: tc.reason})
+			if d.snapshots[typedPlanIssue] != held || len(d.requests) != 2 {
+				t.Fatal("Dispatch's refusal changed the held plan")
+			}
+			assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 		})
 	}
 }
 
-// An owner gives the plan before the work starts: a root after its own start and before
-// its gate opens, and a child before release_children records it, which the daemon has no record
-// of yet. The route takes a plan for such a child when Dispatch's parent chain reaches the
-// architect's tree and the child has not entered the workflow, and records it at generation 0;
-// it answers an issue whose chain does not reach the tree, a key Dispatch does not have, one in
-// the workflow already, and a recorded issue of another tree, as release_children answers them.
-//
-// This is the route's half: what the engine does with the fact — the
-// root's gate opens and its first step is implementing, the released child's first phase is
-// implementing, and the same child released with no plan given starts planning — is the engine's
-// half, which reads these facts by these names (intake.PlanGiven).
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
-	h, facts, statuses := planHarness(t)
+	t.Parallel()
+	h, facts, statuses := authoredPlanHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	seedIssueAt(t, h, "LEGION-500", phase.Admitted)
 	root, otherRoot := "LEGION-208", "LEGION-299"
@@ -1024,8 +1597,8 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 		"LEGION-299": {Key: "LEGION-299", Status: "todo"},
 		"LEGION-300": {Key: "LEGION-300", Status: "backlog", Parent: &otherRoot},
 	}
-	statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
-	statuses.givePlan(childDoc, 1, taskBlock("a", "implementer reviewer"))
+	statuses.giveAuthoredPlan(planDoc, 4, authoredPlanBlock("a", "implementer"))
+	statuses.giveAuthoredPlan(childDoc, 1, authoredPlanBlock("a", "implementer"))
 
 	if recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4); recorder.Code != http.StatusOK {
 		t.Fatalf("register the root's plan = %d %s, want 200", recorder.Code, recorder.Body)
@@ -1042,26 +1615,18 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-500", childDoc, 1), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
 		"issue is outside the architect tree")
 
-	want := []intake.Fact{
-		givenPlan("LEGION-208", 1, architect.token, planDoc, 4, implementerReviewer...),
-		givenPlan("LEGION-209", 0, architect.token, childDoc, 1, implementerReviewer...),
+	parent := requireSelectedVersion(t, statuses, root, planDoc, 4)
+	child := requireSelectedVersion(t, statuses, "LEGION-209", childDoc, 1)
+	if len(statuses.requests) != 2 || parent.ID == child.ID || parent.Generation != 1 || child.Generation != 1 {
+		t.Fatalf("selected parent %+v and unreleased child %+v from %d writes", parent, child, len(statuses.requests))
 	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: the root's at its run, the child's at generation 0", got, want)
-	}
+	assertNoPositionalRegistration(t, h, facts, root)
+	assertNoPositionalRegistration(t, h, facts, "LEGION-209")
 }
 
-// A plan names the owner that gave it: the architect of tree LEGION-208 gives a plan for
-// LEGION-209 before releasing it, and the fact names that architect. Once LEGION-209 is admitted
-// again as a root of its own, the plan is its new architect's to give: that architect's plan is
-// recorded at the issue's run, naming it, and the first architect, whose tree the issue has left,
-// is refused.
-//
-// This is the route's half: that the first step of the re-admitted root
-// takes no plan of an earlier owner — the default steps or its own owner's plan, the log line and
-// the `plan-not-taken` notice — is the engine's half, which reads GivenBy.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
-	h, facts, statuses := planHarness(t)
+	t.Parallel()
+	h, facts, statuses := authoredPlanHarness(t)
 	earlier := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	root := "LEGION-208"
 	statuses.issues = map[string]dispatch.Issue{
@@ -1069,7 +1634,7 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 		"LEGION-209": {Key: "LEGION-209", Status: "backlog", Parent: &root},
 	}
 	for version := 1; version <= 3; version++ {
-		statuses.givePlan(childDoc, version, taskBlock("a", "implementer reviewer"))
+		statuses.giveAuthoredPlan(childDoc, version, authoredPlanBlock("a", "implementer"))
 	}
 	if recorder := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("the first owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
@@ -1080,19 +1645,15 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	if recorder := registerPlan(h, owner.grant(t), "LEGION-209", childDoc, 2); recorder.Code != http.StatusOK {
 		t.Fatalf("the new owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	refusedSaying(t, registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
-
-	want := []intake.Fact{
-		givenPlan("LEGION-209", 0, earlier.token, childDoc, 1, implementerReviewer...),
-		givenPlan("LEGION-209", 1, owner.token, childDoc, 2, implementerReviewer...),
+	held := requireSelectedVersion(t, statuses, "LEGION-209", childDoc, 2)
+	answer := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3)
+	if len(statuses.requests) != 2 || statuses.snapshots["LEGION-209"] != held {
+		t.Errorf("former owner changed selected version %d to %d via %d writes", *held.Version, *statuses.snapshots["LEGION-209"].Version, len(statuses.requests))
 	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: each plan naming the owner that gave it", got, want)
-	}
+	refusedSaying(t, answer, http.StatusForbidden, "ISSUE_OUTSIDE_TREE", "issue is outside the architect tree")
+	assertNoPositionalRegistration(t, h, facts, "LEGION-209")
 }
 
-// seedMember records key in tree at admitted in its first run, a child of the tree's root.
 func seedMember(t *testing.T, h *harness, key, tree string) {
 	t.Helper()
 	parent := tree
@@ -1107,20 +1668,15 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 	}
 }
 
-// Who owns a recorded issue is one rule, record.ArchitectOfTree: an architect of the issue's tree
-// now, the root's or a sub-architect's, the rule the workflow holds the giver of a stored plan to
-// at the issue's first step. A sub-architect, the architect of LEGION-211, gives a plan for
-// LEGION-209 while LEGION-211 stands in the tree LEGION-208. Once LEGION-211 stands in a tree of
-// its own it is no architect of that tree, whatever tree its claim was registered in:
-// register_plan and stop_task both refuse it, and the root's architect is still taken.
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
-	h, facts, statuses := planHarness(t)
+	t.Parallel()
+	h, facts, statuses := authoredPlanHarness(t)
 	seedMember(t, h, "LEGION-209", "LEGION-208")
 	seedMember(t, h, "LEGION-211", "LEGION-208")
 	sub := newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect)
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	for version := 1; version <= 3; version++ {
-		statuses.givePlan(childDoc, version, taskBlock("a", "implementer reviewer"))
+		statuses.giveAuthoredPlan(childDoc, version, authoredPlanBlock("a", "implementer"))
 	}
 	if recorder := registerPlan(h, sub.grant(t), "LEGION-209", childDoc, 1); recorder.Code != http.StatusOK {
 		t.Fatalf("the sub-architect's plan while its issue stands in the tree = %d %s, want 200", recorder.Code, recorder.Body)
@@ -1135,25 +1691,19 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 		t.Fatalf("the root's architect's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
 
-	want := []intake.Fact{
-		givenPlan("LEGION-209", 1, sub.token, childDoc, 1, implementerReviewer...),
-		givenPlan("LEGION-209", 1, root.token, childDoc, 3, implementerReviewer...),
+	requireSelectedVersion(t, statuses, "LEGION-209", childDoc, 3)
+	if len(statuses.requests) != 2 || statuses.requests[0].write.PlanDocument.Version != 1 || statuses.requests[1].write.PlanDocument.Version != 3 {
+		t.Fatalf("unexpected plan selections: %+v", statuses.requests)
 	}
-	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("facts = %#v, want %#v: the sub-architect's plan while it owned the issue, then the root's, and no fact of the refused calls", got, want)
-	}
+	assertNoPositionalRegistration(t, h, facts, "LEGION-209")
 }
 
 func stopTask(h *harness, grant, issue, task string) *httptest.ResponseRecorder {
 	return h.request(http.MethodPost, "/legion/v1/tasks/stop", map[string]any{"grantId": grant, "issue": issue, "task": task}, nil)
 }
 
-// stop_task is the owner's stop of one task of a recorded issue: the architect of the
-// issue's tree asks for it, and the route records the one fact the workflow stops the task by
-// (intake.TaskStopped), each request its own, so a task stopped, started again by a later version
-// and stopped once more is stopped twice. Whether the plan holds the task and whether it is done
-// is the workflow's to answer, in the words the route writes as they came.
 func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
+	t.Parallel()
 	h, facts, _ := planHarness(t)
 	seedIssueAt(t, h, "LEGION-500", phase.Implementing)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1171,7 +1721,6 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 			t.Fatalf("stop task a = %d %s, want 200 {}", stopped.Code, stopped.Body)
 		}
 	}
-	// The fact carries the generation the route read, which the workflow judges again.
 	stop := intake.TaskStopped{Issue: "LEGION-208", Task: "a", By: architect.token, Generation: 1}
 	if got, want := facts.recorded(), []intake.Fact{stop, stop}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: each stop its own fact", got, want)
@@ -1183,31 +1732,20 @@ func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
 	}
 }
 
-// ownerKeyedSteps is a plan's steps that name role with the key owner, which this release does
-// not carry out for any role but acceptance: implementer role:owner, or role:owner reviewer for an
-// implementation role, so the key is the plan's cause.
 func ownerKeyedSteps(role string, typ plan.Type) string {
 	if typ == plan.TypeImplementation {
 		return role + ":owner reviewer"
 	}
-	return "implementer " + role + ":owner"
+	attester := "tester"
+	if role == attester {
+		attester = "reviewer"
+	}
+	return "implementer " + role + ":owner " + attester
 }
 
-// Each plan this release does not carry out yet is refused through register_plan with 409
-// PLAN_REFUSED, each reason saying it does not carry it out yet, and no fact is recorded: one plan
-// for each family the release refuses (plan.Supported), (a) a key owner on a role but acceptance,
-// one row for each role plan.BuiltinRoles lists but acceptance, built from the roles themselves so
-// that a new role gets its row (ownerKeyedSteps), (b1) acceptance with no key, (b2) acceptance with
-// another key, (c) no step implementer, (d) a review step before any implementer and (f) an
-// acceptance with no step before it. Its family (a) rows are built from Legion's own roles
-// (plan.BuiltinRoles), so none names a role of the deployment or a role a plan defines.
-// A plan's role block is taken (plan.Supported refuses none), and the key owner on a step of a role
-// the plan defines is refused by the same cause as on one of Legion's (plan.stepReasons).
-//
-// The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
-// each registration taken.
 func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
-	h, facts, statuses := planHarness(t)
+	t.Parallel()
+	h, facts, statuses := authoredPlanHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	type family struct{ name, steps string }
 	roles := plan.BuiltinRoles()
@@ -1226,7 +1764,7 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		family{name: "acceptance with no key", steps: "implementer reviewer acceptance"},
 		family{name: "acceptance with another key", steps: "implementer reviewer acceptance:x"},
 		family{name: "no step implementer", steps: "tester"},
-		family{name: "a review step before any implementer", steps: "reviewer implementer"},
+		family{name: "a review step before any implementer", steps: "reviewer implementer tester"},
 		family{name: "an acceptance with no step before it", steps: "acceptance"},
 	)
 	for i, family := range families {
@@ -1241,89 +1779,60 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		var refusal PlanRefusal
 		decodeInto(t, answer, &refusal)
 		if !slices.ContainsFunc(refusal.Reasons, func(reason PlanReason) bool {
-			return strings.Contains(reason.Reason, "does not carry it out yet")
+			return reason.Reason == "Give each runnable task one role and name its prerequisites in needs."
 		}) {
-			t.Errorf("register %s (%s) is refused with %+v, want a reason that this release does not carry it out yet", family.name, family.steps, refusal)
+			t.Errorf("register %s (%s) is refused with %+v, want the typed authoring rule", family.name, family.steps, refusal)
 		}
 	}
-	if got := facts.recorded(); len(got) != 0 {
-		t.Fatalf("refused registrations recorded %#v, want nothing", got)
+	if len(statuses.requests) != 0 || statuses.snapshots[typedPlanIssue] != nil {
+		t.Fatal("fresh positional plans reached selection")
 	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
 
 func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		t.Fatal("LEGION_TEST_PG_DSN is required for the staged registration proof")
 	}
 	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
 		t.Run(joined, func(t *testing.T) {
-			w := newPlanWorld(t, true)
-			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
-			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1)
-			if answer.Code != http.StatusConflict {
-				t.Fatalf("status = %d, want 409; body %s", answer.Code, answer.Body)
+			const issue = "LEGION-208"
+			h, facts, client := taskRegistrationHarness(t)
+			grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+			client.givePlan(planDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
+			client.givePlan(planDoc, 2, taskBlock("a", "implementer "+strings.ReplaceAll(joined, "+", " ")+" acceptance:owner"))
+			for _, version := range []int{1, 2} {
+				assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, version),
+					PlanReason{Reason: "Give each runnable task one role and name its prerequisites in needs."})
+				if client.writes != 0 || client.snapshot.Plan != nil {
+					t.Fatalf("positional version %d wrote a selected plan: %+v", version, client.snapshot.Plan)
+				}
 			}
-			var refusal PlanRefusal
-			decodeInto(t, answer, &refusal)
-			want := PlanReason{Task: "a", Reason: "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."}
-			if refusal.Code != "PLAN_REFUSED" || len(refusal.Reasons) != 1 ||
-				refusal.Reasons[0].Task != want.Task || refusal.Reasons[0].Reason != want.Reason {
-				t.Fatalf("joined plan refusal = %+v, want PLAN_REFUSED with the one reason %+v, naming the task and the join", refusal, want)
-			}
-			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
-				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)
-			}
-
-			serial := "implementer " + strings.ReplaceAll(joined, "+", " ") + " acceptance:owner"
-			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", serial))
-			answer = registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
-			if answer.Code != http.StatusOK {
-				t.Fatalf("otherwise identical serial plan = %d %s, want 200", answer.Code, answer.Body)
-			}
-			wantVersions := []versionRow{ownersVersion(2, w.root)}
-			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, wantVersions) {
-				t.Fatalf("accepted serial plan versions = %+v, want %+v persisted", got, wantVersions)
-			}
-			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
-				t.Fatalf("accepted serial plan tasks = %v, want task a persisted", got)
-			}
+			assertNoPositionalRegistration(t, h, facts, issue)
 		})
 	}
 }
 
-// A refusal prints configured model entries to an API caller. A token-shaped configured value
-// is named by its entry number, never echoed; the same raw value remains valid model membership.
-// The deployment gives no roles, so the server defaults them to Legion's own, and that default
-// must keep the deployment's models and their shown list.
 func TestRegisterPlanWithholdsTokenShapedConfiguredModels(t *testing.T) {
+	t.Parallel()
 	pasted := "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"
 	deployment := (config.Config{Models: []string{"m-one", pasted, "provider/gpt-4o"}}).Deployment()
-	deployment.Roles = nil
-	h, facts, statuses := planHarness(t)
-	h.handler = NewServer("127.0.0.1", 8437, Options{
-		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{facts}, Dispatch: statuses,
-		Deployment: deployment,
-	}).Handler
-	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
-	role := dispatch.DocumentBlock{ID: "prober", Type: plan.RoleBlockType,
-		Attributes: map[string]string{"type": "testing", "model": "m-missing"}, Text: "Probe the change."}
-	statuses.givePlan(planDoc, 4, role, taskBlock("a", "implementer prober"))
-	answer := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
+	h, facts, d := authoredPlanHarness(t, func(o *Options) { o.Deployment = deployment })
+	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
+	role := roleBlock("prober", plan.TypeTesting)
+	role.Attributes["model"] = "m-missing"
+	d.giveAuthoredPlan(planDoc, 1, role, authoredPlanBlock("a", "prober"))
+	answer := registerPlan(h, grant, typedPlanIssue, planDoc, 1)
 	body := answer.Body.String()
-	assertPlanRefused(t, answer, PlanReason{Task: "a", Reason: "step 2 of task a names the role prober, whose model m-missing the deployment does not list; it lists m-one, models entry 2, provider/gpt-4o."})
+	requireRegisteredPlan(t, answer, 1, "a")
+	if selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1); len(selected.Tasks) != 1 || selected.Tasks[0].Model != "m-missing" {
+		t.Fatal("the selected plan lost the requested model before launch")
+	}
 	for i := 0; i+8 <= len(pasted); i++ {
 		if strings.Contains(body, pasted[i:i+8]) {
-			t.Fatalf("the refusal printed part of a fake token-shaped configured model: %s", answer.Body)
+			t.Fatal("the response exposed a fragment of an unrelated configured model")
 		}
 	}
-	if len(facts.recorded()) != 0 {
-		t.Fatal("the refused plan recorded a fact")
-	}
-	role.Attributes["model"] = pasted
-	statuses.givePlan(planDoc, 5, role, taskBlock("a", "implementer prober"))
-	if accepted := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 5); accepted.Code != http.StatusOK {
-		t.Fatalf("the raw configured model lost membership: %d %s", accepted.Code, accepted.Body)
-	}
+	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }

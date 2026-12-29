@@ -11,22 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// Where an event never arrives, Dispatch's own timers bring the record up to date with reads
-// after five minutes. Two of its five-minute GitHub readers run in duty.RunJittered:
-// architecture.Run on architecture.SyncInterval, and delivery.Reconcile.Run on
-// delivery.ReconcileInterval. This drives duty.RunJittered with each of those constants on a
-// synctest fake clock for twenty intervals and measures the wait between passes: no wait may be
-// longer than the interval, whatever the jitter draws. The control fixes the draw to zero, which
-// makes every wait the interval itself; the loop's own draw is the random one a deployment makes;
-// and the largest draw fixes it at the top of its range, which gives the shortest wait the loop
-// leaves, and gave the longest, just under 1.1 intervals, where the draw was added to the
-// interval.
-//
-// It names nothing but fixJitter, passClock, duty.RunJittered and the two constants, so the same
-// file runs against a build whose waits overran the interval and shows the overrun there.
+//nolint:paralleltest // its rows fix duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
-	// Not parallel: its rows fix duty.JitterN (fixJitter), the package variable every jittered
-	// wait reads.
 	for _, loop := range []struct {
 		name     string
 		interval time.Duration
@@ -37,7 +23,6 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 		t.Run(loop.name, func(t *testing.T) {
 			for _, tc := range []struct {
 				name string
-				// draw fixes the jitter's draw for its bound; nil keeps the loop's own.
 				draw func(n time.Duration) time.Duration
 			}{
 				{"control_no_jitter", func(time.Duration) time.Duration { return 0 }},
@@ -57,8 +42,6 @@ func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {
 							duty.RunJittered(ctx, loop.interval, func() bool { return false }, func(context.Context, time.Time) { passes.record() })
 						}()
 						synctest.Sleep(20 * loop.interval)
-						// Inline rather than woken_test.go's stop, so this file still names only
-						// what the comment above lists and runs against an older build.
 						cancel()
 						synctest.Wait()
 						select {

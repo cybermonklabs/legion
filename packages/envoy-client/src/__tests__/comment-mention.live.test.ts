@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import type { CommentRead } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
   type DispatchStack,
@@ -8,29 +10,15 @@ import {
   startDispatchStack,
 } from "../../test/dispatch-stack";
 
-// A comment's --mention over the whole path it travels: the real `dispatch` CLI of this checkout,
-// run as a child process against a real Dispatch server of this checkout, on a database of its
-// own. The unit rows (dispatch-execute.test.ts) prove the request the command builds from the
-// flag, and the server's own Go rows prove what Dispatch does with a mention it is handed; neither
-// proves that the field the command fills is the field the server records an attempt for, which
-// is what the row below posts a real comment to find out.
-
 const { PATH: SHELL_PATH } = process.env;
 
-/** The CLI entry the row runs, as an agent's shell reaches it: this checkout's own `dispatch`. */
 const ENTRY = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 
-/** The person who owns the project and the issue, as the server's header identity names them. */
 const PERSON = "alice";
-/** The session the CLI acts as, and so the comment's author. */
 const SESSION = "session-comment-mention-live";
-/** The project the row makes its issue in. */
 const PROJECT = "MENTION";
-/** The role the comment mentions. */
 const TARGET = "role:legion-infra-infra-1-architect";
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
-// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
@@ -38,7 +26,7 @@ describe.skipIf(!dispatchStackEnabled)(
   () => {
     let stack: DispatchStack | undefined;
 
-    const { asPerson, createIssue } = dispatchCliLive({
+    const { asPerson, createIssue, runAs } = dispatchCliLive({
       stack: () => stack,
       session: SESSION,
       person: PERSON,
@@ -46,13 +34,12 @@ describe.skipIf(!dispatchStackEnabled)(
       directories,
     });
 
-    /** The real CLI's `dispatch comment` on the issue, run as an agent's shell runs it, and the
-     *  id of the comment it posted. A refusal, or anything on standard error, fails the row. */
     async function comment(issue: string, body: string, mention: string): Promise<string> {
       if (stack === undefined) throw new Error("the Dispatch stack did not start");
       const argv = ["comment", "--issue", issue, "--body", body, "--mention", mention];
       const child = Bun.spawn([process.execPath, ENTRY, ...argv], {
         env: {
+          ...bunCacheOff,
           PATH: SHELL_PATH,
           HOME: directories.state,
           DISPATCH_STATE_DIR: directories.state,
@@ -78,6 +65,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       stack = await startDispatchStack({ work: directories.stack });
       await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
     }, 600_000);
@@ -90,17 +78,69 @@ describe.skipIf(!dispatchStackEnabled)(
 
       const id = await comment(issue.key, "Over to you.", TARGET);
 
-      // The mention's first attempt commits with the comment itself (createCommentFor), so the
-      // read that follows the command's answer already holds it, whatever its send did since.
       const read = await asPerson<CommentRead>("GET", `/api/v1/comments/${id}`);
       const attempts = (read.comment.deliveries ?? []).filter(
         (attempt) => attempt.target === TARGET
       );
-      // The line the run prints is what Dispatch recorded of the attempt.
       console.log(`comment ${id} delivery attempts for ${TARGET}: ${JSON.stringify(attempts)}`);
       expect(read.comment.mentions?.map((mention) => mention.target)).toEqual([TARGET]);
       expect(attempts).toHaveLength(1);
       expect(attempts[0]).toMatchObject({ comment_id: id, target: TARGET, attempt: 1 });
     }, 120_000);
+
+    test("a bare --reply-to to an issue's comment is stored as its reply on that issue", async () => {
+      const issue = await createIssue(PROJECT, "Choose the branch that ships");
+      const root = await comment(issue.key, "Which branch ships?", TARGET);
+
+      const run = await runAs(SESSION, "comment", ["--reply-to", root, "--body", "main."]);
+
+      expect(run.code, run.stdout + run.stderr).toBe(0);
+      const { replies } = await asPerson<CommentRead>("GET", `/api/v1/comments/${root}`);
+      expect(replies).toMatchObject([
+        {
+          issue_key: issue.key,
+          reply_to: root,
+          body: "main.",
+          author: { kind: "session", id: SESSION },
+        },
+      ]);
+    });
+
+    test("dispatch read --comment prints an issue comment's thread", async () => {
+      const issue = await createIssue(PROJECT, "Say when the deploy is done");
+      const root = await comment(issue.key, "Is the deploy done?", TARGET);
+      const answered = await runAs(SESSION, "comment", [
+        "--issue",
+        issue.key,
+        "--reply-to",
+        root,
+        "--body",
+        "Done at noon.",
+      ]);
+      expect(answered.code, answered.stdout + answered.stderr).toBe(0);
+
+      const read = await runAs(SESSION, "read", ["--comment", root]);
+
+      expect(read.code, read.stdout + read.stderr).toBe(0);
+      expect(read.stdout).toContain("Body: Is the deploy done?");
+      expect(read.stdout).toContain(`· session ${SESSION}`);
+      expect(read.stdout).toContain("Body: Done at noon.");
+    });
+
+    test("a message's id names no comment, to a bare --reply-to or to read --comment", async () => {
+      const issue = await createIssue(PROJECT, "Keep a message a message");
+      const posted = await runAs(SESSION, "message", ["--issue", issue.key, "--body", "Shipped."]);
+      const message = /^Posted message ([0-9a-f-]{36})/.exec(posted.stdout)?.[1];
+      if (message === undefined) throw new Error(`dispatch message printed: ${posted.stdout}`);
+
+      const reply = await runAs(SESSION, "comment", ["--reply-to", message, "--body", "Seen."]);
+      const read = await runAs(SESSION, "read", ["--comment", message]);
+
+      for (const refused of [reply, read]) {
+        expect(refused.code, refused.stdout).toBe(1);
+        expect(refused.stdout).toContain(`this Dispatch holds no comment ${message}`);
+      }
+      expect(await asPerson<unknown[]>("GET", `/api/v1/issues/${issue.key}/comments`)).toEqual([]);
+    });
   }
 );

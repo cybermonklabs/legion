@@ -1,24 +1,141 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# Job test-arm64: the package's test script (`bun run test`): the design rules over the files each
-# row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
+_UNIT_TESTS = [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+]
+
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
+    size = "small",
+    srcs = glob(_UNIT_TESTS),
+    bun_args = [
+        "--timeout",
+        "60000",
+    ],
     data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ),
+        [
+            "checks/**",
+            "src/**",
+            "test/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
+        "bunfig.toml",
+        "package.json",
+        "tsconfig.json",
+    ],
+    script = None,
 )
 
-# Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    data = glob(["**"]),
+    size = "small",
+    data = glob([
+        "checks/**/*.ts",
+        "consumer/**/*.ts",
+        "consumer/**/*.tsx",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "test/**/*.ts",
+    ]) + [
+        "package.json",
+        "playwright.config.ts",
+        "tsconfig.json",
+    ],
+    tools = ["node"],
 )
 
-# The sources a package that imports @legion/design reads: the checks and the theme, the manifest,
-# whose exports map names them, and its tsconfig.json.
+bun_build(
+    name = "consumer_page",
+    srcs = glob(
+        [
+            "consumer/**",
+            "src/**",
+        ],
+        exclude = _UNIT_TESTS,
+    ) + [
+        "package.json",
+        "tsconfig.json",
+    ],
+    command = [
+        "bun",
+        "x",
+        "vite",
+        "build",
+        "--config",
+        "consumer/vite.config.ts",
+        "--emptyOutDir",
+        "--outDir",
+        "../consumer_page",
+    ],
+    memory = 2300,
+    out_dir = "consumer_page",
+)
+
+_CONSUMER_SHARDS = [
+    (
+        project,
+        "%d/%d" % (shard, total),
+        cpus,
+    )
+    for project, total, cpus in [
+        ("chromium", 4, 7),
+        ("webkit", 8, 8),
+    ]
+    for shard in range(
+        1,
+        total + 1,
+    )
+]
+
+[
+    bun_script_test(
+        name = "consumer_browser_shard_%d" % target,
+        size = "small",
+        command = [
+            "scripts/consumer-browser.sh",
+            "%d" % target,
+            project,
+            shard,
+        ],
+        data = glob(
+            [
+                "consumer/**",
+                "src/**",
+            ],
+            exclude = _UNIT_TESTS,
+        ) + [
+            "package.json",
+            "playwright.config.ts",
+            "scripts/consumer-browser.sh",
+            "scripts/row-lists.ts",
+            "scripts/shard-weights.json",
+            "tsconfig.json",
+            ":consumer_page",
+        ],
+        directory = "packages/design",
+        env = {
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
+        },
+        tags = [
+            "browser",
+            "cpu:%d" % cpus,
+            "e2e-lane:design-consumer",
+            "e2e-shard:%d" % target,
+            "x86_64",
+        ],
+        tools = [
+            "node",
+            "playwright_" + project,
+        ],
+    )
+    for target, (project, shard, cpus) in enumerate(_CONSUMER_SHARDS, 1)
+]
+
 filegroup(
     name = "srcs",
     srcs = glob(
@@ -28,6 +145,7 @@ filegroup(
         ],
         exclude = [
             "**/*.test.ts",
+            "**/*.test.tsx",
             "checks/fixtures/**",
         ],
     ) + [
@@ -37,15 +155,18 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+filegroup(
+    name = "contrast_inputs",
+    srcs = [
+        "checks/contrast.ts",
+        "package.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+all_files()
