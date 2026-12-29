@@ -19,9 +19,12 @@ def _file_hash(path):
 
 # (family, package_dir relative to repo root, npm name, pre_build script or None)
 FAMILIES = [
-    ("pi_envoy", "packages/pi-envoy", "@sjawhar/pi-envoy", None),
-    ("pi_legion", "packages/pi-legion", "@sjawhar/pi-legion", None),
-    ("pi_dispatch", "plugins/pi-dispatch", "@sjawhar/pi-dispatch", None),
+    ("pi_envoy", "packages/pi-envoy", "@sjawhar/pi-envoy",
+     ".github/scripts/release-pack-prebuild-pi-envoy.sh"),
+    ("pi_legion", "packages/pi-legion", "@sjawhar/pi-legion",
+     ".github/scripts/release-pack-prebuild-pi-legion.sh"),
+    ("pi_dispatch", "plugins/pi-dispatch", "@sjawhar/pi-dispatch",
+     ".github/scripts/release-pack-prebuild-pi-dispatch.sh"),
     ("claude_envoy", "packages/claude-envoy", "@sjawhar/claude-envoy",
      ".github/scripts/release-pack-prebuild-claude.sh"),
     ("codex_envoy", "packages/claude-envoy/codex", "@sjawhar/codex-envoy",
@@ -187,40 +190,78 @@ def _stage_working_copy(tmpdir_path):
 
 
 def _pack_family(work, tmpdir_path, pkg_dir, pre_build, dest):
-    """Pack a package using the same steps as release-pack-decision.sh."""
-    manifest = pkg_dir / "package.json"
-    saved = manifest.read_text()
-    pack_from = pkg_dir
+    """Pack a package using the same steps as release-pack-decision.sh.
+
+    Creates an isolated copy of the staged tree (matching the decision
+    script's tar pipe), stamps version and repository.url, runs the
+    production prebuild, and packs with bun pm pack.  The staged work
+    tree is not modified.
+    """
+    version = "0.0.1"
+    rel_pkg = str(pkg_dir.relative_to(work))
+    isolated = Path(tmpdir_path) / f"isolated-{pkg_dir.name}"
+    if isolated.exists():
+        shutil.rmtree(isolated)
+    isolated.mkdir()
     staging = Path(tmpdir_path) / f"staging-{pkg_dir.name}"
     staging.mkdir(exist_ok=True)
-    try:
-        if pre_build:
-            result = subprocess.run(
-                ["bash", str(work / pre_build), str(work),
-                 str(pkg_dir.relative_to(work)), str(staging), "0.0.1"],
-                capture_output=True, text=True, cwd=str(work), timeout=180)
-            if result.returncode != 0:
-                raise RuntimeError(f"pre-build failed for {pkg_dir}: {result.stderr}")
-            if (staging / "pack-from").is_dir():
-                pack_from = staging / "pack-from"
-        else:
-            data = json.loads(manifest.read_text())
-            extensions = (data.get("omp") or {}).get("extensions")
-            if extensions and not all(e.startswith("dist/") for e in extensions):
-                new_ext = [f"dist/{Path(ext).stem}.js" for ext in extensions]
-                data["omp"]["extensions"] = new_ext
-                manifest.write_text(json.dumps(data, indent=2))
+
+    # Create isolated copy via tar, matching decision script lines 125-126.
+    subprocess.run(
+        ["bash", "-c",
+         "tar -cf - --hard-dereference"
+         " --exclude=.git --exclude=node_modules"
+         ' -C "$1" . | tar -xf - -C "$2"',
+         "_", str(work), str(isolated)],
+        check=True, capture_output=True)
+
+    # Install dependencies from the lockfile inside the isolated tree,
+    # matching decision script line 131.
+    subprocess.run(
+        ["bun", "install", "--frozen-lockfile", "--ignore-scripts"],
+        check=True, capture_output=True, cwd=str(isolated), timeout=180)
+
+    iso_pkg = isolated / rel_pkg
+    manifest = iso_pkg / "package.json"
+
+    # Stamp version and repository.url, matching decision script lines 139-142.
+    url_result = subprocess.run(
+        ["bash", str(isolated / ".github/scripts/repo-paths.sh"),
+         "repository_url"],
+        capture_output=True, text=True, cwd=str(isolated), check=True)
+    url = url_result.stdout.strip()
+    stamp_result = subprocess.run(
+        ["jq", "--arg", "v", version, "--arg", "u", url,
+         ".version = $v | .repository.url = $u"],
+        input=manifest.read_text(), capture_output=True, text=True, check=True)
+    manifest.write_text(stamp_result.stdout)
+
+    # Stamp host descriptors, matching decision script lines 146-151.
+    for hd in (".codex-plugin", ".claude-plugin", ".omp-plugin"):
+        host_file = iso_pkg / hd / "plugin.json"
+        if host_file.is_file():
+            host_stamp = subprocess.run(
+                ["jq", "--arg", "v", version, ".version = $v"],
+                input=host_file.read_text(),
+                capture_output=True, text=True, check=True)
+            host_file.write_text(host_stamp.stdout)
+
+    pack_from = iso_pkg
+    if pre_build:
         result = subprocess.run(
-            ["bun", "pm", "pack", "--destination", str(dest)],
-            capture_output=True, text=True, cwd=str(pack_from), timeout=120)
+            ["bash", str(isolated / pre_build), str(isolated),
+             rel_pkg, str(staging), version],
+            capture_output=True, text=True, cwd=str(isolated), timeout=180)
         if result.returncode != 0:
-            raise RuntimeError(f"bun pm pack failed in {pack_from}: {result.stderr}")
-    finally:
-        manifest.write_text(saved)
-        for artifact in ("dist", "legion"):
-            path = pkg_dir / artifact
-            if path.exists():
-                shutil.rmtree(path)
+            raise RuntimeError(f"pre-build failed for {rel_pkg}: {result.stderr}")
+        if (staging / "pack-from").is_dir():
+            pack_from = staging / "pack-from"
+
+    result = subprocess.run(
+        ["bun", "pm", "pack", "--destination", str(dest)],
+        capture_output=True, text=True, cwd=str(pack_from), timeout=120)
+    if result.returncode != 0:
+        raise RuntimeError(f"bun pm pack failed in {pack_from}: {result.stderr}")
 
 
 def _ensure_stage(stage_families=None):
