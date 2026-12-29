@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `markstore.Value.Stored` is the time at which the store took an entry, on each reading of `Read`, `Since` and
+  `MarksOf`. An older end of a mark that lands late can take the place of a newer one with an earlier time in it, so a
+  service that counts from an end counts from the later of the two. It is zero where the server does not say it.
+time: 2026-12-29T23:05:00Z
+custom:
+  Issue: INFRA-9512

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -33,11 +34,12 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 	return StreamSummary{ID: id, LastSeq: info.State.LastSeq}, nil
 }
 
-// StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
-// nil. The zero StreamValue is a subject that holds nothing.
+// StreamValue is one stored message of a key-value stream, and Stored is when the stream took it. Marker reports a
+// deleted key, whose Data is nil. The zero StreamValue is a subject that holds nothing.
 type StreamValue struct {
 	Subject string
 	Seq     uint64
+	Stored  time.Time
 	Marker  bool
 	Data    []byte
 }
@@ -153,10 +155,11 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	var got struct {
 		Error   *jetstream.APIError `json:"error,omitempty"`
 		Message *struct {
-			Subject  string `json:"subject"`
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs,omitempty"`
-			Data     []byte `json:"data,omitempty"`
+			Subject  string    `json:"subject"`
+			Sequence uint64    `json:"seq"`
+			Time     time.Time `json:"time"`
+			Header   []byte    `json:"hdrs,omitempty"`
+			Data     []byte    `json:"data,omitempty"`
 		} `json:"message,omitempty"`
 	}
 	if err := json.Unmarshal(answer.Data, &got); err != nil {
@@ -169,7 +172,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 	if got.Message == nil {
 		return StreamValue{}, errors.New("the stream's answer holds no message")
 	}
-	value := StreamValue{Subject: got.Message.Subject, Seq: got.Message.Sequence}
+	value := StreamValue{Subject: got.Message.Subject, Seq: got.Message.Sequence, Stored: got.Message.Time}
 	if len(got.Message.Header) > 0 {
 		header, err := nats.DecodeHeadersMsg(got.Message.Header)
 		if err != nil {

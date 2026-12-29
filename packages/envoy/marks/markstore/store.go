@@ -41,11 +41,14 @@ func New(conn *nats.Conn, writer string, unreadable *metrics.Counter) (*Store, e
 }
 
 // Value is what the store holds under one key: its bytes, nil where the key is missing, and the revision
-// on which the next write of the key is conditional. IsUnreadable says that the store lists the key and
-// does not return it, so nobody knows its bytes.
+// on which the next write of the key is conditional. Stored is when the store took it, or the removal of the key. An older
+// end that was on its way can take the place of a newer one, and then only this time tells that it is not over for as long
+// as it says. It is zero where the server does not say it, and nobody knows then how long that end has stood.
+// IsUnreadable says that the store lists the key and does not return it, so nobody knows its bytes.
 type Value struct {
 	Data         []byte
 	Revision     uint64
+	Stored       time.Time
 	IsUnreadable bool
 }
 
@@ -131,5 +134,9 @@ func (s *Store) value(ctx context.Context, key string) (Value, error) {
 	if errors.Is(err, bus.ErrUnreadableSubject) {
 		return Value{IsUnreadable: true}, nil
 	}
-	return Value{Data: stored.Data, Revision: stored.Seq}, err
+	return valueOf(stored), err
+}
+
+func valueOf(stored bus.StreamValue) Value {
+	return Value{Data: stored.Data, Revision: stored.Seq, Stored: stored.Stored}
 }
