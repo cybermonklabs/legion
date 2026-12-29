@@ -30,6 +30,7 @@ type report struct {
 	Sizing             *reportSizing        `json:"sizing,omitempty"`
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
 	Readings           *reportReadings      `json:"readings,omitempty"`
+	SearchSlots        *searchSlotReadings  `json:"search_slots,omitempty"`
 }
 
 type reportCPU struct {
