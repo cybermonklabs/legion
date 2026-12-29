@@ -1,0 +1,35 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -293,8 +293,6 @@
+ 		switch {
+ 		case forward.skip != "":
+ 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+-		case held.pastRoleLimit(deps.now()):
+-			cannot = append(cannot, cannotKeep{held: held, tell: rolesend.TellCopyPastLimit})
+ 		case forward.err != nil:
+ 			deps.countRoleForwardHeld(forward.heldState)
+ 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
+@@ -337,6 +335,10 @@
+ 		default:
+ 			verdict = judgeSend(ctx, deps, err, "the stand-in of an expired copy", attrs...)
+ 		}
++		if verdict.outcome != sendReached && item.held.pastRoleLimit(deps.now()) {
++			cannot = append(cannot, cannotKeep{held: item.held, tell: rolesend.TellCopyPastLimit})
++			continue
++		}
+ 		switch verdict.outcome {
+ 		case sendReached:
+ 			if item.forward.keptFor != "" || item.forward.storedByRoleService() {
+--- a/packages/envoy/internal/dispatch/outbox/role_service.go
++++ b/packages/envoy/internal/dispatch/outbox/role_service.go
+@@ -82,10 +82,7 @@
+ 
+ func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, held expiredCopy, item contracts.Envelope, after <-chan bool, attrs []any) (answer <-chan error, passed <-chan bool) {
+ 	answered, pass := make(chan error, 1), make(chan bool, 1)
+ 	send := func(item contracts.Envelope) error {
+-		if held.pastRoleLimit(deps.now()) {
+-			return errPastRoleLimit
+-		}
+ 		return <-f.sendThroughRoleService(ctx, deps, item)
+ 	}
+ 	go func() {

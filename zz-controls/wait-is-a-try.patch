@@ -1,0 +1,14 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_tries.go
++++ b/packages/envoy/internal/dispatch/outbox/role_tries.go
+@@ -40,10 +40,7 @@
+ 		errors.Is(err, errPastRoleLimit):
+ 		return nil
+ 	case f.err != nil:
+-		if f.heldState != heldStateUnresolved && f.heldState != heldStateUndated {
+-			return nil
+-		}
+-		return &roleTry{reason: f.err.Error()}
++				return &roleTry{reason: f.err.Error()}
+ 	case f.service != nil:
+ 		answered := f.service.answered.Load()
+ 		switch {

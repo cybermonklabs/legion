@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/outbox/publisher.go
++++ b/packages/envoy/internal/dispatch/outbox/publisher.go
+@@ -1260,7 +1260,7 @@
+ 			where r.tried_ago is not null or r.id in (select event_id from recorded)
+ 			order by r.id, r.kind, r.addressee
+ 			on conflict (event_id, addressee_kind, md5(addressee)) do update set
+-				first_tried_at = coalesce(held.first_tried_at, excluded.first_tried_at),
++				first_tried_at = excluded.first_tried_at,
+ 				last_try_reason = case when held.last_try_reason = $27 then held.last_try_reason else excluded.last_try_reason end
+ 			where excluded.first_tried_at is not null
+ 		)`+arms+`
