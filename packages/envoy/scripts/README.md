@@ -1,5 +1,16 @@
 # Envoy diagnostic scripts
 
+## PostgreSQL client URLs
+
+`lib/pg-url.sh` keeps a database password out of a client's arguments and supplies it through the child's `PGPASSWORD`.
+It refuses a removal that changes the URL's authority or makes malformed password syntax valid, an unsupported `sslpassword`, or a supplied password beside a decoded `service` query parameter or any exported `PGSERVICE`, even an empty one.
+A service profile can override `PGPASSWORD`, so extracting a URL password in that case would change authentication.
+`PGSERVICEFILE` alone selects no profile and remains supported, as does service selection without a URL password.
+An unexported `PGSERVICE` shell variable does not select a profile for a child process and remains allowed.
+The Go, Python and TypeScript splitters share `fixtures/pg-url.json`; their client launchers enforce the same ambient-service refusal.
+They refuse any raw `?` in the user name, since a URL parser such as Go's `net/url` ends the host at the first `?`.
+`lib/pg-url.sh` takes one, since `psql` reads the user information up to the `@`, and refuses a raw `?` before the `@` only where an `=` or `&` follows it: there `psql` would read a query's password as part of the user name.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs
@@ -1084,7 +1095,7 @@ Each of its lines is a JSON array of an import path, a test name and the reason 
 The table is one single-quoted shell word, so a line writes an apostrophe `\u0027`.
 Where another target runs the test, the reason names that target by its label: `tools/inventory` takes the skip for no gap only where the target a line names ended the test in the same run.
 A test that skips in every CI run of a target can instead leave that target by name: `api_test` and `api_norace_test` leave out the tests of `internal/dispatch/api/test_membership/on_request` (the timing lane's `DISPATCH_BENCH_TIMING` rows, the `DISPATCH_APPEND_COST` measurement, the `DISPATCH_SEARCH_WORKERS_MEASURE` measurement, `TestSearchReadsOnCorpus`, the `DISPATCH_RECORD_GOLDENS` recorder, the two `DISPATCH_PRIORITIES_HEAVY` measurements and the two tests of the priorities seed, `DISPATCH_PRIORITIES_CORPUS_URL` and `DISPATCH_PRIORITIES_ANSWER_FILE`), so no CI shard of them reports their skips.
-`go test -run` with a test's variable set still runs it as before. `api_on_request_test`, tagged `manual`, runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api:api_on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, as it was past the 300 s of `api_norace_test`, so run it with `go test` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap it also had in `api_test`, so run it with `go test` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test` and its variable.
+`go test -tags testhooks -run` with a test's variable set still runs it as before. `api_on_request_test`, tagged `manual`, runs the group in Bazel with the variables passed through, under the small, short, 60 s budget; only the timing rows can pass there (`bazel test --test_env=DISPATCH_BENCH_TIMING=1 //packages/envoy/internal/dispatch/api:api_on_request_test`), since the append-cost measurement runs for many minutes, past the target's 60 s deadline, as it was past the 300 s of `api_norace_test`, so run it with `go test -tags testhooks` and `DISPATCH_APPEND_COST=1`; the search workers' measurement loads the database for a minute, past the target's 60 s deadline and the 60 s default case cap it also had in `api_test`, so run it with `go test -tags testhooks` and `DISPATCH_SEARCH_WORKERS_MEASURE=1`; the corpus comparison needs `scripts/search-reads-compare.sh` and a corpus copy; the recorder records only in a checkout of its base commit; the two `DISPATCH_PRIORITIES_HEAVY` measurements each build a database of ten times the issues or the members, past the target's 60 s deadline, so run them with `go test -tags testhooks` and `DISPATCH_PRIORITIES_HEAVY=1`; and the two tests of the priorities seed need a database to fill and a file of answers from outside the test, so run each with `go test -tags testhooks` and its variable.
 `api-no-database-skips.sh`, the `check` of the API's no-database target, `scripts/e2e/lib/daemon-go-job-envoy.py` and `tools/inventory/evidence.py` read the same table off this script's text.
 A report that is missing, empty or no test2json stream, one that holds no test of the package that passed or failed (its tests all skipped, or its `TestMain` returned before it ran them), and an `EXPECTED_SKIPS` line the report must hold and does not, print `database_skips=UNKNOWN`, name what could not be read, and exit 1.
 A failed test fails the count.
@@ -1326,7 +1337,8 @@ in that package. By default, a `proxy-*.patch` must fail each of those tests in 
 proxy package's `TestMain`, the run of an HTTP/1.1 client and the run of an h2-only one: a named
 test that passes, skips or ends with no verdict in either run is not a catch, and the `FAIL:` line
 names the test and the run, and for a run with no verdict what ended it: its deadline or a kill,
-or the test binary itself, with its exit status. A `requests-*.patch` needs the Postgres
+or the test binary itself, with its exit status. A `requests-*.patch` and a
+`nats-session-path-*.patch` need the Postgres
 `BROKER_TEST_DATABASE_URL` names. Without one it is not run: it prints `UNKNOWN:`, the summary
 names it, and the run exits 3, so a check that reads the exit never takes a mutant nobody ran for a
 caught one.
@@ -1359,9 +1371,9 @@ run gives a verdict, so the catch would rest on the HTTP/1.1 run of the first na
 
 A `nats-*.patch` is a NATS mutant. It lives in the `testdata/mutants` of one of the packages the
 script's `NATS_MUTANT_PACKAGES` names: `natsgrant`, `natslayout`, `natslayout/reviewed`,
-`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/bus`, `infra/core`,
-`infra/gcp` and `infra/barrierread`. Its header names each package whose tests
-must fail, each followed by its tests:
+`natslayout/verify`, `natscensus`, `internal/cipher/natscallout`, `internal/cipher/sessionpath`,
+`internal/cipher/api`, `internal/cipher/oauth`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`infra/core`, `infra/gcp` and `infra/barrierread`. Its header names each package whose tests must fail, each followed by its tests:
 
 ```text
 # nats-<defect>: what the patch breaks, and why each named test sees it.
@@ -2360,7 +2372,7 @@ Bare reservation tags therefore never become comparison builds.
 `--commit` reads no release.
 `--commit HEAD` builds the current branch the same way.
 Without `--repo` or `--archive`, the script refuses a commit that is not an ancestor of `HEAD`.
-A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the rollback floor and so the oldest build that either test takes as the earlier side.
+A full build also refuses a commit older than the release `legion-envoy-v51.5.9`, the oldest build either test can run as the earlier side: an earlier release reads tables that this tree's migrations drop, so it does not start on the database the two share.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
 A full build holds `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
