@@ -75,6 +75,7 @@ go_test(
         "runs_order_test.go",
         "runs_test.go",
         "selection_test.go",
+        "status_wire_pins_test.go",
         "statuses_test.go",
         "stubs_test.go",
         "suite_facts_test.go",
