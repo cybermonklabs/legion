@@ -14,7 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -231,7 +231,7 @@ func TestCIPurgeBoundsThePurgeToTheInspectedStream(t *testing.T) {
 			if _, err := js.Publish(purgeCopySubject, []byte("before")); err != nil {
 				t.Fatal(err)
 			}
-			operator, err := bus.ConnectCIPurgeOperator([]string{url}, "unused on this server", natsgrant.OperatorInbox)
+			operator, err := envoybustest.ConnectCIPurgeOperator([]string{url}, "unused on this server", natsgrant.OperatorInbox)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -533,9 +533,9 @@ func TestCIPurgeWritesNoRowForARangeTheIntakeRecordedAfterItsInspection(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	epoch := bus.StreamEpoch(info.Created)
+	epoch := envoybustest.StreamEpoch(info.Created)
 	if _, err := db.Pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
-		values ($1, 0, $2, 0, now(), now())`, bus.DispatchCICopiesPosition, epoch); err != nil {
+		values ($1, 0, $2, 0, now(), now())`, envoybustest.DispatchCICopiesPosition, epoch); err != nil {
 		t.Fatal(err)
 	}
 	intake, err := db.Pool.Begin(ctx)
@@ -546,7 +546,7 @@ func TestCIPurgeWritesNoRowForARangeTheIntakeRecordedAfterItsInspection(t *testi
 	if err := cievents.LockCIGapRows(ctx, intake); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := intake.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, bus.DispatchCICopiesPosition); err != nil {
+	if _, err := intake.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, envoybustest.DispatchCICopiesPosition); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := intake.Exec(ctx, `lock table ci_event_gaps in share row exclusive mode`); err != nil {
@@ -668,7 +668,7 @@ func TestAShorterCIPurgeMarksWhatItRemovedOfAnEarlierRunsRow(t *testing.T) {
 	// The row a run of `ci-purge --seq 5` leaves when its purge fails
 	// (TestTheCIPurgeCommandWritesItsGapRowBeforeItPurges, "purge refused").
 	if _, err := db.Pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
-		values ($1, 1, 4, $2, $3, $4, $5, $6)`, bus.StreamEpoch(info.Created), failed.from, failed.to, failed.closed, failed.detected, delivery.CIGapPurged); err != nil {
+		values ($1, 1, 4, $2, $3, $4, $5, $6)`, envoybustest.StreamEpoch(info.Created), failed.from, failed.to, failed.closed, failed.detected, delivery.CIGapPurged); err != nil {
 		t.Fatal(err)
 	}
 	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
@@ -717,7 +717,7 @@ func TestAShorterCIPurgeLeavesTheIntakeNoSecondRowToWrite(t *testing.T) {
 	failed := purgeGapTimes{from: at.Add(-20 * time.Minute)}
 	failed.to, failed.closed, failed.detected = at.Add(-10*time.Minute), at.Add(-10*time.Minute), at.Add(-9*time.Minute)
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
-		values ($1, $2, $3, $4, $5, $6, $7, $8)`, bus.StreamEpoch(info.Created), int64(seqs[0]), int64(seqs[3]),
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`, envoybustest.StreamEpoch(info.Created), int64(seqs[0]), int64(seqs[3]),
 		failed.from, failed.to, failed.closed, failed.detected, delivery.CIGapPurged)
 	var out bytes.Buffer
 	from := time.Now().UTC().Truncate(time.Microsecond)
@@ -763,7 +763,7 @@ func TestAShorterAndAWiderCIPurgeAtOnceMarkEveryCopyTheyRemoved(t *testing.T) {
 	failed.to, failed.closed, failed.detected = failed.from.Add(time.Minute), failed.from.Add(time.Minute), failed.from.Add(2*time.Minute)
 	var id int64
 	if err := db.Pool.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
-		values ($1, 1, 4, $2, $3, $4, $5, $6) returning id`, bus.StreamEpoch(info.Created), failed.from, failed.to, failed.closed, failed.detected,
+		values ($1, 1, 4, $2, $3, $4, $5, $6) returning id`, envoybustest.StreamEpoch(info.Created), failed.from, failed.to, failed.closed, failed.detected,
 		delivery.CIGapPurged).Scan(&id); err != nil {
 		t.Fatal(err)
 	}

@@ -32,7 +32,17 @@ func isAncestor(root int) (bool, error) {
 	return found, err
 }
 
-func withServiceRequester(env []string, root int) ([]string, error) {
+// withServiceRequester is env with the variable that names root, or this process where it cannot. A
+// service keeps the value it was started with, which leads the helper to its session or to the
+// reason it has none; without one it takes an empty value, since the command's own services would
+// otherwise take the broker's value, another session's.
+func withServiceRequester(env []string, root int, service bool) ([]string, error) {
+	if service {
+		if !slices.ContainsFunc(env, isRequester) {
+			env = append(env, helper.RequesterVar+"=")
+		}
+		return env, nil
+	}
 	return withRequester(env, func() (string, error) {
 		if root != 0 && root != os.Getpid() {
 			value, err := helper.Requester(root)
@@ -50,9 +60,11 @@ func withRequester(env []string, name func() (string, error)) ([]string, error) 
 		value = ""
 		err = fmt.Errorf("naming the session's root in %s: %w", helper.RequesterVar, err)
 	}
-	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, helper.RequesterVar+"=") })
+	env = slices.DeleteFunc(env, isRequester)
 	return append(env, helper.RequesterVar+"="+value), err
 }
+
+func isRequester(entry string) bool { return strings.HasPrefix(entry, helper.RequesterVar+"=") }
 
 func walkAncestors(match func(pid int, comm string) bool) (int, bool, error) {
 	return walkAncestorsFrom(os.Getppid(), procCommAndParent, match)
