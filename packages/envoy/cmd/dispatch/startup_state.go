@@ -117,10 +117,11 @@ type startupState struct {
 	outboxPublisher *outbox.Outbox
 	outboxStopped   <-chan struct{}
 
-	listenerHub *pglisten.Hub
-	logWaker    *events.LogWaker
-	wakes       startupWakes
-	registered  atomic.Pointer[processes.Registration]
+	listenerHub             *pglisten.Hub
+	logWaker                *events.LogWaker
+	wakes                   startupWakes
+	privateProjectsCompared <-chan error
+	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
 	gitHubReadCopy         *githubreads.Copy
