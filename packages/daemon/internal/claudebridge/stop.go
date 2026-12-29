@@ -169,14 +169,21 @@ func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, wit
 		if b.mayRun(d) {
 			return b.refuseNotKnown(d)
 		}
-		d.refuse(codeWithdrawn, "withdrawn by a stop of turn "+b.turn)
+		b.refuseStopped(d, codeWithdrawn, "withdrawn by a stop of turn "+b.turn)
 		withdrawn = append(withdrawn, d)
 		return true
 	}
+	var captured []delivery
+	if b.pendingStop != nil {
+		captured = b.queue[:b.pendingStop.queued]
+	}
+	withdrawsSent := aborted || slices.ContainsFunc(captured, func(d delivery) bool { return d.message != "" })
 	b.taking = slices.DeleteFunc(b.taking, func(d delivery) bool {
 		switch {
 		case !d.stopped:
 			return false
+		case !d.correlated:
+			return withdrawsSent && withdraw(d)
 		case dropped:
 			return withdraw(d)
 		}
@@ -185,7 +192,6 @@ func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, wit
 	if b.pendingStop == nil || !aborted && len(withdrawn) == 0 && (!stepped || len(b.queue) == 0) {
 		return "nothing", nil
 	}
-	captured := b.queue[:b.pendingStop.queued]
 	if len(captured) == 0 {
 		return "stopped", withdrawn
 	}
@@ -195,6 +201,9 @@ func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, wit
 }
 
 func (b *bridge) mayRun(d delivery) bool {
+	if d.repeats != "" && !b.firsts[d.repeats].received {
+		return true
+	}
 	first := d.first()
 	for _, given := range b.issued {
 		if given.first == first && !given.dropped {
@@ -205,11 +214,18 @@ func (b *bridge) mayRun(d delivery) bool {
 }
 
 func (b *bridge) refuseNotKnown(d delivery) bool {
-	if d.message == "" {
+	if d.message == "" || d.answer == nil {
 		return false
 	}
-	d.refuse(codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")
+	b.refuseStopped(d, codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")
 	return true
+}
+
+func (b *bridge) refuseStopped(d delivery, code, reason string) {
+	d.refuse(code, reason)
+	if first := d.first(); d.correlated && first != "" {
+		b.noteFirst(first, firstInput{received: b.firsts[first].received, stop: code})
+	}
 }
 
 func (b *bridge) addWatch(w *turnWatch) {

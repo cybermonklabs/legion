@@ -468,38 +468,47 @@ func TestAStoppedTurnEndsOnceWithNoProviderFailure(t *testing.T) {
 func TestAStopWithdrawsThePersonsDeliveriesItHeld(t *testing.T) {
 	t.Parallel()
 	for _, person := range []bool{true, false} {
-		t.Run(fmt.Sprintf("taking is a person=%t", person), func(t *testing.T) {
-			t.Parallel()
-			r := newRigOn(t, &stopClock{}, "--resume", sessionID)
-			w, inbox := r.idleWatch(), r.dialInbox()
-			if person {
-				inbox.person("taking", "dispatch-taking", beforePromptCheck)
-			} else {
-				inbox.deliver("taking", beforePromptCheck)
-			}
-			turn := w.turnState("watch", true)
-			r.expect("agent_start", nil)
-			inbox.person("queued", "dispatch-queued", "say must not run")
-			r.logged("Envoy delivery queued waits")
-			c := r.requestStop("stop", turn)
-			r.waitInterrupts(2)
-			r.release("stop-result")
-			withdrawn := "withdrawn by a stop of turn " + turn
-			if person {
-				inbox.deliveryAnswer("taking", stopNotKnown(turn), "not_known")
-				c.stopAnswer("stop", "stopped", "dispatch-queued")
-			} else {
-				inbox.deliveryAnswer("taking", "Claude Code ended the step without taking the delivery", "")
-				c.stopAnswer("stop", "stopped", "dispatch-queued")
-			}
-			inbox.deliveryAnswer("queued", withdrawn, "withdrawn")
-			r.expect("message_end", nil)
-			r.expect("agent_end", nil)
-			w.turnState("watch", false)
-			if r.state("withdrawn") || strings.Contains(r.recorded(), "say must not run") {
-				t.Fatal("withdrawn delivery ran")
-			}
-		})
+		for _, negotiated := range []bool{false, true} {
+			t.Run(fmt.Sprintf("taking is a person=%t, negotiated=%t", person, negotiated), func(t *testing.T) {
+				t.Parallel()
+				r := newRigOn(t, &stopClock{}, "--resume", sessionID)
+				w, inbox := r.idleWatch(), r.dialInbox()
+				if negotiated {
+					inbox.negotiate("capabilities")
+				}
+				if person {
+					inbox.person("taking", "dispatch-taking", beforePromptCheck)
+				} else {
+					inbox.deliver("taking", beforePromptCheck)
+				}
+				turn := w.turnState("watch", true)
+				r.expect("agent_start", nil)
+				inbox.person("queued", "dispatch-queued", "say must not run")
+				r.logged("Envoy delivery queued waits")
+				c := r.requestStop("stop", turn)
+				r.waitInterrupts(2)
+				r.release("stop-result")
+				withdrawn := "withdrawn by a stop of turn " + turn
+				if person && !negotiated {
+					inbox.deliveryAnswer("taking", withdrawn, "withdrawn")
+					c.stopAnswer("stop", "stopped", "dispatch-taking", "dispatch-queued")
+				} else {
+					if person {
+						inbox.deliveryAnswer("taking", stopNotKnown(turn), "not_known")
+					} else if !negotiated {
+						inbox.deliveryAnswer("taking", "Claude Code ended the step without taking the delivery", "")
+					}
+					c.stopAnswer("stop", "stopped", "dispatch-queued")
+				}
+				inbox.deliveryAnswer("queued", withdrawn, "withdrawn")
+				r.expect("message_end", nil)
+				r.expect("agent_end", nil)
+				w.turnState("watch", false)
+				if r.state("withdrawn") || strings.Contains(r.recorded(), "say must not run") {
+					t.Fatal("withdrawn delivery ran")
+				}
+			})
+		}
 	}
 }
 
@@ -963,20 +972,30 @@ func TestAResumedSessionHoldsItsFirstLineUntilClaudeCodeAnswersInitialize(t *tes
 			}
 		})
 	}
-	t.Run("first delivery stopped before the prompt check", func(t *testing.T) {
-		t.Parallel()
-		r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
-		w, inbox := r.idleWatch(), r.dialInbox()
-		inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")
-		r.logged("Envoy delivery first waits")
-		r.release("initialize")
-		turn := w.turnState("watch", true)
-		c := r.requestStop("first-stop", turn)
-		r.waitInterrupts(2)
-		r.release("stop-result")
-		c.stopAnswer("first-stop", "stopped")
-		inbox.deliveryAnswer("first", stopNotKnown(turn), "not_known")
-	})
+	for _, negotiated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("first delivery stopped before the prompt check, negotiated=%t", negotiated), func(t *testing.T) {
+			t.Parallel()
+			r := startRig(t, []string{"FAKE_CLAUDE_INITIALIZE=hold"}, &stopClock{}, "--resume", sessionID)
+			w, inbox := r.idleWatch(), r.dialInbox()
+			if negotiated {
+				inbox.negotiate("capabilities")
+			}
+			inbox.person("first", "dispatch-first", "stoppable resume-initialize.jsonl")
+			r.logged("Envoy delivery first waits")
+			r.release("initialize")
+			turn := w.turnState("watch", true)
+			c := r.requestStop("first-stop", turn)
+			r.waitInterrupts(2)
+			r.release("stop-result")
+			if negotiated {
+				c.stopAnswer("first-stop", "stopped")
+				inbox.deliveryAnswer("first", stopNotKnown(turn), "not_known")
+			} else {
+				c.stopAnswer("first-stop", "stopped", "dispatch-first")
+				inbox.deliveryAnswer("first", "withdrawn by a stop of turn "+turn, "withdrawn")
+			}
+		})
+	}
 }
 
 func TestInboxAnswersKeepTheirOrderUntilCapabilitiesAreRead(t *testing.T) {

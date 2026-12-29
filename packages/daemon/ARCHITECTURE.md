@@ -88,6 +88,13 @@ A fact passes through one pipeline:
 
 - The daemon imports Envoy packages only from outside Envoy's `internal/`, which Go bars to another module.
 
+- Durable notice and status-reason rows keep raw intent, their original row marker and their existing HTTP key.
+  One function normalizes the complete marker-bearing text for both canonical measurement and transport; the durable payload keeps its raw line endings.
+  Dispatch's notice receiver owns escaping party addresses and appending bounded artifact-refusal data before the ordinary comment transaction.
+  The public `dispatchbody` package exposes that same interpretation for new-reason acceptance; queued rows are not re-admitted by a newer daemon.
+  A receiver that does not serve the notice route leaves the row pending, and a pending status reason holds only that issue's later status rows.
+  The fixed intake fence and generic comment callers keep the ordinary comment route.
+
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`), the changes read (`ArtifactChanges`) and the results read (`IssueResults`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
@@ -283,7 +290,17 @@ A fact passes through one pipeline:
   Each of its saves reads that row in the transaction of the write, and is refused where another opening owns the session.
   A new opening adds an empty line to the row of each of its files, or makes the row, so a launcher that compares only a row's byte length with the one it last saved finds that the row moved.
   For the same reason each of its saves leaves the row longer than it was.
+  After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
+  A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
+  In the same transaction the opening adds the whole lines of the transcript and of the host-record file that the row lacks, up to the first one that is not valid UTF-8 or holds a zero byte, and before the agent starts it writes the row to the file.
+  So the file begins with the exact bytes of its row, except where the two really differ and the local file is taken: the first save then replaces the row.
+  Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
+  The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
+  At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
+  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
+  The names of its three files are part of that ownership: an opening that names other files is refused, so the names are fixed from the first release on.
+  The host-record file ends in `.ndjson`, since readers of the session table take each row that ends in `.jsonl` for a conversation.
   The row of the host-record file is replaced only while it holds no record, because each record says that something was handled.
   A start writes the saved records back where the local file is missing or does not begin with them.
   A running keeper neither saves nor confirms a file that is shorter than the saved records or differs from their last 4096 bytes.
@@ -299,8 +316,23 @@ A fact passes through one pipeline:
   Otherwise a Stop returns outcome-not-known without listing it as withdrawn.
   A line that repeats an input (`repeats`) is a later copy of the same message.
   It takes the place of a copy that still waits, or that went to Claude Code and has no answer yet: that copy's own line then ends as `repeat_pending`, so Claude Code gets the message once.
-  A later copy of a message that Claude Code confirmed and did not drop is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  Two connections are read in no fixed order, so a message's first line can also come after its later copy.
+  The later copy then keeps its place, and the first line ends as `repeat_pending`, or with the answer that a Stop already gave.
+  A later copy of a message that Claude Code confirmed is refused as `repeat_pending` and never queued, so the plugin gives it back and finds the message's line in the transcript when it comes again.
+  Claude Code can echo an input and then drop it, so an echo confirms nothing by itself.
+  One that comes after Claude Code started the input, or said that it completed, counts.
+  An earlier one is only noted, and it counts once Claude Code says that the input completed, or names it in a result that ran a turn, also after its step.
+  An input that Claude Code dropped stays dropped, also when an echo of it comes after that, so a later copy goes to Claude Code.
+  An echo of a message's first line with no other word can also mean that Claude Code had the input before, so the bridge refuses that line as `repeat_pending` and ends its step.
+  It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
+  An input whose step ended with none of these stays open.
+  Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
   A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
+  A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
+  Where a copy names an input that this bridge never had, as after a move to a new pod, a Stop answers outcome-not-known, since the first copy may have run at the earlier bridge.
+  A connection that asked for no capabilities gets `withdrawn` for each person's message that a Stop found with Claude Code, and never `not_known`: a plugin that does not ask takes that for a failed delivery, and the message would come again after the Stop.
+  It gets `repeat_pending` only for a line that names an input (`inputUuid` or `repeats`), and such a plugin names none.
   Stable input UUIDs prevent a repeated tuple from creating another synthetic turn, and capability-negotiated inbox replies are correlated by request id so an unsettled repeat cannot block later mail.
 
 - A fresh clone checks that every object its refs reach is there, or takes the repository cache's check of exactly the history it received in place of its own.

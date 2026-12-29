@@ -649,14 +649,23 @@ func Replace(ctx context.Context, conn *Conn, path string, saved int64, content 
 	})
 }
 
-func insertPart(ctx context.Context, p pinned, path string, start int64, content []byte) error {
-	_, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-		path, start, string(content))
-	return err
+func insertParts(ctx context.Context, p pinned, path string, start int64, content []byte) error {
+	for len(content) > 0 {
+		end := min(partBytes, len(content))
+		for back := 1; back < utf8.UTFMax && end < len(content) && !utf8.RuneStart(content[end]); back++ {
+			end--
+		}
+		if _, err := p.exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
+			path, start, string(content[:end])); err != nil {
+			return err
+		}
+		start, content = start+int64(end), content[end:]
+	}
+	return nil
 }
 
 func appendContent(ctx context.Context, p pinned, path string, saved int64, content []byte, mtime time.Time) error {
-	if err := insertPart(ctx, p, path, saved, content); err != nil {
+	if err := insertParts(ctx, p, path, saved, content); err != nil {
 		return err
 	}
 	if _, err := p.exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
@@ -674,15 +683,8 @@ func replaceContent(ctx context.Context, p pinned, path string, content []byte, 
 	if _, err := p.exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
 		return err
 	}
-	for start := 0; start < len(content); {
-		end := min(start+partBytes, len(content))
-		for back := 1; back < utf8.UTFMax && end < len(content) && !utf8.RuneStart(content[end]); back++ {
-			end--
-		}
-		if err := insertPart(ctx, p, path, int64(start), content[start:end]); err != nil {
-			return err
-		}
-		start = end
+	if err := insertParts(ctx, p, path, 0, content); err != nil {
+		return err
 	}
 	return keys(ctx, p, path, content, 0, true)
 }

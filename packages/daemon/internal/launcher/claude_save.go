@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -141,12 +140,12 @@ func (k *claudeKeeper) acquire(ctx context.Context, conn *ompsessions.Conn) erro
 	if k.fence == nil {
 		return nil
 	}
-	state, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
-		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path})
+	opening, err := ompsessions.AcquireKeeper(ctx, conn, *k.fence,
+		ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved)
 	if err != nil {
 		return err
 	}
-	k.transcript.path, k.unfenced = state.Files.Transcript, state.Unfenced
+	k.transcript.path, k.unfenced, k.claimed = opening.Files.Transcript, opening.Unfenced, opening.Rows
 	return nil
 }
 
@@ -249,68 +248,10 @@ func (k *claudeKeeper) serve(first keeperCall) {
 	}
 	ctx, cancel := context.WithTimeout(k.ctx, saveTimeout)
 	defer cancel()
-	if k.periodicOnlyProof() {
-		k.deferToPeriodicSave(ctx, calls)
-		return
-	}
 	k.saveRequested(ctx)
 	for _, call := range calls {
 		call.answer <- k.answer(ctx, call.request)
 	}
-}
-
-func (k *claudeKeeper) periodicOnlyProof() bool {
-	if k.proofDir == "" {
-		return false
-	}
-	raw, err := os.ReadFile(filepath.Join(k.proofDir, "keeper-control.json"))
-	if err != nil {
-		return false
-	}
-	var control struct {
-		RequestedSave string `json:"requestedSave"`
-	}
-	return json.Unmarshal(raw, &control) == nil && control.RequestedSave == "periodic-only"
-}
-
-func (k *claudeKeeper) deferToPeriodicSave(ctx context.Context, calls []keeperCall) {
-	var waiting []keeperCall
-	var immediate []keeperCall
-	defer func() {
-		for _, call := range immediate {
-			call.answer <- k.answer(ctx, call.request)
-		}
-	}()
-	for _, call := range calls {
-		if call.request.Operation == keeperSave || call.request.Operation == keeperAcknowledge {
-			waiting = append(waiting, call)
-		} else {
-			immediate = append(immediate, call)
-		}
-	}
-	if len(waiting) == 0 {
-		return
-	}
-	file, err := os.OpenFile(filepath.Join(k.proofDir, "keeper-events.jsonl"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
-	if err == nil {
-		point := struct {
-			At        int64  `json:"at"`
-			Operation string `json:"operation"`
-			SessionID string `json:"sessionId"`
-		}{At: time.Now().UnixMilli(), Operation: "periodic-only", SessionID: k.session}
-		err = json.NewEncoder(file).Encode(point)
-		if closeErr := file.Close(); err == nil {
-			err = closeErr
-		}
-	}
-	if err != nil {
-		for _, call := range waiting {
-			call.answer <- keeperReply{RequestID: call.request.RequestID, Kind: keeperUnavailable, Reason: fmt.Sprintf("record the keeper's periodic-only proof control: %v", err)}
-		}
-		return
-	}
-	k.transcript.recheck = true
-	k.periodicCalls = append(k.periodicCalls, waiting...)
 }
 
 func (k *claudeKeeper) saveRequested(ctx context.Context) {

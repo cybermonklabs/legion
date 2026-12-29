@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -510,8 +509,8 @@ func TestClaudeKeeperStartPutsTheSavedRecordBackOverALocalFileThatDoesNotExtendI
 			found, records := local(t, path), tc.saved
 			if tc.kept {
 				records = tc.local[:strings.LastIndexByte(tc.local, '\n')+1]
-				if found != tc.local {
-					t.Errorf("the start left %q, want the local file %q as it was", found, tc.local)
+				if semanticTranscript(found) != semanticTranscript(tc.local) {
+					t.Errorf("the start left %q, want each line of the local file %q", found, tc.local)
 				}
 			} else if semanticTranscript(found) != semanticTranscript(tc.saved) {
 				t.Errorf("the start left %q, want the saved record %q", found, tc.saved)
@@ -727,107 +726,5 @@ func TestClaudeKeeperMissingResumeRemainsGoneAfterReservation(t *testing.T) {
 			t.Fatalf("missing resume at generation %d = %v", generation, err)
 		}
 		k.close()
-	}
-}
-
-func TestClaudeKeeperPeriodicOnlyProofWaitsForDurableTick(t *testing.T) {
-	t.Parallel()
-	_, dsnFile := testdb.DSNFile(t, "legion_keeper_periodic_proof")
-	for _, tc := range []struct {
-		name    string
-		proof   bool
-		control string
-		held    bool
-		changed bool
-	}{
-		{name: "no proof environment", control: `{"requestedSave":"periodic-only"}`},
-		{name: "no control", proof: true},
-		{name: "another control value", proof: true, control: `{"requestedSave":"periodic"}`},
-		{name: "periodic-only", proof: true, control: `{"requestedSave":"periodic-only"}`, held: true},
-		{name: "periodic-only still checks exact bytes", proof: true, control: `{"requestedSave":"periodic-only"}`, held: true, changed: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := newKeeperRig(t, dsnFile)
-			directory := t.TempDir()
-			if tc.control != "" {
-				if err := os.WriteFile(filepath.Join(directory, "keeper-control.json"), []byte(tc.control), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			env := []string{"CLAUDE_CONFIG_DIR=" + c.k.configDir, claudelaunch.SessionVariable + "=" + c.k.session,
-				ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + dsnFile}
-			if tc.proof {
-				env = append(env, "LEGION_HOST_RECORDS_PROOF_DIR="+directory)
-			}
-			fence := *c.k.fence
-			c.k.close()
-			k, err := newClaudeKeeper(env, "", "", c.log)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(k.close)
-			k.own(fence.Claim, fence.Generation, fence.Owner)
-			if err := k.open(context.Background(), nil); err != nil {
-				t.Fatal(err)
-			}
-			c.k = k
-			write(t, c.transcript, "{\"n\":1}\n", time.Now())
-			c.save()
-			appendTo(t, c.transcript, "{\"n\":2}\n")
-			request := c.rowRequest(t, 8, 16)
-			if tc.changed {
-				request.Rows[0].Location.Digest = strings.Repeat("0", 64)
-			}
-			clk := clocktest.New(time.Now())
-			k.clock = clk
-			go k.run()
-			defer func() { k.finish(time.Now().Add(saveTimeout)) }()
-			clk.AwaitArmed(t, "the keeper's existing periodic save", 1)
-			call := keeperCall{request: request, answer: make(chan keeperReply, 1)}
-			k.requests <- call
-			capability := keeperCall{request: keeperRequest{RequestID: "capability-barrier", SessionID: fence.Session, Operation: keeperCapability}, answer: make(chan keeperReply, 1)}
-			k.requests <- capability
-			if reply := testwait.Receive(t, "the capability while a save request is queued", capability.answer); reply.Kind != keeperReady {
-				t.Fatalf("capability = %+v, want ready", reply)
-			}
-			if !tc.held {
-				if reply := testwait.Receive(t, "the normally accelerated save", call.answer); reply.Kind != keeperCommitted {
-					t.Fatalf("normal save = %+v, want committed", reply)
-				}
-				c.wantConversation("without the exact proof control", `{"n":1}`, `{"n":2}`)
-				return
-			}
-			select {
-			case reply := <-call.answer:
-				t.Fatalf("periodic-only request answered before the periodic SQL tick: %+v", reply)
-			default:
-			}
-			c.wantConversation("before the periodic-only tick", `{"n":1}`)
-			event, err := os.ReadFile(filepath.Join(directory, "keeper-events.jsonl"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var point struct {
-				At        int64  `json:"at"`
-				Operation string `json:"operation"`
-				SessionID string `json:"sessionId"`
-			}
-			if err := json.Unmarshal(event, &point); err != nil || point.At == 0 || point.Operation != "periodic-only" || point.SessionID != fence.Session {
-				t.Fatalf("periodic-only proof event = %q, %v", event, err)
-			}
-			clk.Advance(saveInterval)
-			reply := testwait.Receive(t, "the exact save reply after the periodic SQL tick", call.answer)
-			want := keeperCommitted
-			if tc.changed {
-				want = keeperUnavailable
-			}
-			if reply.Kind != want {
-				t.Fatalf("periodic-only result = %+v, want %s", reply, want)
-			}
-			if !tc.changed && (len(reply.Receipts) != 1 || reply.Receipts[0].Frontier != request.Rows[0].Location) {
-				t.Fatalf("periodic-only reply has no exact row receipt: %+v", reply)
-			}
-			c.wantConversation("after the periodic-only tick", `{"n":1}`, `{"n":2}`)
-		})
 	}
 }
