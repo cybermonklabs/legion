@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { startHostAbiServer } from "../../../src/server";
-import { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "../../../src/types";
+import { HOST_ABI_MAJOR, hostAbiPointerFilename } from "../../../src/types";
 
 const dataDir =
   process.env.CLAUDE_PLUGIN_DATA ?? process.env.PLUGIN_DATA ?? process.env.HOST_ABI_FIXTURE_DIR;
@@ -29,7 +29,7 @@ const hostPid = process.ppid;
 const server = await startHostAbiServer({
   hostPid,
   socketDir: dataDir,
-  pointerFile: join(dataDir, HOST_ABI_POINTER_FILENAME),
+  pointerFile: join(dataDir, hostAbiPointerFilename(hostPid)),
 });
 
 server.onMethod("ping", async (s) => `pong-${s}`);

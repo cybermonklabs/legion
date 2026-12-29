@@ -19,8 +19,14 @@
 - The peer check (`src/peer-check.ts`): verifies that a caller process is a descendant of the host
   process that started the Envoy plugin, by walking `/proc/<pid>/stat` or falling back to `ps`.
 
-- The pointer discovery (`src/discover.ts`): a shared, session-safe function that locates the host-abi socket path.
-  Discovery order: `HOST_ABI_SOCKET` env var, `HOST_ABI_POINTER_FILE` env var, pointer file in the same data directory (Claude Code convention), sibling directory walk (Codex convention).
+- The pointer discovery (`src/discover.ts`): locates the host-abi socket path using per-pid pointer files.
+  Each server writes a pointer file named `host-abi.<hostPid>.pointer` in its data directory.
+  Discovery scans the directory for matching pointer files and selects the one whose embedded pid
+  is an ancestor of the calling process, via `isDescendantOf`.
+  Discovery order: `HOST_ABI_SOCKET` env var, `HOST_ABI_POINTER_FILE` env var, ancestor pointer file
+  in the same data directory (Claude Code convention), sibling directory walk (Codex convention).
+  When two host processes share one data directory, each writes its own pointer file and discovery
+  chooses the correct host by process ancestry; stopping a host removes its pointer file.
 
 ## Invariants
 
