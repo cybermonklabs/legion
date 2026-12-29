@@ -1,3 +1,4 @@
+import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
 
 export interface CommandResult {
@@ -109,6 +110,29 @@ export async function dispatchDocInsert(
 interface Answer {
   status: number;
   body: unknown;
+}
+
+export type DispatchGet = (path: string) => Promise<Answer>;
+
+export class Unreadable extends Error {}
+
+export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
+  let r: { status: number; body: unknown };
+  try {
+    r = await get(path);
+  } catch (error) {
+    throw new Unreadable(
+      `${path} failed: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
+  return r.body;
+}
+
+export async function listOk(get: DispatchGet, path: string, key: string): Promise<unknown[]> {
+  const list = field(await getOk(get, path), key);
+  if (!Array.isArray(list)) throw new Unreadable(`${path} answered no ${key} list`);
+  return list;
 }
 
 const STATUS_OF_CODE: Record<string, number> = {

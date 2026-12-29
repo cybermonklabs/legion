@@ -1,15 +1,9 @@
 import { expect, test } from "bun:test";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { type RecordDeps, recordName, recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { type GraphEntry, parseGraphEntry, renderGraphEntry } from "../graph/entry.ts";
 import { sha256Hex } from "../graph/frontmatter.ts";
-import {
-  appendRecordEntry,
-  type RecordDeps,
-  readDayRecord,
-  readRecordEntries,
-  recordName,
-  recordSlug,
-} from "../graph/record-doc.ts";
-import { Unreadable } from "../graph/source.ts";
+import { appendRecordEntry, readDayRecord, readRecordEntries } from "../graph/record.ts";
 import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
 
 const DAY = "2026-12-10";
@@ -198,6 +192,20 @@ test("a document with no section of the kind gets its heading with the first ent
   expect(markdown.startsWith(theirs.trimEnd())).toBe(true);
   expect(markdown.match(/^## graph_items$/gm)).toHaveLength(1);
   expect(readRecordEntries(markdown).entries).toEqual([LISTED, CLOSED]);
+});
+
+test("a graph entry follows the right heading after multibyte text", async () => {
+  const docs = new DispatchDocuments();
+  docs.put(
+    "REC",
+    NAME,
+    "# Owner proxy record\n\nNotes from Montréal\n\n## graph_items\n\n## code_owner_reviews\n\nReview notes\n"
+  );
+  expect(await appendRecordEntry(depsOf(docs), "REC", LISTED)).toEqual({ ok: true, sends: 1 });
+
+  const markdown = docs.markdown("REC", SLUG) ?? "";
+  expect(markdown).toMatch(/^## graph_items\n\n\*\*graph_items\*\* .*$/m);
+  expect(markdown).toEndWith("## code_owner_reviews\n\nReview notes\n");
 });
 
 function listedBlocks(markdown: string, blocks: readonly (readonly [string, string])[]) {

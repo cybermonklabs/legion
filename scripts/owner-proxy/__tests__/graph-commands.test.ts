@@ -7,7 +7,7 @@ import {
   dispatchApiAnswer,
   dispatchDocInsert,
   ghAnswer,
-} from "../graph/commands.ts";
+} from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 
 test("gh api --include gives its status and JSON body, after any line a wrapper printed first", () => {
   expect(

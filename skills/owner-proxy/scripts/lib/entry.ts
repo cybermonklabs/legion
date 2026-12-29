@@ -1,0 +1,111 @@
+import { randomBytes } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { markedEntry } from "./entry-format.ts";
+import { asObject } from "./json.ts";
+
+type Revision = string | number | null | Record<string, unknown>;
+
+export interface ProxyEntry extends Record<string, unknown> {
+  type: string;
+  kind: string;
+  id: string;
+  at: string;
+  session: string;
+  actor: string;
+  item?: string;
+  project?: string;
+  revision?: Revision;
+  mode?: "off" | "shadow" | "decide";
+  state?: string;
+  arrived?: string;
+}
+
+const itemTypes = new Set([
+  "found", "judging", "verdict_before", "verdict", "owner_wait", "retry", "intent", "sending",
+  "sent", "confirmed", "unknown", "cancelled", "stale_caught", "next_due", "followed", "owner_answer",
+]);
+const proxyTypes = new Set([
+  "start", "stop", "cursor", "wake", "report", "principle_line", "principle_retired", "mode_hold",
+  "mode_hold_cleared", "round", "shadow_report", "handled",
+]);
+const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
+const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+
+export function registerEntryType(type: string, parse: (entry: ProxyEntry) => Record<string, unknown> | undefined): void {
+  if (registered.has(type)) throw new Error(`Entry type already registered: ${type}`);
+  registered.set(type, parse);
+}
+
+function text(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value.trim()) throw new Error(`entry.${field} needs text`);
+  return value;
+}
+
+export function utcTime(value: unknown, field: string): string {
+  const raw = text(value, field);
+  const time = new Date(raw);
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?Z$/.test(raw) ||
+    Number.isNaN(time.valueOf()) || time.toISOString().slice(0, 19) !== raw.slice(0, 19)) {
+    throw new Error(`entry.${field} needs a valid UTC timestamp`);
+  }
+  return raw;
+}
+
+export function parseEntry(value: unknown): ProxyEntry {
+  const raw = asObject(value);
+  if (!raw) throw new Error("An entry needs a JSON object");
+  if (!isDeepStrictEqual(raw, JSON.parse(JSON.stringify(raw)))) throw new Error("An entry must contain JSON values");
+  const type = text(raw.type, "type");
+  const validator = registered.get(type);
+  const itemType = itemTypes.has(type);
+  if (!itemType && !proxyTypes.has(type) && !validator) throw new Error(`Unknown entry type: ${type}`);
+  const kind = text(raw.kind, "kind");
+  if (!/^[a-z][a-z0-9_]*$/.test(kind)) throw new Error("Invalid entry.kind");
+  const id = text(raw.id, "id");
+  if (!ulid.test(id)) throw new Error("entry.id needs a ULID");
+  const at = utcTime(raw.at, "at");
+  const session = text(raw.session, "session");
+  const actor = text(raw.actor, "actor");
+  if (raw.project !== undefined) text(raw.project, "project");
+  if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
+  if (raw.state !== undefined) text(raw.state, "state");
+  if (itemType || raw.item !== undefined) {
+    const item = text(raw.item, "item");
+    if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item)) throw new Error("entry.item needs a Dispatch or GitHub reference");
+    if (raw.revision !== null && typeof raw.revision !== "string" && typeof raw.revision !== "number" && !asObject(raw.revision)) {
+      throw new Error("entry.revision needs a source revision");
+    }
+    if (raw.mode !== "shadow" && raw.mode !== "decide") throw new Error("Item entry.mode needs shadow or decide");
+  }
+  if ((type === "verdict_before" || (type === "verdict" && raw.verdict_before !== undefined)) &&
+    (typeof raw.verdict_before_hash !== "string" || !/^[a-f0-9]{64}$/.test(raw.verdict_before_hash))) {
+    throw new Error("entry.verdict_before_hash needs a SHA-256 hash");
+  }
+  if (type === "verdict" && !["act", "hold", "cannot_judge"].includes(String(raw.verdict))) {
+    throw new Error("entry.verdict needs act, hold or cannot_judge");
+  }
+  const entry = { ...raw, type, kind, id, at, session, actor } as ProxyEntry;
+  return { ...entry, ...validator?.(entry), type, kind, id, at, session, actor };
+}
+
+export function newEntry(fields: Record<string, unknown>): ProxyEntry {
+  const supplied = Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined));
+  const now = new Date();
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  let value = (BigInt(now.valueOf()) << 80n) | BigInt(`0x${randomBytes(10).toString("hex")}`);
+  let id = "";
+  for (let index = 0; index < 26; index++) {
+    id = alphabet[Number(value & 31n)] + id;
+    value >>= 5n;
+  }
+  return parseEntry({ id, at: now.toISOString(), ...supplied });
+}
+
+export function entrySection(entry: ProxyEntry): string {
+  return entry.item === undefined ? "proxy" : entry.kind;
+}
+
+export function renderEntry(entry: ProxyEntry): string {
+  const summary = entry.item ?? entry.type;
+  return markedEntry(entrySection(entry), summary, entry.type, entry);
+}

@@ -1,6 +1,6 @@
-import type { Mode } from "./config.ts";
-import { field, stringField } from "./json.ts";
-import type { DispatchGet } from "./source.ts";
+import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import type { Mode } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
+import { field, stringField } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 
 export type GhGet = (path: string) => Promise<{ status: number; body: unknown }>;
 

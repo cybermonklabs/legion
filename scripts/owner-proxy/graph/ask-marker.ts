@@ -1,4 +1,4 @@
-import { asObject, field } from "./json.ts";
+import { asObject, field } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 
 export const GRAPH_ASK_PREFIX = "Owner proxy graph item: ";
 

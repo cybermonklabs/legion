@@ -20,7 +20,7 @@ import {
   type UndatedOutcome,
   verdictOutcomes,
 } from "../graph/outcome.ts";
-import { Unreadable } from "../graph/source.ts";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 
 const directories = temporaryDirectories("graph-outcome");
 

@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { JUDGE_PROFILE, judgeCommand, readJudgeStream } from "../../owner-proxy/graph/judge.ts";
+import { readJudgeStream } from "../../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
+import { JUDGE_PROFILE, judgeCommand } from "../../../skills/owner-proxy/scripts/lib/graph-judge.ts";
 import { caseJudgeRequest, judgeAnswerOf } from "../backtest-judge.ts";
 import { scoreBacktest } from "../score.ts";
 

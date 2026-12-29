@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { field, isStrings, stringField } from "../owner-proxy/graph/json.ts";
+import { field, isStrings, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { actorKey } from "./events.ts";
 import { type Findings, message } from "./findings.ts";
 import type { Log } from "./records.ts";
