@@ -22,14 +22,16 @@ class BunTimeoutMoveTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         ).resolve()
 
-        def graph(files, timeout):
+        def graph(files, timeout, twice=()):
             args = ["$(rlocationpath @bun//:bun)", "members", "test", "--junit", "--", "bun", "test"]
             args += [f"--timeout={timeout}"] if timeout else []
+            rules = [(file.split(".")[0], file) for file in files]
+            rules += [(f"{file.split('.')[0]}_again", file) for file in twice]
             return RuleGraph([json.dumps({"type": "RULE", "rule": {
-                "name": f"//test:{file.split('.')[0]}", "ruleClass": "sh_test",
+                "name": f"//test:{name}", "ruleClass": "sh_test",
                 "ruleInput": [f"//test:{file}"],
                 "attribute": [{"name": "args", "stringListValue": args}],
-            }}) for file in files])
+            }}) for name, file in rules])
 
         def source(default, *rows):
             return (
@@ -217,6 +219,11 @@ class BunTimeoutMoveTest(TestCase):
                 rose("a.test.ts", 2, "default", default, 5000, 60000),
                 rose("a.test.ts", 3, "hook", hook, 5000, 60000),
             ]),
+            ("a row moved into a file that two targets run", old, split, {"twice": {"b.test.ts"}}, [
+                rose("b.test.ts", 2, "default", default, 5000, 60000),
+                rose("b.test.ts", 3, "hook", hook, 5000, 60000),
+                rose("b.test.ts", 4, "row", two, 5000, 60000),
+            ]),
         ]
         parsed = {}
         scanner_calls = []
@@ -271,7 +278,7 @@ class BunTimeoutMoveTest(TestCase):
                     if "tables" in options else contextlib.nullcontext()
                 )
                 with contextlib.redirect_stdout(io.StringIO()), bounds:
-                    check(graph(head, options.get("timeout")), "HEAD",
+                    check(graph(head, options.get("timeout"), options.get("twice", ())), "HEAD",
                           graph(base.keys() - options.get("unselected", set()), options.get("timeout")), problems)
                 results[name] = problems
         for name, _, _, _, expected in scenarios:

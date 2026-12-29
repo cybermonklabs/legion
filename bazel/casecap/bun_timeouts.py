@@ -672,17 +672,22 @@ def declaration(call):
     return call["kind"], tuple(json.loads(call["key"])[:-1]), call["text"]
 
 
-def allocate_moves(added, deleted, kept, unusable=frozenset()):
+def allocate_moves(added, deleted, kept, unusable=frozenset(), runners=None):
+    base_runners, head_runners = runners if runners else ({}, {})
     holders = defaultdict(list)
     for path, answer in sorted(deleted.items()):
         for index, call in enumerate(answer["calls"]):
             holders[declaration(call)].append((path, index, call.get("plain")))
     blocked = {declaration(call) for calls in kept.values() for call in calls}
 
-    def holder(call, taken):
+    def holder(call, taken, destination):
         found = holders.get(declaration(call), [])
         paths = {path for path, _, _ in found}
         if not call.get("plain") or declaration(call) in blocked or len(paths) != 1 or paths & unusable:
+            return None
+        # A donor's limit may reach no more target registrations than it already had: a file two
+        # targets run would give each of them the one target's limit, which the comparison refuses.
+        if len(head_runners.get(destination, ())) > len(base_runners.get(next(iter(paths)), ())):
             return None
         return next(((path, index) for path, index, plain in found if plain and (path, index) not in taken), None)
 
@@ -691,7 +696,7 @@ def allocate_moves(added, deleted, kept, unusable=frozenset()):
         rows = [call for call in calls if call["kind"] not in ("default", "hook")]
         sources[path] = set()
         for call in rows:
-            found = holder(call, used)
+            found = holder(call, used, path)
             if found is None:
                 sources[path].add(None)
                 continue
@@ -705,7 +710,7 @@ def allocate_moves(added, deleted, kept, unusable=frozenset()):
         for call in calls:
             if call["kind"] not in ("default", "hook"):
                 continue
-            found = holder(call, used_here)
+            found = holder(call, used_here, path)
             if found is None or (sources[path] and found[0] not in sources[path]):
                 continue
             used_here.add(found)
@@ -886,11 +891,17 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 problems.append(f"{target}: inherited Bun default rose from {old_limit} to {new_limit} ms")
             effective.append((target, directory, words, old_dir, old_words, old_limit, new_limit, members))
         ran = set()
+        base_runners, head_runners = defaultdict(set), defaultdict(set)
         for target, (directory, words) in old_commands.items():
             for label in previous_graph.sources(previous_graph.deps([target])):
                 path = label[2:].replace(":", "/", 1).lstrip("/")
                 if applies(path, directory, words):
                     ran.add(path)
+                    base_runners[path].add(target)
+        for target, directory, words, old_dir, old_words, old_limit, new_limit, members in effective:
+            for path in members:
+                if applies(path, directory, words):
+                    head_runners[path].add(target)
         deleted = {path: scanned[key] for path, key in before_ids.items() if path not in head_files}
         kept = {
             path: scanned[key]["calls"] for path, key in before_ids.items() if path in head_files and path in changed
@@ -901,6 +912,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
         moves = allocate_moves(
             {path: scanned[key]["calls"] for path, key in checked.items() if path not in old_files}, deleted, kept,
             {path for path in deleted if old_tables.get(path) or path not in ran},
+            runners=(base_runners, head_runners),
         ) if deleted else {}
         for path, key in checked.items():
             current = scanned[key]
