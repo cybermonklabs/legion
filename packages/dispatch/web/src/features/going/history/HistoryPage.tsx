@@ -195,7 +195,7 @@ function ConversationView({ id }: { readonly id: string }): ReactNode {
               {conversation.turn_count} {conversation.turn_count === 1 ? "request" : "requests"}
             </span>
             <span>
-              Kept until <Timestamp at={conversation.kept_until} />
+              Dispatch forgets it <Timestamp at={conversation.kept_until} />
             </span>
           </p>
         )}

@@ -102,7 +102,7 @@ test("the command bar's History lists the conversation, reopens both turns and u
   await expect(view, "both turns' requests").toContainText(`set ${hull} to P1`);
   await expect(view, "both turns' requests").toContainText(`set ${sextant} to P1`);
   await expect(view, "how many requests the conversation holds").toContainText("2 requests");
-  await expect(view, "how long Dispatch keeps it").toContainText("Kept until");
+  await expect(view, "how long Dispatch keeps it").toContainText("Dispatch forgets it");
   const earlier = view.locator("[data-plan-earlier]");
   await expect(earlier, "the earlier turn drawn on its own").toHaveCount(1);
   await shots(page, info, "command-bar-conversation");
