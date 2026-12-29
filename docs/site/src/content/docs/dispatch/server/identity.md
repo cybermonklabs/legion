@@ -26,6 +26,7 @@ A refresh token stored in plain text can be redeemed with a copy of the row and 
 
 Of the errors that a refresh can answer, only `invalid_grant` with status `400` or `401` ends the person's sessions, because an issuer gives it for a refresh token that expired, was revoked or was issued to another client ([RFC 6749, section 5.2](https://www.rfc-editor.org/rfc/rfc6749#section-5.2)); any other failure can be an outage of the issuer, or its refusal of Dispatch's own client, which lasts until the client's settings are corrected.
 A refresh whose claims name another email, or no longer an admitted member, ends them too.
+Neither ends a session once the refresh token it judged is no longer the stored one, as after a newer sign-in.
 Signing out of Dispatch ends only Dispatch's session, not the issuer's.
 Retirement protects backups only for tokens it actually revokes.
 A token removed from `people` by a logout, or by a sign-in that did not revoke it (a sign-in revokes only a token stored in plain text), remains redeemable at the issuer until it expires or is revoked there.
@@ -34,7 +35,7 @@ If a sign-in logs that it replaced a refresh token the pool did not revoke, have
 Rotate `DISPATCH_SIGNING_KEY` in three steps, rolling each to every process before the next:
 (a) add the new key second; (b) move it first; (c) remove the old key no sooner than the session cookie's lifetime after (b), as given by `auth.SessionMaxAgeSeconds`; a GitHub account linked before (b) whose tokens Dispatch did not refresh after it must then be linked again, and shows as connected, so tell its owner.
 This overlap lets a process accept cookies from peers still on the preceding step.
-Do not first rotate in the release that introduces key sets, or roll back to a release that reads the set as one key while several keys are configured: that signs people out.
+Do not first rotate in the release that introduces key sets: that signs people out.
 Removing a signing key revokes no refresh token at the issuer.
 After a key leak, do step (c) as soon as (b) has rolled, because until then the key's holder can sign a session cookie for any person.
 Then revoke every personal token created since the leak (`agent_tokens`, `agent_read_tokens`), delete every push subscription (`delete from push_subscriptions`), and have each person revoke any machine login that they did not make.
@@ -59,3 +60,29 @@ IAP controls when its admission changes take effect for a new request, and a soc
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.
 Use a dedicated test database for dev sign-in, because tokens it mints and sign-outs it records affect every server that reads that database.
 
+## The caller header
+
+Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout`, the RUM forward, the GitHub link's start and completion and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.
+Its value is an RFC 9651 Dictionary whose members are the identity and cut `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
+`member_kind`, the membership of the person the credential acts for, and `admin`, whether the caller's own browser sign-in is authorized to manage members, which `GET /api/v2/me` reads from the request's viewer, are not among them, so the header costs no read of its own.
+A member `GET /api/v2/me` answers null is left out.
+A results-only credential omits its configured person from public identity and caller headers, including refusals after resolution; its internal authorization still uses that person.
+A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not printable ASCII; `cut` is the text `GET /api/v2/me` answers.
+`scopes` is an Inner List of sf-strings, `()` for none, and `sign_in_required` a Boolean, which RFC 9651 writes as the key alone where it is true and `sign_in_required=?0` where it is false.
+A personal token of `alice@example.com` holding `person` is answered `Dispatch-Caller: kind="agent", person="alice@example.com", scopes=("person"), sign_in_required=?0`.
+A request that presents no credential, or whose credential is refused, gets no `Dispatch-Caller`, and neither does an answer of the sign-in routes (`/auth/start`, `/auth/callback`, `/auth/_dev/signin`), the GitHub link's callback and relay and the CSP reports, which read no credential the request presents, of the dashboard's files, or of an unknown path.
+A route whose handler reads no caller carries it where the request's credential resolved all the same: a personal token and a broker-issued token resolve on every route of the table, before its handler.
+The header is set on each request's own answer and never kept with one, so a comment list answered from what the server kept and a keyed write's replay each name the caller of the request they answer.
+Background socket credential checks cannot replace the caller admitted by the foreground upgrade.
+A successful browser sign-in remains the caller when a later GitHub-link principal lookup fails; the failed lookup still returns an error.
+It is read from the request's one resolution of its caller, so it costs no lookup and no database read of its own.
+Each operation of both OpenAPI documents declares it on each of its answers.
+A server of a release that predates the header answers without it.
+
+Reusable HTTP responses vary on `Authorization`, `Cookie`, `X-Dispatch-User` and `X-Goog-IAP-JWT-Assertion`, including anonymous responses and `304` answers.
+A response carrying `Dispatch-Caller` requires private revalidation, so a token whose scopes change cannot reuse an earlier caller without checking with Dispatch.
+A public read with supplied credentials that do not resolve returns the full response instead of `304`, replacing any caller fields a private cache kept before the credential stopped resolving.
+A refused read (`GET` or `HEAD`) that carries `Dispatch-Caller` is private and not stored.
+A refused write that carries it is private and revalidated, as a successful answer is.
+An existing `no-store` policy stays in effect for either.
+Body validators, conditional status decisions and cached list bodies do not determine the caller header.

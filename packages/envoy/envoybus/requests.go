@@ -98,7 +98,8 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 // by its body for the same request:
 //
 //   - ctx's own error: no answer came in time. The error carries the server's words where the server
-//     refused a send while several were on their way, since its refusal does not say which.
+//     refused a send while several were on their way, since its refusal does not say which
+//     (ServerRefusal).
 //   - ErrLostWithConnection: the connection was lost or closed, or its write failed.
 //
 // A body whose write had stalled when ctx ended can still reach the role service after Request has
@@ -115,12 +116,26 @@ func (s *RoleService) Request(ctx context.Context, body []byte) (RoleServiceAnsw
 	return RoleServiceAnswer{ReplySubject: reply, Subject: answer.Subject, Headers: headers, Body: answer.Data}, nil
 }
 
+// ServerRefusal gives the server's own words where err, an error of RoleService.Request, holds its
+// refusal of a right: under ErrRefused, and under ctx's own error where the server refused a send
+// while several were on their way. The second still matches ctx's error alone, since the role service
+// may have taken that request.
+func ServerRefusal(err error) (words string, refused bool) { return bus.ServerRefusal(err) }
+
 // ReplyState answers the state and, under RepliesRefused alone, the server's words. A lost
 // connection keeps the last confirmed or refused state, until the next connection settles its own.
 func (s *RoleService) ReplyState() (ReplyState, string) {
 	state, words := s.requester.ReplyState()
 	return ReplyState(state), words
 }
+
+// WasConfirmed says whether ReplyState was RepliesConfirmed at any time since ConnectRoleService.
+// ReplyState answers the last state alone, so its caller can miss one that a refusal followed.
+func (s *RoleService) WasConfirmed() bool { return s.requester.WasConfirmed() }
+
+// MaxPayload is the server's limit in bytes for one message, its headers included, or 0 where no
+// connection has told it yet. Request refuses a body past it with ErrTooLarge.
+func (s *RoleService) MaxPayload() int64 { return s.requester.MaxPayload() }
 
 // AwaitReplies returns nil once ReplyState is RepliesConfirmed or RepliesRefused, ctx's error where
 // ctx ends first, and ErrLostWithConnection where Close comes first.

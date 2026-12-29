@@ -42,11 +42,6 @@ var (
 )
 
 var (
-	// InvalidComment refuses invalid comment input, including a reply_to that cannot identify
-	// a comment on the same owner with a valid thread. A reply may target a non-root comment;
-	// the server resolves the thread root and separately records the comment it answers.
-	// For a reply's quote or occurrence, the message names the field: occurrence requires
-	// quote and must be nonnegative; quote requires reply_to_block and must not be empty.
 	InvalidComment = both("INVALID_COMMENT", http.StatusBadRequest)
 )
 
@@ -75,9 +70,16 @@ var (
 )
 
 var (
-	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
-	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
+)
+
+var (
+	// RecoveryUnreadable refuses a request that needs a post a later build wrote with no message
+	// side, which this build does not hold: a repeat of a keyed write whose recovery point or stored
+	// answer names one, and a session's take or answer of a direct one, with a key or without.
+	// Nothing is written, no key keeps the refusal and the connection closes, so the caller sends the
+	// request again until a process of that build answers it.
+	RecoveryUnreadable = both("RECOVERY_UNREADABLE", http.StatusServiceUnavailable)
 )
 
 var (
@@ -101,20 +103,14 @@ var (
 )
 
 var (
-	DeliveryNotFound = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
+	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden)
+	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest)
+	NoticeRenderFailed           = v2Only("NOTICE_RENDER_FAILED", http.StatusInternalServerError)
 )
 
 var (
-	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and
-	// the leave, PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, which await their
-	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), and the list, GET
-	// /comments/{id}/followers, which both versions serve.
-	//
-	// AskThread refuses a comment in an ask's thread, which is the ask's to follow and whose
-	// followers the ask's routes list.
 	AskThread = both("ASK_THREAD", http.StatusConflict)
-	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
-	// outbox walks up (threadreach.MaxDepth), which /api/v1 answers under the comment's code at
-	// 409 and /api/v2 under its own.
+
 	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 )
