@@ -79,6 +79,9 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		if path == "/v1/review-comparison" && res.StatusCode == http.StatusNotFound {
+			return ErrReviewComparisonUnsupported
+		}
 		const reasonBytes = 512
 		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(longest)))
 		status := scrub(res.Status)

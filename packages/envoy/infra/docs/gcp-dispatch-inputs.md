@@ -927,8 +927,12 @@ Remove any `parentStatusRule` input and any nonempty `DISPATCH_PARENT_STATUS_RUL
 Removing a Legion issue's `legion` label needs a person or the project's proven controller in
 every project, and in a listed project a Legion child's status write and a Legion root's move to
 Backlog need the authority that [Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses)
-describes. Dispatch takes a Legion issue's other status writes and its move out from under every
-labelled issue from every credential that may write the project.
+describes. Where the project's proven sessions are on, taking work away from Legion needs a person
+or the controller too, with the exceptions that
+[Statuses](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#statuses) names. These rules limit no
+other status write or parent change of a Legion issue. A parent change that makes work P0
+also needs the authority that [Priority](../../../../docs/site/src/content/docs/dispatch/issues-and-projects.md#priority)
+describes.
 
 `issueCreateScope`, `false` by default, renders `DISPATCH_ISSUE_CREATE_SCOPE=on` only when true.
 It reaches the `envoy-dispatch` container alone in every mode that runs Dispatch.
@@ -942,6 +946,11 @@ An image predating the setting ignores it, so deploying the input alone does not
 `issueCreateOutageProjects` renders `DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS` on the `envoy-dispatch` container in every mode that runs Dispatch. It lists project keys separated by spaces.
 While `issueCreateScope` is on, a named project's proven Legion daemon can open its own outage issue through `POST /api/v2/projects/{key}/legion-outages`. The grant does not allow either issue-create API or any other project. The daemon's broker token does not hold `issue-create`. If the project is absent, the daemon cannot open the outage issue and retries the join.
 The component refuses invalid or duplicate project keys, and refuses this input in `clusterOnly` mode. An empty list leaves the variable unset. An image that predates the setting ignores it.
+
+`requireOutsideTaskArchitectSession`, `false` by default, renders `DISPATCH_REQUIRE_OUTSIDE_TASK_ARCHITECT_SESSION=on` on the Dispatch container when true.
+Set it after every daemon that takes outside tasks sends `architect_session` with those requests.
+While the input is false, a proven daemon may omit the field only under the named run's active native plan grant and a proven current architect.
+`clusterOnly` refuses the input because that mode runs no Dispatch.
 
 ### Pod priority and disruption budgets
 

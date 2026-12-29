@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { logFields } from "../scripts/dispatch-log-line";
 import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
@@ -17,18 +18,38 @@ export interface HarnessListener {
   readonly env?: Readonly<Record<string, string>>;
   readonly heldAhead?: { readonly keeperEnv: string; readonly portEnv: string };
   readonly startsWithPrevious?: boolean;
-  readonly report: RegExp;
+  readonly report: (line: string) => number | undefined;
   readonly health?: string;
   readonly deployed: boolean;
 }
 
 const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.url));
 
+export function printedPort(pattern: RegExp): (line: string) => number | undefined {
+  return (line) => {
+    const port = pattern.exec(line)?.[1];
+    return port === undefined ? undefined : Number(port);
+  };
+}
+
+export function listeningPort(
+  fields: Readonly<Record<string, unknown>> | undefined
+): number | undefined {
+  if (fields?.message !== "dispatch: listening" || typeof fields.addr !== "string")
+    return undefined;
+  const port = /^127\.0\.0\.1:(\d+)$/.exec(fields.addr)?.[1];
+  return port === undefined ? undefined : Number(port);
+}
+
+export function dispatchListening(line: string): number | undefined {
+  return listeningPort(logFields(line));
+}
+
 const dispatchServer = {
   argv: ["bash", script("run-server.sh")],
   deployed: false,
   health: "/healthz",
-  report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+  report: dispatchListening,
 } as const;
 
 const clientSecret = randomBytes(32).toString("base64url");
@@ -91,7 +112,7 @@ function dispatchListeners(): HarnessListener[] {
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",
-      report: /^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /,
+      report: printedPort(/^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /),
     },
     ...(binaryB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
   ];
@@ -112,7 +133,7 @@ function signInIssuerListeners(): HarnessListener[] {
       id: "signin-issuer",
       key: "signinIssuer",
       name: "the dev OIDC issuer",
-      report: /issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/),
     },
   ];
 }
@@ -126,7 +147,7 @@ function githubListenerListeners(): HarnessListener[] {
       id: "pg-notify-relay",
       key: "pgRelay",
       name: "the Postgres notification relay",
-      report: /^pg notify relay on 127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/^pg notify relay on 127\.0\.0\.1:(\d+)$/),
     },
     {
       argv: ["bash", script("run-github-listener.sh")],
@@ -135,7 +156,7 @@ function githubListenerListeners(): HarnessListener[] {
       id: "github-listener",
       key: "githubListener",
       name: "the real GitHub webhook listener",
-      report: /"msg":"envoy-listener listening".*?"addr":"127\.0\.0\.1:(\d+)"/,
+      report: printedPort(/"msg":"envoy-listener listening".*?"addr":"127\.0\.0\.1:(\d+)"/),
     },
   ];
 }
@@ -149,7 +170,7 @@ function realBrokerListeners(): HarnessListener[] {
       id: "dev-oidc-issuer",
       key: "devIssuer",
       name: "the real broker's dev OIDC issuer",
-      report: /issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/),
     },
     {
       argv: ["bash", script("run-broker.sh"), "broker"],
@@ -157,7 +178,7 @@ function realBrokerListeners(): HarnessListener[] {
       id: "real-broker",
       key: "realBroker",
       name: "the real secrets broker",
-      report: /"message":"broker listening","addr":"127\.0\.0\.1:(\d+)"/,
+      report: printedPort(/"message":"broker listening","addr":"127\.0\.0\.1:(\d+)"/),
     },
   ];
 }
@@ -169,7 +190,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "fake-envoy",
     key: "fakeEnvoy",
     name: "the fake Envoy",
-    report: /^fake envoy listener on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^fake envoy listener on 127\.0\.0\.1:(\d+)$/),
   },
   {
     argv: ["bun", script("fake-github.ts")],
@@ -177,7 +198,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "fake-github",
     key: "fakeGithub",
     name: "the fake GitHub",
-    report: /^fake github listener on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^fake github listener on 127\.0\.0\.1:(\d+)$/),
   },
   {
     argv: ["bun", script("fake-model.ts")],
@@ -185,7 +206,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "fake-model",
     key: "fakeModel",
     name: "the stand-in model",
-    report: /^fake model listener on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^fake model listener on 127\.0\.0\.1:(\d+)$/),
   },
   ...(usesFakeBroker
     ? [
@@ -195,7 +216,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           id: "fake-broker",
           key: "fakeBroker" as const,
           name: "the fake secrets broker",
-          report: /^fake broker listener on 127\.0\.0\.1:(\d+)$/,
+          report: printedPort(/^fake broker listener on 127\.0\.0\.1:(\d+)$/),
         },
       ]
     : []),
@@ -207,7 +228,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           id: "fake-embedder",
           key: "fakeEmbedder" as const,
           name: "the fake embedder",
-          report: /^fake embedder listener on 127\.0\.0\.1:(\d+)$/,
+          report: printedPort(/^fake embedder listener on 127\.0\.0\.1:(\d+)$/),
         },
       ]
     : []),
@@ -221,7 +242,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "plain-http-proxy",
     key: "plainHttp",
     name: "the plain-HTTP proxy",
-    report: /^plain-HTTP proxy on http:\/\/dispatch-e2e\.test:(\d+) for /,
+    report: printedPort(/^plain-HTTP proxy on http:\/\/dispatch-e2e\.test:(\d+) for /),
   },
 ];
 

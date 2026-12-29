@@ -89,6 +89,13 @@ Keep each GET whose read class writes state closed to a delegated token, because
 For command-plan review and reversal, use your own current sign-in in a browser, including when retrying a keyed request.
 An agent token is not a substitute, whatever scopes it holds; see the current-sign-in routes in the [HTTP API reference](/legion/dispatch/reference/api/).
 
+## Legion status scope
+
+Removing a Legion issue's `legion` label requires a person or the project's proven controller.
+With `proven_sessions` enabled, changing the parent of Legion work or moving it to `triage`, `icebox`, `backlog` or `done` generally requires the same authority.
+A proven managing architect can park an active child, resume an eligible park it made in the same session, or move work within its own Legion tree.
+The parent-status rule also covers child status and root backlog moves in listed projects. [Statuses](/legion/dispatch/issues-and-projects/#statuses)
+
 ## Project scope
 
 A write to a project's object by a broker token of project scope `named`, or of results alone, that names one project is refused where its target resolves to no project, or to nothing.
@@ -99,5 +106,6 @@ The check also comes before a `PATCH` settles the documents of an issue that it 
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.
 Use PostgreSQL-compatible UUID handling in project resolvers: PostgreSQL also accepts hyphens after groups of four digits, so a stricter Go parser can miss a row the handler addresses.
 For an ask that the caller cannot see, or a comment's create on an issue that they cannot see, the request goes on with the row marked missing rather than answering `404` at the gate: a refusal that the route makes before it reads the row, and the answer that its `Idempotency-Key` keeps, must be the missing row's, or the difference would show that the row exists.
+A key that no issue has at that check is marked too, so a comment's create gets the answer for a missing issue even if the issue is created while the request runs.
 The gate admits every full member to a `sightUntilPrivate` route, so the route's own checks, or those of the layer that holds its documents or asks, must hold its rows: `GET /api/v2/handoffs/{id}`, as under `/api/v1`, gives any full member a private project's handoff, and `GET /api/v2/me/marks` still names a person's own marks on items that they no longer see.
 
