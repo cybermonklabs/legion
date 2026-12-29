@@ -46,7 +46,7 @@ func (s *server) putAskSnooze(w http.ResponseWriter, r *http.Request) {
 	}
 	var stored time.Time
 	var event *model.Event
-	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.beginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		stored, event, err = s.snoozeAskIn(ctx, tx, actor, askID, snoozedUntil)
 		return err
 	})
@@ -112,7 +112,7 @@ func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var event *model.Event
-	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+	tx, err := s.beginMarkInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		event, err = s.unsnoozeAskIn(ctx, tx, actor, askID)
 		return err
 	})
