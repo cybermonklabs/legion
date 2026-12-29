@@ -84,13 +84,16 @@ func (rig personalTokenRig) onRequests(t *testing.T) http.Handler {
 
 func (rig personalTokenRig) hideContentOfUnseenIssues(t *testing.T) {
 	t.Helper()
-	seedExec(t, rig.database, "hide the asks of unseen issues, and the marks on them", `
+	seedExec(t, rig.database, "hide the asks of unseen issues, and the marks and answers on them", `
 		alter table asks enable row level security;
 		create policy asks_of_seen_issues on asks to dispatch_app
 			using (issue_key is null or exists (select from issues where issues.key = asks.issue_key));
 		alter table answer_agreements enable row level security;
 		create policy marks_on_seen_asks on answer_agreements to dispatch_app
 			using (exists (select from asks where asks.id = answer_agreements.ask_id));
+		alter table person_answers enable row level security;
+		create policy answers_to_seen_asks on person_answers to dispatch_app
+			using (exists (select from asks where asks.id = person_answers.ask_id));
 	`)
 }
 
