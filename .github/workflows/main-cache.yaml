@@ -414,13 +414,18 @@ jobs:
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
             exit 0
           fi
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            source "$RUNNER_TEMP/main-comparison.sh"
+            pinned_bazel=${BAZELISK_HOME:-}/downloads/sha256/${BAZELISK_VERIFY_SHA256:-}/bin/bazel
+            export BAZEL=${BAZEL:-$pinned_bazel} LEGION_TARGET_BAZEL=${LEGION_TARGET_BAZEL:-$pinned_bazel}
+          elif [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
+          fi
           if [[ -n ${LEGION_CI_COMPARISON:-} ]]; then
-            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
-              source "$RUNNER_TEMP/main-comparison.sh"
-            else
-              source "$GITHUB_WORKSPACE/.github/scripts/ci-comparison.sh"
-            fi
             ci_comparison_traps
+          fi
+          if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            ci_comparison_verify_bazel
           fi
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           selected="$RUNNER_TEMP/affected-targets.txt"
@@ -443,15 +448,21 @@ jobs:
             printf '//...\n' > "$selected"
           else
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
+            base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
+            head_module=$(git show "$TESTED_SHA:MODULE.bazel")
+            if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+              fine_grained_repos+=,@legion_release_modules
+            fi
             base_hashes() {
               local tree=$1
               shift
-              if [[ -n ${LEGION_CI_COMPARISON:-} && ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+              if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
                 ci_comparison_verify_bazel
               fi
               "$@" generate-hashes --workspacePath "$tree" --bazelPath "$bazel_bin" \
                 --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-                --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+                "--fineGrainedHashExternalRepos=$fine_grained_repos" \
                 --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             }
             if [[ -n ${LEGION_CI_COMPARISON:-} ]] && ci_comparison_matches &&
@@ -474,11 +485,11 @@ jobs:
                 base_hashes "$base_tree" bazel-diff
               )
             fi
-            if [[ -n ${LEGION_CI_COMPARISON:-} && ${LEGION_MAIN_COMPARISON:-} == true ]]; then
+            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then
               ci_comparison_verify_bazel
             fi
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -506,6 +517,7 @@ jobs:
           printf 'Selected %s affected target patterns.\n' "$selected_count"
           # The build step requires a completed selection. Main cache comparisons mark it after release.
           if [[ -z ${LEGION_CI_COMPARISON:-} || ${LEGION_MAIN_COMPARISON:-} != true ]]; then
+            if [[ ${LEGION_MAIN_COMPARISON:-} == true ]]; then ci_comparison_verify_bazel; fi
             printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
           fi
 
@@ -854,7 +866,7 @@ jobs:
                   if kind == 'started':
                       require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
                       started = True
-                  require(started, 'Missing Bazel test start.')
+                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
                   if kind == 'buildFinished':
                       exit_code = event['finished']['exitCode']
                       require(not finished and event['finished'].get('overallSuccess') is True
@@ -870,6 +882,10 @@ jobs:
                               if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
                   if kind not in payloads:
                       require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      if not started:
+                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
+                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
+                                  f'Malformed Bazel {kind} event before test start.')
                       continue
 
                   require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')
