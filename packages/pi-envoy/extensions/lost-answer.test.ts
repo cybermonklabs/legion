@@ -874,7 +874,7 @@ describe("an answer that waits belongs to its session, not to the time that the 
           `left-refused-${label}`
         );
         const raw = personMail(mail);
-        const told = () => host.shown("did not store");
+        const told = () => host.shown("may have stored");
 
         await onPassClock(async (clock) => {
           await leave(clock, raw);
@@ -895,7 +895,7 @@ describe("an answer that waits belongs to its session, not to the time that the 
           expect(host.settled(inbox)).toEqual(["done"]);
           expect(told()).toHaveLength(1);
           expect(told()[0]?.content).toContain(said);
-          expect(other.cards("did not store")).toEqual([]);
+          expect(other.cards("may have stored")).toEqual([]);
           expect(completionsIn(back.rows).map((saved) => saved.outcome.kind)).toEqual(["failed"]);
         });
       })

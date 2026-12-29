@@ -59,6 +59,9 @@ export class ConfirmedJournal {
   readonly #withheld = new Map<string, () => void>();
   #holds: ((row: JournalRow) => boolean) | undefined;
   #failure: Error | undefined;
+  #fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true;
+  #failsReads: (() => boolean) | undefined;
+  #refusals = 0;
   #written = true;
   #changed = Promise.withResolvers<void>();
 
@@ -109,8 +112,8 @@ export class ConfirmedJournal {
     if (line === undefined) throw new Error("the entry reference was not made by this journal");
     for (;;) {
       this.requireBinding(reference.binding);
-      if (this.#failure !== undefined) throw this.#failure;
       const row = this.rows.find((candidate) => candidate.id === reference.entryId);
+      if (row !== undefined) this.refuse(row);
       if (row === undefined || JSON.stringify(row) !== line) {
         throw new Error(`entry ${reference.entryId} changed after it was referenced`);
       }
@@ -164,9 +167,34 @@ export class ConfirmedJournal {
     return [...this.#waiting.values()];
   }
 
-  fail(failure: Error | undefined): void {
+  fail(
+    failure: Error | undefined,
+    fails: (row: Readonly<Record<string, unknown>>) => boolean = () => true
+  ): void {
     this.#failure = failure;
+    this.#fails = fails;
     this.#wake();
+  }
+
+  refuse(row: Readonly<Record<string, unknown>>): void {
+    if (this.#failure !== undefined && this.#fails(row)) throw this.refusal(this.#failure);
+  }
+
+  failReads(fails: (() => boolean) | undefined): void {
+    this.#failsReads = fails;
+  }
+
+  isReadable(): boolean {
+    return this.#failsReads?.() !== true;
+  }
+
+  refusal(failure = new Error("the journal could not be read")): Error {
+    this.#refusals += 1;
+    return failure;
+  }
+
+  refusals(): number {
+    return this.#refusals;
   }
 
   leave(): void {
@@ -411,6 +439,8 @@ export async function bootRecordedHost(
     getLeafId: () => journal.branch().at(-1)?.id ?? null,
     getSessionFile: () => `/sessions/${journal.sessionId}.jsonl`,
     getSessionId: () => journal.sessionId,
+    isHistoryLoaded: () => journal.isReadable(),
+    loadHistory: () => Promise.reject(journal.refusal()),
     ...(confirms && confirming),
   };
   const context: SessionContext = {
@@ -522,6 +552,7 @@ export async function bootRecordedHost(
   await envoyExtension({
     ...fixture.pi,
     appendEntry: (customType: string, data: unknown) => {
+      if (!confirms) journal.refuse({ customType });
       journal.append("custom", { customType, data });
     },
     getCommands: () => [],
