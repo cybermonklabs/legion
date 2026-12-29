@@ -1,0 +1,119 @@
+{
+  "id": "490fe638-da20-4710-bcf8-977d6062ada9",
+  "issue_key": "ACME-1",
+  "project": "ACME",
+  "session_id": null,
+  "ref_key": "ACME-1/doc-a-md",
+  "slug": "doc-a-md",
+  "name": "doc-a.md",
+  "kind": "doc",
+  "primary": false,
+  "created_by": {
+    "kind": "session",
+    "id": "00000000-0000-4000-8000-000000000001",
+    "origin": {
+      "host": "omp",
+      "machine": "example-machine",
+      "cwd": "/home/person-1/work",
+      "tmux": "work:1.0",
+      "pane": "%0",
+      "session_title": "example session"
+    },
+    "owner": "person-1"
+  },
+  "created_at": "2026-11-30T22:05:47.371622Z",
+  "versions": [
+    {
+      "number": 1,
+      "named": true,
+      "summary": "version 1",
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "origin": {
+            "host": "omp",
+            "machine": "example-machine",
+            "cwd": "/home/person-1/work",
+            "tmux": "work:1.0",
+            "pane": "%0",
+            "session_title": "example session"
+          },
+          "owner": "person-1"
+        }
+      ],
+      "created_at": "2026-11-30T22:05:47.27032Z",
+      "size": 5352
+    },
+    {
+      "number": 2,
+      "named": true,
+      "summary": "version 2",
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "origin": {
+            "host": "omp",
+            "machine": "example-machine",
+            "cwd": "/home/person-1/work",
+            "tmux": "work:1.0",
+            "pane": "%0",
+            "session_title": "example session"
+          },
+          "owner": "person-1"
+        }
+      ],
+      "created_at": "2026-11-30T22:16:09.057385Z",
+      "size": 7716
+    },
+    {
+      "number": 3,
+      "named": true,
+      "summary": "version 3",
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "origin": {
+            "host": "omp",
+            "machine": "example-machine",
+            "cwd": "/home/person-1/work",
+            "tmux": "work:1.0",
+            "pane": "%0",
+            "session_title": "example session"
+          },
+          "owner": "person-1"
+        }
+      ],
+      "created_at": "2026-11-30T22:19:28.520109Z",
+      "size": 7846
+    },
+    {
+      "number": 4,
+      "named": true,
+      "summary": "version 4",
+      "authors": [
+        {
+          "kind": "session",
+          "id": "00000000-0000-4000-8000-000000000001",
+          "origin": {
+            "host": "omp",
+            "machine": "example-machine",
+            "cwd": "/home/person-1/work",
+            "tmux": "work:1.0",
+            "pane": "%0",
+            "session_title": "example session"
+          },
+          "owner": "person-1"
+        }
+      ],
+      "created_at": "2026-12-01T16:52:33.030165Z",
+      "size": 8233
+    }
+  ],
+  "approval": {
+    "state": "draft",
+    "latest_version": 4
+  }
+}

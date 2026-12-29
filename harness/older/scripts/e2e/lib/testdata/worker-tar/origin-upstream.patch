@@ -1,0 +1,9 @@
+Description: a fixture whose source is an upstream commit
+ The header check takes the lines above the diff's first line.
+Origin: upstream, https://git.example.org/tar.git/commit/?id=0123456789abcdef0123456789abcdef01234567
+---
+--- a/README
++++ b/README
+@@ -1 +1 @@
+-old
++new

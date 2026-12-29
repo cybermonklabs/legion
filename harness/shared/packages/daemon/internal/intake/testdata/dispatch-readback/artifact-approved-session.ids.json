@@ -1,0 +1,37 @@
+[
+  {
+    "id": 19,
+    "issue_key": "ACME-4",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 2,
+    "type": "artifact.approved",
+    "actor": {
+      "kind": "user",
+      "id": "smoke",
+      "act": {
+        "session": "00000000-0000-7000-8000-000000000002"
+      }
+    },
+    "notify": true,
+    "created_at": "2026-12-01T11:17:45.269744Z",
+    "payload": {
+      "kind": "person",
+      "name": "spec.md",
+      "actor": {
+        "kind": "user",
+        "id": "smoke",
+        "act": {
+          "session": "00000000-0000-7000-8000-000000000002"
+        }
+      },
+      "ask_id": null,
+      "reason": null,
+      "version": 1,
+      "artifact_id": "2006c901-632e-4ca6-9d65-799aecb267f4",
+      "content_sha256": "6199b92c653b7e4aeeb8bc0defce81115082bf775efdae374e4f6d98635af58d",
+      "carries_version": null,
+      "content_sha256_source": "insert"
+    }
+  }
+]

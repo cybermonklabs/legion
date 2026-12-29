@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `native.DecodeFrame(headers, body []byte)` takes the received message's body beside its headers,
+  and refuses a body on a withheld gap (`RefusalForbiddenBody`): each caller passes the message's
+  data.
+time: 2026-12-20T04:30:00Z
+custom:
+    Issue: INFRA-8631

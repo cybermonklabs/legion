@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "../../src/theme.css";
+
+@theme {
+  --color-surface: #fafaf9;
+  --color-text: #1c1917;
+  --color-focus: #1d4ed8;
+}

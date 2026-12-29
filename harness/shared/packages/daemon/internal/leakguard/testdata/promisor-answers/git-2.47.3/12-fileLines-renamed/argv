@@ -1,0 +1,17 @@
+git
+--no-replace-objects
+-c
+core.quotePath=false
+-c
+core.hooksPath=/dev/null
+-c
+core.fsmonitor=false
+-c
+i18n.logOutputEncoding=UTF-8
+diff-tree
+-r
+-M
+--no-commit-id
+--raw
+-z
+1c3553baf18184a4bd6de7009363af70869b1e02

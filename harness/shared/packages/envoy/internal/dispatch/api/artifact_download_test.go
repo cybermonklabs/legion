@@ -1,0 +1,333 @@
+package api
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+const (
+	versionAddressCache  = "private, max-age=31536000, immutable"
+	downloadAddressCache = "private, no-cache"
+)
+
+type downloadRoute struct {
+	name       string
+	owner      string
+	readsIssue bool
+	version    func(artifact model.Artifact, number int) string
+}
+
+func downloadRoutes(t *testing.T) (http.Handler, []downloadRoute) {
+	t.Helper()
+	handler, _, _ := newTestServer(t, testServerOptions{files: filestest.NewMemory()})
+	readBySlug := fileIssue(t, handler)
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		"project": "FILES", "title": "Read by id", "spec": "# Read by id",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create the issue read by id: status=%d body=%s", created.Code, created.Body.String())
+	}
+	readByID := decodeBody[struct {
+		Key string `json:"key"`
+	}](t, created).Key
+	bySlug := func(owner string) func(model.Artifact, int) string {
+		return func(artifact model.Artifact, number int) string {
+			return fmt.Sprintf("%s/artifacts/%s/versions/%d", owner, artifact.Slug, number)
+		}
+	}
+	return handler, []downloadRoute{
+		{name: "by id", owner: "/api/v1/issues/" + readByID, readsIssue: true, version: func(artifact model.Artifact, number int) string {
+			return fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifact.ID, number)
+		}},
+		{name: "by issue and slug", owner: "/api/v1/issues/" + readBySlug, readsIssue: true, version: bySlug("/api/v1/issues/" + readBySlug)},
+		{name: "by project and slug", owner: "/api/v1/projects/FILES", version: bySlug("/api/v1/projects/FILES")},
+		{name: "by conversation and slug", owner: "/api/v1/agents/" + agentSession, version: bySlug("/api/v1/agents/" + agentSession)},
+	}
+}
+
+func uploadVersions(t *testing.T, handler http.Handler, owner, name, contentType string, contents ...[]byte) model.Artifact {
+	t.Helper()
+	var artifact model.Artifact
+	for index, content := range contents {
+		fields := map[string]string{"name": name}
+		if index > 0 && contentType == "text/markdown" {
+			fields["precondition"] = uploadBaseField(t, handler, artifact.ID)
+		}
+		response := multipartRequest(t, handler, owner+"/artifacts", fields, "upload.bin", contentType, content, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("upload %q to %s: status=%d body=%s", name, owner, response.Code, response.Body.String())
+		}
+		uploaded := decodeBody[struct {
+			Artifact model.Artifact `json:"artifact"`
+			Version  model.Version  `json:"version"`
+		}](t, response)
+		if uploaded.Artifact.Name != name || uploaded.Version.Number != index+1 || (index > 0 && uploaded.Artifact.ID != artifact.ID) {
+			t.Fatalf("upload %q to %s stored %q as version %d of %s, want version %d of one artifact under that name",
+				name, owner, uploaded.Artifact.Name, uploaded.Version.Number, uploaded.Artifact.ID, index+1)
+		}
+		artifact = uploaded.Artifact
+	}
+	return artifact
+}
+
+func requireHeaders(t *testing.T, request string, got http.Header, want map[string]string) {
+	t.Helper()
+	for _, name := range slices.Sorted(maps.Keys(want)) {
+		if value := got.Get(name); value != want[name] {
+			t.Errorf("%s: %s %q, want %q", request, name, value, want[name])
+		}
+	}
+}
+
+type fileVersionRead struct {
+	address     string
+	contentType string
+	content     []byte
+	disposition string
+}
+
+func requireFileVersion(t *testing.T, handler http.Handler, read fileVersionRead, cacheControl string) {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, read.address, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Errorf("GET %s: status=%d body=%s, want 200", read.address, response.Code, response.Body.String())
+		return
+	}
+	if !bytes.Equal(response.Body.Bytes(), read.content) {
+		t.Errorf("GET %s: body %q, want the version's bytes %q", read.address, response.Body.String(), read.content)
+	}
+	checksum := sha256.Sum256(read.content)
+	requireHeaders(t, "GET "+read.address, response.Header(), map[string]string{
+		"Cache-Control":          cacheControl,
+		"Content-Disposition":    read.disposition,
+		"Content-Type":           read.contentType,
+		"ETag":                   hex.EncodeToString(checksum[:]),
+		"X-Content-Type-Options": "nosniff",
+	})
+}
+
+var documentVersionKeys = []string{"authors", "created_at", "markdown", "named", "number", "sha256", "size", "summary"}
+
+func documentVersionJSON(t *testing.T, handler http.Handler, address string) string {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, address, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s, want 200", address, response.Code, response.Body.String())
+	}
+	requireHeaders(t, "GET "+address, response.Header(), map[string]string{
+		"Cache-Control":       "",
+		"Content-Disposition": "",
+		"Content-Type":        "application/json",
+	})
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("GET %s: decode the JSON answer %q: %v", address, response.Body.String(), err)
+	}
+	if keys := slices.Sorted(maps.Keys(body)); !slices.Equal(keys, documentVersionKeys) {
+		t.Errorf("GET %s answers the members %v, want exactly %v", address, keys, documentVersionKeys)
+	}
+	var markdown string
+	if err := json.Unmarshal(body["markdown"], &markdown); err != nil {
+		t.Fatalf("GET %s: read the markdown member: %v", address, err)
+	}
+	return markdown
+}
+
+func requireMarkdownDownload(t *testing.T, handler http.Handler, address, disposition string) string {
+	t.Helper()
+	markdown := documentVersionJSON(t, handler, address)
+	download := address + "?download=true"
+	response := dispatchRequest(t, handler, http.MethodGet, download, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Errorf("GET %s: status=%d body=%s, want 200", download, response.Code, response.Body.String())
+		return markdown
+	}
+	if response.Body.String() != markdown {
+		t.Errorf("GET %s: body %q, want the version's markdown %q", download, response.Body.String(), markdown)
+	}
+	requireHeaders(t, "GET "+download, response.Header(), map[string]string{
+		"Cache-Control":          downloadAddressCache,
+		"Content-Disposition":    disposition,
+		"Content-Type":           "text/markdown; charset=utf-8",
+		"X-Content-Type-Options": "nosniff",
+	})
+	return markdown
+}
+
+func documentAtTwoVersions(t *testing.T, handler http.Handler, route downloadRoute) model.Artifact {
+	t.Helper()
+	if !route.readsIssue {
+		return uploadVersions(t, handler, route.owner, "roadmap.md", "text/markdown", []byte("# Roadmap\n"), []byte("# Roadmap\n\nRevised.\n"))
+	}
+	read := dispatchRequest(t, handler, http.MethodGet, route.owner+"/artifacts/spec", nil, "alice")
+	if read.Code != http.StatusOK {
+		t.Fatalf("read the spec of %s: status=%d body=%s", route.owner, read.Code, read.Body.String())
+	}
+	spec := decodeBody[model.Artifact](t, read)
+	edited := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec.ID+"/edits", map[string]any{
+		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "Revised."}},
+		"summary": "Revise the spec",
+	}, "alice")
+	if edited.Code != http.StatusOK {
+		t.Fatalf("edit the spec of %s: status=%d body=%s", route.owner, edited.Code, edited.Body.String())
+	}
+	if version := decodeBody[struct {
+		Version *model.Version `json:"version"`
+	}](t, edited).Version; version == nil || version.Number != 2 {
+		t.Fatalf("the named edit of the spec of %s wrote %s, want version 2", route.owner, edited.Body.String())
+	}
+	return spec
+}
+
+func TestAVersionDownloadIsNamedAfterItsArtifactOnEveryRoute(t *testing.T) {
+	t.Parallel()
+	handler, routes := downloadRoutes(t)
+	reports := [][]byte{[]byte("%PDF-1.7\nreport, version 1"), []byte("%PDF-1.7\nreport, version 2"), []byte("%PDF-1.7\nreport, version 3")}
+	quarterly := []byte("%PDF-1.7\nquarterly résumé")
+	separated := []byte("a name with both path separators")
+	image := pngBytes("pixels")
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			report := uploadVersions(t, handler, route.owner, "report.pdf", "application/pdf", reports...)
+			shot := uploadVersions(t, handler, route.owner, "shot.png", "image/png", image)
+			if report.Kind != "file" || shot.Kind != "image" {
+				t.Fatalf("report.pdf is a %s and shot.png a %s, want a file and an image", report.Kind, shot.Kind)
+			}
+			quoted := uploadVersions(t, handler, route.owner, `Q3 "final" résumé.pdf`, "application/pdf", quarterly)
+			paths := uploadVersions(t, handler, route.owner, `a/b\c.txt`, "text/plain", separated)
+			for _, read := range []fileVersionRead{
+				{route.version(report, 3), "application/pdf", reports[2], `attachment; filename="report.pdf"; filename*=UTF-8''report.pdf`},
+				{route.version(report, 2), "application/pdf", reports[1], `attachment; filename="report-v2.pdf"; filename*=UTF-8''report-v2.pdf`},
+				{route.version(report, 1), "application/pdf", reports[0], `attachment; filename="report-v1.pdf"; filename*=UTF-8''report-v1.pdf`},
+				{route.version(shot, 1), "image/png", image, `attachment; filename="shot.png"; filename*=UTF-8''shot.png`},
+				{route.version(quoted, 1), "application/pdf", quarterly, `attachment; filename="Q3 _final_ r_sum_.pdf"; filename*=UTF-8''Q3%20%22final%22%20r%C3%A9sum%C3%A9.pdf`},
+				{route.version(paths, 1), "text/plain", separated, `attachment; filename="a_b_c.txt"; filename*=UTF-8''a_b_c.txt`},
+			} {
+				requireFileVersion(t, handler, read, versionAddressCache)
+			}
+		})
+	}
+}
+
+func TestAnOlderVersionDownloadTakesItsNumberBeforeTheExtension(t *testing.T) {
+	t.Parallel()
+	handler, routes := downloadRoutes(t)
+	byID := routes[0]
+	makefiles := [][]byte{[]byte("all:\n\tgo build\n"), []byte("all:\n\tgo build ./...\n")}
+	environments := [][]byte{[]byte("MODE=one\n"), []byte("MODE=two\n")}
+	archives := [][]byte{[]byte("archive, version 1"), []byte("archive, version 2")}
+	makefile := uploadVersions(t, handler, byID.owner, "Makefile", "text/plain", makefiles...)
+	environment := uploadVersions(t, handler, byID.owner, ".env", "text/plain", environments...)
+	archive := uploadVersions(t, handler, byID.owner, "archive.tar.gz", "application/gzip", archives...)
+	for _, read := range []fileVersionRead{
+		{byID.version(makefile, 1), "text/plain", makefiles[0], `attachment; filename="Makefile-v1"; filename*=UTF-8''Makefile-v1`},
+		{byID.version(environment, 1), "text/plain", environments[0], `attachment; filename=".env-v1"; filename*=UTF-8''.env-v1`},
+		{byID.version(archive, 1), "application/gzip", archives[0], `attachment; filename="archive.tar-v1.gz"; filename*=UTF-8''archive.tar-v1.gz`},
+	} {
+		requireFileVersion(t, handler, read, versionAddressCache)
+	}
+}
+
+func TestAVersionDownloadNameWritesEveryUnsafeCharacterAsAnUnderscore(t *testing.T) {
+	t.Parallel()
+	handler, routes := downloadRoutes(t)
+	byID := routes[0]
+	content := []byte("a name to make safe")
+	controls := uploadVersions(t, handler, byID.owner, "a\tb\nc\x7fd\u0085e.txt", "text/plain", content)
+	bidirectional := uploadVersions(t, handler, byID.owner,
+		"b\u061cc\u200ed\u200fe\u202af\u202bg\u202ch\u202di\u202ej\u2066k\u2067l\u2068m\u2069n.txt", "text/plain", content)
+	emoji := uploadVersions(t, handler, byID.owner, "\U0001F469\u200d\U0001F4BB.txt", "text/plain", content)
+	for _, read := range []fileVersionRead{
+		{byID.version(controls, 1), "text/plain", content, `attachment; filename="a_b_c_d_e.txt"; filename*=UTF-8''a_b_c_d_e.txt`},
+		{byID.version(bidirectional, 1), "text/plain", content, `attachment; filename="b_c_d_e_f_g_h_i_j_k_l_m_n.txt"; filename*=UTF-8''b_c_d_e_f_g_h_i_j_k_l_m_n.txt`},
+		{byID.version(emoji, 1), "text/plain", content, `attachment; filename="___.txt"; filename*=UTF-8''%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB.txt`},
+	} {
+		requireFileVersion(t, handler, read, versionAddressCache)
+	}
+}
+
+func TestTheDownloadAddressNamesAFileAndAsksAgainOnEveryRoute(t *testing.T) {
+	t.Parallel()
+	handler, routes := downloadRoutes(t)
+	reports := [][]byte{[]byte("%PDF-1.7\nreport, version 1"), []byte("%PDF-1.7\nreport, version 2")}
+	images := [][]byte{pngBytes("first pixels"), pngBytes("second pixels")}
+	for _, route := range routes {
+		t.Run(route.name, func(t *testing.T) {
+			report := uploadVersions(t, handler, route.owner, "report.pdf", "application/pdf", reports...)
+			shot := uploadVersions(t, handler, route.owner, "shot.png", "image/png", images...)
+			if report.Kind != "file" || shot.Kind != "image" {
+				t.Fatalf("report.pdf is a %s and shot.png a %s, want a file and an image", report.Kind, shot.Kind)
+			}
+			for _, read := range []fileVersionRead{
+				{route.version(report, 2) + "?download=true", "application/pdf", reports[1], `attachment; filename="report.pdf"; filename*=UTF-8''report.pdf`},
+				{route.version(report, 1) + "?download=true", "application/pdf", reports[0], `attachment; filename="report-v1.pdf"; filename*=UTF-8''report-v1.pdf`},
+				{route.version(shot, 2) + "?download=true", "image/png", images[1], `attachment; filename="shot.png"; filename*=UTF-8''shot.png`},
+				{route.version(shot, 1) + "?download=true", "image/png", images[0], `attachment; filename="shot-v1.png"; filename*=UTF-8''shot-v1.png`},
+			} {
+				requireFileVersion(t, handler, read, downloadAddressCache)
+			}
+		})
+	}
+}
+
+func TestTheDownloadAddressAnswersADocumentAsItsMarkdownFile(t *testing.T) {
+	t.Parallel()
+	handler, routes := downloadRoutes(t)
+	for _, route := range routes[:3] {
+		t.Run(route.name, func(t *testing.T) {
+			document := documentAtTwoVersions(t, handler, route)
+			latest, older := `attachment; filename="spec.md"; filename*=UTF-8''spec.md`, `attachment; filename="spec-v1.md"; filename*=UTF-8''spec-v1.md`
+			if !route.readsIssue {
+				latest, older = `attachment; filename="roadmap.md"; filename*=UTF-8''roadmap.md`, `attachment; filename="roadmap-v1.md"; filename*=UTF-8''roadmap-v1.md`
+			}
+			second := requireMarkdownDownload(t, handler, route.version(document, 2), latest)
+			if first := requireMarkdownDownload(t, handler, route.version(document, 1), older); first == second {
+				t.Errorf("versions 1 and 2 of %s hold the same markdown %q, want each its own", document.Name, first)
+			}
+
+			notes := uploadVersions(t, handler, route.owner, "Launch notes", "text/markdown",
+				[]byte("# Launch\n"), []byte("# Launch\n\nDraft two.\n"), []byte("# Launch\n\nDraft three.\n"))
+			requireMarkdownDownload(t, handler, route.version(notes, 3), `attachment; filename="Launch notes.md"; filename*=UTF-8''Launch%20notes.md`)
+			requireMarkdownDownload(t, handler, route.version(notes, 1), `attachment; filename="Launch notes-v1.md"; filename*=UTF-8''Launch%20notes-v1.md`)
+
+			upper := uploadVersions(t, handler, route.owner, "NOTES.MD", "text/markdown", []byte("# Notes\n"))
+			requireMarkdownDownload(t, handler, route.version(upper, 1), `attachment; filename="NOTES.MD"; filename*=UTF-8''NOTES.MD`)
+			design := uploadVersions(t, handler, route.owner, "design.markdown", "text/markdown", []byte("# Design\n"))
+			requireMarkdownDownload(t, handler, route.version(design, 1), `attachment; filename="design.markdown"; filename*=UTF-8''design.markdown`)
+
+			draft := uploadVersions(t, handler, route.owner, "Draft", "text/markdown", []byte("# Draft\n"))
+			requireMarkdownDownload(t, handler, route.version(draft, 1), `attachment; filename="Draft.md"; filename*=UTF-8''Draft.md`)
+			correctedTitle(t, handler, draft.ID, "Final plan")
+			requireMarkdownDownload(t, handler, route.version(draft, 1), `attachment; filename="Final plan.md"; filename*=UTF-8''Final%20plan.md`)
+		})
+	}
+}
+
+func TestADocumentVersionAnswersItsJSONUnlessDownloadIsExactlyTrue(t *testing.T) {
+	t.Parallel()
+	handler, routes := downloadRoutes(t)
+	for _, route := range routes[:3] {
+		t.Run(route.name, func(t *testing.T) {
+			document := documentAtTwoVersions(t, handler, route)
+			for _, number := range []int{1, 2} {
+				address := route.version(document, number)
+				markdown := documentVersionJSON(t, handler, address)
+				for _, query := range []string{"?download=false", "?download=1", "?download="} {
+					if got := documentVersionJSON(t, handler, address+query); got != markdown {
+						t.Errorf("GET %s%s answers the markdown %q, want %q, the version's own", address, query, got, markdown)
+					}
+				}
+			}
+		})
+	}
+}

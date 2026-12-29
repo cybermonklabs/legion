@@ -1,0 +1,17 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "attributiontext",
+    srcs = ["attributiontext.go"],
+    importpath = "github.com/sjawhar/envoy/attributiontext",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/prtext"],
+)
+
+go_test(
+    name = "attributiontext_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["attributiontext_test.go"],
+    deps = [":attributiontext"],
+)
