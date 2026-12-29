@@ -666,6 +666,8 @@ func (r *childAdoptionLive) storeIssueUpdate(actor map[string]string, key, statu
 	if err != nil {
 		r.t.Fatalf("encode the Dispatch update of %s at %d: %v", key, seq, err)
 	}
-	b.putEvent(key, eventID, raw)
+	if key != r.key(3) || !slices.Equal(changed, []string{"parent"}) {
+		b.putEvent(key, eventID, raw)
+	}
 	return raw, fmt.Sprintf("dispatch-%d", eventID)
 }
