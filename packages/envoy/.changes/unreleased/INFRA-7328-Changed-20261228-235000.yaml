@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's pages carry their Content-Security-Policy enforced and no longer only reported.
+  A page runs the files below `/assets/`, `/push-label.js` and its own inline script, starts workers from `/assets/` and `/sw.js` alone, and requests no image from another site: such an image in Markdown shows as a broken image.
+  Each file that a worker can start from carries the policy too.
+  `POST /auth/github/start` answers `200` with a page that goes on to GitHub, or to the sign-in, in place of a `303`, which the policy's `form-action 'self'` would refuse.
+  A proxy in front of Dispatch has to pass the browser's `Host` on, since the policy names the files at that address.
+  At non-127.0.0.1 IP addresses, underscore names and final-dot names, two enforced policies intersect Dispatch's own origin with the allowed script and worker paths, so a cached JavaScript upload is refused there too.
+  Without `DISPATCH_CONVERSATION_FRAME_ORIGINS`, an issue's conversation page refuses every frame, as every other page does.
+time: 2026-12-28T23:50:00Z
+custom:
+  Issue: INFRA-7328
