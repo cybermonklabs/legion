@@ -421,9 +421,22 @@ func TestAnOperatorRetryOfAStoppedTaskWorkerStartsItsNextLaunch(t *testing.T) {
 	t.Run("a stale request stops no successor", func(t *testing.T) {
 		t.Parallel()
 		r := newTaskRetryRig(t)
-		stale := r.queueStart()
+		gap, stale := r.queueStart(), r.queueStart()
 		r.stop("the operator's stop ends its session and keeps its task")
+		heldBind, releaseBind := r.front.hold(taskRetryLaunchBind(r.took.Launch + 1))
 		r.retry("the retry")
+		testwait.Receive(t, fmt.Sprintf("the reconcile of %s to bind launch %d after the retry", r.issue, r.took.Launch+1), heldBind)
+		r.rows.release(gap)
+		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(gap) }) {
+			t.Fatalf("the start row %d queued before the stop did not run once released between the bindings. %s", gap, r.say("after its release"))
+		}
+		if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool {
+			return r.launches() != r.spawned || r.claim(r.token).Locator != nil
+		}); brought {
+			t.Fatalf("the start row %d queued before the stop, run between the bindings, brought the worker back outside its task: %d runtime launches. %s; "+
+				"want no process until launch %d binds", gap, r.launches()-r.spawned, r.say("after the older row ran"), r.took.Launch+1)
+		}
+		releaseBind()
 		next, successor := r.awaitNext("the retry")
 		r.rows.release(stale)
 		if !testwait.Holds(taskRetryStart, testwait.Poll, func() bool { return r.rowRan(stale) }) {
