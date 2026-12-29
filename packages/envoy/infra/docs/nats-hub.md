@@ -333,8 +333,10 @@ is `listener-ci-repairs`, which the CI repair reader owns; and an id whose durab
 The listener refuses the same reserved durable, `%` and length at start.
 The refusal names the field itself, as
 `users[1].dispatchMachineId holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names`. Two ids that give one durable name, of any kind
-(`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would put
-two listeners on one durable and queue group, so the later one is refused, as
+(`a b` and `a-b` collide), or one giving the hub's own listener's (the `hostname`'s), would make
+two machines one: their listeners would share one durable, one queue group and one delivery lease
+(`lease.listener-<id>` in the `envoy_listener` bucket), so one listener would silently become the
+other's standby rather than deliver for its own machine. The later one is refused, as
 `users[2]: dispatchMachineId gives the same durable name as users[0].machineId` or
 `… as the hub's own listener`.
 Every `dispatchMachineId` user also reserves Dispatch's fixed durables
@@ -520,6 +522,186 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+### The login's own database
+
+The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
+log, records and cutovers, the mail path of each session with its changes and kept refusals, and the
+key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
+stand in. Unset, they stand in the broker's own database, and rows that are there stay.
+
+- **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
+  way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
+  with the letters `a` to `z`, digits and `_` alone: a start refuses each other name, since Postgres
+  reads `Login` as `login`. The broker makes the tables at its start, so its user needs the right to
+  create tables there. Each connection sets `idle_in_transaction_session_timeout` to a minute in its
+  startup message, unless the URL sets another time, so a pooler on the way has to pass that parameter.
+- **A dead connection** gives up its place in the broker at once when a login on it gets no answer. One
+  that nobody uses, and one whose statement runs long, the broker's machine finds out within 25 seconds,
+  since the other machine's kernel no longer answers it. Where a proxy to the database runs beside the
+  broker, only the proxy can find that out.
+- **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
+  to be read there is refused. A broker that has not read the database since its start admits the
+  operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
+  refuses a service as `login_database_unread`. A session's path is read before that, so a session is
+  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
+  seconds for the database, so that a rollout does not take logins from the older pods too soon.
+  Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
+  connection. Only where tables have to be made can a try last longer (below).
+- **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
+  `path` or `label_key` is the login's own database, and under `token` the broker's.
+- **Where tables have to be made**, at the first start with a database and at a release that adds a
+  table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
+  tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
+  seconds, so a rollout has replaced the older ones by then. In the log each copy that waits has a line
+  `the NATS login's database` with `state` `migrating`, and none with `ready` after it. If the connection
+  of the one that makes them goes silent, the server ends it a minute after its last statement, and the
+  next copy makes the tables. To end it sooner, end that connection on the database's server. This finds
+  it:
+
+  ```sql
+  select a.pid, a.client_addr, a.state, a.state_change
+  from pg_locks l join pg_stat_activity a using (pid)
+  where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database();
+  ```
+
+  `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
+  that is many seconds ago, says that the server waits for a copy that does not answer. Then run
+  `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
+  Behind a proxy beside the broker, the copy that had the connection may not learn that it is gone, and
+  wait for its 10 minutes: restart the one that still has no line with `ready`.
+- **A database that another build wrote to** stops the start, as the broker's own does, where it records
+  another file for a version that this release has. A later version that this release does not have stops
+  nothing, so a stack can go back to an older release. Where the database is reached only after the
+  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
+
+Rows do not follow the setting from one database to the other. So set it before the stack has rows to
+keep, in this order:
+
+1. Set the address on every auth pod, and wait until the last pod without it has ended.
+2. Write the first `released` row of the writer hold ([Restoring a lost hold
+   row](../README.md#restoring-a-lost-hold-row)).
+3. Set `BROKER_NATS_HOLD_READ=true`.
+4. Offer `native` by the steps of the next section.
+
+After that, treat a change of the address as a restore of that database. Never roll the broker back
+below the release that knows the setting: an older one ignores the address, reads the broker's own
+database, and so knows neither the newest hold nor a stored path.
+
+### A session's mail path
+
+The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
+session gets its path at its first connection and keeps it, whatever the settings say later. Its
+program learns the path from its token answer, and the hub gives the connection the rights of the
+stored path. A session on `legacy` that has not connected for 31 days counts as new.
+
+A new session whose program names the sessions that it replaces starts on `native` where the newest
+of them that the same person or service stands behind is on `native`. A person who signs in to a
+session takes the place of the machine's service there, and a later token of the machine does not put
+the service back.
+
+Four settings of the broker, all of them optional:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
+| `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
+| `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
+| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
+
+This release has no rights for a session on `native`. So a broker with `legacy,native` does not
+start, and says so. It also refuses to start with `native` offered and no install line, with new
+sessions on `native` that is not offered to every session, and with session ids named and no offer.
+
+**The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
+of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
+`BROKER_NATS_GOOGLE_AUDIENCE`. A `session-move` entry has no rights at the hub.
+
+| Request | What it does |
+| --- | --- |
+| `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
+| The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
+| The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
+| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
+| `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
+
+The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
+left. Do not compare that time with another clock. Send the same request again until
+`from_path_ended` is `true`.
+
+Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
+`program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
+that `transfer` gets the same `error` again, in both directions. A request whose change was made gets
+that change, as always. A new try takes a new `transfer`. After any other refusal, such as
+`change_open` or a 503, the same request can still succeed.
+
+**Before a stack offers `native`:**
+
+1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
+   relay socket, on every replica. A session that takes its mail there passes no login at the hub.
+2. The release that stores the paths has run on every auth pod for at least one token's life
+   (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
+3. The address of the login's own database is set, where the stack has one, and then every session that
+   the listener knows has a path: send the `"from": "none"` request for each, at
+   the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
+   does not wait for this. The offer to every session does.
+4. The release has the rights for `native`.
+5. The broker is never rolled back below the release that stores the paths. An older one ignores a
+   stored `native` and gives the session today's rights, so its mail comes from the wrong side.
+
+Right after the offer to every session, move each actor that is stored on `legacy`: until then the
+hub refuses it.
+
+**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
+paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+
+1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
+   broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
+   database, also while the old database still serves. No session is let in at the hub from then on. The
+   operator and the services are. The tool gets 503 `try_again` to each request, and so does the
+   operator to each move, `"from": "legacy"` or `"from": "native"`.
+2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+   The login's own database is restored into a new instance, once the old one is closed. Each pod that
+   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
+   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
+   `row_exists`, and that row stands. A stop that was held when the backup was taken is
+   `held` again under its own hold id, and ends in the ordinary way
+   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
+   names an address at which nothing listens takes these requests also while no pod reaches the hub.
+3. Set the path of each session that the listener knows, that has a record at the move tool or that
+   has a list in the log. Take the first line that fits:
+
+   | The session | Send |
+   | --- | --- |
+   | Its newest stored change has a `place` as high as the tool's record and the log, or higher, and `GET` names its path | nothing |
+   | The same, but `GET` answers `unknown` for the path and not for that change's `to` | that change's own `to`, `transfer` and `place` |
+   | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
+   | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
+   | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
+   | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
+
+4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+   30 seconds in that time and come back by themselves.
+
+A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
+clock is compared. A request whose `place` is not above the stored one changes nothing and answers
+the stored change. A session whose newest change has the highest `place` cannot be moved: a move gets
+400 `invalid`, and its path stays.
+
+Both `GET`s answer `unknown` for a stored path that this release does not know, and for such a word in
+a change. The hub refuses a session on such a path, and a move of it gets a 503. Over such a path, a
+request of these steps first stores the path of the session's newest change. If that change goes to
+such a word too, it stores the path that it names itself, as a new change with the next `place` or
+under the change that it made before.
+
+**The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
+labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
+`registration` is one session's own, also where several sessions share a pod or a machine. The digits
+are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
+the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
+stack to stack. An operator that signs in before the broker has read that key carries no label.
+
 ## The hub's listener
 
 With `listener`, the VM runs Envoy's listener beside NATS, as machine `<h>`. It listens on the
@@ -580,11 +762,12 @@ secret and writes the seed with `envoy-infra seed generate`, whose printed key i
 `NATS_NKEY_SEED` through `docker run --env-file`, which Docker reads as root, since the listener's
 image runs as an unprivileged user.
 
+The hub runs one listener for machine `<h>`, so `<h>` has no standby: while the listener restarts, or while a new VM boots, `<h>`'s durable holds its deliveries until the listener is back.
 The listener's user holds a grant on the `envoy_listener` bucket (`ListenerPermissions`),
 which is for a machine's delivery lease, the hand-back marks of its stopping pods
 and its delivery ledger.
-No listener opens the bucket yet:
-the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will.
+The listener opens the bucket for its delivery lease alone;
+the hand-back mark and ledger keys are reserved.
 By a key write, each user may write only its own machine's keys there:
 `lease.listener-<machine id>` (the lease),
 `handback.listener-<machine id>.*` (the lease's hand-back marks)
@@ -592,13 +775,17 @@ and `delivery.listener-<machine id>.*.*` (the delivery ledger)
 (`natsgrant.ListenerState`),
 with the machine id spelled as in the bucket's keys (`bus.ListenerLeaseKey`).
 [Updating a hub](#updating-a-hub) says what the release that adds this grant does to each hub.
+A hub whose users an earlier envoy-infra rendered lacks the bucket: a listener image that uses it then logs
+`listener lease unavailable: the NATS user lacks the grant for KV bucket envoy_listener; delivering without a lease`
+at ERROR once and delivers without a lease, as the machine's only deliverer.
+A listener elsewhere started with `ENVOY_MACHINE_ID=<h>` would share the hub listener's lease and become its standby, or its deliverer, so no other listener takes the hub's `hostname` as its id.
 
 The listener's user also holds a grant on the `envoy_last_seen` bucket,
 which is for every session's last-seen record, `seen.*`.
-No listener opens this bucket yet either; the same later listener will.
+No listener opens this bucket yet: its grant is reserved, as the hand-back mark and ledger keys are.
 Each user may write and read every session's record there (`natsgrant.LastSeen`),
 because a role claim names its holder session and no machine,
-so that listener will read a record across machines.
+so a record is to be read across machines.
 A grant acts on subjects alone, so every listener user can still purge either bucket
 with a `Nats-Rollup: all` write to a key it may write
 and change either bucket's configuration through `$JS.API.STREAM.UPDATE`
@@ -647,12 +834,14 @@ and unset it sets no limit. The burst is at least 1 and only with a rate, and un
 rate.
 
 The listener keeps one count for each sending session. The count starts at the burst and gains
-one message every 60 seconds divided by the rate, up to the burst. The counts are the listener
-process's own, so a restart of the listener, or a new VM, fills each count again. The sender is
-the session that a secrets-broker token proves, else the request's `source_session`. A message
-with another `source`, such as `dispatch` or `envoy`, is not counted, with a secrets-broker token
-or without one. Neither is a message with no sender, which is how the Legion daemon sends its
-notices.
+one message every 60 seconds divided by the rate, up to the burst.
+The limit is each listener pod's own: what that lets a session send with more than one pod, and
+when a pod's counts are full again, is stated on the docs site's Envoy page ("The sender limit").
+The sender is the session that a secrets-broker token proves, else the request's
+`source_session`.
+A message with another `source`, such as `dispatch` or `envoy`, is not counted, with a
+secrets-broker token or without one.
+Neither is a message with no sender, which is how the Legion daemon sends its notices.
 
 A message that finds its sender's count at 0 is answered HTTP `429`. The listener does not store
 it, keep it for a later holder of a role or report a wake for it. `Retry-After` gives the whole
@@ -681,12 +870,12 @@ landed, or one for a role send that the listener forwards to a live holder again
 send's `504` costs one whether or not a forward went out, also when the window ended before the
 first forward. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs
-nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to
-a send or a topic publish, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
-made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
-A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
-loss took the first send's answer or a publish made again after an unanswered send was refused as
-still in process, costs one, since the first may have stored the message. A role send's
+nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to a send or a topic publish, a
+repeat of a role message kept for the role's next holder, and a repeat of a role forward the same
+pod's route made in the last 10 minutes. So does an echo, a role message from the session that holds
+the role. A `duplicate` that answers the listener's own second send, the bus's resend after the
+connection's loss took the first send's answer or a publish made again after an unanswered send was
+refused as still in process, costs one, since the first may have stored the message. A role send's
 echo, repeat or `403` costs nothing only while the send has made no forward, since an earlier
 forward may have stored the message. A repeat that finds the count at 0 is refused as a new
 message is. The clients show the sentence and do not send the message again by themselves, except
@@ -1028,7 +1217,7 @@ The release that adds `listener.senderMessagesPerMinute` and `listener.senderMes
 neither variable for a hub that sets neither input, so such a hub keeps its VM. Setting, changing
 or removing either input changes the listener's `docker run` command in the cloud-config, so it
 replaces the VM once, with the outage below, and the new VM's listener starts with every sender's
-count full.
+count full (the docs site's Envoy page, "The sender limit").
 The release that removes the task bucket's reads from `ListenerPermissions` also removes them
 from `ListenerHostPermissions` and `WebhookListenerHostPermissions`.
 This changes the rendered users of every hub with a `listener` or a `listenerMachineId` user.
@@ -2286,10 +2475,20 @@ seconds of it.
 ### The session listener
 
 The session listener runs in a workload of its own, the Deployment `<n>-listener`, and in no host
-pod. One pod runs it, as its `machineId`, and no input changes that count.
-Two copies would contend for the one durable `listener-<machine id>`: the second waits 135
-seconds for it (`cmd/listener/durable.go`, `durableBindDeadline`), then exits, and is restarted
-again and again. That holds until cybermonklabs/legion#2404 gives the listener a delivery lease.
+pod. The Deployment has one replica, which runs as its `machineId`, and no input changes that
+count. A rolling update runs a second pod beside it for a short time.
+The count stays at one until the listener's image meets every condition for more than one pod
+([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)). One that
+no build meets yet: with a second pod, the next message of an idle session can come about 60 seconds
+late, and behind later ones, after the active pod loses its node or its network.
+Two copies share the one durable `listener-<machine id>`: the second stands by and
+takes the durable over within seconds of the first pod's stop (the delivery lease,
+`cmd/listener/README.md`). With a listener build without the delivery lease, whose `/healthz`
+carries no `role`, the second instead waits 135 seconds to bind the durable, then exits, and is
+restarted again and again.
+The durable allows 200 deliveries of a message (`MaxDeliver`). The listener itself makes the 20th
+delivery, or a later one, the last try once its receive term is five minutes old
+(`cmd/listener/README.md`, "The delivery lease").
 The module's README lists the five objects the listener's name carries
 ([The session listener](../README.md#the-session-listener)).
 
@@ -2327,53 +2526,73 @@ The hub's own NetworkPolicy `<n>` admits this pod to NATS's 4222 beside the host
 How it is updated. With the listener's `replaceUnderHold` unset or false, a change of the
 listener's image, size or environment rolls the one pod with `maxUnavailable: 0` and
 `maxSurge: 1`, so the new pod starts before the old one stops. The new pod is Ready only once its
-`/v1` serves, since its startup probe passes only then (below), and `/v1`
-opens without waiting for the durable, which the old pod holds until it stops, so the new pod's
-`/v1` cannot wait on the old pod. The new pod's listener starts its bind of the durable right
-after its `/v1` opens, and the old pod is sent SIGTERM only once the new pod is Ready, at most one
-10-second period of the startup probe after that open. The old pod's stop then takes 33 seconds
-in all: it keeps answering for 5 seconds, the time its removal from the Service's endpoints takes
-to reach every node's proxy, and then stops in 28 seconds, inside its grace period of 40. That is
-a margin of 7 seconds (`listenerGraceMargin`), which covers the kubelet's own latency between the
-preStop hook's return and SIGTERM, the container's teardown and a late tick on a loaded node. It
-does not cover a listener that runs over its own deadlines. What has to fit under the new pod's
-135-second bind deadline (`durableBindDeadline`), counted from its `/v1` open, is the startup
-probe's lag behind that open plus the old pod's stop. A hung old pod holds its durable for all 40
-seconds, so that lag may be up to 95 seconds, and the probe's period keeps it at most 10. A new
-pod that never becomes Ready leaves the old one serving: nothing stops it, and the new one restarts
-on its bind deadline, or on its startup probe when its `/v1` never opens. The Tailscale Service's
-port 9020 refuses connections while no listener pod is ready, and its port 4222 serves through
-it. Setting, changing or removing the listener's `senderMessagesPerMinute` or `senderMessageBurst`
-is a change of the listener's environment, so it rolls the pod the same way. The new pod's listener
-starts with every sender's count full, as any restart of the listener does.
+readiness probe passes: its `/v1` serves, its interest and session copies have each completed a
+first read, and it has held the delivery lease once or seen the record of the old pod's lease
+advance (below). `/v1` opens without waiting for the delivery lease or the durable, which the old
+pod holds until it stops, so the new pod's `/v1` cannot wait on the old pod: the new pod is ready
+as a standby while the old pod holds the lease, and the rolling update never waits for the old pod
+to give the lease up. The old pod is sent
+SIGTERM only once the new pod is Ready, and its stop then takes 33 seconds in all: it keeps
+answering for 5 seconds, the time its removal from the Service's endpoints takes to reach every
+node's proxy, and then stops in 28 seconds, inside its grace period of 40. That is a margin of 7
+seconds (`listenerGraceMargin`), which covers the kubelet's own latency between the preStop hook's
+return and SIGTERM, the container's teardown and a late tick on a loaded node. It does not cover a
+listener that runs over its own deadlines. No deadline of the new pod's own bounds that stop: it
+stands by for the machine's delivery lease for as long as it runs
+(`packages/envoy/cmd/listener/lease.go`), so a hung old pod that holds its durable for all 40
+seconds delays the new pod's take-over and fails nothing, and what bounds the grace is the old
+pod's stop alone. The listener's 135-second `durableTakeoverAlarmAfter` (`cmd/listener/receive.go`)
+bounds no stop either: it times how long a listener has waited on a binding that a listener from
+before the lease holds, during the first roll onto the lease, and how long its reads, creations,
+policy corrections or subscribes of the durable have failed, after which a lease holder gives the
+lease up, unless the NATS grant refuses the call: then it keeps the lease and tries again, and only
+a repaired grant ends it. A new pod that never becomes Ready leaves the old one serving: nothing stops it, and the
+new one stays up and not ready for as long as what holds its start lasts (below). The Tailscale
+Service's port 9020 refuses connections while no listener pod is ready, and its port 4222 serves
+through it. Setting, changing or removing the listener's `senderMessagesPerMinute` or
+`senderMessageBurst` is a change of the listener's environment, so it rolls the pod the same way.
+The new pod's listener starts with every sender's count full (the docs site's Envoy page, "The
+sender limit").
 
 With the listener's `replaceUnderHold: true` the Deployment is recreated instead, with no
 `rollingUpdate` block: the old pod stops before the new one starts, and the apply does not wait for
 the new pod, which the hold keeps from connecting to NATS
 ([The consumer-name mode and the writer hold's update rule](../README.md#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 
-What is watched. The startup probe runs `/bin/sh -c` of
-`curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '` every
-10 seconds, with a 6-second timeout and 60 failures allowed: ten minutes for `/v1` to open, after
-which the kubelet restarts the container. `/metrics` takes no credential, and the listener writes
-the sample line `envoy_active_interests <n>` there only once its `/v1` gate is open and its
-interest list can be served; the pattern never matches the gauge's `# HELP` or `# TYPE` line,
-which every scrape carries. The kubelet runs neither of the other two probes, and the pod is not
-Ready, until this one has passed. A listener older than `legion-envoy-v29.15.0` writes the sample
-from its first answer, so there the probe passes at that answer. Readiness and liveness read
-`/livez` with `curl -sS`, which the listener answers 204 without reading the bus, and which exits
-0 whatever the HTTP status, so both are status-blind: a NATS outage or any other fault of the
-hub, which every pod shares, neither takes the one pod out of the Service nor restarts it. Only
-30 seconds of no answer at all takes the pod out of the Service (readiness, every 10 seconds, 3
-failures allowed), and a minute of it restarts the container (liveness, every 10 seconds, 6
-failures allowed). No probe reads `/healthz`, whose status does not say whether `/v1` serves: the
-listener answers it `503` `waiting`, naming the bucket in `missing_buckets`, while its start waits
-for a required copied bucket; otherwise 200 `starting` from its first answer, before its `/v1`
-opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
-every consumer call (`startingSelectionHealth` in `cmd/listener`).
-The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
-Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
-pod and its container.
+What is watched.
+The startup and liveness probes read `/livez` with `curl -sS`, which the listener answers 204 from
+its first answer without reading the bus, and which exits 0 whatever the HTTP status, so a NATS
+outage or a cache warm-up restarts nothing.
+The listener gets two minutes for its first answer, and a minute of no answer at all restarts the container.
+A listener whose NATS does not answer, answers from its cluster's state or refuses a grant at its
+start stays up and not ready for as long as that lasts (the start rule, `cmd/listener/README.md`),
+and no probe restarts it, so no restart backoff delays it once its NATS lets it start.
+Only the readiness probe reads `/healthz`, whose HTTP status is what tells a starting pod from a serving one.
+While the start waits for a required copied bucket, it answers 503 `waiting`, naming the bucket
+in `missing_buckets` (`waitingForBuckets` in `cmd/listener`).
+Otherwise it answers 503 `starting` until its routes are open, its receive loop has started, its
+interest and session copies have each completed a first read, and it has held the delivery lease
+once or seen another holder's record advance (`firstReadiness` in `cmd/listener`).
+`/v1` does not wait for those reads once the start's 30-second wait for each has run out.
+With `ENVOY_CONSUMER_NAMES=fresh` the pod also waits for an admitted selection, and answers 503
+`not_ready` in place of `starting` while the selection bucket refuses every consumer call.
+It answers 200 to the active pod and to a standby; and 503 while its NATS is down, which takes the
+pod out of the Service. No probe restarts it then, but its own self-health monitor ends the process
+once NATS has been down for 20 checks, about 10 minutes.
+A pod that has been ready also answers 503 while its role lane has no valid subscription, while a
+watcher of a copied bucket has stopped, and while the NATS grant refuses its durable. The active pod
+answers 503 too while its subscription is not valid, or the durable is gone or not bound to it
+(`cmd/listener/README.md`, "Readiness: `/healthz`").
+Only the first reads gate: a later read of a copy, after a reconnect, keeps a pod that has been
+ready in the Service while `GET /v1/sessions` and `GET /v1/interests/` answer their own 503
+`refilling`.
+A listener build without the delivery lease answers `/healthz` 200 `starting`, with no `role`, from
+its first answer, before its `/v1` opens, so its pod is Ready before it serves.
+So put out the listener's image before, or together with, the envoy-infra version that has these
+probes, and take them back together.
+The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
+[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+and its container.
 
 ### Metrics and alerts
 
@@ -2469,10 +2688,10 @@ AWS listener's `interest-row-held` and `handover-pending` alarms page on.
 `envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
 whose consumer filter a rebuild left as it was because the session's interest row is missing
 while the session is not gone. Such a consumer starts no pull and skips no followed-topic
-message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
-the session's registration errors and the interest bucket's health.
+message. The hold ends once a check, one each minute, finds the row stored or the session gone, or
+once a restart of the session's relay reads the row; for a held session, read the session's registration errors and the interest bucket's health.
 `envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
-Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+Many sessions held at once can mean `envoy_interests` lost rows (a restore, an expiry, damage). During
 a rolling release a listener of the earlier build still deletes a session's row at a
 deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next

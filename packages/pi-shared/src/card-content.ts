@@ -32,23 +32,3 @@ export function cardText(content: unknown): string {
   }
   return texts.join("\n");
 }
-
-export function cardEventID(text: string): string | undefined {
-  const lines = text.split("\n");
-  if (lines[0] !== "envoy:") return undefined;
-  for (const line of lines.slice(1)) {
-    const match = /^ {2}(id|event_id): (.+)$/.exec(line);
-    const raw = match?.[2];
-    if (raw === undefined) continue;
-    let value: unknown = raw;
-    if (raw.startsWith('"')) {
-      try {
-        value = JSON.parse(raw);
-      } catch {
-        return undefined;
-      }
-    }
-    return typeof value === "string" && value !== "" && value !== "unknown" ? value : undefined;
-  }
-  return undefined;
-}

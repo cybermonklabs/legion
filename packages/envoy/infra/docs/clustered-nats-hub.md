@@ -34,7 +34,7 @@ named after `<n>` rather than after the hub's own name:
 | Deployment `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | One session listener pod (see [The session listener](#the-session-listener)), rolled with `maxUnavailable: 0` and `maxSurge: 1`; with `listener.replaceUnderHold: true` or `tailnet.listener.replaceUnderHold: true`, `Recreate` with no `rollingUpdate` block, and `pulumi.com/skipAwait: "true"` ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)). It waits on the ServiceAccount and the priority class read. |
 | Service `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | Port 9020 to the listener pod's port 9020. Each tailnet host, with `tailnet`, forwards the Tailscale Service's port 9020 to it, and the pods of the listener's `clientNamespaces` dial it. |
 | NetworkPolicy `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | An Ingress policy on the listener's pods with one rule per source: TCP 9020 from the tailnet hosts' pods with `tailnet`, then TCP 9020 from every pod of each namespace the listener's `clientNamespaces` names, when it names one. A listener with neither is refused. Every other port of that pod is admitted to nobody. |
-| PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 1` over the one listener pod, so a node drain or an Autopilot upgrade moves it rather than stalling on it. |
+| PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 0` over the one listener pod, so the cluster does not evict it to empty a node (see [The session listener](#the-session-listener)). |
 
 Each hub pod runs nats-server at `natsCpu` and `natsMemory`, each its request and its limit, under
 a `GOMEMLIMIT` (see [Sizing](#sizing)), beside the chart's config reloader at `50m` and `64Mi` and
@@ -100,6 +100,12 @@ settings; certificate contents are watched by the chart's reloader.
 While enabling WebSocket, a container that restarts after the ConfigMap changes but before its pod
 is replaced can fail to start because the old pod has not mounted the certificate Secret yet.
 
+A hub server has 90 minutes to start: its startup probe reads nats-server's `/healthz` every 10
+seconds and allows 540 failures. A server with a large store needs that time, and one that the
+kubelet restarts sooner has to begin again. The Kubernetes provider waits for a StatefulSet for 10
+minutes unless its `customTimeouts` say otherwise, so a deploy can end in an error while a server
+is still starting.
+
 ### Inputs
 
 | Input | Default | What it is |
@@ -117,6 +123,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
 | `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` is larger (see [Sizing](#sizing)) | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
+| `natsComputeClassName` | none | The name, a DNS subdomain of at most 63 characters, of an existing GKE ComputeClass that the hub pods select by the node label `cloud.google.com/compute-class`. No other pod of the component does. Name only a class whose rules name machine types: the hub pods may then hold more than 6.5 GiB of memory per CPU (see [Sizing](#sizing)). The component does not read the class. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
 | `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces admitted to the exporter's port, 7777, with the same rules: by default Google Managed Prometheus's, whose collectors run in `gmp-system` on a Standard cluster and in `gke-gmp-system` on Autopilot. |
@@ -146,8 +153,8 @@ input:
 
 - an nkey seed (`bus.HoldsSeed`) in the hub's own name, first, then in any plain string input:
   `namespace`, `name`, `serviceName`, the images, `storageClassName`, `natsCpu`, `natsMemory`,
-  `priorityClassName`, `notificationsRetention`, an entry of any of the three namespace lists,
-  `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
+  `natsComputeClassName`, `priorityClassName`, `notificationsRetention`, an entry of any of the
+  three namespace lists, `accountLayout`, an `accountLayoutEdgeMachines` entry, a user's `machineId`,
   `listenerMachineId` or `dispatchMachineId`, `routeAuthorization`'s `secretName`, `secretKey` and
   `stage`, and, of `tailnet`, `serviceName`, `tailnetDnsName`, `tailscaleImage`, a tag,
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
@@ -177,6 +184,8 @@ input:
   not run the hub pod as rendered, and, with `streamMaxBytes`, a `natsMemory` below the memory that
   limit needs, naming both inputs (see [Sizing](#sizing));
 - a `storageClassName` that is not a DNS subdomain, the empty string included;
+- a `natsComputeClassName` that is not a DNS subdomain of at most 63 characters, the empty string
+  and GKE's built-in classes with a capital letter, such as `Balanced`, included;
 - a `priorityClassName` that is empty, not a DNS subdomain, or in the `system-` prefix Kubernetes
   reserves for its own `system-cluster-critical` and `system-node-critical`;
 - no `clientNamespaces`, and an entry of any namespace list that is not a DNS label or repeats an
@@ -282,9 +291,10 @@ Rendering needs no access to the chart repository.
 
 The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wait to its
 Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
-checks of each Deployment that it creates or updates. Passing them does not prove that old
-`Terminating` pods or their processes have exited. The provider's default readiness timeout is
-600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment, or with `roles` each entry's
+checks of each Deployment and StatefulSet that it creates or updates. Passing them does not prove
+that old `Terminating` pods or their processes have exited. The provider's default readiness timeout
+is 600 seconds (10 minutes), shorter than the 90 minutes a hub server has to start; only
+`gcp:Dispatch`'s app Deployment, or with `roles` each entry's
 Deployment, sets longer Create and Update timeouts (see [Dispatch's pods](gcp-dispatch-operations.md#the-pods)). Under the
 [writer hold's update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule), the Deployments that create
 consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
@@ -329,10 +339,12 @@ one per zone, held hard, with `minDomains` the lesser of `replicas` and 3. With
 
 ### The session listener
 
-The Deployment `<n>-listener` runs Envoy's session listener as a workload of its own, in one pod,
+The Deployment `<n>-listener` runs Envoy's session listener as a workload of its own, at one replica,
 rolled with `maxUnavailable: 0` and `maxSurge: 1`, or recreated with `pulumi.com/skipAwait: "true"`
-under `<l>.replaceUnderHold: true` (below). The listener is declared once, as `listener`
-or as `tailnet.listener`, and the hub renders the same objects either way but for the listener
+under `<l>.replaceUnderHold: true` (below). It stays at one replica until the
+listener's image meets every condition for more than one pod
+([Replicas and graceful shutdown](gcp-dispatch-inputs.md#replicas-and-graceful-shutdown)). The
+listener is declared once, as `listener` or as `tailnet.listener`, and the hub renders the same objects either way but for the listener
 container's token check, which a listener declared as `listener` always carries (below); `<l>`
 stands for the path it is declared at. The pod runs under the ServiceAccount
 `<n>-listener`, which automounts no token, since the listener calls no Kubernetes API. It runs as uid
@@ -420,18 +432,10 @@ own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.liste
 project's sessions and messages, a private project's among them, to every caller the tailnet hosts
 forward.
 
-The component writes the pod count, one, and no input changes it. Two copies would contend for the
-one durable `listener-<l.machineId>`: until cybermonklabs/legion#2404 gives the
-listener a delivery lease, the second copy waits the listener's bind deadline
-(`durableBindDeadline`, 135 seconds) for the durable the first copy holds, then exits, and is
-restarted over and over. The rolling update's surge is the one window where two copies exist, and
-with `maxUnavailable: 0` and `maxSurge: 1` it is longer than the old pod's stop: the new pod's
-listener contends for the durable from the moment its `/v1` opens, right after which it starts
-its bind, and the old pod is sent SIGTERM only once the new pod is Ready. The contention therefore
-lasts the startup probe's lag behind that open, at most one 10-second period (below), plus the old
-pod's 33 seconds, its 5-second preStop wait and its 28-second stop, and what has to hold it is the
-new pod's own 135-second bind deadline, counted from its `/v1` open. A new pod that never becomes
-Ready leaves the old one serving while the new one restarts on its bind deadline.
+The component sets one replica. During a rolling update, `maxUnavailable: 0` and
+`maxSurge: 1` let the replacement become ready before Kubernetes stops the old pod.
+Only the pod holding the machine's delivery lease receives from `listener-<l.machineId>`.
+The replacement can serve requests as a standby while it waits for that lease.
 
 With `<l>.replaceUnderHold` the Deployment is recreated instead, so the old pod stops before the
 new one starts, and the apply does not wait for the new pod
@@ -446,8 +450,17 @@ Three more objects carry that pod:
   source: TCP 9020 from the tailnet entry's pods with `tailnet`, then TCP 9020 from the pods of
   each `<l>.clientNamespaces` namespace when it names one. A hub with neither is refused. Every
   other port of that pod is admitted to nobody;
-- the PodDisruptionBudget `<n>-listener`, `maxUnavailable: 1`, so a node drain or an Autopilot
-  upgrade moves the one pod rather than stalling on it.
+- the PodDisruptionBudget `<n>-listener`, `maxUnavailable: 0`, since every session signs in again
+  when the one pod goes. Kubernetes then refuses to evict the pod:
+  - GKE's autoscaler leaves the pod's node in place, since it
+    [removes a node only if the budgets of its pods allow it](https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md#does-ca-work-with-poddisruptionbudget-in-scale-down);
+  - a GKE node upgrade waits for the pod for
+    [one hour](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-upgrades-autopilot#node_pool_upgrades),
+    then removes it;
+  - `kubectl drain` of the pod's node does not finish until you delete the pod with
+    `kubectl delete pod`. The Deployment then starts another pod on a different node.
+
+  A deploy still replaces the pod, since a Deployment's own update does not read the budget.
 
 The listener runs as machine `<l>.machineId`, `tailnet.serviceName` by default with `tailnet` and
 required without it, and binds `0.0.0.0`, the address its own Service reaches it at. It connects
@@ -497,32 +510,15 @@ How `/v1` admits a caller depends on who reaches the listener:
   deployment that runs the listener adds a scrape of the listener's `/metrics` on 9020, which takes
   no credential, and an alert on that gauge reading `0`: without them nothing shows this state.
 
-Three probes read the pod's own loopback, two routes between them:
+Three probes read the pod's own loopback on port 9020:
 
-- startup, `/bin/sh -c` of
-  `curl -fsS --max-time 5 http://127.0.0.1:9020/metrics | grep -q '^envoy_active_interests '`
-  every 10 seconds, with a 6-second timeout and 60 failures allowed: ten minutes for `/v1` to
-  open, after which the kubelet restarts the container. `/v1` answers 503 `service starting`
-  until its gate opens, and a listener that requires a credential refuses it to the probe, which
-  holds none, while `/metrics` takes none. The listener writes the sample line
-  `envoy_active_interests <n>` there only once that gate is open and the interest list can be
-  served; the pattern matches that line and never the gauge's `# HELP` or `# TYPE` line, which
-  every scrape carries. The kubelet runs neither of the other two probes, and the pod is not
-  Ready, until this one has passed, so a new pod stays out of the Service until its `/v1`
-  serves, and the rolling update keeps the old pod serving until then (under
-  `<l>.replaceUnderHold` the Deployment is recreated instead). `/v1` opens without
-  waiting for the durable consumer, which the old pod holds until it stops, so the gate cannot
-  wait on the old pod. The listener writes the sample this way since `legion-envoy-v29.15.0`; an
-  older listener writes it from its first answer, so there the probe passes at that answer, as
-  the `/livez` startup probe before it did;
-- liveness, `curl -sS -o /dev/null --max-time 8` of `http://127.0.0.1:9020/livez` every 10
-  seconds, 6 failures allowed. The listener answers `/livez` 204 and reads no bus for it, and
-  without `-f` curl exits 0 whatever the HTTP status, so any answer keeps the container running
-  and only a minute of no answer at all restarts it;
-- readiness, the same `curl -sS` of `/livez` every 10 seconds, 3 failures allowed, so only 30
-  seconds of no answer at all takes the pod out of the Service. Readiness and liveness are
-  status-blind, so a fault of the hub, which every pod shares, neither takes the one pod out of
-  the Service nor restarts it.
+- Startup requests `/livez` every 5 seconds, with 24 failures allowed. A response
+  counts even if bus-dependent startup has not completed.
+- Liveness requests `/livez` every 10 seconds, with six failures allowed. It needs an
+  HTTP response, not a healthy bus.
+- Readiness requests `/healthz` with `curl -fsS` every 5 seconds, with a 6-second
+  timeout and two failures allowed. The pod stays out of the Service until it can serve
+  requests. A standby can become ready without receiving from the durable.
 
 The pod's preStop waits 5 seconds, the time its removal from the Service's endpoints takes to
 reach every node's proxy, so a connection a node still forwards is still answered. That wait and
@@ -530,11 +526,6 @@ the listener's own stop of 28 seconds are 33 seconds together, inside the pod's 
 40 seconds, which leaves a margin of 7 seconds (`listenerGraceMargin`). The margin covers the
 kubelet's own latency between the preStop hook's return and SIGTERM, the container's teardown
 and a late tick on a loaded node. It does not cover a listener that runs over its own deadlines.
-A hung pod holds its durable for the whole grace. The replacement's 135-second bind deadline
-(`durableBindDeadline` in `cmd/listener/durable.go`) counts from its `/v1` open, right after
-which the listener starts the bind, so what has to stay under it is the startup probe's lag
-behind that open plus the old pod's stop. At a grace of 40 seconds that lag may be up to 95
-seconds, and the probe's 10-second period keeps it at most 10.
 
 One pod has one cost: while that pod is unready or restarting, the listener's port 9020 refuses
 connections, the Tailscale Service's included. Port 4222 stays up through it, which is what the
@@ -625,6 +616,8 @@ first `pulumi up`:
   healthy either way. Google Managed Prometheus's managed collection is on, so the `PodMonitoring`
   kind exists.
 - `namespace` exists, and so does the PriorityClass `priorityClassName` names, if any.
+- The ComputeClass that `natsComputeClassName` names exists, if any. The component does not look for
+  it: without it, the hub's pods stay Pending.
 - The kubeconfig's identity may create, read (get, list, watch), update, patch and delete, in
   `namespace`: Deployments and StatefulSets (`apps`); Services, ConfigMaps, Secrets and
   ServiceAccounts; NetworkPolicies (`networking.k8s.io`); PodDisruptionBudgets (`policy`); and
@@ -724,10 +717,17 @@ pod has no sized input at all: its two fixed containers, the tailscale container
 the ratio and the ceilings. The hub pod counts nats-server with the reloader's `50m`
 and `64Mi` and the exporter's `50m` and `128Mi`, so `5Gi` at the default `natsCpu` of 1 makes a
 pod of `1100m` and `5312Mi`, about 4.7 GiB per CPU, and a larger `natsMemory` may need `natsCpu`
-raised with it: the refusal names `natsCpu` then. The listener pod holds the listener container
-alone, so `<l>.cpu` and `<l>.memory` are that pod's whole request and
-meet the floors, the ratio and the ceilings on their own. Each of those two refusals names the
-listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
+raised with it: the refusal names `natsCpu` then.
+
+The 6.5 GiB are the bound of Autopilot's general-purpose nodes. With `natsComputeClassName` the hub
+pod runs on the machines that its class names, so the component does not hold it to that bound:
+`48Gi` at `natsCpu` 5 is accepted. Every other bound above still holds. The component cannot see
+whether the class names machine types; on a class that names none, Autopilot may raise the pod's
+CPU instead.
+
+The listener pod holds the listener container alone, so `<l>.cpu` and `<l>.memory` are that pod's
+whole request and meet the floors, the ratio and the ceilings on their own. Each of those two
+refusals names the listener pod and the input: `<l>.cpu` or `<l>.memory`, with `<l>` the path the listener is
 declared at, `listener` or `tailnet.listener`.
 
 ### Metrics and alerts

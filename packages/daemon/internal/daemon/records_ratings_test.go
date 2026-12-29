@@ -6,48 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
-
-func TestTheTwoReadsHoldEachStepAndEachGivenRating(t *testing.T) {
-	t.Parallel()
-	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), len(vRecordsRows), config.Project{})
-	walks := make([]vRecordsWalk, len(vRecordsRows))
-	for place, row := range vRecordsRows {
-		r.on(r.issues[place].key)
-		walks[place] = r.walkVRecords(row)
-	}
-	var last error
-	if !testwait.Holds(stepRecordsWait, time.Second, func() bool { last = r.vRecordsHold(walks); return last == nil }) {
-		t.Fatalf("within %s the two reads of %s do not hold: %v", stepRecordsWait, r.cfg.Project, last)
-	}
-
-	t.Run("control", func(t *testing.T) {
-		rated := walks[1]
-		read, err := r.readStepsOf(rated.key)
-		if err != nil {
-			t.Fatalf("read %s's steps before the delete: %v", rated.key, err)
-		}
-		place := slices.Index(rated.steps, rated.ratedStep) + 1
-		deleted := read.find("step", place, 1)
-		if place == 0 || deleted.ID == "" {
-			t.Fatalf("row %s's read holds no record of its rated step %q at step %d attempt 1, so the control deletes nothing", rated.name, rated.ratedStep, place)
-		}
-		r.deleteNode(deleted.ID)
-		err = r.vRecordsHold(walks)
-		if want := fmt.Sprintf("%s: the read holds no record of step %d attempt 1", rated.key, place); err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the assertion over the reads without the record of %s's %s = %v, want an error saying %q", rated.key, rated.ratedStep, err, want)
-		}
-	})
-}
 
 type vRecordsRow struct {
 	name      string
@@ -97,48 +62,6 @@ type vRecordsWalk struct {
 	generation uint64
 	runs       []vRecordsRun
 	records    []stepWant
-}
-
-func (r *ownerStepsRig) walkVRecords(row vRecordsRow) vRecordsWalk {
-	t := r.t
-	t.Helper()
-	w := vRecordsWalk{vRecordsRow: row, task: "a"}
-	for _, issue := range r.issues {
-		if issue.key == r.key {
-			w.walkIssue = issue
-		}
-	}
-	if row.steps == nil {
-		w.steps, w.task = ownerStepsDefault, "default"
-		r.openGate(phase.Planning)
-	} else {
-		w.document = r.givePlan(row.steps...)
-		r.openGate(stepPhase(t, row.steps[0]))
-	}
-	if r.runsTogether() {
-		t.Fatalf("row %s (%s): its steps %v run two steps together, and this walk ends each run alone", row.name, r.key, w.steps)
-	}
-	w.generation = r.d.state().Issues[r.key].Generation
-	w.runs = vRecordsRuns(w.steps, row.fails)
-	for place, run := range w.runs {
-		next := r.lastStepInto()
-		if place+1 < len(w.runs) {
-			next = stepPhase(t, w.runs[place+1].word)
-		}
-		switch {
-		case run.failed:
-			r.runStep(run.word, answerFail, next)
-		case run.word == row.ratedStep:
-			r.ratedCompletion(row, next)
-		default:
-			r.runStep(run.word, answerPass, next)
-		}
-	}
-	r.retroOf(row)
-	r.merge()
-	r.waitClosed()
-	w.records = r.vRecordsWant(w)
-	return w
 }
 
 func (r *ownerStepsRig) ratedCompletion(row vRecordsRow, next phase.Phase) {

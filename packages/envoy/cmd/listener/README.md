@@ -55,6 +55,7 @@ a field this build does not know is kept across every rewrite.
 | Constant (`lease.go`) | Value | What it does |
 | --- | --- | --- |
 | `leaseRenewEvery` | 1 s | The holder renews the record with a compare-and-set at its last revision. |
+| `leaseRetryEvery` | 100 ms | The holder tries a failed renewal again after this wait, not after `leaseRenewEvery`: the last full interval ends 1 s before its validity does, and a link that is back in that second still saves the term. |
 | `leaseTTL` | 5 s | A standby takes an unreleased record only after its acquisition identity and revision have stayed unchanged this long on its monotonic clock; a known-lost absent record must stay absent for the same interval. |
 | `leaseMargin` | 1 s | The holder counts itself the holder until the start of its last successful renewal plus `leaseTTL` minus this, so its term ends before an unchanged-record TTL permits takeover. |
 | `leaseStandbyPoll` | 500 ms | How often a standby reads the record. |
@@ -111,11 +112,16 @@ A pod still preparing - reading the durable, waiting out a binding, settling bef
 The lease judges that signal once a round, for the holder's release and the standby's take alike ("Take-over" below).
 
 The lease's own connection takes the rules of the listener's other connections: it declares a link that goes silent lost two to three seconds in and reconnects (`bus.WithSilentCutDetection`), so a holder whose lease link alone is cut renews again within seconds (`dialLease`).
-When nats.go closes it for good, as it does after an nkey refused twice in a row, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
+When the server ends its login, it redials at once, and it stays open however often the server refuses it (`bus.WithPromptReconnect`).
+On each of the listener's connections, the first 12 waits between two redials are at most 500 ms (`listenerRedialMax`), and later ones grow to 2 s.
+So a loss of the link that closes the connections and is over after 2 s ends no term, at whatever moment between two renewals it comes (`TestALinkBackAfterTwoSecondsEndsNoTerm`).
+Where packets only vanish, the listener counts a connection as lost after two to three seconds, so such a loss can still end the term.
+When nats.go closes it for good, as it does on a server error that it does not know, or the bucket is gone, the lease opens the bucket again, on a connection dialled again when the old one closed, and logs `listener lease bucket reopened` at INFO (`lease.bucketLost`, `lease.reopenBucket`).
 A read answered with no responders, or a write with no stream, can mean a stream electing a leader as well as a gone one, so the lease first reads whether the stream is gone (`bus.KeyValue.StreamGone`) and opens nothing while it stands.
 A try that fails logs `listener lease bucket reopen failed; retrying` at WARN, at ERROR when the NATS grant refuses the bucket, and is tried again after 1 s, the wait doubling up to 30 s.
 A reopen, its dial included, runs under the lease's run, so a graceful stop's release ends it with no line logged.
-The start dials the connection again too when nats.go closes it for good while the start's open of the bucket is still failing, and waits a refusal of the credential out as it does a first dial's.
+The start dials the connection again too when nats.go closes it for good while the start's open of the bucket is still failing.
+A credential that the server refuses meanwhile leaves the connection open and redialling, and the start waits the refusal out as it does a first dial's.
 
 The receiver watches `bus.Client.ConnectionChanged` for its lifetime, independently of reconnect hooks.
 It takes the change channel before reading the current connection, so a replacement between those reads is not missed.
@@ -133,7 +139,7 @@ It opens the gate before the read that a policy change is judged by, and the cha
 A marker that the pod cannot read, or that says the cutover is done, still refuses all three.
 The exception is a read that the NATS grant refuses: as for the listener beside Dispatch, that refusal means no marker and opens the gate.
 A resubscription that such a marker refuses is tried again after 1 s (`durablePoll`) in the same term, until the lease's 3 s bound on a lost receive connection ends that term.
-Fresh names and a host's listener have no such gate.
+Fresh names, a host's listener and a listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` have no such gate.
 The interest registry also opens a read handle on the replacement connection before it restarts its watch, so a failed watch does not stop a live session's relay from reading its row.
 Rows read through that handle do not enter the cache until the watch has reopened with its matching epoch.
 Interest-row writes still use the watch's handle.
@@ -391,7 +397,7 @@ Each try logs `listener state bucket missing, and this process makes no store; r
   The durable need not be subscribed: a holder waiting out an old build must be ready so the roll can retire that build.
   An unanswered start read keeps the process live and unready.
   The answer carries any reported failure in `error`, `receive_failing_ms` and `missing_buckets`, without a `role`.
-  An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`.
+  An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`; one that the listener cannot read answers `503 starting`, with the error once `/v1` is open.
   An identity token issuer it has not read yet keeps it nowhere: the pod becomes ready, reads the issuer in the background, and answers that issuer's tokens `503` with `Retry-After: 1` and the code `identity_unchecked` until it has read it (`refuseIdentityToken`), a check made in `apiAuth` before any route runs.
   Every answer, `starting` included, carries `oidc` and `google`: `false` until the listener has read that issuer, `true` after, `null` for a pair not configured; they never decide the status (`issuer_health.go`).
   The start's cache warm-up waits are bounded at 30 s each and can open `/v1` with an incomplete interest or session copy.
@@ -584,7 +590,8 @@ After dropping its new subscription and reading again after 250 ms, the holder r
 If the move is still refused, it receives on the durable's existing subject and logs a WARN.
 
 After a replaced connection or reconnect in place, the holder checks the durable before correcting its policy.
-Another policy or another deliver subject ends its subscription, and it waits again under the same lease term.
+Another policy, or a push binding on another subject, ends its subscription, and it waits again under the same lease term.
+After a reconnect in place, another deliver subject does so too when nothing is bound to it; after a replaced connection, the pod binds that subject and its term goes on.
 A durable bound on this pod's subject under this build's policy can be its own dead connection, so the pod subscribes beside it at once.
 Without a reconnect, another policy is a failed bind attempt of an old build: the holder corrects it at its next self-health check, up to 30 s later, without ending its subscription.
 Until then the durable has the old build's 60 s ack wait.
@@ -729,7 +736,7 @@ Each fact has its own proof and ownership.
 | A lease-backed pod has observed a live delivery term | It has held once or observed another holder's current unreleased record advance in revision; a binding wait may still be ready. | `TestAPodIsFirstReadyOnlyOnceEachFactIsProven` |
 | The server accepted the durable subscription | A subscribe/flush/refusal round trip precedes activation; health and the probe also require `PushBound` and matching subject. | `TestARefusedDurableSubscriptionIsNotActive` |
 | The receiver uses the current connection | Its lifetime connection watcher takes the change channel before the current connection, and each durable write and subscription reads the fixed-naming marker itself, both without waiting for reconnect hooks. | `TestAReceiverWhoseConnectionIsReplacedDuringItsStartTakesTheLease`, `TestAReplacedConnectionBehindAFailingHookStillDelivers` |
-| Broker tokens use the current connection without losing cached answers | A reconnect hook replaces only the spent-proof bucket handle. | `TestBrokerTokensAreCheckedOnAReplacedConnection`, `TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential` |
+| Broker tokens use the current connection without losing cached answers | A reconnect hook replaces only the spent-proof bucket handle. | `TestBrokerTokensAreCheckedOnAReplacedConnection`, `TestBrokerTokensAreServedAfterTheServerClosedTheListenersConnection` |
 | A store follows a replacement before hook registration | The hook checks the current connection after registration and repairs a missed replacement. | `TestAStoreWhoseConnectionIsReplacedBeforeItsHookMovesToTheNewOne` |
 | A lost or unanswered lease call grants no extra validity | The term's timer expires independently of bucket I/O; each call has a deadline and unknown writes are reconciled. | `TestEveryLeaseAnswerKeepsTheTermRules`, `TestATermHandlesOnlyItsOwnMessages`, `TestTwoPodsFailingRenewalsEndTheOldPodsRelaysBeforeTheTakeover` |
 | Durable lag and policy describe this receiver | Only the accepted holder reads active lag and corrects the policy; a standby never writes it. | `TestHealthzConsumerLag`, `TestHealthzReportsARecreatedDurableUnhealthy` |

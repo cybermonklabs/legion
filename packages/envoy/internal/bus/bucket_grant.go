@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const CopiedBucketNoGrantBackoff = 10 * time.Minute
@@ -82,6 +84,11 @@ func bucketSubjectKeyIn(kept []string, subject string) (bucketRequestKey, bool) 
 		}
 	}
 	return bucketRequestKey{}, false
+}
+
+func presenceCall(subject string) bool {
+	return strings.HasPrefix(subject, "$KV."+native.PresenceBucket+".") ||
+		strings.HasPrefix(subject, "$JS.API.") && strings.HasSuffix(subject, ".KV_"+native.PresenceBucket)
 }
 
 func (c *Client) logBucketRefusal(key bucketRequestKey) bool {

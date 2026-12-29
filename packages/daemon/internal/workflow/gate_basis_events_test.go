@@ -358,8 +358,8 @@ func TestTheDaemonsOwnRetroOnAnAncestorItHasNotAcceptedEndsNoPendingBasis(t *tes
 
 	seedMirrorChild(t, pool, "LEGION-301", "todo", basisAncestor)
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "api", "signoff", rootsSignOff(t, pool, engine, basisAncestor), engine, admissionStub{})
-	if err != nil || result.Refusal == nil || result.Refusal.Code != signOffChildOpen || !strings.Contains(result.Refusal.Message, "LEGION-301") {
-		t.Fatalf("the sign-off of %s = %+v, %v; want %s for LEGION-301", basisAncestor, result.Refusal, err, signOffChildOpen)
+	if err != nil || result.Refusal == nil || result.Refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(result.Refusal.Message, "LEGION-301") {
+		t.Fatalf("the sign-off of %s = %+v, %v; want SIGNOFF_CHILD_OPEN for LEGION-301", basisAncestor, result.Refusal, err)
 	}
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.PendingOnBasis() || gate.Basis.Pending.Ask != "ask-100" {
 		t.Fatalf("the spec step after the refused sign-off = %#v, want it still pending on ask-100: the acceptance is written back", gate)

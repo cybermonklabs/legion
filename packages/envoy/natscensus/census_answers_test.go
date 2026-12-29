@@ -1,9 +1,12 @@
 package natscensus
 
 import (
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,21 +19,47 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func capturedServer(t *testing.T, connz, graph func(data map[string]any)) *nats.Conn {
+type capturedAnswers struct {
+	connz   func(data map[string]any)
+	graphOf map[string]string
+	mute    string
+	hold    int
+	ended   func(alone bool)
+}
+
+const capturedWait = 250 * time.Millisecond
+
+func (given capturedAnswers) owed() func(server, subject string, answers int) bool {
+	due := int64(4)
+	if given.mute != "" {
+		due--
+	}
+	var answered atomic.Int64
+	return func(server, subject string, answers int) bool {
+		alone := server == "" || subject != natsgrant.HoldCensusAccountz
+		if given.ended != nil {
+			given.ended(alone)
+		}
+		if !alone && answers > 0 {
+			answered.Add(1)
+		}
+		return answers == 0 && (alone || answered.Load() < due)
+	}
+}
+
+func whole(data map[string]any) { data["total"] = 3 }
+
+func readCaptured(t *testing.T, given capturedAnswers) (Census, error) {
 	t.Helper()
 	list := captured(t, "accountz-list.json")
 	page := captured(t, "connz-page.json")
-	if connz != nil {
-		page = rewritten(t, page, connz)
+	if given.connz != nil {
+		page = rewritten(t, page, given.connz)
 	}
 	graphs := map[string][]byte{}
 	for _, account := range []string{"SYS", "ALPHA", "BETA", globalAccount} {
 		graphs[account] = rewritten(t, captured(t, "accountz-account.json"), func(data map[string]any) {
-			detail := data["account_detail"].(map[string]any)
-			detail["account_name"] = account
-			if graph != nil && account == "ALPHA" {
-				graph(detail)
-			}
+			data["account_detail"].(map[string]any)["account_name"] = cmp.Or(given.graphOf[account], account)
 		})
 	}
 
@@ -43,7 +72,7 @@ func capturedServer(t *testing.T, connz, graph func(data map[string]any)) *nats.
 	})
 	require.True(t, srv.ReadyForConnections(testwait.UntilGiveUp(t)), "the server did not start")
 	dial := func(name string) *nats.Conn {
-		nc, err := nats.Connect(srv.ClientURL(), nats.Name(name), nats.NoReconnect())
+		nc, err := nats.Connect(srv.ClientURL(), nats.Name(name), nats.NoReconnect(), nats.Timeout(10*time.Second))
 		require.NoError(t, err)
 		t.Cleanup(nc.Close)
 		return nc
@@ -51,43 +80,55 @@ func capturedServer(t *testing.T, connz, graph func(data map[string]any)) *nats.
 	responder := dial("responder")
 	_, err = responder.Subscribe(natsgrant.HoldCensusConnz, func(msg *nats.Msg) { _ = msg.Respond(page) })
 	require.NoError(t, err)
+	var held []func()
 	_, err = responder.Subscribe(natsgrant.HoldCensusAccountz, func(msg *nats.Msg) {
 		var request accountzRequest
 		if json.Unmarshal(msg.Data, &request) != nil {
 			return
 		}
-		answer := list
-		if request.Account != "" {
-			answer = graphs[request.Account]
+		if request.Account == "" {
+			_ = msg.Respond(list)
+			return
 		}
-		_ = msg.Respond(answer)
+		if request.Account == given.mute {
+			return
+		}
+		held = append(held, func() { _ = msg.Respond(graphs[request.Account]) })
+		if len(held) < given.hold {
+			return
+		}
+		for _, answer := range held {
+			answer()
+		}
+		held = nil
 	})
 	require.NoError(t, err)
 	require.NoError(t, responder.Flush())
-	return dial("census")
+	return Read(testwait.Context(t), dial("census"), Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: capturedWait, seam: seam{Owed: given.owed()}})
 }
 
 // A page that ends below its total, a page that lists fewer connections than it counts and the graph
 // of another account than the one asked each refuse the census as partial, naming what is wrong. None
-// is a silent server's refusal, which a caller that waits for slow servers asks again.
+// is a silent server's refusal, which a caller that waits for slow servers asks again: not even where
+// another account of the server got no answer. Of two wrong graphs, the first by account name is the
+// refusal.
 func TestAMalformedAnswerRefusesAsNoSilentServer(t *testing.T) {
 	t.Parallel()
-	whole := func(data map[string]any) { data["total"] = 3 }
 	for _, row := range []struct {
-		name         string
-		connz, graph func(data map[string]any)
-		names        []string
+		name  string
+		given capturedAnswers
+		names []string
 	}{
-		{"complete", whole, nil, nil},
-		{"page-below-its-total", nil, nil, []string{"n-1"}},
-		{"page-lists-fewer-than-it-counts", func(data map[string]any) { data["num_connections"], data["total"] = 4, 4 }, nil, []string{"n-1"}},
-		{"another-accounts-graph", whole, func(detail map[string]any) { detail["account_name"] = "BETA" }, []string{"ALPHA", "BETA"}},
+		{"complete", capturedAnswers{connz: whole}, nil},
+		{"page-below-its-total", capturedAnswers{}, []string{"n-1"}},
+		{"page-lists-fewer-than-it-counts", capturedAnswers{connz: func(data map[string]any) { data["num_connections"], data["total"] = 4, 4 }}, []string{"n-1"}},
+		{"another-accounts-graph", capturedAnswers{connz: whole, graphOf: map[string]string{"ALPHA": "BETA"}}, []string{"ALPHA", "BETA"}},
+		{"two-other-accounts-graphs", capturedAnswers{connz: whole, graphOf: map[string]string{"ALPHA": "SYS", "BETA": "SYS"}}, []string{"ALPHA", "SYS"}},
+		{"another-accounts-graph-beside-a-silence", capturedAnswers{connz: whole, graphOf: map[string]string{"BETA": "SYS"}, mute: "ALPHA"}, []string{"BETA", "SYS"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			nc := capturedServer(t, row.connz, row.graph)
-			unanswered := func(_, _ string, answers int) bool { return answers == 0 }
-			census, err := Read(testwait.Context(t), nc, Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: 250 * time.Millisecond, seam: seam{Owed: unanswered}})
+			census, err := readCaptured(t, row.given)
 			if row.names == nil {
 				require.NoError(t, err)
 				require.Len(t, census.Connections, 3)
@@ -103,21 +144,47 @@ func TestAMalformedAnswerRefusesAsNoSilentServer(t *testing.T) {
 	}
 }
 
+// One account that gets no answer, where every other account of the server gets one, refuses the
+// census as a silent server's. The hook waits for the others however slow the machine is, and for the
+// silent one until they have answered.
+func TestAnAccountThatGetsNoAnswerRefusesAsSilent(t *testing.T) {
+	t.Parallel()
+	_, err := readCaptured(t, capturedAnswers{connz: whole, mute: "BETA"})
+	require.ErrorIs(t, err, ErrPartial)
+	require.ErrorIs(t, err, ErrServerSilent)
+	require.ErrorContains(t, err, strconv.Quote("n-1"))
+}
+
+// A server that answers no account before all four are asked is read in full, so the accounts share
+// one wait, and their graphs come back by account name.
+func TestOneServersAccountsAreAskedAtTheSameTime(t *testing.T) {
+	t.Parallel()
+	census, err := readCaptured(t, capturedAnswers{connz: whole, hold: 4})
+	require.NoError(t, err)
+	var names []string
+	for _, graph := range census.Accounts {
+		names = append(names, graph.Account)
+	}
+	require.Equal(t, []string{globalAccount, "ALPHA", "BETA", "SYS"}, names)
+}
+
 // The census listens for the whole of Options.Wait after each request, also once an answer has come.
-// The hook that runs at the end of each wait measures it, so a slow machine only lengthens the times.
+// Each wait is measured from the end of the last request that went out alone, so a slow machine only
+// lengthens the times.
 func TestTheCensusListensForTheWholeWait(t *testing.T) {
 	t.Parallel()
-	nc := capturedServer(t, func(data map[string]any) { data["total"] = 3 }, nil)
-	o := Options{Servers: []string{"n-1"}, Accounts: []string{"SYS", "ALPHA", "BETA"}, Wait: 250 * time.Millisecond}
+	var mu sync.Mutex
 	var listened []time.Duration
 	began := time.Now()
-	o.seam.Owed = func(_, _ string, answers int) bool {
+	_, err := readCaptured(t, capturedAnswers{connz: whole, ended: func(alone bool) {
+		mu.Lock()
+		defer mu.Unlock()
 		listened = append(listened, time.Since(began))
-		began = time.Now()
-		return answers == 0
-	}
-	_, err := Read(testwait.Context(t), nc, o)
+		if alone {
+			began = time.Now()
+		}
+	}})
 	require.NoError(t, err)
-	require.NotEmpty(t, listened)
-	require.GreaterOrEqual(t, slices.Min(listened), o.Wait)
+	require.GreaterOrEqual(t, len(listened), 6)
+	require.GreaterOrEqual(t, slices.Min(listened), capturedWait)
 }
