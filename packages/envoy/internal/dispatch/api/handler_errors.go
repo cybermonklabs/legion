@@ -260,15 +260,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.InvalidPrecondition, invalidPrecondition.Error())
 		return
 	}
-	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
-		return
-	}
-	var turn *store.TurnRefusedError
-	if errors.As(err, &turn) {
-		refuseFullQueue(w, r, turn)
-		return
-	}
 	var answeredAskKept *docs.ErrAnsweredAskKept
 	if errors.As(err, &answeredAskKept) {
 		writeError(w, r, apicode.AnsweredAskKept, answeredAskKept.Error())
@@ -401,6 +392,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 	if refusal := transactionTimeoutError(r, err); refusal != nil {
 		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	var turn *store.TurnRefusedError
+	if errors.As(err, &turn) {
+		refuseFullQueue(w, r, turn)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
