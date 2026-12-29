@@ -1285,7 +1285,7 @@ A count made while no relay runs is owed by the next relay that begins, and wher
 The `reason` is one of these:
 
 - `redeliver`: a restart of this listener's relay began to replace a consumer with messages awaiting an acknowledgement, and anything but this listener's repair then made the new one.
-  A restart keeps such a consumer and has the server put the messages back, which counts nothing, except where a pull request waits on the consumer, the filter changed or the consumer is past the stream's end.
+  A restart keeps such a consumer and has the server put the messages back, which counts nothing, except where a pull request waits on the consumer, the filter changed, the message that the relay's probe looked at is outside it, or the consumer is past the stream's end.
   No alert reads this reason.
 
 - `lost`: the relay, or a registration or a repair of this listener, had found no consumer while no replacement was open.
