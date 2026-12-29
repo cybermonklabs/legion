@@ -127,7 +127,9 @@ func (state *startupState) joinProcessRegistry() (*processes.Registration, error
 // cutover. A requeue that fails took its own writes back, so the transaction goes on to cutover and
 // commits; the error then wraps startup.ErrAgreedUndone, so the announcer passes again after its
 // retry and the requeue tries again. An error of cutover fails the whole transaction, as it did
-// before.
+// before. It answers a func to run after the commit only where the requeue queued a row or cutover
+// answered one, since the announcer holds before the commit, in a testhooks build with
+// DISPATCH_TEST_CUTOVER_HOLD_DIR set, at each pass answered a func (startup.Deps.TestCutoverHoldDirectory).
 func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(), error)) func(context.Context, pgx.Tx) (func(), error) {
 	return func(ctx context.Context, tx pgx.Tx) (func(), error) {
 		queued, requeue := store.RequeueSlashNamedSearchItems(ctx, tx, commit)
@@ -135,12 +137,15 @@ func agreedOnBuild(commit string, cutover func(context.Context, pgx.Tx) (func(),
 		if err != nil {
 			return nil, err
 		}
-		committed := func() {
-			if queued > 0 {
-				slog.Info("dispatch: queued the search items named with a '/' again, for the worker to write as this build names them", "rows", queued)
-			}
-			if handed != nil {
-				handed()
+		var committed func()
+		if queued > 0 || handed != nil {
+			committed = func() {
+				if queued > 0 {
+					slog.Info("dispatch: queued the search items named with a '/' again, for the worker to write as this build names them", "rows", queued)
+				}
+				if handed != nil {
+					handed()
+				}
 			}
 		}
 		if requeue != nil {

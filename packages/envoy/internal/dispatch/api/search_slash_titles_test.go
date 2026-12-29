@@ -7,6 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -143,6 +147,83 @@ func TestAWordBetweenSlashesFindsItsTitleAlone(t *testing.T) {
 		}
 		if !slices.Equal(found, want) {
 			t.Errorf("q=%q: a search answers %v; want %v", c.q, found, want)
+		}
+	}
+}
+
+// A title found by a word between slashes alone is held to who may read its project, as every
+// match is: bob, a full member whom VAULT's private access list does not name, finds OPEN's title
+// and not VAULT's, in the built-in read, in the BM25 read where the server ranks with BM25, and
+// through a search; alice, VAULT's owner, finds both.
+func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
+	open := createInteractionIssue(t, handler, "OPEN", "Ledger/quillon/notes", "Nothing of note.").Key
+	hidden := createInteractionIssue(t, handler, "VAULT", "Charter/quillon/plans", "Nothing of note.").Key
+	by := model.Actor{Kind: "user", ID: "alice"}
+	accessWrite(t, database, "make VAULT private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, "VAULT", by.ID, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(t.Context(), tx, deps.Events, "VAULT", model.ProjectPrivate, by)
+		return err
+	})
+	seedMember(t, database, deps, "bob", "full", "")
+	drainSearchItems(t, t.Context(), database)
+	how, err := database.SearchRead(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("read how the database ranks: %v", err)
+	}
+	reads := []bool{true}
+	if !how.Builtin {
+		reads = append(reads, false)
+	}
+	const q = "quillon"
+	for _, reader := range []struct {
+		login string
+		want  []string
+	}{
+		{"bob", []string{"issue/" + open}},
+		{"alice", []string{"issue/" + hidden, "issue/" + open}},
+	} {
+		slices.Sort(reader.want)
+		viewer, err := access.Resolve(t.Context(), database.Pool, model.BrowserActor(reader.login))
+		if err != nil {
+			t.Fatalf("resolve what %s may read: %v", reader.login, err)
+		}
+		for _, builtin := range reads {
+			tx, err := database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err := readBM25ForTest(t.Context(), tx, searchParameters{text: q, limit: searchDefaultLimit, builtin: builtin,
+				who: model.Actor{Kind: "user", ID: reader.login}, viewer: viewer}, time.Minute)
+			_ = tx.Rollback(t.Context())
+			if err != nil {
+				t.Fatalf("read %q as %s (built-in %v): %v", q, reader.login, builtin, err)
+			}
+			var titled []string
+			for i := range read.ids {
+				if read.lists[i] == searchListTitle {
+					titled = append(titled, read.kinds[i]+"/"+read.ids[i])
+				}
+			}
+			slices.Sort(titled)
+			if !slices.Equal(titled, reader.want) {
+				t.Errorf("%s, built-in %v: the title list holds %v; want %v", reader.login, builtin, titled, reader.want)
+			}
+		}
+		response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search?"+url.Values{"q": {q}, "keywords_only": {"true"}}.Encode(), nil, reader.login)
+		if response.Code != http.StatusOK {
+			t.Fatalf("search as %s: status=%d body=%s", reader.login, response.Code, response.Body.String())
+		}
+		var found []string
+		for _, result := range decodeBody[displaymodel.SearchResponse](t, response).Results {
+			found = append(found, result.Kind+"/"+result.ID)
+		}
+		slices.Sort(found)
+		if !slices.Equal(found, reader.want) {
+			t.Errorf("%s: a search answers %v; want %v", reader.login, found, reader.want)
 		}
 	}
 }

@@ -18,8 +18,9 @@ const slashNamesRequeueTimeout = "1s"
 
 // slashNamedSearchItemsQuery queues every issue whose title holds a '/' and every document whose name
 // or slug holds one. It reads issues and artifacts alone: the worker's write leaves a search item whose
-// name it would not change as it is, so a row queued for an item already named as this build names it
-// costs the worker its read and nothing more.
+// name it would not change as it is (upsertSearchItemsQuery), so a row queued for an item already named
+// as this build names it costs the worker its read and the lock its upsert takes on the row, and writes
+// no new version of the row.
 const slashNamedSearchItemsQuery = `
 	insert into search_items_queue (kind, item_id)
 	select 'issue', i.key from issues i where strpos(i.title, '/') > 0

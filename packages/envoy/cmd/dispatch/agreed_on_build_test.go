@@ -24,7 +24,9 @@ func (tx *refusingTx) Begin(context.Context) (pgx.Tx, error) {
 // The announcer's transaction tries the requeue of the search items named with a '/' first. A
 // requeue that fails still leaves the transaction to the delivery-rank cutover, whose run after the
 // commit is answered, and its error wraps startup.ErrAgreedUndone, so the announcer commits and
-// passes again. An error of the cutover is answered as it is.
+// passes again. Where neither queued a row nor answered a func, agreedOnBuild answers none, so a
+// testhooks build that holds the cutover holds at no such pass. An error of the cutover is answered
+// as it is.
 func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *testing.T) {
 	tx := &refusingTx{}
 	ran, handed := false, false
@@ -45,6 +47,11 @@ func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *test
 	}
 	if committed(); !handed {
 		t.Error("what agreedOnBuild answers to run after the commit is not the cutover's")
+	}
+
+	committed, err = agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, nil })(context.Background(), &refusingTx{})
+	if committed != nil || !errors.Is(err, startup.ErrAgreedUndone) {
+		t.Errorf("with no row queued and no cutover to hand, agreedOnBuild answered a func: %v, error %v; want no func", committed != nil, err)
 	}
 
 	failed := errors.New("cutover failed")

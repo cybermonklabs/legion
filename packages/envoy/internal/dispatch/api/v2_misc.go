@@ -184,7 +184,9 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"items match: the items that hold a word q ranks by and meet the conditions it writes, or, where q ranks "+
 	"by no word (the -ferry), the items that meet its conditions, each under every narrowing of the search and "+
 	"the reader's visibility, counted up to %d (a q with neither counts none), and the reachable hits that "+
-	"count leaves out, an issue named by key or a meaning hit, so total may exceed the cap (total_capped says "+
+	"count leaves out, an issue named by key, an issue or document matched by its title alone (a title word "+
+	"written between slashes, as legion in Dispatch/Legion/Envoy, is no word of its text), or a meaning hit, "+
+	"so total may exceed the cap (total_capped says "+
 	"the count stopped at its cap, so more match), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind, and each issue added above its own document). A search of the "+
 	"present, keywords_only=true too, ranks an issue directly above the highest-ranked of its own documents "+
