@@ -163,9 +163,9 @@ export class MailLinks implements MailWire {
   }
 
   async #connect(isLost = false): Promise<void> {
-    if (!isLost || !this.#connecting) this.#changed = true;
     if (this.#connecting) return;
     this.#connecting = true;
+    this.#changed = true;
     const { since = Number.NEGATIVE_INFINITY } = this.#current ?? {};
     if (this.#current !== undefined && this.#clock.now() - since >= STOOD_MS) this.#dial.stood();
     else if (isLost) await this.#dial.pause();
