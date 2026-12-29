@@ -1,0 +1,307 @@
+"""What C code and started programs used. A worker is started with the library, as a host does it, and
+does some stages one after the other."""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import shlex
+import shutil
+import subprocess
+import sys
+import textwrap
+from collections.abc import Callable
+
+import pytest
+
+import incremental_watch as watch
+
+CRATE = pathlib.Path(__file__).parent.parent
+WORKER = """
+import json, os, sys, incremental_watch as watch
+from incremental_watch import _library
+
+root, scratch, stages, before = os.getcwd(), sys.argv[1], json.loads(sys.argv[2]), sys.argv[3]
+raw, read = [], _library.read
+def kept(notes):
+    found = read(notes)
+    raw.append([kind + text for kind, text in found[0]])
+    return found
+_library.read = kept
+watch.install(own=[], keep=scratch + "/kept")
+if before:
+    exec(before)
+watch.before_stages(root, scratch)
+records = []
+for stage in stages:
+    watch.begin(root, scratch, aside=[scratch])
+    try:
+        exec(compile(stage, "<the stage>", "exec"), {})
+    finally:
+        watch.pause()
+    records.append(watch.finish_stage())
+print()
+print(json.dumps([records, raw]))
+"""
+OWN_CALLS = """
+long look(const char *path) {
+    long answer;
+    __asm__ volatile("syscall" : "=a"(answer) : "a"(257L), "D"(-100L), "S"(path), "d"(0L) : "rcx", "r11", "memory");
+    return answer;
+}
+"""
+
+type Stages = Callable[..., list[watch.Record]]
+
+
+@pytest.fixture(scope="session")
+def library(tmp_path_factory: pytest.TempPathFactory) -> str:
+    made = tmp_path_factory.mktemp("library") / "watch.so"
+    flags = shlex.split((CRATE / "watch/cflags").read_text())
+    subprocess.run(["cc", *flags, "-o", made, CRATE / "watch/watch.c"], check=True)
+    return watch.write_library(made.read_bytes(), str(tmp_path_factory.mktemp("cache")))
+
+
+@pytest.fixture
+def root(tmp_path: pathlib.Path) -> pathlib.Path:
+    made = tmp_path / "project"
+    (made / "notes").mkdir(parents=True)
+    (made / "words.txt").write_text("old")
+    (made / "notes/one.txt").write_text("one")
+    return made
+
+
+def do(
+    root: pathlib.Path, library: str, *stages: str, before: str = "", **variables: str
+) -> tuple[list[watch.Record], list[list[str]]]:
+    given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
+    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"} | variables
+    texts = json.dumps([textwrap.dedent(stage) for stage in stages])
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            WORKER,
+            str(root.parent / "scratch"),
+            texts,
+            textwrap.dedent(before),
+        ],
+        cwd=root,
+        env=watch.environment(given, library),
+        capture_output=True,
+        text=True,
+    )
+    assert not done.returncode, done.stderr
+    records, raw = json.loads(done.stdout.splitlines()[-1])
+    return records, raw
+
+
+@pytest.fixture
+def stages(root: pathlib.Path, library: str) -> Stages:
+    def run(*texts: str, **more: str) -> list[watch.Record]:
+        return do(root, library, *texts, **more)[0]
+
+    return run
+
+
+def compiled(where: pathlib.Path, text: str, *flags: str) -> str:
+    source = where / "source.c"
+    source.write_text(text)
+    subprocess.run(["cc", "-O1", "-o", where / "made", source, *flags], check=True)
+    return str(where / "made")
+
+
+def test_c_code_of_the_stage(stages: Stages) -> None:
+    (one,) = stages("import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()")
+    assert one["files"] == ["words.txt"]
+    assert one["missed"] == []
+
+
+def test_what_python_opens_itself_is_not_noted_twice(root: pathlib.Path, library: str) -> None:
+    ((one,), (*_, raw)) = do(
+        root, library, "import os, wave; open('words.txt').read(); os.listdir('notes')"
+    )
+    assert (one["files"], one["dirs"]) == (["words.txt"], ["notes"])
+    assert [line for line in raw if str(root) in line] == []
+
+
+def test_a_program(stages: Stages) -> None:
+    (one,) = stages("import subprocess; subprocess.run(['cat', 'words.txt'], check=True)")
+    assert one["files"] == ["words.txt"]
+    assert one["programs"] == [shutil.which("cat")]
+    assert one["searched"] == ["cat"]
+    assert "PATH" not in one["variables"]
+    assert one["links"] == []
+    assert one["missed"] == []
+
+
+@pytest.mark.parametrize(
+    "starts",
+    [
+        "import os; os.system('cat words.txt; ls notes; test -e maybe.txt || true')",
+        "import os; os.popen('cat words.txt; ls notes; test -e maybe.txt || true').read()",
+        """
+        import subprocess
+        line = 'cat words.txt; ls notes; test -e maybe.txt || true'
+        subprocess.run(['sh', '-c', line], env={})
+        """,
+        """
+        import subprocess, sys
+        line = 'import os; open("words.txt"); os.listdir("notes"); os.path.exists("maybe.txt")'
+        subprocess.run([sys.executable, '-c', line], env={}, check=True)
+        """,
+    ],
+)
+def test_what_a_program_and_those_that_it_starts_use(stages: Stages, starts: str) -> None:
+    (one,) = stages(starts)
+    assert "words.txt" in one["files"]
+    assert "notes" in one["dirs"]
+    assert "maybe.txt" in one["links"]
+    assert one["missed"] == []
+
+
+def test_a_file_that_a_program_changes(root: pathlib.Path, stages: Stages) -> None:
+    (one,) = stages(
+        "import os; os.system('cat words.txt; echo new >> words.txt; echo x > made.txt; cat made.txt')"
+    )
+    assert one["left"] == ["made.txt", "words.txt"]
+    assert one["files"] == []
+
+
+def test_a_file_that_a_program_puts_in_its_place(root: pathlib.Path, stages: Stages) -> None:
+    (one,) = stages("import os; os.system('cat words.txt; echo new > .new; mv .new words.txt')")
+    assert one["left"] == ["words.txt"]
+    assert one["files"] == []
+
+
+def test_a_variable_that_a_program_asks_for(root: pathlib.Path, stages: Stages) -> None:
+    asks = compiled(
+        root.parent, '#include <stdlib.h>\nint main(void) { return getenv("LEVEL") == 0; }\n'
+    )
+    (one,) = stages(f"import subprocess; subprocess.run([{asks!r}], check=True)", LEVEL="1")
+    assert "LEVEL" in one["variables"]
+
+
+@pytest.mark.parametrize(
+    "starts",
+    [
+        """
+        import os
+        child = os.fork()
+        if not child:
+            open('words.txt').read(); os.listdir('notes'); os.environ['LEVEL']
+            os._exit(0)
+        os.waitpid(child, 0)
+        """,
+        """
+        import multiprocessing, os
+        def work():
+            open('words.txt').read(); os.listdir('notes'); os.environ['LEVEL']
+        child = multiprocessing.get_context('fork').Process(target=work)
+        child.start(); child.join()
+        """,
+    ],
+)
+def test_what_a_forked_process_uses(stages: Stages, starts: str) -> None:
+    (one,) = stages(starts, LEVEL="1")
+    assert one["files"] == ["words.txt"]
+    assert one["dirs"] == ["notes"]
+    assert "LEVEL" in one["variables"]
+
+
+def test_each_stage_has_its_own_record(stages: Stages) -> None:
+    one, two, three = stages(
+        "import os; os.system('cat words.txt')", "1", "import os; os.system('cat notes/one.txt')"
+    )
+    assert one["files"] == ["words.txt"]
+    assert two["files"] == two["earlier"] == ["words.txt"]
+    assert two["searched"] == ["cat"]
+    assert two["links"] == []
+    assert three["files"] == ["notes/one.txt", "words.txt"]
+    assert three["earlier"] == ["words.txt"]
+
+
+def test_a_program_that_is_not_linked_to_the_c_library_is_named(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    text = 'void _start(void) { __asm__("mov $60, %eax\\n xor %edi, %edi\\n syscall"); }\n'
+    alone = compiled(root.parent, text, "-static", "-nostdlib", "-ffreestanding")
+    (one,) = stages(f"import subprocess; subprocess.run([{alone!r}], check=True)")
+    assert [line.split(": ")[0] for line in one["missed"]] == [f"nobody watched what {alone} used"]
+
+
+def test_a_library_that_calls_the_kernel_itself_is_named(
+    root: pathlib.Path, stages: Stages
+) -> None:
+    made = compiled(root.parent, OWN_CALLS, "-shared", "-fPIC")
+    (one,) = stages(f"import ctypes; ctypes.CDLL({made!r}).look(b'words.txt')")
+    assert [line.split(" can use")[0] for line in one["missed"]] == [made]
+
+
+def test_a_library_loaded_before_the_stage_is_named_too(root: pathlib.Path, stages: Stages) -> None:
+    made = compiled(
+        root.parent,
+        OWN_CALLS,
+        "-shared",
+        "-fPIC",
+    )
+    one, two = stages("1", "2", before=f"import ctypes; ctypes.CDLL({made!r})")
+    for record in (one, two):
+        assert [line.split(" can use")[0] for line in record["missed"]] == [made]
+
+
+def test_a_program_that_was_not_found_is_not_named(stages: Stages) -> None:
+    (one,) = stages("""
+        import subprocess
+        try:
+            subprocess.run(['./no-such-program'])
+        except FileNotFoundError:
+            pass
+    """)
+    assert one["missed"] == []
+
+
+def test_programs_do_not_see_the_library(root: pathlib.Path, stages: Stages) -> None:
+    stages(
+        "import os; os.system('env > seen.txt'); open('own.txt', 'w').write(repr(dict(os.environ)))"
+    )
+    for name in ("seen.txt", "own.txt"):
+        text = (root / name).read_text()
+        assert "INCREMENTAL_WATCH" not in text
+        assert "LD_PRELOAD" not in text
+
+
+def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
+    stages("import os; os.system('cat words.txt')", "1")
+    assert list((root.parent / "scratch").glob("*.notes")) == []
+
+
+def test_c_code_of_the_load(root: pathlib.Path, library: str) -> None:
+    (root / "project.py").write_text(
+        "import sqlite3; sqlite3.connect('file:words.txt?mode=ro', uri=True).close()\n"
+    )
+    host = root.parent / "host.py"
+    host.write_text(
+        textwrap.dedent("""
+            import json, os, sys, incremental_watch as watch
+            sys.path.insert(0, os.getcwd())
+            watch.load_begins(os.getcwd(), until=__file__, library=sys.argv[1], scratch=sys.argv[2])
+            import project
+            watch.load_is_over()
+            print(json.dumps([watch.questions()[0], watch.load_missed()]))
+        """)
+    )
+    given = {**os.environ, "PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"}
+    given.pop("LD_PRELOAD", None)
+    done = subprocess.run(
+        [sys.executable, str(host), library, str(root.parent / "scratch")],
+        cwd=root,
+        env=given,
+        capture_output=True,
+        text=True,
+    )
+    assert not done.returncode, done.stderr
+    asked, missed = json.loads(done.stdout)
+    assert {"file": "words.txt"} in asked
+    assert missed == []

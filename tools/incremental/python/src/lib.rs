@@ -20,6 +20,7 @@ use incremental::{Error, Result};
 use pyo3::create_exception;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -336,17 +337,19 @@ fn whole(
             was.display()
         );
     }
-    let starter = if asked.watch {
-        Starter::Watched(Watch {
+    let starter = if asked.command.is_empty() {
+        None // the host starts the units itself
+    } else if asked.watch {
+        Some(Starter::Watched(Watch {
             given: asked.given,
             accepted: asked.accepted,
             stamps: store.stamps()?,
             unmarked: false,
-        })
+        }))
     } else {
-        Starter::Plain(Plain {
+        Some(Starter::Plain(Plain {
             given: Some(asked.given),
-        })
+        }))
     };
     let mut plugin = Inside {
         host,
@@ -360,7 +363,7 @@ fn whole(
         events: VecDeque::new(),
         open: HashMap::new(),
         ended: 0,
-        starter: Some(starter),
+        starter,
         command: asked.command,
         process: None,
         clock,
@@ -398,13 +401,14 @@ fn whole(
 /// engine put outputs back there since the last question and nothing else was written; where `put` is `None`, anything can
 /// have been.
 ///
-/// `command` starts the units, and starts itself with the first one that runs. Where `watch` is true it runs under the general
+/// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
+/// then nobody can watch. Where `watch` is true it runs under the general
 /// recorder, which says what each unit used beside what the host says. Where it is false nobody watches, and a unit is kept
 /// only where the host vouches for its record.
 ///
 /// `loaded` holds questions about what the host read of the project before this call and answers from, and `loaded_since`
 /// how many nanoseconds ago it began to, and the system's time then in nanoseconds. Where a unit makes one of these anew,
-/// this raises `ReadTooEarly` ([`Plugin::loaded`]).
+/// this raises `ReadTooEarly` ([`Plugin::loaded`]), with its text, that unit, what it made and the units that were restored.
 #[pyfunction]
 #[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since))]
 #[expect(
@@ -457,9 +461,14 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    told.map_err(|error| match error.is_early() {
-        true => ReadTooEarly::new_err(error.to_string()),
-        false => PyRuntimeError::new_err(error.to_string()),
+    told.map_err(|error| match error.early() {
+        Some(early) => ReadTooEarly::new_err((
+            error.to_string(),
+            early.unit.clone(),
+            early.read.clone(),
+            early.restored.clone(),
+        )),
+        None => PyRuntimeError::new_err(error.to_string()),
     })
 }
 
@@ -608,6 +617,18 @@ fn because(why: &Why) -> String {
     }
 }
 
+/// The shared object of `watch/watch.c`, compiled for this target, or `None` where it could not be: then programs that a
+/// stage starts are not watched.
+#[pyfunction]
+fn watch_library(py: Python) -> Option<Bound<PyBytes>> {
+    WATCH_LIBRARY.map(|library| PyBytes::new(py, library))
+}
+
+#[cfg(watch_library)]
+const WATCH_LIBRARY: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/watch.so")));
+#[cfg(not(watch_library))]
+const WATCH_LIBRARY: Option<&[u8]> = None;
+
 /// The module.
 #[pymodule]
 fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
@@ -616,5 +637,6 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;
     module.add_function(wrap_pyfunction!(unchanged_since, module)?)?;
+    module.add_function(wrap_pyfunction!(watch_library, module)?)?;
     module.add_function(wrap_pyfunction!(settle, module)?)
 }

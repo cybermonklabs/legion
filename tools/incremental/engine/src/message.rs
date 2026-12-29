@@ -493,8 +493,10 @@ pub struct Ran<Q = Question> {
     /// The files that it or its process opened and that it used only in part.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<Part<Q>>,
-    /// The questions of the plug-in whose answer this run itself changed, as the one of which run of this unit was the last,
-    /// for a unit that adds to its last result. `asked` has the answer of after the run, and the next run compares with it.
+    /// The questions whose answer this run itself changed. The answer of after the run counts, and the next run compares with
+    /// it. One of the plug-in is which run of this unit was the last, for a unit that adds to its last result: `asked` has its
+    /// answer. One of the engine is `{"file": "path"}` for a file that the unit read and also wrote and that is no output,
+    /// such as a counter: the engine looks there once the unit ended, so it is not in `asked`.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<Q>,
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
@@ -516,6 +518,28 @@ pub struct Ran<Q = Question> {
     /// The engine sets it, or takes it when it hears of the end where nobody did.
     #[serde(skip)]
     pub said_at: Option<Said>,
+}
+
+impl<Q> Ran<Q> {
+    /// What the unit made or changed: its outputs, and the files in `sets`, whose path `file` gives.
+    pub(crate) fn wrote_where(&self, file: impl Fn(&Q) -> Option<String>) -> Vec<Output> {
+        let below = |path| Output::Path(Below { place: String::new(), path });
+        self.outputs.values().cloned().chain(self.sets.iter().filter_map(file).map(below)).collect()
+    }
+}
+
+impl Ran {
+    /// What the unit made or changed: its outputs, and the files in `sets`.
+    pub fn wrote(&self) -> Vec<Output> {
+        self.wrote_where(Question::file)
+    }
+}
+
+impl Question {
+    /// The path of `{"file": "path"}`.
+    pub(crate) fn file(&self) -> Option<String> {
+        if let Self::File(path) = self { Some(path.clone()) } else { None }
+    }
 }
 
 /// An output of a unit.

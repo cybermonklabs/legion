@@ -157,7 +157,10 @@ Your program lives until the engine ends, so it can keep workers warm between re
 A unit in the request has the outputs of its newest result, for work that can go on from there.
 Use them only if the new result is the same as one from nothing.
 
-- `sets` names questions of your own whose answer the run itself changes.
+- `sets` names questions whose answer the run itself changes.
+  For a file that the unit reads and also writes and that is no output, such as a counter, name `{"file": "path"}` there and not in `asked`.
+  The engine looks there after the unit ended, and runs the unit where the file is another one in the next run.
+  The other use is a question of your own.
   A unit that adds to its last result needs one: which run of it was the last, such as the digest of a file that each run writes anew.
   Ask it in `asks`, give the answer of after the run in `asked`, and name it in `sets`.
   Then only the newest result of the unit is kept, and only while that file is there: without it, the unit begins from nothing.

@@ -8,7 +8,7 @@ use crate::message::{
     Answer, Asked, Asks, Before, Complete, Do, Ended, Fact, Full, Given, Kept, Load, Observer, Output, Question, Ran,
     Unit, Verdict, Why,
 };
-use crate::place::{Search, lexical};
+use crate::place::{Below, Search, lexical};
 use crate::plugin::{Event, Plugin, Program};
 use crate::profile;
 use crate::reads::{Places, Reads};
@@ -17,7 +17,7 @@ use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Key, Made, Settled, Sources, Today, found,
 };
 use crate::world::{Moment, Since, Stamps, World, path_of};
-use crate::{Error, On, Result};
+use crate::{Early, Error, On, Result};
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -432,7 +432,7 @@ impl<'a> Engine<'a> {
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in
     /// had read it ([`Engine::note_loaded`]). What nobody of the run made counts in the next run, as each edit after a look.
-    pub fn made_anew(&mut self) -> Option<String> {
+    pub fn made_anew(&mut self) -> Option<Early> {
         // The same looks: no unit ran, and the engine put nothing in its place.
         if self.loaded.is_empty() || self.loaded_with.is_some() && self.loaded_with == self.world.looks_number() {
             return None;
@@ -442,7 +442,13 @@ impl<'a> Engine<'a> {
         let others: Vec<Question> = others.map(|read| read.question.clone()).collect();
         others.iter().find_map(|question| {
             let unit = self.maker_of(question)?;
-            Some(format!("{unit} made {} anew after the load of the project had read it", text(question)))
+            let read = match question {
+                Question::File(path) | Question::Link(path) | Question::Dir(path) | Question::Tree(path) => {
+                    path.clone()
+                }
+                _ => text(question),
+            };
+            Some(Early { unit, read, restored: Vec::new() })
         })
     }
 
@@ -1720,7 +1726,7 @@ impl<'a> Engine<'a> {
         let mut outputs = BTreeMap::new();
         if ran.ended == Ended::Done {
             // Where nobody took the times when the line came, the plug-in is in this process and says it now.
-            let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(ran.outputs.values()));
+            let said = ran.said_at.take().unwrap_or_else(|| self.clock().take(&ran.wrote()));
             let mut search = self.world.places().search();
             for (name, output) in &ran.outputs {
                 let kept = self.keep(output, &mut search)?;
@@ -1753,6 +1759,23 @@ impl<'a> Engine<'a> {
             }
             for place in search.found() {
                 used.extend(self.knows(place));
+            }
+            for question in ran.sets.iter().filter(|question| World::answers(question)) {
+                let Question::File(path) = question else {
+                    return Err(Error::new(format!("{unit} sets {}, which is no file", text(question))));
+                };
+                // The look first: what changes after it has a later time than the line.
+                let answer = self.world.answer(question);
+                let at = self.world.places().at(&Below { place: String::new(), path: path.clone() });
+                let doubt = match (&answer, at) {
+                    (None, _) | (_, None) => Some("nobody knows what it holds".to_owned()),
+                    (Some(Answer::Absent), Some(at)) if !at.exists() => None,
+                    (Some(_), Some(at)) => said.changed(&at).map(|doubt| doubt.why),
+                };
+                used.extend(answer.map(|answer| Asked::Got(question.clone(), answer)));
+                if let Some(why) = doubt.filter(|_| !matches!(ran.complete, Complete::No(_))) {
+                    ran.complete = Complete::No(format!("{path}, which it read and wrote, {why}"));
+                }
             }
             if let Some(why) = self.other_maker(&unit, &outputs) {
                 ran.ended = Ended::Failed;
@@ -1957,7 +1980,7 @@ impl<'a> Engine<'a> {
         let is_set = |note: &NoteNo| {
             let question = self.store.facts.question(*note);
             let says = |one: &Asked| matches!(one, Asked::Got(of, _) | Asked::Said(of, ..) if of == question);
-            sets.contains(question) && ran.asked.iter().any(says)
+            sets.contains(question) && ran.asked.iter().chain(&used).any(says)
         };
         let before: Vec<NoteNo> = held.before.iter().copied().filter(|note| !is_set(note)).collect();
         let asks_all = held.asks.complete == Complete::Yes;
