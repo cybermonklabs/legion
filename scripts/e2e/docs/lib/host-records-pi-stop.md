@@ -13,7 +13,8 @@ Once they can be read, the record is `stop-not-known`, the same attempt never ru
 
 The late case uses a SQL journal and locks its row while omp takes a queued message.
 While the lock holds, a release with the confirmed calls must leave the frame unanswered; one without them cannot tell that the line is not saved.
-After releasing the lock the case compares the actual Stop answer, completion, Dispatch answer and conversation.
+The Stop must have an answer.
+After releasing the lock the case compares that answer, completion, Dispatch answer and conversation.
 `late-stop.json` records whether the outcome was conversation, withdrawn or stop-not-known; the schedule does not require every run to reach stop-not-known.
 A stop-not-known result must have Dispatch's not-known answer, and no outcome may change its row count after restart and a same-attempt repeat.
 Every turn watcher and database lock has a matching release path.
