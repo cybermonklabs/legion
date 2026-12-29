@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"cmp"
 	"encoding"
 	"fmt"
 	"maps"
@@ -120,15 +121,15 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 }
 
 // FinishSchemas is the pass after the build: it gives each request body's object today's required
-// members, closes each other object in /api/v2 and none in /api/v1, gives each member what
-// only its Go field says (followFields), lists null in each enum that can be null, and adds the optional
-// write_recipients member to each answer object of sets.
+// members, closes each other object in /api/v2 and none in /api/v1, gives each member what only its Go
+// field says (followFields), lists null in each enum that can be null and gives bytes their format
+// (finishValues), and adds the optional write_recipients member to each answer object of sets.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests, requestOnly := typeSet(sets.Requests), typeSet(sets.RequestOnly)
 	components := r.Map()
 	for _, name := range slices.Sorted(maps.Keys(components)) {
 		schema := components[name]
-		listNullInEnums(schema)
+		finishValues(schema)
 		built := r.TypeFromRef(SchemaPrefix + name)
 		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
 			continue
@@ -244,24 +245,28 @@ func omitsNil(options string) bool {
 	return slices.Contains(each, "omitempty") || slices.Contains(each, "omitzero")
 }
 
-// listNullInEnums adds null to each enum of schema that can be null, since a value has to be one that
-// its enum lists.
-func listNullInEnums(schema *huma.Schema) {
+// finishValues gives each value in schema, wherever it stands, what today's document states of it: an
+// enum that can be null lists null, since a value has to be one that its enum lists, and bytes have the
+// format base64, or the one of their format tag, where Huma states a contentEncoding.
+func finishValues(schema *huma.Schema) {
 	if schema == nil {
 		return
 	}
 	if schema.Nullable && len(schema.Enum) > 0 && !slices.Contains(schema.Enum, nil) {
 		schema.Enum = append(slices.Clip(schema.Enum), nil)
 	}
-	for _, member := range schema.Properties {
-		listNullInEnums(member)
+	if schema.ContentEncoding == "base64" {
+		schema.Format, schema.ContentEncoding = cmp.Or(schema.Format, "base64"), ""
 	}
-	listNullInEnums(schema.Items)
+	for _, member := range schema.Properties {
+		finishValues(member)
+	}
+	finishValues(schema.Items)
 	if values, ok := schema.AdditionalProperties.(*huma.Schema); ok {
-		listNullInEnums(values)
+		finishValues(values)
 	}
 	for _, arm := range slices.Concat(schema.AnyOf, schema.OneOf, schema.AllOf) {
-		listNullInEnums(arm)
+		finishValues(arm)
 	}
 }
 

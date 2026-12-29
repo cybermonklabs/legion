@@ -138,6 +138,30 @@ func TestAnEnumThatCanBeNullListsNull(t *testing.T) {
 	}`)
 }
 
+type bytesForms struct {
+	Content []byte            `json:"content"`
+	Held    *[]byte           `json:"held"`
+	Pages   [][]byte          `json:"pages"`
+	ByName  map[string][]byte `json:"by_name,omitempty"`
+	Tagged  []byte            `json:"tagged" format:"byte"`
+}
+
+// TestBytesHaveTodaysFormat holds bytes in each place to the document's form of today, which has no
+// contentEncoding. ClientShapeDiff does not read that keyword, so no comparison would name one left over.
+func TestBytesHaveTodaysFormat(t *testing.T) {
+	t.Parallel()
+	registry := NewRegistry(nil)
+	registry.Schema(reflect.TypeFor[bytesForms](), true, "")
+	FinishSchemas(registry, 1, SchemaSets{})
+	requireJSON(t, "the members", component(t, registry, "BytesForms")["properties"], `{
+		"content": {"type": "string", "format": "base64"},
+		"held": {"type": ["string", "null"], "format": "base64"},
+		"pages": {"type": ["array", "null"], "items": {"type": "string", "format": "base64"}},
+		"by_name": {"type": "object", "additionalProperties": {"type": "string", "format": "base64"}},
+		"tagged": {"type": "string", "format": "byte"}
+	}`)
+}
+
 type listForms struct {
 	Omitted []int           `json:"omitted,omitempty"`
 	Zeroed  []int           `json:"zeroed,omitzero"`
@@ -166,6 +190,6 @@ func TestAListIsNullOnlyWhereItsEncodingWritesNull(t *testing.T) {
 		"zeroed": {"type": "array", "items": {"type": "integer"}},
 		"always": {"type": ["array", "null"], "items": {"type": "integer"}},
 		"raw": {},
-		"bytes": {"type": "string", "contentEncoding": "base64"}
+		"bytes": {"type": "string", "format": "base64"}
 	}`)
 }
