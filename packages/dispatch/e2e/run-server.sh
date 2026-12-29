@@ -386,11 +386,18 @@ if [ "$identity" != iap ] && listed_settings=$(env -i "$server_bin" settings 2>/
   listed_names=$(printf '%s\n' "$listed_settings" | { grep -o '"DISPATCH_TEST_[A-Z0-9_]*"' || [[ $? == 1 ]]; })
 fi
 listed() { [ "$probed" = 0 ] || [[ $listed_names == *"\"$1\""* ]]; }
+without_group() {
+  local what=$1
+  shift
+  [ "$#" -eq 0 ] || printf 'run-server.sh: the server lists no setting for %s, so it is started without: %s\n' "$what" "${*%%=*}" >&2
+}
 if ! listed DISPATCH_TEST_RUM_INTAKE_ORIGIN; then
+  without_group 'the RUM fixture' "${rum_env[@]}"
   rum_env=()
   rum_application_id=''
 fi
 if [ "$fake_model" = 1 ] && ! listed DISPATCH_TEST_MODEL_URL; then
+  without_group 'the fake model' "${model_env[@]}"
   model_env=()
 fi
 only_listed=()

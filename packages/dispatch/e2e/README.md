@@ -681,9 +681,11 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
 That build must be `legion-envoy-v51.5.9` or later, the rollback floor, and `build-dispatch-build.sh` builds no earlier release.
 It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
-A build from before the Go tag `testhooks` mounts its hooks and takes the `DISPATCH_TEST_*` settings only with `DISPATCH_TEST_HOOKS=1`.
+A build from before the Go tag `testhooks` mounts its hooks and takes the `DISPATCH_TEST_*` settings, but for `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, only with `DISPATCH_TEST_HOOKS=1`.
 `run-server.sh` reads each server's `settings` once and gives it `DISPATCH_TEST_HOOKS=1` and each `DISPATCH_TEST_*` setting it lists: such an earlier build and `dispatchd-test` list them, and a release's production build lists none and starts with none.
 The RUM fixture and the fake model are given whole only to a server that lists their own setting (`DISPATCH_TEST_RUM_INTAKE_ORIGIN`, `DISPATCH_TEST_MODEL_URL`), so a production build neither sends RUM batches to Datadog nor fails the model's preflight.
+A production build has no hook that quiets its document rooms, so a reset of its database under it is not safe.
+`acceptance/release-smoke.sh` therefore sets `DISPATCH_E2E_NO_TEST_HOOKS=1`, with which each reset stops the servers, empties the database and starts them again.
 The IAP pair's server is the `cmd/dispatch` test binary, which is not asked and takes every setting.
 `dispatchd-test` takes `DISPATCH_TEST_HOOKS` and ignores it.
 When the last pin to a build from before the tag moves to a tagged build, remove the setting from the launchers and remove its row from `dispatchd-test`'s settings table.

@@ -55,7 +55,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 - Give a Dispatch process that a test starts `DISPATCH_TEST_OIDC_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process reads the test's own issuer, as `cookieSignIn` and `TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater` do.
   The process then ends each discovery attempt, key-set read and token request of the OIDC readers it builds (the sign-in flow, the service-account token issuers and Identity-Aware Proxy's key set) at that moment, in place of each one's 10 s bound.
   The same deadline backs `identity.Membership.Clock`, so each refresh of a lapsed sign-in's membership ends at that moment instead of `Membership.Confirm`'s 15 s bound.
-  An in-process test that builds those readers from a `bootConfig` sets its `OIDCGiveUp` instead, as `iapBoot` does.
+  An in-process test that builds those readers from a `bootConfig` calls `giveUpOIDCAt` instead, as `iapBoot` does: only a file with the `testhooks` tag can name the field `OIDCGiveUp`.
   `appContextFor` gives the membership of the identity it builds `clocktest.TimeoutsAtGiveUp(t, clock.Real())`.
   Unset, every read and refresh in the process keeps its own bound.
 
