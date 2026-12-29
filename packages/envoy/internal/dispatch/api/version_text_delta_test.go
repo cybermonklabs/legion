@@ -180,7 +180,7 @@ func newDeltaRig(t *testing.T) *deltaRig {
 
 func (r *deltaRig) settle(t *testing.T) {
 	t.Helper()
-	asOfWrite(t, r.handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+	quiesceDocumentRooms(t, r.handler)
 	awaitBackgroundWrites(t, r.served)
 	safeHorizon(t, r.served)
 }

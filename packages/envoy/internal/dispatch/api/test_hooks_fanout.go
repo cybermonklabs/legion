@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -79,6 +81,18 @@ type testHookParts struct {
 type testHookWait struct {
 	acks    map[int32]testHookAck
 	arrived chan struct{}
+}
+
+func (s *server) startTestHooks(lifetime context.Context) {
+	if s.deps.TestHooks.Enabled && s.deps.Store != nil {
+		s.hooks.fanout = startTestHookFanout(s, lifetime)
+	}
+}
+
+func (s *server) waitTestHooks() {
+	if s.hooks.fanout != nil {
+		s.hooks.fanout.wait()
+	}
 }
 
 func startTestHookFanout(s *server, lifetime context.Context) *testHookFanout {
@@ -365,10 +379,10 @@ type testHookOK struct {
 func (s *server) runTestHookEverywhere(w http.ResponseWriter, r *http.Request, call testHookCall) {
 	var status int
 	var body []byte
-	if s.testHooks == nil {
+	if s.hooks.fanout == nil {
 		status, body = s.runTestHook(r.Context(), call)
 	} else {
-		status, body = s.testHooks.call(r.Context(), call)
+		status, body = s.hooks.fanout.call(r.Context(), call)
 	}
 	if status == http.StatusOK {
 		WriteJSON(w, http.StatusOK, testHookOK{OK: true})
