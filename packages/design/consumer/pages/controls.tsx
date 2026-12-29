@@ -71,6 +71,9 @@ export function Page() {
           <Button onClick={press} pending variant="primary">
             Save
           </Button>
+          <Button onClick={press} refused="Checks have not passed" variant="ghost">
+            Discard
+          </Button>
         </div>
       </Section>
       <Section heading="Text buttons">

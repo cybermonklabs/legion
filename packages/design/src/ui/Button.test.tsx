@@ -190,3 +190,19 @@ test("a button draws its icon before its label, hidden from assistive technology
   expect(icon?.getAttribute("data-icon")).toBe("order");
   expect(icon?.getAttribute("aria-hidden")).toBe("true");
 });
+
+test.each([
+  ["secondary", "refused", { refused: "Checks have not passed" }],
+  ["secondary", "pending", { pending: true }],
+  ["ghost", "refused", { refused: "Checks have not passed" }],
+  ["ghost", "pending", { pending: true }],
+] as const)("a %s button that is %s takes no fill under the pointer", (variant, _state, held) => {
+  render(
+    <Button {...held} variant={variant}>
+      Merge
+    </Button>
+  );
+  const words = [...screen.getByRole("button", { name: "Merge" }).classList];
+  expect(words).toContain("not-aria-disabled:hover:bg-surface-hover");
+  expect(words).not.toContain("hover:bg-surface-hover");
+});

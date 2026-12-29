@@ -12,8 +12,8 @@ export type TextVariant = "text" | "text-muted" | "text-inherit";
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
-  secondary: "border-border-strong bg-surface text-text hover:bg-surface-hover",
-  ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
+  secondary: "border-border-strong bg-surface text-text not-aria-disabled:hover:bg-surface-hover",
+  ghost: "border-transparent bg-transparent text-text not-aria-disabled:hover:bg-surface-hover",
 };
 
 const COMPACT_SECONDARY =

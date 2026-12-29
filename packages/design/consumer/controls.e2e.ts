@@ -389,6 +389,28 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   );
 });
 
+const fill = (button: HTMLElement) => getComputedStyle(button).backgroundColor;
+
+for (const scheme of SCHEMES) {
+  test(`a held button takes no fill under the pointer in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    const acts = page.getByRole("button", { exact: true, name: "Edit" });
+    const resting = await acts.evaluate(fill);
+    await acts.hover();
+    expect(
+      await acts.evaluate(fill),
+      `Edit in ${scheme} lights up, so this reads the fill`
+    ).not.toBe(resting);
+    const held = page.locator('[data-row="held"]');
+    for (const name of ["Merge", "Discard"]) {
+      const button = held.getByRole("button", { exact: true, name });
+      const before = await button.evaluate(fill);
+      await button.hover();
+      expect(await button.evaluate(fill), `${name} in ${scheme} under the pointer`).toBe(before);
+    }
+  });
+}
+
 test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({
   page,
 }) => {
