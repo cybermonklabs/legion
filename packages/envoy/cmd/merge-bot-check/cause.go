@@ -98,6 +98,21 @@ func prepareCauseSelectors(r *causeRecord, o options, fs *flag.FlagSet) error {
 		return fmt.Errorf("--members %q with recorded members %q: %w", supplied, r.Members, err)
 	}
 	if r.Members == "" {
+		if len(r.Changes) != 0 {
+			recordedNumbers := make([]int, len(r.Changes))
+			for i, change := range r.Changes {
+				recordedNumbers[i] = change.Number
+			}
+			suppliedNumbers := make([]int, len(members))
+			for i, member := range members {
+				suppliedNumbers[i] = member.number
+			}
+			slices.Sort(recordedNumbers)
+			slices.Sort(suppliedNumbers)
+			if !slices.Equal(recordedNumbers, suppliedNumbers) {
+				return fmt.Errorf("--members %q differs from the recorded pull request numbers %s. The record has no member heads to compare", supplied, listed(recordedNumbers))
+			}
+		}
 		r.Members = causeMembersSelector(members)
 		return nil
 	}
@@ -114,6 +129,9 @@ func replayNumberSelector[T int | int64](recorded *T, supplied T, fs *flag.FlagS
 		return nil
 	}
 	if *recorded == 0 {
+		if supplied <= 0 {
+			return fmt.Errorf("--%s %q must be positive", name, strconv.FormatInt(int64(supplied), 10))
+		}
 		*recorded = supplied
 		return nil
 	}

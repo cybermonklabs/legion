@@ -13,7 +13,6 @@ import (
 	"time"
 )
 
-// If this test fails because it is brittle, delete it.
 func TestPrivateNamesFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -78,11 +77,25 @@ func TestPrivateNamesRejectsConflictingReplaySelectors(t *testing.T) {
 	}{
 		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
 		{"day", []string{"--day", "2026-12-10"}, 3, `UNKNOWN: --day "2026-12-10" differs from the recorded day "2026-12-09"`},
-		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--day", "2026-12-09"}, 0, "PASS: private-names"},
+		{"day_empty", []string{"--day="}, 2, "--day must be YYYY-MM-DD"},
+		{"check_name", []string{"--check-name=other-check"}, 3, `UNKNOWN: --check-name "other-check" differs from the recorded check name "private-names"`},
+		{"check_name_empty", []string{"--check-name="}, 2, "--check-name must name the check to audit"},
+		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--day", "2026-12-09", "--check-name", "private-names"}, 0, "PASS: private-names"},
+		{"omitted", nil, 0, "PASS: private-names"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			r := readFixture[privateNamesRecord](t, "private-names", "clean")
+			r.CheckName = "private-names"
+			b, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := filepath.Join(t.TempDir(), "record.json")
+			if err := os.WriteFile(record, b, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			var stdout, stderr bytes.Buffer
-			args := []string{"private-names", "--from-file", "testdata/private-names/clean.json", "--check-name", "private-names"}
+			args := []string{"private-names", "--from-file", record}
 			code := run(t.Context(), append(args, tc.flags...), &stdout, &stderr)
 			text := stdout.String() + stderr.String()
 			t.Logf("exit %d\n%s", code, text)
@@ -91,7 +104,45 @@ func TestPrivateNamesRejectsConflictingReplaySelectors(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+func TestPrivateNamesFillsMissingReplaySelectors(t *testing.T) {
+	r := readFixture[privateNamesRecord](t, "private-names", "clean")
+	r.Day = ""
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(t.TempDir(), "legacy.json")
+	if err := os.WriteFile(input, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("day_empty", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), []string{"private-names", "--from-file", input, "--day=", "--check-name=private-names"}, &stdout, &stderr)
+		text := stdout.String() + stderr.String()
+		t.Logf("exit %d\n%s", code, text)
+		checkResult(t, fixtureCase{"day_empty", 2, "--day must be YYYY-MM-DD"}, code, text)
+	})
+	t.Run("matching_legacy_evidence", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		output := filepath.Join(t.TempDir(), "recorded.json")
+		code := run(t.Context(), []string{"private-names", "--from-file", input, "--day=2026-12-09", "--check-name=private-names", "--record", output}, &stdout, &stderr)
+		text := stdout.String() + stderr.String()
+		t.Logf("exit %d\n%s", code, text)
+		checkResult(t, fixtureCase{"legacy", 0, "PASS: private-names"}, code, text)
+		b, err := os.ReadFile(output)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var written privateNamesRecord
+		if err := json.Unmarshal(b, &written); err != nil {
+			t.Fatal(err)
+		}
+		if written.Day != "2026-12-09" || written.CheckName != "private-names" {
+			t.Fatalf("recorded day and check name are %q and %q", written.Day, written.CheckName)
+		}
+	})
+}
+
 func TestPrivateNamesLivePaginatesAndReplaysOneReadPerKey(t *testing.T) {
 	fixture := readFixture[privateNamesRecord](t, "private-names", "clean")
 	const checkName = "repository privacy"
@@ -289,7 +340,6 @@ func TestPrivateNamesLiveRecordsFailedReadsAsUnknown(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPrivateNamesHelpAndDayValidation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(t.Context(), []string{"private-names", "--help"}, &stdout, &stderr); code != 0 {
@@ -353,7 +403,6 @@ func TestPrivateNamesRejectsForeignRunIdentity(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPrivateNamesBoundRequiresAnUnchangedHeadAndBase(t *testing.T) {
 	for _, typ := range []string{"BaseRefChangedEvent", "HeadRefForcePushedEvent"} {
 		t.Run(typ, func(t *testing.T) {
@@ -367,7 +416,8 @@ func TestPrivateNamesBoundRequiresAnUnchangedHeadAndBase(t *testing.T) {
 				base.BaseRefName = "stack"
 			}
 			r.Bases["101"] = base
-			out := checkPrivateNames(&r, options{checkName: "private-names"})
+			r.CheckName = "private-names"
+			out := checkPrivateNames(&r, options{})
 			if len(out.failures) != 0 || len(out.unknown) != 0 {
 				t.Fatalf("%s between passes: %+v; want no fault", typ, out)
 			}
@@ -388,7 +438,8 @@ func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
 			intervening.PassAt = r.Groups[0].PassAt.Add(offset)
 			intervening.Members[0].Head = "different"
 			r.Groups = []privateNamesGroup{r.Groups[0], intervening, third}
-			out := checkPrivateNames(&r, options{checkName: "private-names"})
+			r.CheckName = "private-names"
+			out := checkPrivateNames(&r, options{})
 			if len(out.failures) != 0 || len(out.unknown) != 0 {
 				t.Fatalf("intervening group at %s: %+v; want no fault", offset, out)
 			}
@@ -396,7 +447,6 @@ func TestPrivateNamesBoundStopsAtTheNextRecordedGroup(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
 	for _, early := range []bool{false, true} {
 		t.Run(fmt.Sprintf("already_wrong=%t", early), func(t *testing.T) {
@@ -413,7 +463,8 @@ func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
 				runs := r.CheckRuns["aaa"]
 				runs[0].StartedAt, runs[0].CompletedAt = &start, &end
 			}
-			out := checkPrivateNames(&r, options{checkName: "private-names"})
+			r.CheckName = "private-names"
+			out := checkPrivateNames(&r, options{})
 			if len(out.failures) != 1 || !strings.Contains(strings.Join(out.summary, "\n"), "3 read, 1 wrong") {
 				t.Fatalf("consecutive omission: %+v; want one wrong omission", out)
 			}
@@ -421,7 +472,6 @@ func TestPrivateNamesCountsConsecutiveOmissionOnce(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestPrivateNamesCountsSeparatedOmissionsIndependently(t *testing.T) {
 	r := readFixture[privateNamesRecord](t, "private-names", "static-group-should-admit")
 	start := r.Groups[0].PassAt.Add(-30 * time.Minute)
@@ -432,7 +482,8 @@ func TestPrivateNamesCountsSeparatedOmissionsIndependently(t *testing.T) {
 	third.ID = "g3"
 	third.PassAt = r.Groups[1].PassAt.Add(time.Hour)
 	r.Groups = append(r.Groups, third)
-	out := checkPrivateNames(&r, options{checkName: "private-names"})
+	r.CheckName = "private-names"
+	out := checkPrivateNames(&r, options{})
 	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
 		t.Fatalf("separated omissions: %+v; want two wrong omissions", out)
 	}
@@ -449,7 +500,8 @@ func TestPrivateNamesCountsOmissionsAcrossForcePushIndependently(t *testing.T) {
 	base := r.Bases["101"]
 	base.Events = append(base.Events, privateNamesBaseEvent{Type: "HeadRefForcePushedEvent", CreatedAt: r.Groups[0].PassAt.Add(time.Hour)})
 	r.Bases["101"] = base
-	out := checkPrivateNames(&r, options{checkName: "private-names"})
+	r.CheckName = "private-names"
+	out := checkPrivateNames(&r, options{})
 	if len(out.failures) != 2 || !strings.Contains(strings.Join(out.summary, "\n"), "2 read, 2 wrong") {
 		t.Fatalf("force-pushed omissions: %+v; want two wrong omissions", out)
 	}

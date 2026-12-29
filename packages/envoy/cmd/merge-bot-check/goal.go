@@ -40,7 +40,10 @@ func goalCommand() subcommand {
 		fs.StringVar(&o.mainRef, "main-ref", "", "the ref of the branch, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into it; defaults to origin/<branch>; fetch it first; a ref that starts with '-' is refused")
 	}
 	command.args = func(o *options) error {
-		if o.fromFile == "" && o.days < 1 {
+		if o.fromFile != "" {
+			return nil
+		}
+		if o.days < 1 {
 			return errors.New("--days must be positive")
 		}
 		if (o.mainCacheWorkflow == "") != (o.mainCacheJob == "") {
@@ -50,6 +53,24 @@ func goalCommand() subcommand {
 			return errors.New("--main-cache-workflow must be a .yml or .yaml filename under .github/workflows")
 		}
 		return nil
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if suppliedFlag(fs, "actions-config") {
+			if err := actionsEvidence(o.actions); err != nil {
+				return err
+			}
+		}
+		return validateReplayArguments(fs,
+			replayArgument{"from", validReplayTime(o.from, time.RFC3339), "be the time the window starts, RFC 3339"},
+			replayArgument{"days", o.days > 0 && o.days <= int((1<<63-1)/(24*time.Hour)), "be a positive number of days within the supported duration"},
+			replayArgument{"main-ref", validReplayRef(o.mainRef), "name a git ref"},
+			replayArgument{"branch", validBranch(o.branch) == nil, "name a GitHub branch without refs/heads/"},
+			replayArgument{"bot-login", validBotLogin(o.botLogin) == nil, "name the GitHub bot user"},
+			replayArgument{"main-record-workflow", strings.TrimSpace(o.mainRecordWorkflow) != "", "name the workflow that publishes main records"},
+			replayArgument{"job-minutes-file", strings.TrimSpace(o.jobMinutesFile) != "", "name the job-minutes file"},
+			replayArgument{"main-cache-workflow", isWorkflowFilename(o.mainCacheWorkflow), "be a .yml or .yaml filename under .github/workflows"},
+			replayArgument{"main-cache-job", strings.TrimSpace(o.mainCacheJob) != "", "name the main-branch evidence job"},
+		)
 	}
 	command.liveArgs = func(o *options, fs *flag.FlagSet) error {
 		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
@@ -82,6 +103,30 @@ func suppliedFlag(fs *flag.FlagSet, name string) bool {
 	supplied := false
 	fs.Visit(func(f *flag.Flag) { supplied = supplied || f.Name == name })
 	return supplied
+}
+
+type replayArgument struct {
+	name        string
+	valid       bool
+	requirement string
+}
+
+func validateReplayArguments(fs *flag.FlagSet, args ...replayArgument) error {
+	for _, arg := range args {
+		if !arg.valid && suppliedFlag(fs, arg.name) {
+			return fmt.Errorf("--%s must %s", arg.name, arg.requirement)
+		}
+	}
+	return nil
+}
+
+func validReplayTime(value, layout string) bool {
+	_, err := time.Parse(layout, value)
+	return err == nil
+}
+
+func validReplayRef(ref string) bool {
+	return strings.TrimSpace(ref) != "" && !strings.HasPrefix(ref, "-")
 }
 
 func validBranch(branch string) error {
@@ -948,11 +993,29 @@ func (r *goalRecord) matchWindowFlags(o options, fs *flag.FlagSet) error {
 	for _, selector := range []struct{ flag, supplied, recorded string }{
 		{"days", strconv.Itoa(o.days), strconv.Itoa(r.Days)},
 		{"main-ref", o.mainRef, mainRef},
-		{"job-minutes-file", o.jobMinutesFile, r.JobMinutesFile},
 	} {
 		if suppliedFlag(fs, selector.flag) && selector.supplied != selector.recorded {
 			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, selector.recorded)
 		}
+	}
+	for _, selector := range []struct {
+		flag, supplied string
+		recorded       *string
+	}{
+		{"job-minutes-file", o.jobMinutesFile, &r.JobMinutesFile},
+		{"main-cache-workflow", o.mainCacheWorkflow, &r.MainCacheWorkflow},
+		{"main-cache-job", o.mainCacheJob, &r.MainCacheJob},
+		{"main-record-workflow", o.mainRecordWorkflow, &r.MainRecordWorkflow},
+		{"branch", o.branch, &r.Branch},
+		{"bot-login", o.botLogin, &r.BotLogin},
+	} {
+		if !suppliedFlag(fs, selector.flag) {
+			continue
+		}
+		if *selector.recorded != "" && selector.supplied != *selector.recorded {
+			return fmt.Errorf("--%s=%q differs from recorded %q", selector.flag, selector.supplied, *selector.recorded)
+		}
+		*selector.recorded = selector.supplied
 	}
 	return nil
 }
@@ -971,27 +1034,15 @@ func prepareGoal(replay *goalRecord, o options) error {
 	}
 	var err error
 	replay.Actions, err = actionsForReplay(replay.Actions, o.actions)
-	if err == nil {
-		err = actionsEvidence(replay.Actions)
-	}
 	if err != nil {
+		return fmt.Errorf("%w: supplied %+v, recorded %+v", err, *o.actions, *replay.Actions)
+	}
+	if err := actionsEvidence(replay.Actions); err != nil {
 		return err
 	}
-	for _, selector := range []struct {
-		target      *string
-		value, flag string
-	}{
-		{&replay.MainRecordWorkflow, o.mainRecordWorkflow, "--main-record-workflow"},
-		{&replay.MainCacheWorkflow, o.mainCacheWorkflow, "--main-cache-workflow"},
-		{&replay.MainCacheJob, o.mainCacheJob, "--main-cache-job"},
-		{&replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config"},
-		{&replay.Branch, o.branch, "--branch"},
-		{&replay.BotLogin, o.botLogin, "--bot-login"},
-	} {
-		*selector.target, err = replaySelector(*selector.target, selector.value, selector.flag)
-		if err != nil {
-			return err
-		}
+	replay.BuildStep, err = replaySelector(replay.BuildStep, replay.Actions.BuildStep, "buildStep in --actions-config")
+	if err != nil {
+		return err
 	}
 	if err := validBranch(replay.Branch); err != nil {
 		return fmt.Errorf("the record names no branch, so its replay needs --branch: %w", err)

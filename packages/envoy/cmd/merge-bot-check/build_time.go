@@ -33,6 +33,16 @@ func buildTimeCommand() subcommand {
 		}
 		return requireBuildManager("build-time", o)
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateReplayArguments(fs,
+			replayArgument{"from", validReplayTime(o.from, time.RFC3339), "be the cutover's time, RFC 3339"},
+			replayArgument{"days", o.days > 0 && o.days <= int((1<<63-1)/(24*time.Hour)), "be a positive number of days within the supported duration"},
+			replayArgument{"ref-prefix", validStagingPrefix(o.refPrefix), "name the build tester branch prefix, without refs/heads/, and end in /"},
+		); err != nil {
+			return err
+		}
+		return validateBuildManagerReplay(o, fs)
+	}
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*buildTimeRecord)
 		var from, days string

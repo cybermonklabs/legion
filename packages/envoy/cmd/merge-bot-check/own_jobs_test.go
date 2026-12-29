@@ -564,6 +564,20 @@ func TestBuildManagerNamesComeFromFlags(t *testing.T) {
 	}
 }
 
+func TestOwnJobsReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{
+		"--cluster=", "--project=", "--namespace=", "--principal=", "--foreign-job=", "--own-job=", "--own-job-to-cancel=",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"own-jobs", "--from-file", "testdata/own-jobs/pass.json", arg}, &stdout, &stderr)
+			checkReplayUsage(t, name, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 func TestOwnJobsLiveArguments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

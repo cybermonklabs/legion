@@ -42,6 +42,16 @@ func ownJobsCommand() subcommand {
 		}
 		return requireBuildManager("own-jobs", o)
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateReplayArguments(fs,
+			replayArgument{"foreign-job", strings.TrimSpace(o.foreignJob) != "", "name the foreign Job"},
+			replayArgument{"own-job", strings.TrimSpace(o.ownJob) != "", "name Dispatch's deleted Job"},
+			replayArgument{"own-job-to-cancel", strings.TrimSpace(o.ownJobToCancel) != "", "name Dispatch's cancelled Job"},
+		); err != nil {
+			return err
+		}
+		return validateBuildManagerReplay(o, fs)
+	}
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*ownJobsRecord)
 		return prepareBuildReplay(o, fs, map[string]*string{
@@ -57,6 +67,15 @@ func buildManagerFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.project, "project", "", "the cloud project that holds the manager's audit log")
 	fs.StringVar(&o.namespace, "namespace", "", "the Kubernetes namespace of the build Jobs")
 	fs.StringVar(&o.principal, "principal", "", "Dispatch's identity in the manager's audit log")
+}
+
+func validateBuildManagerReplay(o *options, fs *flag.FlagSet) error {
+	return validateReplayArguments(fs,
+		replayArgument{"cluster", strings.TrimSpace(o.cluster) != "", "name the build manager cluster"},
+		replayArgument{"project", strings.TrimSpace(o.project) != "", "name the cloud project"},
+		replayArgument{"namespace", strings.TrimSpace(o.namespace) != "", "name the Kubernetes namespace"},
+		replayArgument{"principal", strings.TrimSpace(o.principal) != "", "name Dispatch's identity in the manager audit log"},
+	)
 }
 
 func requireBuildManager(command string, o *options) error {

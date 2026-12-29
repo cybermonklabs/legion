@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -143,13 +144,59 @@ func TestCauseReplaysRecordedStaging(t *testing.T) {
 	}{
 		{"repo", []string{"--repo", "other/widgets"}, 3, `UNKNOWN: --repo="other/widgets" differs from recorded "cybermonklabs/legion"`},
 		{"run", []string{"--run", "100"}, 3, `UNKNOWN: --run "100" differs from the recorded run "51271110132"`},
+		{"run_zero", []string{"--run=0"}, 3, `UNKNOWN: --run "0" differs from the recorded run "51271110132"`},
 		{"attempt", []string{"--attempt", "2"}, 3, `UNKNOWN: --attempt "2" differs from the recorded attempt "1"`},
+		{"attempt_zero", []string{"--attempt=0"}, 3, `UNKNOWN: --attempt "0" differs from the recorded attempt "1"`},
 		{"members", []string{"--members", "12270@" + incidentMember}, 3, `UNKNOWN: --members "12270@` + incidentMember + `" differs from the recorded members "12269@` + incidentMember + `"`},
+		{"members_empty", []string{"--members="}, 3, `UNKNOWN: --members "" with recorded members "12269@` + incidentMember + `"`},
 		{"matching", []string{"--repo", "CYBERMONKLABS/LEGION", "--run", "51271110132", "--attempt", "1", "--members", "12269@" + incidentMember}, 0, "PASS: cause"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), append([]string{"cause", "--from-file", record}, tc.flags...), &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			t.Logf("exit %d\n%s", code, text)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)
+		})
+	}
+}
+
+func TestCauseReplaysLegacyMembers(t *testing.T) {
+	r := causeRecord{
+		Run:      workflowRun{ID: incidentRun, Attempt: 1},
+		Changes:  []mergebot.MemberChange{{Number: 12269, Files: []string{incidentMD}}},
+		Jobs:     []causeJob{{Name: incidentLeg, File: incidentFailedTargets()}},
+		BaseRuns: []mergebot.BaseRun{{Run: incidentBaseRun, Attempt: 1}},
+		BaseEvidence: []archivedBaseFile{{
+			BaseRun: mergebot.BaseRun{Run: incidentBaseRun, Attempt: 1}, Job: incidentLeg, File: incidentFailedTargets(),
+		}},
+	}
+	record := filepath.Join(t.TempDir(), "cause.json")
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		members string
+		code    int
+		want    string
+	}{
+		{"different_number", "12270@" + incidentMember, 3, `UNKNOWN: --members "12270@` + incidentMember + `" differs from the recorded pull request numbers #12269. The record has no member heads to compare`},
+		{"extra_number", "12269@" + incidentMember + ",12270@" + incidentMember, 3, `differs from the recorded pull request numbers #12269`},
+		{"matching_number", "12269@" + incidentMember, 0, "PASS: cause"},
+		{"omitted", "", 0, "PASS: cause"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"cause", "--from-file", record}
+			if tc.members != "" {
+				args = append(args, "--members", tc.members)
+			}
+			code := run(t.Context(), args, &stdout, &stderr)
 			text := stdout.String() + stderr.String()
 			t.Logf("exit %d\n%s", code, text)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, text)

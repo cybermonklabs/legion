@@ -77,13 +77,48 @@ func TestStagingNamedFixtures(t *testing.T) {
 		{"re-run-replaces-artifacts", 3, "latest attempt is 2"},
 		{"all-legs-empty", 3, "all empty legs"},
 	} {
-		t.Run(tc.name, func(t *testing.T) { checkFixture(t, "staging", tc) })
+		t.Run(tc.name, func(t *testing.T) {
+			path := stagingVariantWithSteps(t, tc.name)
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--forbid-job", "pr-title", "--from-file", path}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), args, &stdout, &stderr)
+			checkResult(t, tc, code, stdout.String()+stderr.String())
+		})
 	}
+}
+
+func stagingVariantWithSteps(t *testing.T, name string) string {
+	t.Helper()
+	if name == "synthetic-pass" {
+		return filepath.Join("testdata", "staging", "synthetic-pass.json")
+	}
+	steps := map[int64][]runStep{9: {ranStep("Check title", "success")}}
+	for _, j := range readFixture[stagingRecord](t, "staging", "synthetic-pass").Jobs {
+		steps[j.ID] = j.Steps
+	}
+	r := readFixture[stagingRecord](t, "staging", name)
+	for i := range r.Jobs {
+		j := &r.Jobs[i]
+		j.Steps = steps[j.ID]
+		if len(j.Steps) == 0 {
+			t.Fatalf("synthetic job %d has no step fixture", j.ID)
+		}
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name+".json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestStagingReplaySelectors(t *testing.T) {
 	const expected = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const observed = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	path := stagingVariantWithSteps(t, "other-sha")
 	for _, tc := range []struct {
 		name string
 		flag string
@@ -93,20 +128,42 @@ func TestStagingReplaySelectors(t *testing.T) {
 	}{
 		{"observed head cannot replace expected SHA", "--sha", observed, 3, `--sha "` + observed + `" differs from the recorded sha "` + expected + `"`},
 		{"recorded expected SHA keeps the mismatch", "--sha", expected, 1, "head_sha " + observed + " differs from staging " + expected},
+		{"explicit empty SHA refuses to check the record", "--sha", "", 2, "--sha must name a staging commit SHA"},
 		{"another run", "--run", "202", 3, "--run 202 differs from the recorded run 101"},
-		{"explicit zero run", "--run", "0", 3, "--run 0 differs from the recorded run 101"},
 		{"recorded run keeps the mismatch", "--run", "101", 1, "head_sha " + observed + " differs from staging " + expected},
 		{"a single run has no ref prefix", "--ref-prefix", "another/prefix/", 3, `--ref-prefix "another/prefix/" differs from the single-run record, which has no recorded ref-prefix`},
 		{"a single run has no since", "--since", "2026-12-20T00:00:00Z", 3, `--since "2026-12-20T00:00:00Z" differs from the single-run record, which has no recorded since`},
 		{"a single run has no until", "--until", "2026-12-20T12:00:00Z", 3, `--until "2026-12-20T12:00:00Z" differs from the single-run record, which has no recorded until`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/other-sha.json", tc.flag, tc.arg}
+			args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path, tc.flag, tc.arg}
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), args, &stdout, &stderr)
 			if code != tc.code || stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
 				t.Fatalf("exit=%d stdout=%q stderr=%q, want exit %d with %q", code, &stdout, &stderr, tc.code, tc.want)
 			}
+		})
+	}
+}
+
+func TestStagingReplayRejectsUnsupportedOrInvalidSelectors(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"--build-step", "a different build step"}, 3, `--build-step "a different build step" differs from the single-run record, which has no recorded build-step`},
+		{[]string{"--sha="}, 2, "--sha must name a staging commit SHA"},
+		{[]string{"--run=0"}, 2, "--run must be a positive workflow run ID"},
+		{[]string{"--bot-login="}, 2, "--bot-login must name"},
+		{[]string{"--bot-user-id=0"}, 2, "--bot-user-id must be"},
+		{[]string{"--forbid-job="}, 2, "--forbid-job must name a job"},
+	} {
+		t.Run(tc.args[0], func(t *testing.T) {
+			args := []string{"staging", "--from-file", "testdata/staging/synthetic-pass.json"}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append(args, tc.args...), &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.args[0], tc.code, tc.want}, code, stdout.String()+stderr.String())
 		})
 	}
 }
@@ -117,19 +174,31 @@ func TestStagingSplitCacheCoversEachLeg(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		remove string
-		rename string
+		extra  string
+		job    job
 		code   int
 		want   string
 	}{
-		{"three covered legs including one marked empty", "", "", 0, "PASS: staging"},
-		{"missing the only artifact from one job", x86, "", 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
-		{"job present without its empty marker", armEmpty, "", 3, "no " + armEmpty + " artifact for job test-arm64 (2)"},
-		{"unrelated artifact cannot fill the gap", x86, "bazel-bep-unrelated-1", 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
+		{"three covered legs including one marked empty", "", "", job{}, 0, "PASS: staging"},
+		{"missing the only artifact from one job", x86, "", job{}, 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
+		{"job present without its empty marker", armEmpty, "", job{}, 3, "no " + armEmpty + " artifact for job test-arm64 (2)"},
+		{"unrelated artifact cannot fill the gap", x86, "bazel-bep-unrelated-1", job{}, 3, "no " + x86 + " artifact for job test-x86_64 (1)"},
+		{"unmatched artifact beside a complete set", "", "bazel-bep-unrelated-1", job{}, 3, "artifact bazel-bep-unrelated-1 has no matching split Bazel job"},
+		{"another named leg without its artifact", "", "", job{ID: 501, Name: "test-linux (3)", Steps: []runStep{ranStep("Build and test", "success")}}, 3,
+			"no bazel-bep-test-linux-3 artifact for job test-linux (3)"},
+		{"renamed leg without its artifact", "", "", job{ID: 501, Name: "Test Linux (3)", Steps: []runStep{ranStep("Build and test", "success")}}, 3,
+			`job "Test Linux (3)" (501) ran "Build and test", but its artifact name cannot be determined`},
+		{"job without steps", "", "", job{ID: 501, Name: "Test Linux"}, 3, `job "Test Linux" (501) records no steps`},
+		{"job with a matrix name and no work step", "", "", job{ID: 501, Name: "lint (3)", Steps: []runStep{ranStep("Check formatting", "success")}}, 0, "PASS: staging"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
-			if tc.rename != "" {
-				fixture.Caches[tc.rename] = fixture.Caches[tc.remove]
+			if j := tc.job; j.ID != 0 {
+				j.Status, j.Conclusion = "completed", "success"
+				fixture.Jobs = append(fixture.Jobs, j)
+			}
+			if tc.extra != "" {
+				fixture.Caches[tc.extra] = fixture.Caches[x86]
 			}
 			delete(fixture.Caches, tc.remove)
 			server := httptest.NewServer(stagingLiveHandler(t, fixture))
@@ -191,7 +260,17 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	}
 }
 
-func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
+func TestStagingStepLessSplitReplayIsUnknown(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", "testdata/staging/bot-actor.json"}
+	code := run(t.Context(), args, &stdout, &stderr)
+	want := "UNKNOWN: run 101's record holds no job step evidence, so its split Bazel legs cannot be enumerated\n"
+	if code != 3 || stdout.Len() != 0 || stderr.String() != want {
+		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)
+	}
+}
+
+func TestStagingReportsUnreadSplitCoverageOnARecordedPush(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
 	want := []string{
@@ -199,9 +278,10 @@ func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
 		"FAIL: run 49673787694 triggering_actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
 		"FAIL: required job ci-ok (153051277099) completed with failure, not success",
+		"UNKNOWN: run 49673787694's record holds no job step evidence, so its split Bazel legs cannot be enumerated",
 	}
-	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 1 || stdout.Len() != 0 || !slices.Equal(got, want) {
-		t.Fatalf("exit=%d stdout=%q stderr lines=%q, want exit 1 and exactly %q", code, &stdout, got, want)
+	if got := strings.Split(strings.TrimSpace(stderr.String()), "\n"); code != 3 || stdout.Len() != 0 || !slices.Equal(got, want) {
+		t.Fatalf("exit=%d stdout=%q stderr lines=%q, want exit 3 and exactly %q", code, &stdout, got, want)
 	}
 }
 
@@ -453,8 +533,12 @@ func TestStagingJudgesTheActorAgainstTheConfiguredBot(t *testing.T) {
 	t.Run("record-without-the-bot", func(t *testing.T) {
 		older := recordWithout(t, record, "bot")
 		t.Run("takes the flags", func(t *testing.T) {
-			if code, text := replay(t, older, "--bot-login", botLogin, "--bot-user-id", botUserID); code != 0 || !strings.Contains(text, "PASS") {
+			recaptured := filepath.Join(t.TempDir(), "recaptured.json")
+			if code, text := replay(t, older, "--bot-login", botLogin, "--bot-user-id", botUserID, "--record", recaptured); code != 0 || !strings.Contains(text, "PASS") {
 				t.Fatalf("exit %d: %s; want the flags to judge the record", code, text)
+			}
+			if code, text := replay(t, recaptured); code != 0 || !strings.Contains(text, "PASS") {
+				t.Fatalf("exit %d: %s; want the recaptured record to keep the supplied bot", code, text)
 			}
 		})
 		t.Run("the flags judge it", func(t *testing.T) {

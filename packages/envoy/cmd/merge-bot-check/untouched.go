@@ -37,6 +37,13 @@ func untouchedCommand() subcommand {
 		}
 		return nil
 	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		return validateReplayArguments(fs,
+			replayArgument{"run", o.run != 0, "be a positive workflow run ID"},
+			replayArgument{"base", o.base != "", "name a comparison base"},
+			replayArgument{"head", o.head != "", "name the tested commit"},
+		)
+	}
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*untouchedRecord)
 		if o.fromFile != "" {
@@ -60,16 +67,11 @@ func prepareUntouchedReplay(r *untouchedRecord, o options, fs *flag.FlagSet) err
 	if err := replayNumberSelector(&r.Self, o.self, fs, "self"); err != nil {
 		return err
 	}
-	var err error
-	r.Change.Base, err = replaySelector(r.Change.Base, o.base, "--base")
-	if err != nil {
+	if err := replayFlagSelector(&r.Change.Base, fs, "base"); err != nil {
 		return err
 	}
-	if suppliedFlag(fs, "head") {
-		r.Change.Head, err = replaySelector(r.Change.Head, o.head, "--head")
-		if err != nil {
-			return err
-		}
+	if err := replayFlagSelector(&r.Change.Head, fs, "head"); err != nil {
+		return err
 	}
 	if suppliedFlag(fs, "staging") {
 		if r.Staging == nil {
@@ -78,8 +80,9 @@ func prepareUntouchedReplay(r *untouchedRecord, o options, fs *flag.FlagSet) err
 			return err
 		}
 	}
+	var err error
 	historicalWorkflow := r.HistoricalWorkflow
-	if r.RunFacts == nil && o.actions != nil {
+	if r.RunFacts == nil && suppliedFlag(fs, "actions-config") {
 		historicalWorkflow, err = replaySelector(historicalWorkflow, o.actions.Workflow, "workflow in --actions-config")
 		if err != nil {
 			return err

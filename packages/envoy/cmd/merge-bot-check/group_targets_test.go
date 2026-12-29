@@ -2,6 +2,11 @@ package main
 
 import "testing"
 
+func TestGroupTargetsReplayRejectsEvidenceFiles(t *testing.T) {
+	t.Parallel()
+	checkReplayRejectsEvidenceFiles(t, "group-targets", "--query-file", "--query-run")
+}
+
 // Each case is group-targets' pass.json with one planted fault. The run failed: //a:a_test ran and
 // passed, //b:b_test (tagged external) came from the cache, a build failure kept //c:c_test from
 // running, and //d:d_test ran with no test.xml, a missing output. Reports: 0 a, 1 b, 2 c, 3 d.

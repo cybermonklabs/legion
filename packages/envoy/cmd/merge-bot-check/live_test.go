@@ -143,13 +143,24 @@ func writeStagingCacheEntries(t *testing.T, z *zip.Writer, evidence stagingCache
 func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 	fixture.Run.Path = ".github/workflows/verify-group.yml"
-	for i := range fixture.Jobs {
-		if fixture.Jobs[i].Name == "ci-ok" {
-			fixture.Jobs[i].Name = "Allow the group"
+	jobs := recordedJSON(t, filepath.Join("testdata", "staging", "synthetic-pass.json"))["jobs"].([]any)
+	for _, row := range jobs {
+		j := row.(map[string]any)
+		if j["name"] == "ci-ok" {
+			j["name"] = "Allow the group"
 		}
 	}
-	config := writeAuditActions(t, `{"workflow":"verify-group.yml","verdictJob":"Allow the group","singleJob":"Run the checks"}`)
-	server := httptest.NewServer(stagingLiveHandler(t, fixture))
+	config := writeAuditActions(t, `{"workflow":"verify-group.yml","verdictJob":"Allow the group","singleJob":"Run the checks","buildStep":"Build and test"}`)
+	handler := stagingLiveHandler(t, fixture)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/acme/widgets/actions/runs/101/attempts/1/jobs" {
+			handler(w, r)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{"total_count": len(jobs), "jobs": jobs}); err != nil {
+			t.Error(err)
+		}
+	}))
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
@@ -165,6 +176,17 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	if err := json.Unmarshal(data, &collected); err != nil {
 		t.Fatal(err)
 	}
+	if len(collected.Jobs) != 7 {
+		t.Fatalf("record holds %d jobs, want all 7", len(collected.Jobs))
+	}
+	wantSteps := []string{"Select affected targets", "Check file names", "Judge jobs", "Run Go tests", "Build and test", "Build and test", "Build and test"}
+	for i, j := range collected.Jobs {
+		if len(j.Steps) != 1 || j.Steps[0].Name != wantSteps[i] || j.Steps[0].Status != "completed" ||
+			j.Steps[0].Conclusion == nil || *j.Steps[0].Conclusion != "success" {
+			t.Fatalf("recorded job %d steps = %+v, want the completed %q step", j.ID, j.Steps, wantSteps[i])
+		}
+	}
+	t.Log("recorded the completed steps of all 7 attempt-1 jobs")
 	if len(collected.Caches) != len(fixture.Caches) || collected.LatestAttempt != fixture.LatestAttempt {
 		t.Fatalf("record holds %d cache artifacts at latest attempt %d, want %d at %d: %v", len(collected.Caches), collected.LatestAttempt, len(fixture.Caches), fixture.LatestAttempt, collected.Caches)
 	}

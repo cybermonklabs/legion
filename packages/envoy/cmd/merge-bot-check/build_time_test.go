@@ -655,6 +655,20 @@ func TestBuildTimeActivityPagesStayOnTheGitHubOrigin(t *testing.T) {
 	}
 }
 
+func TestBuildTimeReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	for _, arg := range []string{
+		"--cluster=", "--project=", "--namespace=", "--principal=", "--ref-prefix=", "--from=", "--days=0",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"build-time", "--from-file", "testdata/build-time/week.json", arg}, &stdout, &stderr)
+			checkReplayUsage(t, name, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 func TestBuildTimeLiveArguments(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -28,7 +28,16 @@ func privateNamesCommand() subcommand {
 		}
 		return nil
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		return validateReplayArguments(fs,
+			replayArgument{"day", o.day != "", "be YYYY-MM-DD"},
+			replayArgument{"check-name", o.checkName != "", "name the check to audit"},
+		)
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		if o.fromFile == "" {
+			return nil
+		}
 		r := data.(*privateNamesRecord)
 		if r.Repo == "" {
 			r.Repo = o.repo
@@ -36,18 +45,10 @@ func privateNamesCommand() subcommand {
 		if err := replayRepo(r.Repo, o); err != nil {
 			return err
 		}
-		var err error
-		r.Day, err = replaySelector(r.Day, o.day, "--day")
-		if err != nil {
+		if err := replayFlagSelector(&r.Day, fs, "day"); err != nil {
 			return err
 		}
-		if r.CheckName != "" && o.checkName != "" && r.CheckName != o.checkName {
-			return fmt.Errorf("--check-name %q differs from the recorded check name %q", o.checkName, r.CheckName)
-		}
-		if r.CheckName == "" {
-			r.CheckName = o.checkName
-		}
-		return nil
+		return replayFlagSelector(&r.CheckName, fs, "check-name")
 	}
 	return command
 }
@@ -357,7 +358,7 @@ func privateNamesBound(next *privateNamesGroup, base privateNamesBase, pass time
 	return next.PassAt, true
 }
 
-func checkPrivateNames(r *privateNamesRecord, o options) result {
+func checkPrivateNames(r *privateNamesRecord, _ options) result {
 	var out result
 	if r.Groups == nil {
 		out.unread("groups for %s are unreadable", r.Day)
@@ -371,14 +372,7 @@ func checkPrivateNames(r *privateNamesRecord, o options) result {
 		out.unread("no row read for %s", r.Day)
 		return out
 	}
-	if r.CheckName != "" && o.checkName != "" && r.CheckName != o.checkName {
-		out.unread("--check-name %q differs from the recorded check name %q", o.checkName, r.CheckName)
-		return out
-	}
 	checkName := r.CheckName
-	if checkName == "" {
-		checkName = o.checkName
-	}
 	if strings.TrimSpace(checkName) == "" {
 		out.unread("the group record for %s names no check to audit; supply --check-name", r.Day)
 		return out

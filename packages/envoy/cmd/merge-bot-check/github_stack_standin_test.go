@@ -521,6 +521,17 @@ func fastStackBounds(t *testing.T, wait time.Duration) {
 
 func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	t.Helper()
+	live, replay := runStackAndReplay(t, s)
+	return live.code, live.stdout + live.stderr, replay.code
+}
+
+type stackRunOutput struct {
+	code           int
+	stdout, stderr string
+}
+
+func runStackAndReplay(t *testing.T, s *stackStandIn) (stackRunOutput, stackRunOutput) {
+	t.Helper()
 	fastStackBounds(t, 30*time.Second)
 	server := httptest.NewServer(s.handler())
 	defer server.Close()
@@ -535,7 +546,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	}
 	var stdout, stderr bytes.Buffer
 	code := run(t.Context(), args, &stdout, &stderr)
-	out := stdout.String() + stderr.String()
+	live := stackRunOutput{code: code, stdout: stdout.String(), stderr: stderr.String()}
 	b, err := os.ReadFile(record)
 	if err != nil {
 		t.Errorf("the run wrote no record: %v", err)
@@ -548,7 +559,7 @@ func runStackAgainst(t *testing.T, s *stackStandIn) (int, string, int) {
 	stdout.Reset()
 	stderr.Reset()
 	replay := run(t.Context(), []string{"github-stack", "--from-file", record, "--profile", "cutover"}, &stdout, &stderr)
-	return code, out, replay
+	return live, stackRunOutput{code: replay, stdout: stdout.String(), stderr: stderr.String()}
 }
 
 func (s *stackStandIn) merged() []int {
@@ -574,10 +585,19 @@ func TestGithubStackStandInClassicProtection(t *testing.T) {
 			s := newStackStandIn(t)
 			s.target.MainRef = "release"
 			s.protection = &standProtection{http.StatusNotFound, map[string]string{"message": tc.message, "status": "404"}}
-			code, out, replay := runStackAgainst(t, s)
-			t.Logf("live exit = %d, replay exit = %d\n%s", code, replay, out)
-			if code != tc.code || replay != tc.code || !strings.Contains(out, tc.want) {
-				t.Errorf("want live and replay exit %d with %q", tc.code, tc.want)
+			live, replay := runStackAndReplay(t, s)
+			for _, result := range []struct {
+				name string
+				stackRunOutput
+			}{{"live", live}, {"replay", replay}} {
+				t.Logf("%s exit = %d\n%s%s", result.name, result.code, result.stdout, result.stderr)
+				found := slices.Contains(strings.Split(result.stdout, "\n"), tc.want)
+				if tc.code == 3 {
+					found = strings.Contains(result.stderr, tc.want)
+				}
+				if result.code != tc.code || !found {
+					t.Errorf("%s exit = %d, want exit %d with %q", result.name, result.code, tc.code, tc.want)
+				}
 			}
 		})
 	}

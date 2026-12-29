@@ -313,6 +313,21 @@ func TestWriterReplayIntervalSelectors(t *testing.T) {
 	})
 }
 
+func TestWriterReplayInvalidSelectors(t *testing.T) {
+	t.Parallel()
+	fixture := readFixture[writerRecord](t, "writer", "day-pass")
+	for _, arg := range []string{
+		"--day=", "--from=", "--until=", "--main-ref=", "--branch=", "--merge-bot-check=", "--bot-login=",
+		"--ruleset-id=0", "--merge-bot-app-id=0", "--bot-user-id=0",
+	} {
+		t.Run(arg, func(t *testing.T) {
+			name, _, _ := strings.Cut(arg, "=")
+			code, text := runWriter(t, fixture, arg)
+			checkReplayUsage(t, name, code, text)
+		})
+	}
+}
+
 func TestWriterLiveIntervalReadsPhaseAndActors(t *testing.T) {
 	dir, commits := writerRepo(t, "2026-12-08T10:00:00Z", "2026-12-09T06:00:00Z", "2026-12-09T23:30:00Z", "2026-12-10T01:00:00Z")
 	base, push, agent, merge := commits[0], commits[1], commits[2], commits[3]

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,11 +58,14 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 		}
 		return nil
 	}
+	command.replayArgs = validateStagingReplayArgs
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*stagingRecord)
 		recordedRepo := r.Repo
+		bot := &r.Bot
 		if r.Window != nil {
 			recordedRepo = r.Window.Repo
+			bot = &r.Window.Bot
 		}
 		if err := replayRepo(recordedRepo, o); err != nil {
 			return err
@@ -82,15 +86,49 @@ Evidence: GitHub's run, jobs and attempt number, and the canonical cache options
 			if err == nil {
 				r.Window.BuildStep, err = stagingWindowStep(r.Window.Actions, r.Window.BuildStep, o.buildStep)
 			}
-			return err
+		} else {
+			r.Actions, err = actionsForReplay(r.Actions, o.actions)
+			if err == nil && suppliedFlag(fs, "forbid-job") {
+				r.ForbidJob, err = replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
+			}
 		}
-		r.Actions, err = actionsForReplay(r.Actions, o.actions)
-		if err == nil {
-			r.ForbidJob, err = replaySelector(r.ForbidJob, o.forbidJob, "--forbid-job")
+		if err == nil && o.fromFile != "" {
+			*bot, err = replayBot(*bot, o, fs)
 		}
 		return err
 	}
 	return command
+}
+
+func validateStagingReplayArgs(o *options, fs *flag.FlagSet) error {
+	switch {
+	case suppliedFlag(fs, "run") && o.run <= 0:
+		return errors.New("--run must be a positive workflow run ID")
+	case suppliedFlag(fs, "sha") && strings.TrimSpace(o.sha) == "":
+		return errors.New("--sha must name a staging commit SHA")
+	case suppliedFlag(fs, "ref-prefix") && !strings.HasSuffix(o.refPrefix, "/"):
+		return errors.New("--ref-prefix must end in /")
+	case suppliedFlag(fs, "forbid-job") && strings.TrimSpace(o.forbidJob) == "":
+		return errors.New("--forbid-job must name a job")
+	case suppliedFlag(fs, "build-step") && strings.TrimSpace(o.buildStep) == "":
+		return errors.New("--build-step must name a work step")
+	}
+	for _, bound := range []struct{ name, value string }{{"since", o.since}, {"until", o.until}} {
+		if suppliedFlag(fs, bound.name) {
+			if _, err := time.Parse(time.RFC3339, bound.value); err != nil {
+				return fmt.Errorf("--%s must use RFC 3339", bound.name)
+			}
+		}
+	}
+	if suppliedFlag(fs, "bot-login") {
+		if err := validateBotLogin(o.botLogin); err != nil {
+			return err
+		}
+	}
+	if suppliedFlag(fs, "bot-user-id") {
+		return validateBotUserID(o.botUserID)
+	}
+	return nil
 }
 
 func replayStagingSelector(r *stagingRecord, name, supplied string) error {
@@ -106,7 +144,7 @@ func replayStagingSelector(r *stagingRecord, name, supplied string) error {
 		var err error
 		r.ExpectedSHA, err = replaySelector(r.ExpectedSHA, supplied, "--sha")
 		return err
-	case "ref-prefix", "since", "until":
+	case "ref-prefix", "since", "until", "build-step":
 		return fmt.Errorf("--%s %q differs from the single-run record, which has no recorded %s", name, supplied, name)
 	}
 	return nil
@@ -128,31 +166,46 @@ func botFlags(fs *flag.FlagSet, o *options) {
 func suppliedBot(o options) runActor { return runActor{Login: o.botLogin, ID: o.botUserID} }
 
 func validBotActor(bot runActor) error {
-	switch {
-	case bot.Login == "" || strings.ContainsAny(bot.Login, " \t\r\n/\\"):
+	if err := validateBotLogin(bot.Login); err != nil {
+		return err
+	}
+	return validateBotUserID(bot.ID)
+}
+
+func validateBotLogin(login string) error {
+	if login == "" || strings.ContainsAny(login, " \t\r\n/\\") {
 		return errors.New("--bot-login must name the GitHub login the merge bot acts with")
-	case bot.ID <= 0:
+	}
+	return nil
+}
+
+func validateBotUserID(id int64) error {
+	if id <= 0 {
 		return errors.New("--bot-user-id must be the positive GitHub user ID of that login")
 	}
 	return nil
 }
 
-// replayBot gives the bot identity a replay judges by: the recorded one wins, a flag that names
-// another value makes the replay unreadable, and a record taken before the checker recorded the
-// identity takes it from the flags.
-func replayBot(recorded *runActor, o options) (runActor, error) {
+func replayBot(recorded *runActor, o options, fs *flag.FlagSet) (*runActor, error) {
 	supplied := suppliedBot(o)
 	if recorded == nil || *recorded == (runActor{}) {
 		if err := validBotActor(supplied); err != nil {
-			return supplied, fmt.Errorf("the record holds no bot identity, so its replay needs --bot-login and --bot-user-id: %w", err)
+			return recorded, fmt.Errorf("the record holds no bot identity, so its replay needs --bot-login and --bot-user-id: %w", err)
 		}
-		return supplied, nil
+		return &supplied, nil
 	}
-	if supplied.Login != "" && supplied.Login != recorded.Login {
-		return *recorded, fmt.Errorf("--bot-login %q differs from the recorded bot login %q", supplied.Login, recorded.Login)
+	if suppliedFlag(fs, "bot-login") && supplied.Login != recorded.Login {
+		return recorded, fmt.Errorf("--bot-login %q differs from the recorded bot login %q", supplied.Login, recorded.Login)
 	}
-	if supplied.ID != 0 && supplied.ID != recorded.ID {
-		return *recorded, fmt.Errorf("--bot-user-id %d differs from the recorded bot user ID %d", supplied.ID, recorded.ID)
+	if suppliedFlag(fs, "bot-user-id") && supplied.ID != recorded.ID {
+		return recorded, fmt.Errorf("--bot-user-id %d differs from the recorded bot user ID %d", supplied.ID, recorded.ID)
+	}
+	return recorded, nil
+}
+
+func recordedBotActor(recorded *runActor) (runActor, error) {
+	if recorded == nil {
+		return runActor{}, errors.New("the record holds no bot identity")
 	}
 	return *recorded, validBotActor(*recorded)
 }
@@ -302,7 +355,7 @@ func checkStaging(r *stagingRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
-	bot, err := replayBot(r.Bot, o)
+	bot, err := recordedBotActor(r.Bot)
 	if err != nil {
 		out.unread("%v", err)
 		return out
@@ -366,25 +419,19 @@ func checkStaging(r *stagingRecord, o options) result {
 	} else if cievidence.Conclusion(j.Conclusion).Class() != cievidence.ClassPass {
 		out.fail("required job %s (%d) completed with %s, not success", j.Name, j.ID, j.Conclusion)
 	}
-	checkStagingCache(&out, r, verdict, singleJob)
+	checkStagingCache(&out, r, verdict, singleJob, actions.BuildStep)
 	return out
 }
 
-func checkStagingCache(out *result, r *stagingRecord, verdict string, singleJob bool) {
+func checkStagingCache(out *result, r *stagingRecord, verdict string, singleJob bool, buildStep string) {
 	artifactKind := cacheArtifact
 	expected := map[string]string{}
+	coverageKnown := true
 	if singleJob {
 		artifactKind = runner.BazelBEPArtifact
 		expected[artifactKind] = verdict
 	} else {
-		for _, j := range r.Jobs {
-			if parts := splitBazelLeg.FindStringSubmatch(j.Name); parts != nil {
-				expected[cacheArtifact+parts[1]+"-"+parts[2]] = j.Name
-			}
-		}
-		if len(expected) == 0 {
-			out.unread("run %d enumerated no split Bazel jobs for its %s artifacts", r.Run.ID, cacheArtifact)
-		}
+		expected, coverageKnown = splitStagingCacheJobs(out, r, buildStep)
 	}
 	if r.LatestAttempt != 1 {
 		out.unread("run %d's latest attempt is %d, so its %s artifacts may be a later attempt's", r.Run.ID, r.LatestAttempt, artifactKind)
@@ -404,7 +451,7 @@ func checkStagingCache(out *result, r *stagingRecord, verdict string, singleJob 
 		jobName, needed := expected[name]
 		evidence, found := r.Caches[name]
 		switch {
-		case !needed:
+		case !needed && coverageKnown:
 			out.unread("run %d's artifact %s has no matching split Bazel job", r.Run.ID, name)
 			continue
 		case !found:
@@ -431,4 +478,63 @@ func checkStagingCache(out *result, r *stagingRecord, verdict string, singleJob 
 	if !singleJob && present > 0 && present == empty {
 		out.unread("run %d's %s artifacts are all empty legs, so its native cache use is unread", r.Run.ID, cacheArtifact)
 	}
+}
+
+func splitStagingCacheJobs(out *result, r *stagingRecord, buildStep string) (map[string]string, bool) {
+	if !slices.ContainsFunc(r.Jobs, func(j job) bool { return len(j.Steps) > 0 }) {
+		out.unread("run %d's record holds no job step evidence, so its split Bazel legs cannot be enumerated", r.Run.ID)
+		return nil, false
+	}
+	if strings.TrimSpace(buildStep) == "" {
+		out.unread("run %d's split Bazel legs need buildStep in --actions-config", r.Run.ID)
+		return nil, false
+	}
+	expected := map[string]string{}
+	complete := true
+	for _, j := range r.Jobs {
+		name, err := splitStagingCacheArtifact(j, buildStep)
+		if err != nil {
+			out.unread("run %d's job %q (%d) %v", r.Run.ID, j.Name, j.ID, err)
+			complete = false
+		} else if name != "" {
+			expected[name] = j.Name
+		}
+	}
+	if complete && len(expected) == 0 {
+		out.unread("run %d enumerated no split Bazel jobs for its %s artifacts", r.Run.ID, cacheArtifact)
+	}
+	return expected, complete
+}
+
+func splitStagingCacheArtifact(j job, buildStep string) (string, error) {
+	if len(j.Steps) == 0 {
+		return "", errors.New("records no steps")
+	}
+	var work *runStep
+	for i := range j.Steps {
+		step := &j.Steps[i]
+		switch step.Name {
+		case "":
+			return "", errors.New("records a step with no name")
+		case buildStep:
+			if work != nil {
+				return "", fmt.Errorf("records %q more than once", buildStep)
+			}
+			work = step
+		}
+	}
+	if work == nil {
+		return "", nil
+	}
+	if work.Status != "completed" || work.Conclusion == nil || *work.Conclusion == "" {
+		return "", fmt.Errorf("records no completed result for %q", buildStep)
+	}
+	if cievidence.Conclusion(*work.Conclusion).RanNothing() {
+		return "", nil
+	}
+	parts := splitBazelLeg.FindStringSubmatch(j.Name)
+	if parts == nil {
+		return "", fmt.Errorf("ran %q, but its artifact name cannot be determined", buildStep)
+	}
+	return cacheArtifact + parts[1] + "-" + parts[2], nil
 }

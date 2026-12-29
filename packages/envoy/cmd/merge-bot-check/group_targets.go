@@ -16,7 +16,11 @@ import (
 func groupTargetsCommand() subcommand {
 	command := newSubcommand("group-targets", "Checks the target reports of an accepted build-service run against its Bazel events, test.xml files, independent query and staged pull request heads.", collectGroupTargets, checkGroupTargets)
 	command.flags = func(fs *flag.FlagSet, o *options) { buildEvidenceFlags(fs, o, "build-run") }
+	command.liveOnlyFlags = []string{"query-file", "query-run"}
 	command.liveArgs = func(o *options, _ *flag.FlagSet) error { return buildRunArguments(*o) }
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		return validateBuildEvidenceReplay(o, fs, "build-run")
+	}
 	command.decodeReplay = decodeBuildReplay[groupTargetsRecord]
 	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*groupTargetsRecord)

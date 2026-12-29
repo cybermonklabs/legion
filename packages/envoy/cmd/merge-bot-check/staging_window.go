@@ -306,7 +306,7 @@ func (w *stagingWindowRecord) replaySelector(name, supplied string) error {
 			return nil
 		}
 		recorded = bound.UTC().Format(time.RFC3339Nano)
-	case "run", "sha":
+	case "run", "sha", "forbid-job":
 		return fmt.Errorf("--%s %q differs from the window record, which has no recorded %s", name, supplied, name)
 	default:
 		return nil
@@ -325,7 +325,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 		out.unread("%v", err)
 		return out
 	}
-	bot, err := replayBot(w.Bot, o)
+	bot, err := recordedBotActor(w.Bot)
 	if err != nil {
 		out.unread("%v", err)
 		return out
