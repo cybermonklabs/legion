@@ -53,6 +53,8 @@ The store keeps only the newest row of each workflow attempt and job, so before 
 That time starts at the creation of attempt 1, the run start of a later attempt, or the creation, else the start, of a job.
 An attempt's run link names the pull requests its kept row lists.
 When the row lists none and the attempt's event is `pull_request`, the link names the one pull request of the repository whose opened, synchronize or reopened delivery recorded the attempt's commit as its head at or before the run's creation, by GitHub's update time (`runs` in `source.ts`).
+A kept row can name a successor that opened on the same branch after the run was created for an earlier pull request.
+The head rule uses the head recorded at the run's creation, so a successor that opened later is outside that lookup.
 With two or more such pull requests, or none, the attempt and its jobs count for no pull request, so a count can be lower than the real number.
 An attempt for another event with no listed pull request also counts for none.
 
@@ -115,8 +117,6 @@ The latest queue action is the one with the latest `updated_at`, then the latest
 The merge time is the census merge time at the generation's own cutoff.
 At an earlier cutoff, or with no census merge time, it is the `merged_at` that the merged GitHub pull state receipts at the cutoff record.
 The update time of a merged receipt is not the merge time: an edit after the merge sends `merged=true` with the edit's `updated_at`.
-Read that way, INFRA's merges for 2026-12-16 21:00:24Z to 2026-12-23 21:00:24Z counted 5,121.
-Read from `merged_at`, they count 5,082: the census's 5,079, and 3 pull requests merged in the window whose census record has no merge time.
 Each holds continuation binds its generation, scope, window bounds, cutoff, `since` and list.
 
 ## Refresh
@@ -161,7 +161,7 @@ The change read looks for changed jobs using all check links eligible in the win
 Each receipt query first selects the raw repository names whose lowercase form it needs.
 So the primary key, which starts with the raw name, still applies, and a name stored in mixed case still matches.
 The read of changed pull requests selects those names only among the deliveries it reads, not among every delivery the store holds.
-The read of recorded heads filters by the lowercase name to avoid a second delivery read that increases memory use.
+The read of recorded heads filters by the lowercase name because selecting raw names first makes the attempts query read the same deliveries twice, increasing its memory use.
 The workflow tables store the repository in lowercase.
 A failed store read keeps the store reader's own error, so the surface's reason says why in plain words.
 The writer's log prints that error with the Pulls read that failed (`read`) and the start of the store's own text (`storeText`).

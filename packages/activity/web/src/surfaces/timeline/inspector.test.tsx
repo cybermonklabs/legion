@@ -539,8 +539,24 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
         role: null,
         workerRole: role.role,
         depth: null,
-        callsObserved: 1,
-        reads: [read],
+        callsObserved: 3,
+        reads: [
+          read,
+          {
+            ...read,
+            id: "missing-result",
+            name: "unverified-guide",
+            state: "unknown",
+            reason: "result-missing",
+          },
+          {
+            ...read,
+            id: "failed-read",
+            name: "failed-guide",
+            state: "failed",
+            reason: "tool-error",
+          },
+        ],
         offered: ["explicitly-offered-guide", "earlier-guide", "unverified-earlier-guide"],
         earlierReads: [
           { ...read, id: "prior-load", at: "2024-12-31T22:10:00.000Z", name: "earlier-guide" },
@@ -587,6 +603,7 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
         ...data.sessions[0],
         sessionId: "child",
         offered: ["unchecked-offer"],
+        callsObserved: 1,
         reads: [{ ...read, name: "child-guide" }],
         earlierReads: null,
       },
@@ -630,10 +647,28 @@ test.each(skillStatusCases)("Skills reports offers and opens subagents (%s)", (s
   } else {
     expect(page.queryByText(replicaNotice, { exact: false })).toBeNull();
   }
-  const prior = page.getByText("Reads before this window (2)").parentElement;
-  expect(prior?.textContent).toContain("earlier-guide");
-  expect(prior?.querySelector("time")?.dateTime).toBe("2024-12-31T22:10:00.000Z");
-  expect(prior?.textContent).toContain("The tool returned selected lines.");
+  const priorSection = page.getByText("Reads before this window (2)").parentElement;
+  const prior = within(priorSection ?? expect.unreachable());
+  const earlierGuide = prior.getByText("skill://earlier-guide");
+  const partialGuide = prior.getByText("skill://unverified-earlier-guide");
+  const guideStatus = (guide: HTMLElement) =>
+    guide.closest("li")?.querySelector("strong")?.textContent;
+  const loaded = guideStatus(page.getByText("skill://comparison-guide"));
+  const unknown = guideStatus(page.getByText("skill://unverified-guide"));
+  const failed = guideStatus(page.getByText("skill://failed-guide"));
+  expect(earlierGuide.closest("li")?.querySelector("time")?.dateTime).toBe(
+    "2024-12-31T22:10:00.000Z"
+  );
+  expect(partialGuide.closest("li")?.querySelector("time")?.dateTime).toBe(
+    "2024-12-31T22:11:00.000Z"
+  );
+  expect(loaded).toBeTruthy();
+  expect(unknown).toBeTruthy();
+  expect(failed).toBeTruthy();
+  expect(unknown).not.toBe(loaded);
+  expect(unknown).not.toBe(failed);
+  expect(guideStatus(earlierGuide)).toBe(loaded);
+  expect(guideStatus(partialGuide)).toBe(unknown);
   expect(page.getByRole("heading", { name: "Subagents (21)" })).toBeDefined();
   expect(page.getByText(partialChildren)).toBeDefined();
   expect(page.getByRole("button", { name: "Next subagents" })).toBeDefined();

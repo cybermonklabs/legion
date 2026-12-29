@@ -20,7 +20,7 @@ export const longCut = {
   to: at("2026-12-27T06:40:00Z"),
   previous: null,
 };
-export const project = "FIREFLY";
+export const project = "FIXTURE";
 export const experiment = "exp-one";
 export const runKey = "one-launch-1";
 export const repo = "acme/linux-exp-one";

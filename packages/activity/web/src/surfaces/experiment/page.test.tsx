@@ -1050,7 +1050,8 @@ test("the page shows the coverage of the read", () => {
 test("tool time and model cost display the server's own calls-read reason for each null-cost state", () => {
   const host = "fixture-host.example.invalid";
   const hostReason = `the calls archive is missing an import for ${host}`;
-  const reasons = [callsNotRead, callsPartial, hostReason];
+  const bothHostsReason = "the calls archive is missing an import for box-1, box-2";
+  const reasons = [callsNotRead, callsPartial, hostReason, bothHostsReason];
   const times = ["23 Dec, 03:00", "25 Dec, 18:00"];
   const costed = fixture();
   const coveredTools = roleRows(costed).tools;
@@ -1061,6 +1062,11 @@ test("tool time and model cost display the server's own calls-read reason for ea
     {
       experiment: fixture({ toolsState: "notRead", unreadHosts: [host] }),
       reason: hostReason,
+      times: [],
+    },
+    {
+      experiment: fixture({ toolsState: "notRead", unreadHosts: ["box-1", "box-2"] }),
+      reason: bothHostsReason,
       times: [],
     },
     { experiment: costed, reason: null, times: [] },

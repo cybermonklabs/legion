@@ -12,7 +12,7 @@ The preview runs a built artifact of one pushed commit as a systemd user service
 
 The read model stays in memory because a read from cold disk can exceed the request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty and the writer builds the read model again. The launcher refuses a memory directory that is a link, that another account owns or that other accounts could write, and a database file that is a link, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account. Without lingering, logind removes the account's `/dev/shm` files when its last session ends.
 
-Allow host memory for the read model, its write-ahead log, SQLite temporary files, the service and its workers. Allow for the larger SQLite page cache the writer uses during a publish. The slice disables swap and leaves the memory limit to the host configuration.
+Measure peak memory during a first build with the intended retention window and read worker count. Allow room for the read model, its write-ahead log, SQLite temporary files, the service and its workers. Allow for the larger SQLite page cache the writer uses during a publish. The slice has no memory limit.
 
 When the writer builds the first generation, `/healthz` reports `warming` and includes the build stage. The page shows the same state.
 
@@ -67,8 +67,10 @@ A restart and a rollback change only the artifact. The read model, the candidate
 
 The first useful paint of the Timeline, from `packages/activity` with `agent-browser` on `PATH`:
 
+Replace the example keys with a root issue and a related issue that have activity in the selected window.
+
 ```bash
-bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=DEMO-1&related=DEMO-2&hours=168' 2000 result
+bun perf/hosted.ts http://127.0.0.1:8790 "$revision" 'root=MAPLE-3001&related=MAPLE-3002&hours=168' 2000 result
 ```
 
 It waits for the rows and the density chart's bars (`rows` for a window with no activity, `empty` for the empty result). `ACTIVITY_HOSTED_DELAY_ROWS_MS=3000` or `ACTIVITY_HOSTED_DELAY_CHART_MS=3000` delays the rows or the chart, and must make the check fail. The Bazel test `preview_api_budget` is a budget for the API read on the built artifact, not the page's speed.

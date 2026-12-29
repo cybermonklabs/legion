@@ -415,7 +415,9 @@ export function App() {
                   </span>
                 </div>
               </div>
-              <div className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnSurface}`}>
+              <div
+                className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnSurface}`}
+              >
                 <span className="min-w-0 wrap-anywhere">{scopeLabel(selection.scope)}</span>
                 <ScopePicker
                   scope={selection.scope}

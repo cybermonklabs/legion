@@ -56,7 +56,7 @@ async function answer<T>(
 }
 
 type ListAnswer = ExperimentList;
-const item = (model: Model, query: Record<string, string>, experiment = "linux-exp-a") =>
+const item = (model: Model, query: Record<string, string>, experiment = "forest-exp-a") =>
   answer<Experiment>(model, "/api/experiment", { experiment, ...query });
 const list = (model: Model, query: Record<string, string>) =>
   answer<ListAnswer>(model, "/api/experiment/list", query);
@@ -523,8 +523,9 @@ describe("the Experiment routes' windows", () => {
 
   test("both routes refuse a fixed window longer than 168 hours with 400 INVALID_QUERY, and read exactly 168 whole hours as asked", async () => {
     using model = experimentModel(eightDays);
-    const week = { from: iso(day.to - 168 * hour), to: iso(day.to) };
-    const longer = { from: iso(day.to - 169 * hour), to: iso(day.to) };
+    const weekStart = day.to - 168 * hour;
+    const week = { from: iso(weekStart), to: iso(day.to) };
+    const longer = { ...week, from: iso(weekStart - hour) };
     const overByOneNanosecond = { ...week, to: `${week.to.slice(0, -1)}000001Z` };
     for (const name of ["item", "list"] as const) {
       const refused = await routesByName[name](model, longer);
@@ -750,7 +751,7 @@ test("the Experiment item reports incomplete work when a host has no committed t
   const scope = experimentScopeSql(
     model.db,
     "g",
-    { kind: "experiments", ids: ["linux-exp-a"] },
+    { kind: "experiments", ids: ["forest-exp-a"] },
     day.from,
     day.to
   );
@@ -1042,7 +1043,7 @@ test("only a committed message read proving inactivity gives a call-free member 
     const { members, bindings } = experimentScopeSql(
       model.db,
       body.receipt.generation,
-      { kind: "experiments", ids: ["linux-exp-a"] },
+      { kind: "experiments", ids: ["forest-exp-a"] },
       day.from,
       day.to
     );
@@ -1123,7 +1124,7 @@ test.each([
     "waiting",
     (model: Model) => {
       model.db.run(
-        "INSERT INTO experiment_memberships VALUES ('linux-exp-a','box-2','waiting',NULL,'reviewer',?,NULL,'[\"experiment_path\"]')",
+        "INSERT INTO experiment_memberships VALUES ('forest-exp-a','box-2','waiting',NULL,'reviewer',?,NULL,'[\"experiment_path\"]')",
         [day.from]
       );
       model.db.run("INSERT INTO session_spans VALUES ('box-2','waiting',?,?)", [day.from, day.to]);
@@ -1341,7 +1342,7 @@ describe("the experiment list", () => {
   const whole = { from: iso(day.from), to: iso(day.to) };
   const manyExperiments = (model: Model) => {
     const counts = new Map<string, number>([
-      ["linux-exp-a", 4],
+      ["forest-exp-a", 4],
       ["linux-exp-b", 1],
     ]);
     for (let index = 0; index < 205; index++) {
@@ -1451,7 +1452,7 @@ describe("the experiment list", () => {
       counts
     );
     expect(counts).toEqual([
-      ["linux-exp-a", 4],
+      ["forest-exp-a", 4],
       ["linux-exp-b", 1],
     ]);
   });
@@ -1470,8 +1471,8 @@ describe("the experiment list", () => {
         total: 2,
         items: [
           {
-            label: "experiment:linux-exp-a",
-            experiment: "linux-exp-a",
+            label: "experiment:forest-exp-a",
+            experiment: "forest-exp-a",
             sessions: 4,
             sessions_unknown: null,
           },
@@ -1487,8 +1488,8 @@ describe("the experiment list", () => {
         total: 2,
         items: [
           {
-            label: "experiment:linux-exp-a",
-            experiment: "linux-exp-a",
+            label: "experiment:forest-exp-a",
+            experiment: "forest-exp-a",
             sessions: null,
             sessions_unknown: detail,
           },
@@ -1591,8 +1592,8 @@ describe("the experiment list", () => {
       body: {
         items: [
           {
-            label: "experiment:linux-exp-a",
-            experiment: "linux-exp-a",
+            label: "experiment:forest-exp-a",
+            experiment: "forest-exp-a",
             sessions: 4,
             sessions_unknown: null,
           },
@@ -1623,7 +1624,7 @@ describe("the experiment list", () => {
     const { status, body } = await list(model, whole);
     expect(status).toBe(200);
     expect(body.items.map(({ experiment, sessions }) => [experiment, sessions])).toEqual([
-      ["linux-exp-a", 4],
+      ["forest-exp-a", 4],
       ["linux-exp-b", 1],
     ]);
     for (const entry of body.items ?? [])

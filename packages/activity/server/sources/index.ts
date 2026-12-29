@@ -350,7 +350,8 @@ export class TranscriptObservationError extends Error {
 
 /**
  * Member sessions in one part of the read of every member's classifier revisions. The part names
- * only its first and last member key, so a larger part adds no keys to the request.
+ * only its first and last member key, so a larger part does not lengthen the request. Each part
+ * still has to finish within the store's execution limit, which defaults to 30 seconds.
  */
 export const revisionRangeSessions = 32_768;
 /**
@@ -361,9 +362,11 @@ export const revisionPartSessions = 2_048;
 /** The waits before a smallest part that the store stopped (time or memory limit) is tried again. */
 export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
 /**
- * Issue keys in one part of the stage visits read. The store's view builds every visit of an
- * issue, with its checks, before the window filter, so its memory grows with the issues in the
- * part even when the requested window is short. The reader halves a part if the store stops it.
+ * Issue keys in one part of the stage visits read. The store's view builds every visit of each
+ * issue with its checks before applying the window filter. Bounding the issue list limits that
+ * work per query, and halving a part stopped for time or memory reduces it further. The halves
+ * cover the same issues without overlap, so together they return the same marks as a successful
+ * read of the original part.
  */
 export const stagePartIssues = 32;
 /**
@@ -719,13 +722,10 @@ export function createSources(
       const decode = decoder("marker", marker);
       const params = { ...parameters(cut), project };
       const keys = params.issueKeys;
-      // One read of a whole project passes the store's per-query memory limit, so the writer
-      // gives the project's issue keys and they are read in parts. A part the store stops
-      // (time or memory limit) is halved, because the cost is the issues in it; each half is
-      // disjoint, and a part yields nothing before it is whole, so a half repeats no row.
+      // Each part is buffered before it yields any rows, so halving a failed part repeats none.
       // One issue the store still refuses for memory is too big for the limit, and waiting
-      // does not change that: all 7 such issues of 25 Dec failed every one of 3 tries, 1.5 s
-      // apart on average. A part the store stopped at its time limit is tried twice more.
+      // does not change that, so the read does not try it again. A one-issue part the store
+      // stopped at its time limit is tried twice more.
       // The issues of the parts that stay unread are named after the last part.
       // Without keys the query reads the whole project, which the store refuses past its memory
       // limit; with an empty list a caller would ask for that read while meaning the opposite.

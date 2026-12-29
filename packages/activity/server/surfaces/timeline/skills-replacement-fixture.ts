@@ -77,7 +77,7 @@ const ddl = [
   `CREATE TABLE transcripts.sessions (host String, session_id String, batch UInt64, parent_session Nullable(String), role Nullable(String), started_at ${ndt}, ended_at ${ndt}, raw_file String) ENGINE=ReplacingMergeTree(batch) ORDER BY (session_id, host) ${mergeSettings}`,
   "CREATE TABLE transcripts.resets (host String, session_id String, raw_file String, batch UInt64, scope Nullable(String)) ENGINE=ReplacingMergeTree ORDER BY (host, batch, session_id, raw_file)",
   `CREATE TABLE transcripts.tool_calls (host String, session_id String, call_id String, batch UInt64, rev UInt64, started_at ${ndt}, ended_at ${ndt}, tool Nullable(String), command Nullable(String), is_error Nullable(Bool), exit_code Nullable(Int64), is_async Nullable(Bool), raw_file String, result_line Nullable(UInt64)) ENGINE=ReplacingMergeTree(rev) PARTITION BY toYYYYMM(ifNull(started_at,toDateTime64(0,3,'UTC'))) ORDER BY (session_id, host, call_id) ${mergeSettings}`,
-  `CREATE TABLE transcripts.messages (host String, session_id String, raw_file String, raw_line UInt64, seq UInt64 DEFAULT 0, ts ${ndt}, kind String, role String, text String, tool_call_id Nullable(String), batch UInt64) ENGINE=MergeTree ORDER BY (kind, session_id, host, seq)`,
+  `CREATE TABLE transcripts.messages (host String, session_id String, raw_file String, raw_line UInt64, seq UInt64 DEFAULT 0, ts ${ndt}, kind String, role String, text String, text_chars Int64 DEFAULT toInt64(lengthUTF8(text)), text_source LowCardinality(String) DEFAULT 'line', tool_call_id Nullable(String), batch UInt64) ENGINE=MergeTree ORDER BY (kind, session_id, host, seq)`,
   `CREATE TABLE transcripts.system_prompts (host String, session_id String, raw_file String, entry_id String, ts ${ndt}, kind String, block_index Int32, payload String, batch UInt64) ENGINE=ReplacingMergeTree(batch) ORDER BY (host, session_id, entry_id, block_index) ${mergeSettings}`,
   `CREATE TABLE events.session_invalidations (host String, session_id String, at ${dt}) ENGINE=MergeTree ORDER BY (host, session_id)`,
   "CREATE TABLE events.session_batches (host String, batch UInt64, session_id String) ENGINE=ReplacingMergeTree ORDER BY (host, batch, session_id)",
@@ -131,7 +131,7 @@ function call(
     at === null ? null : utc(at),
     guide && at !== null ? utc(at + 1) : null,
     guide ? "read" : "ordinary",
-    guide ? JSON.stringify({ path: `skill://${guide}` }) : null,
+    guide ? JSON.stringify({ path: `/fixture/guides/${guide}/SKILL.md:raw` }) : null,
     guide ? 0 : null,
     null,
     guide ? 0 : null,
@@ -266,10 +266,23 @@ const oldestPartialCall = call("partial-call", "revised", from - 3, 1, 1, host, 
 const olderCommittedCall = call("latest-committed", "revised", from - 1, 1);
 const retainedCalls = [olderCommittedCall, ...committedCalls];
 const resultRows = [...retainedCalls, oldestPartialCall].flatMap(
-  ([onHost, id, key, batch, , , ended, , command]) =>
+  ([onHost, id, key, batch, , , ended]) =>
     ended === null
       ? []
-      : [[onHost, id, file, 1, ended, "tool_result", "tool", `Read guide ${command}`, key, batch]]
+      : [
+          [
+            onHost,
+            id,
+            file,
+            1,
+            ended,
+            "tool_result",
+            "tool",
+            "# Test guide\n\nRead the selected fixture input.\n",
+            key,
+            batch,
+          ],
+        ]
 );
 const resets = [
   [host, "reset-count", file, 3, null],

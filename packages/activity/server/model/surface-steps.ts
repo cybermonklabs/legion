@@ -148,7 +148,8 @@ export interface RefreshStep {
 }
 
 /**
- * The time a surface's preparation and write may take together, from the start of the surface phase.
+ * The time a surface's preparation and write may take together, from the start of the surface
+ * phase.
  * A write larger than this goes in parts (`PartialWrite`), newest first.
  */
 export const surfaceStepBudgetMs = 60_000;

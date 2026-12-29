@@ -1,7 +1,6 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
-import { mkdir, realpath, symlink } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import {
   temporaryDirectories,
@@ -28,11 +27,10 @@ import {
 } from "./deploys";
 import { githubRepository, nextPage } from "./deploys-github";
 
-const fixtureRoot = memoryRoot({ need: 8 * 1024 * 1024 });
-const temp = temporaryDirectories("activity-overview-deploys", { root: fixtureRoot });
-const historiesRoot = temporaryDirectory("activity-overview-deploy-histories", {
-  root: fixtureRoot,
-});
+const tempRoot = memoryRoot({ need: 8 * 1024 * 1024 });
+const mirrorRoot = temporaryDirectory("activity-overview-mirrors", { root: tempRoot });
+const temp = temporaryDirectories("activity-overview-deploys", { root: tempRoot });
+const setupTimeoutMs = 20_000;
 const signal = new AbortController().signal;
 const widgets = "example/widgets";
 const oneApp = "example/one-app";
@@ -46,46 +44,21 @@ const cut: ReadCut = {
 
 type Built = {
   mirrors: string;
-  commits: Record<string, string>;
+  commits: Record<string, string | undefined>;
 };
 
-const histories = new Map<string, { directory: string; commits: Promise<Built["commits"]> }>();
-
-function historyFor(repository: string, folders: readonly string[]) {
-  const key = JSON.stringify([repository, folders]);
-  let history = histories.get(key);
-  if (!history) {
-    const directory = mirrorPath(join(historiesRoot, String(histories.size)), repository);
-    history = { directory, commits: importHistory(directory, folders) };
-    histories.set(key, history);
-  }
-  return history;
-}
-
-beforeAll(async () => {
-  await Promise.all([
-    historyFor(widgets, ["alpha", "nested/beta"]).commits,
-    historyFor(oneApp, ["alpha"]).commits,
-  ]);
-});
-
-async function build(root: string, repository: string, folders: readonly string[]): Promise<Built> {
-  const history = historyFor(repository, folders);
-  const commits = await history.commits;
+async function build(
+  root: string,
+  repository: string,
+  folders: readonly string[],
+  setupSignal: AbortSignal
+): Promise<Built> {
+  const home = join(root, "home", repository.replace("/", "-"));
+  const env = { ...process.env, ...versionControlEnvironment(home) };
+  const git = systemGit(env);
   const mirrors = join(root, "data", "change-effect-mirrors");
   const directory = mirrorPath(mirrors, repository);
-  await mkdir(dirname(directory), { recursive: true });
-  await symlink(history.directory, directory, "dir");
-  return { mirrors, commits };
-}
-
-async function importHistory(
-  directory: string,
-  folders: readonly string[]
-): Promise<Built["commits"]> {
-  const env = { ...process.env, ...versionControlEnvironment(join(historiesRoot, "home")) };
-  const git = systemGit(env);
-  const init = await git(["init", "-q", "--bare", "-b", "main", directory], signal);
+  const init = await git(["init", "-q", "--bare", "-b", "main", directory], setupSignal);
   if (init.code !== 0) throw new Error(`git init: ${init.stderr}`);
 
   const history = [
@@ -93,7 +66,7 @@ async function importHistory(
     ["alphaOnly", "alpha only", ["alpha/main.go"]],
     ["betaOnly", "beta only", ["nested/beta/main.go"]],
     ["both", "both", ["alpha/second.go", "nested/beta/second.go"]],
-    ["docsOnly", "docs only", ["docs/guide.md"]],
+    ["docsOnly", "docs only", ["docs/widget-notes.md"]],
     ["newest", "both again", ["alpha/third.go", "nested/beta/third.go"]],
   ] as const;
   const commands: string[] = [];
@@ -116,14 +89,14 @@ async function importHistory(
   }
   const imported = await git(
     ["-C", directory, "fast-import", "--quiet", "--done"],
-    signal,
+    setupSignal,
     [...commands, "done", ""].join("\n")
   );
   if (imported.code !== 0) throw new Error(`git fast-import: ${imported.stderr}`);
   const hashes = imported.stdout.trim().split("\n");
   if (hashes.length !== history.length)
     throw new Error("git fast-import did not return an ID for each commit");
-  return Object.fromEntries(
+  const commits = Object.fromEntries(
     history.map(([name], index) => {
       const hash = hashes[index];
       if (hash === undefined || !/^[0-9a-f]{40}$/.test(hash))
@@ -131,25 +104,35 @@ async function importHistory(
       return [name, hash] as const;
     })
   );
+  return { mirrors, commits };
 }
 
-const readGit = systemGit(process.env);
-const gitReads = new Map<string, { code: number; stdout: string; stderr: string }>();
-const fixtureGit: Git = async (args, signal, input) => {
+let widgetsMirror: Built;
+let oneAppMirror: Built;
+beforeAll(async () => {
+  const setupSignal = AbortSignal.timeout(setupTimeoutMs);
+  [widgetsMirror, oneAppMirror] = await Promise.all([
+    build(mirrorRoot, widgets, ["alpha", "nested/beta"], setupSignal),
+    build(mirrorRoot, oneApp, ["alpha"], setupSignal),
+  ]);
+}, setupTimeoutMs);
+
+const systemMirrorRead = systemGit(process.env);
+const mirrorReadResults = new Map<string, Awaited<ReturnType<Git>>>();
+const readImmutableMirror: Git = async (args, signal, input) => {
+  signal.throwIfAborted();
   const [option, directory, command] = args;
   if (
     option !== "-C" ||
     directory === undefined ||
     (command !== "rev-list" && command !== "cat-file")
   )
-    return readGit(args, signal, input);
-  signal.throwIfAborted();
-  const canonical = await realpath(directory).catch(() => directory);
-  const key = JSON.stringify([canonical, args.slice(2), input]);
-  const kept = gitReads.get(key);
-  if (kept) return kept;
-  const result = await readGit(args, signal, input);
-  if (result.code === 0) gitReads.set(key, result);
+    return systemMirrorRead(args, signal, input);
+  const key = JSON.stringify([args, input]);
+  const cached = mirrorReadResults.get(key);
+  if (cached !== undefined) return cached;
+  const result = await systemMirrorRead(args, signal, input);
+  if (result.code === 0) mirrorReadResults.set(key, result);
   return result;
 };
 
@@ -241,7 +224,7 @@ async function refresh(
 ) {
   const step = deploysStep({
     store: storeOf(options.deploys, options.merges, options.reads),
-    git: fixtureGit,
+    git: readImmutableMirror,
     root: options.mirrors,
     repository: options.repository,
     ...(options.pathReads === undefined ? {} : { pathReads: options.pathReads }),
@@ -284,8 +267,7 @@ const merge = (repo: string, number: number, commit: string): Merge => ({
 });
 
 test("says which of the programs a merge affects run it, and leaves shared changes not known", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -315,7 +297,7 @@ test("says which of the programs a merge affects run it, and leaves shared chang
       [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
       [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
       [commits.newest ?? ""]: ["alpha/third.go", "nested/beta/third.go"],
-      [commits.docsOnly ?? ""]: ["docs/guide.md"],
+      [commits.docsOnly ?? ""]: ["docs/widget-notes.md"],
     }),
   });
   const production = readProduction(
@@ -343,8 +325,7 @@ test("says which of the programs a merge affects run it, and leaves shared chang
 });
 
 test("leaves a merge whose commit the mirror does not hold not known", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   const absent = "f".repeat(40);
   await refresh(db, {
@@ -380,8 +361,7 @@ test("leaves a merge whose commit the mirror does not hold not known", async () 
 });
 
 test("counts every program of a repository whose programs are not its folders", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, oneApp, ["alpha"]);
+  const { mirrors, commits } = oneAppMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -413,8 +393,7 @@ test("counts every program of a repository whose programs are not its folders", 
 });
 
 test("leaves the merges of a repository with no deploy records not known", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -448,8 +427,7 @@ test("leaves the merges of a repository with no deploy records not known", async
 });
 
 test("keeps each merge's changed paths by commit and reads no commit's paths twice", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   const counts = { folders: 0, paths: 0 };
   const repository = reader(
@@ -498,8 +476,7 @@ test("keeps each merge's changed paths by commit and reads no commit's paths twi
 });
 
 test("reads only the merges a check-in credits, and never a merge no selection shows", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   const counts = { folders: 0, paths: 0 };
   await refresh(db, {
@@ -564,8 +541,7 @@ test("the ancestry walk never limits the walk by commit date (no --since)", asyn
 });
 
 test("the whole figure is unknown, not a shown zero, when no merge can be placed", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -637,7 +613,7 @@ test("nextPage reads the rel=next URL from a GitHub Link header", () => {
 
 test("a read model built by the first schema takes the new column and the step prepares against it", async () => {
   const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const path = join(root, "earlier-head.sqlite");
   const first = deploysMigrations[0] ?? expect.unreachable();
   // A read model of the head before the reader version: the first migration alone, recorded as
@@ -697,9 +673,8 @@ test("a read model built by the first schema takes the new column and the step p
 });
 
 test("reads changed paths only for a repository placed by folder, never for one deployed whole", async () => {
-  const root = await temp();
-  const byFolder = await build(root, widgets, ["alpha", "nested/beta"]);
-  const whole = await build(root, oneApp, ["alpha"]);
+  const byFolder = widgetsMirror;
+  const whole = oneAppMirror;
   expect(byFolder.mirrors).toBe(whole.mirrors);
   const db = model();
   const read: Record<string, string[]> = {};
@@ -778,8 +753,7 @@ test("reads changed paths only for a repository placed by folder, never for one 
 });
 
 test("a merge set that is not complete with nothing placed is unknown, and a complete one is a zero", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const db = model();
   await refresh(db, {
     mirrors,
@@ -821,8 +795,7 @@ const mergesRead = (reads: readonly Read[]) =>
     .sort();
 
 test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const repository = reader(["alpha", "nested/beta"], {
     [commits.alphaOnly ?? ""]: ["alpha/main.go"],
     [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
@@ -906,8 +879,7 @@ test("a refresh after a kept one reads the running builds whole and only the mer
 });
 
 test("a merge first credited after the kept read is placed from the kept merges, with no read of its own", async () => {
-  const root = await temp();
-  const { mirrors, commits } = await build(root, widgets, ["alpha", "nested/beta"]);
+  const { mirrors, commits } = widgetsMirror;
   const repository = reader(["alpha", "nested/beta"], {
     [commits.alphaOnly ?? ""]: ["alpha/main.go"],
     [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
@@ -954,9 +926,8 @@ test("a merge first credited after the kept read is placed from the kept merges,
 });
 
 test("a repository the kept merges do not cover has its merges read whole, and a kept preparation with no kept read reads every repository whole", async () => {
-  const root = await temp();
-  const byFolder = await build(root, widgets, ["alpha", "nested/beta"]);
-  const whole = await build(root, oneApp, ["alpha"]);
+  const byFolder = widgetsMirror;
+  const whole = oneAppMirror;
   const repository = reader(["alpha", "nested/beta"], {
     [byFolder.commits.alphaOnly ?? ""]: ["alpha/main.go"],
     [byFolder.commits.betaOnly ?? ""]: ["nested/beta/main.go"],

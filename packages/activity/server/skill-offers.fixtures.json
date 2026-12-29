@@ -1,8 +1,8 @@
 [
   {
     "name": "collects only skill names in the delimited catalog",
-    "payload": "\"- outside: prose\\n<skills>\\n- plain-words: Write clearly.\\n- agent-infra/example-skill: Use for examples.\\n</skills>\\n- other: Outside the catalog.\"",
-    "expected": ["agent-infra/example-skill", "plain-words"]
+    "payload": "\"- outside: prose\\n<skills>\\n- plain-words: Write clearly.\\n- garden-tools/example-skill: Use for examples.\\n</skills>\\n- other: Outside the catalog.\"",
+    "expected": ["garden-tools/example-skill", "plain-words"]
   },
   {
     "name": "deduplicates repeated names",
