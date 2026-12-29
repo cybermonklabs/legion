@@ -103,6 +103,51 @@ func TestDropCodeBlocksTakesOutTheBlocksItIsToldTo(t *testing.T) {
 			"By status:\n\n- ```draw\n  {\"kind\":\"chart\"}\n  ```\n- DEMO-4 is the oldest.",
 			"By status:\n\n- DEMO-4 is the oldest.",
 		},
+		{
+			"at the head of a list item that goes on",
+			"By status:\n\n10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n    DEMO-4 is the oldest.\n11. Ask Ana first.",
+			"By status:\n\n10. DEMO-4 is the oldest.\n11. Ask Ana first.",
+		},
+		{
+			"at the head of a wide list item, a paragraph later",
+			"-   ```draw\n    {\"kind\":\"chart\"}\n    ```\n\n    DEMO-4 is the oldest.\n\n    Ask Ana first.",
+			"-   DEMO-4 is the oldest.\n\n    Ask Ana first.",
+		},
+		{
+			"at the head of a list item, a command after it",
+			"10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n\n        make test\n\n    DEMO-4 is the oldest.",
+			"10.     make test\n\n    DEMO-4 is the oldest.",
+		},
+		{
+			"two at the head of a list item that goes on",
+			"10. ```draw\n    {\"kind\":\"chart\"}\n    ```\n    ```draw\n    {\"kind\":\"metric\"}\n    ```\n    DEMO-4 is the oldest.",
+			"10. DEMO-4 is the oldest.",
+		},
+		{
+			"two that are the whole of a list item",
+			"- ```draw\n  {\"kind\":\"chart\"}\n  ```\n  ```draw\n  {\"kind\":\"metric\"}\n  ```\n- DEMO-4 is the oldest.",
+			"- DEMO-4 is the oldest.",
+		},
+		{
+			"left open in an item of an item that goes on",
+			"- 10. ```draw\n      {\"kind\":\"chart\"}\n  DEMO-4 is the oldest.",
+			"- DEMO-4 is the oldest.",
+		},
+		{
+			"at the head of a quote in a list item",
+			"- > ```draw\n  > {\"kind\":\"chart\"}\n  > ```\n  > DEMO-4 is the oldest.",
+			"- > DEMO-4 is the oldest.",
+		},
+		{
+			"two at the head of a list item, the second left open, and one in a quote after it",
+			"- ```draw\n  {\"kind\":\"chart\"}\n  ```\n  ```draw\n  {\"kind\":\"metric\"}\n> ```draw\n> {\"kind\":\"chart\"}\n  DEMO-4 is the oldest.",
+			"\n\n  DEMO-4 is the oldest.",
+		},
+		{
+			"between a quote whose command is left open and a quote",
+			"> ```sh\n> make test\n```draw\n{\"kind\":\"chart\"}\n```\n> DEMO-4 is the oldest.",
+			"> ```sh\n> make test\n\n> DEMO-4 is the oldest.",
+		},
 	} {
 		if got := DropCodeBlocks(c.answer, drawOnly); got != c.want {
 			t.Errorf("%s: DropCodeBlocks(%q)\n= %q\nwant %q", c.name, c.answer, got, c.want)

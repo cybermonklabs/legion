@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -130,12 +131,14 @@ func (r *goingRunResults) loadBlocks() bool {
 
 const goingDrawFence = "draw"
 
+var quoteMarks = regexp.MustCompile(`(?m)^(?:[ \t]*>)+`)
+
 func (r *goingRunResults) drawnFence(info, body string) bool {
 	if words := strings.Fields(info); len(words) > 0 && strings.EqualFold(words[0], goingDrawFence) {
 		return true
 	}
 	var written any
-	if json.Unmarshal([]byte(body), &written) != nil || !r.loadBlocks() {
+	if json.Unmarshal([]byte(quoteMarks.ReplaceAllString(body, "")), &written) != nil || !r.loadBlocks() {
 		return false
 	}
 	return slices.ContainsFunc(r.blocks, func(block any) bool { return reflect.DeepEqual(block, written) })

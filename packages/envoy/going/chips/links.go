@@ -53,25 +53,50 @@ func writeText(out *strings.Builder, markdown string, start, end int) {
 }
 
 // DropCodeBlocks takes out of markdown the lines of each fenced code block that drop says to. An open block leaves an empty line,
-// since a line right after it stands outside its container and would else read on from the paragraph before it.
+// since a line right after it stands outside its container and would else read on from the paragraph before it. A list item that
+// opens with the block and goes on keeps its marker, and what the item holds next moves up beside it: without the marker, the
+// item's indentation would make code of its prose.
 func DropCodeBlocks(markdown string, drop func(info, body string) bool) string {
+	for {
+		rest, joined := dropCodeBlocks(markdown, drop)
+		if !joined {
+			return rest
+		}
+		markdown = rest
+	}
+}
+
+// dropCodeBlocks is one pass of DropCodeBlocks. joined tells that it left a block alone, whose line it moved up beside a marker:
+// what that block's own container holds is read from the line it stands on now. An open block that stands ends at the block after
+// it, so that one stays too while the first is for the next pass, and leaves an empty line in its place otherwise.
+func dropCodeBlocks(markdown string, drop func(info, body string) bool) (rest string, joined bool) {
 	var out strings.Builder
-	written := 0
+	written, standing := 0, -1
 	for _, fence := range dispatchtext.Fences(markdown) {
-		if !drop(fence.Info, fence.Body) {
+		ended := fence.Start == standing
+		if later := fence.Start < written || joined && ended; later || !drop(fence.Info, fence.Body) {
+			joined = joined || later
+			if fence.Open {
+				standing = fence.End
+			}
+			continue
+		}
+		if fence.Marker > 0 {
+			out.WriteString(markdown[written:fence.Marker])
+			written = fence.Next
 			continue
 		}
 		out.WriteString(markdown[written:fence.Start])
-		if fence.Open && fence.End < len(markdown) {
+		if (fence.Open || ended) && fence.End < len(markdown) {
 			out.WriteByte('\n')
 		}
 		written = fence.End
 	}
 	if written == 0 {
-		return markdown
+		return markdown, false
 	}
 	out.WriteString(markdown[written:])
-	return out.String()
+	return out.String(), joined
 }
 
 func rewriteInline(out *strings.Builder, markdown string, from int, spans []dispatchtext.CodeRange, links map[int]inlineLink, link func(out *strings.Builder, written, words, href string), text func(out *strings.Builder, markdown string, start, end int)) {

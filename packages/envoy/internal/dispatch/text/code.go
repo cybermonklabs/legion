@@ -21,6 +21,7 @@ type container struct {
 	nest     int
 	quotes   int
 	last     childKind
+	content  int
 }
 
 type childKind uint8
@@ -96,11 +97,13 @@ func CodeBlockLines(body string) (code, opens []bool) {
 
 // Fence is one fenced code block, the lines text[Start:End]. Info is what its opening line says after the marker. Body is the lines
 // between its fences, each with the markers of the containers that hold the block. Open tells a block that no fence closes: it ends
-// where its container does, or the text.
+// where its container does, or the text. Where the opening line also opens a container that goes on after the block, such as a list
+// item, that container's content starts at Marker on that line and goes on at Next. Else both are 0.
 type Fence struct {
-	Start, End int
-	Info, Body string
-	Open       bool
+	Start, End   int
+	Marker, Next int
+	Info, Body   string
+	Open         bool
 }
 
 // Fences reports the fenced code blocks of text in their order.
@@ -110,6 +113,10 @@ func Fences(text string) []Fence {
 	for index := range fences {
 		fences[index].Start += mark
 		fences[index].End += mark
+		if fences[index].Marker > 0 {
+			fences[index].Marker += mark
+			fences[index].Next += mark
+		}
 	}
 	return fences
 }
@@ -179,7 +186,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth, content := 0, 0
-	info := ""
+	info, ended := "", false
 	var html HTMLBlockKind
 	from, unclosed := frontMatterEnd(body)
 	if from > 0 {
@@ -200,14 +207,14 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 				if width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
 					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
 					fences = append(fences, Fence{Start: start, End: next, Info: info, Body: body[content:at]})
-					leaf = noLeaf
+					leaf, ended = noLeaf, true
 				}
 				at = next
 				continue
 			}
 			blocks = append(blocks, CodeRange{Start: start, End: at, Block: true})
 			fences = append(fences, Fence{Start: start, End: at, Info: info, Body: body[content:at], Open: true})
-			leaf = noLeaf
+			leaf, ended = noLeaf, true
 		case htmlLeaf:
 			if open {
 				if ClosesHTMLBlock(html, body[line.at:end]) {
@@ -236,6 +243,16 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			leaf = noLeaf
 		}
 
+		if ended && indent < end {
+			ended = false
+			if fence := &fences[len(fences)-1]; matched > 0 && reader.stack[matched-1].content > fence.Start {
+				fence.Marker, fence.Next = reader.stack[matched-1].content, indent
+				if width > 3 {
+					fence.Next = line.at
+				}
+			}
+		}
+
 		depth := matched
 		around := 0
 		if matched > 0 {
@@ -245,6 +262,9 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		thematic := false
 		alone := false
 		for indent < end && width <= 3 {
+			if depth > matched {
+				reader.stack[depth-1].content = indent
+			}
 			if continues && open && depth == matched && isSetextUnderline(body, indent, end) {
 				heading, ends := reader.table.Underlined(body[indent:end])
 				if heading {

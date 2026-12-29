@@ -535,3 +535,21 @@ func TestGoingAnswerEndedUnderItsAnswerKeepsItsTokens(t *testing.T) {
 		t.Fatalf("the run ended under its answer logged the bar-card records %v, want one failed record with the call's 1200 input and 40 output tokens", records)
 	}
 }
+
+func TestAStoredAnswerLeavesOutTheJSONOfABlockTheRunDrew(t *testing.T) {
+	t.Parallel()
+	var block any
+	if err := json.Unmarshal([]byte(`{"kind":"chart","title":"By status"}`), &block); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, answer, want string }{
+		{"on lines of its own", "Open work:\n\n```json\n{\"kind\": \"chart\",\n \"title\": \"By status\"}\n```\n\nAsk Ana first.", "Open work:\n\n\nAsk Ana first."},
+		{"in a quote", "Open work:\n\n> ```json\n> {\"kind\": \"chart\",\n>  \"title\": \"By status\"}\n> ```\n\nAsk Ana first.", "Open work:\n\n\nAsk Ana first."},
+		{"other JSON", "Send:\n\n> ```json\n> {\"kind\": \"table\"}\n> ```\n", "Send:\n\n> ```json\n> {\"kind\": \"table\"}\n> ```\n"},
+	} {
+		got, err := goingStoredAnswer(c.answer, &goingRunResults{drawn: true, blocks: []any{block}}, &goingAnswerItems{})
+		if err != nil || got != c.want {
+			t.Errorf("%s: goingStoredAnswer(%q) = %q, %v, want %q", c.name, c.answer, got, err, c.want)
+		}
+	}
+}
