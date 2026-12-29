@@ -19,7 +19,7 @@
 @@ -280,7 +280,7 @@
  		return err
  	}
- 	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
+ 	c := deliveryCheck{in: in, accounts: textAccounts(parsed), users: read.users, context: in.holder(contextStream), notifications: in.holder(bus.Stream)}
 -	if c.placeholders(parsed); len(c.faults) > 0 {
 +	if len(c.faults) > 0 {
  		return errors.Join(c.faults...)
