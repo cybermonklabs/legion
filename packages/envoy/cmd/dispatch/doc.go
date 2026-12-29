@@ -753,11 +753,11 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do. Three more append their row lock's clause with +=: duty.CheckHolder's
-// hold row and upkeep's requireActivation's state row, each for share when its caller asks for the
-// lock, and upkeep's ReadIssueTextStates' vector rows. Each reads its answer under the role's
-// default too.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do. Three more append their row lock's clause with +=:
+// duty.CheckHolder's hold row and upkeep's requireActivation's state row, each for share when its
+// caller asks for the lock, and upkeep's ReadIssueTextStates' vector rows. Each reads its answer
+// under the role's default too.
 //
 // # Caller share of database time
 //
