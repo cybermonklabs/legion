@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink } from "node:fs/promises"
+import { cp, mkdir, mkdtemp, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pluginSkills } from "../../../scripts/plugin-skills"
@@ -286,4 +286,44 @@ test("the build refuses a link or a staged copy of a skill whose front matter na
       `skills/${linkedName} is a link, and the front matter of ${join(repoSkills, linkedName, "SKILL.md")} names ${plugin} too`,
     )
   }
+})
+
+test("shippedSkills ignores a .gitkeep file in the linked directory", async () => {
+  const repoSkills = join(repoRoot, "skills")
+  const linked = join(scratch, "gitkeep-file", "skills")
+  await mkdir(linked, { recursive: true })
+  await writeFile(join(linked, ".gitkeep"), "")
+  const result = shippedSkills("codex-envoy", linked, repoSkills)
+  expect(result.map(([name]) => name)).not.toContain(".gitkeep")
+})
+
+test("shippedSkills ignores a .gitkeep symlink to a file in the linked directory", async () => {
+  const repoSkills = join(repoRoot, "skills")
+  const linked = join(scratch, "gitkeep-symlink", "skills")
+  await mkdir(linked, { recursive: true })
+  const target = join(linked, ".gitkeep-target")
+  await writeFile(target, "")
+  await symlink(target, join(linked, ".gitkeep"))
+  const result = shippedSkills("codex-envoy", linked, repoSkills)
+  expect(result.map(([name]) => name)).not.toContain(".gitkeep")
+  expect(result.map(([name]) => name)).not.toContain(".gitkeep-target")
+})
+
+test("shippedSkills includes a symlink to a directory as a linked skill", async () => {
+  const repoSkills = join(repoRoot, "skills")
+  const linked = join(scratch, "dir-symlink", "skills")
+  await mkdir(linked, { recursive: true })
+  await symlink(join(repoSkills, "envoy"), join(linked, "envoy"))
+  const result = shippedSkills("codex-envoy", linked, repoSkills)
+  expect(result.map(([name]) => name)).toContain("envoy")
+})
+
+test("shippedSkills throws on a broken symlink", async () => {
+  const repoSkills = join(repoRoot, "skills")
+  const linked = join(scratch, "broken-link", "skills")
+  await mkdir(linked, { recursive: true })
+  await symlink(join(linked, "does-not-exist"), join(linked, "ghost"))
+  expect(() => shippedSkills("codex-envoy", linked, repoSkills)).toThrow(
+    `skills/ghost is a broken link in ${linked}`,
+  )
 })

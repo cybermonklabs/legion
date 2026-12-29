@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync } from "node:fs"
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs"
 import {
   chmod,
   cp,
@@ -431,8 +431,12 @@ export function shippedSkills(
   const sources = new Map(
     readdirSync(linked)
       .filter((name) => {
-        const s = lstatSync(join(linked, name))
-        return s.isDirectory() || s.isSymbolicLink()
+        const path = join(linked, name)
+        try {
+          return statSync(path).isDirectory()
+        } catch {
+          throw new Error(`skills/${name} is a broken link in ${linked}`)
+        }
       })
       .map((name) => [name, join(linked, name)]),
   )
