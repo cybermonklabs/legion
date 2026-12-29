@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -306,7 +306,7 @@
+ 	if err := o.reaches(ctx, "has read the record of "+session); err != nil {
+ 		return err
+ 	}
+-	if read.agent == nil || read.isHeld || !read.agent.frozen() {
++	if read.agent == nil || !read.agent.frozen() {
+ 		return nil
+ 	}
+ 	next := read.FoundSuspended()

@@ -255,10 +255,10 @@ func (c *rigCase) misses(at key) {
 	c.passes(1)
 }
 
-func (f *fanout) unreadable() int {
+func (f *fanout) unreadable(stream string) int {
 	count := 0
 	for line := range strings.Lines(string(f.served.Text("envoy_unreadable_subject_total"))) {
-		if rest, isIt := strings.CutPrefix(line, fmt.Sprintf("envoy_unreadable_subject_total{stream=%q", marksStore)); isIt {
+		if rest, isIt := strings.CutPrefix(line, fmt.Sprintf("envoy_unreadable_subject_total{stream=%q", stream)); isIt {
 			fields := strings.Fields(rest)
 			n, _ := strconv.Atoi(fields[len(fields)-1])
 			count += n
@@ -543,7 +543,7 @@ func cannotReadAKey(t *testing.T, at key, isOfReader bool) {
 		after, err := native.DecodeMark(c.found(at, true).Data)
 		require.NoError(t, err)
 		require.Equal(t, stored.ID, after.ID, "no new mark is written over the value")
-		require.Positive(t, c.fanout.unreadable()+int(c.owner.unread.Load()), "the value is counted")
+		require.Positive(t, c.fanout.unreadable(marksStore)+int(c.owner.unread.Load()), "the value is counted")
 	} else {
 		require.Equal(t, before, c.found(at, true), "nothing is written over the value")
 	}
@@ -630,7 +630,7 @@ func TestLoss11AnAnswerOfTheServerLandsOnAMark(t *testing.T) {
 	c.spoils(markKey(ownerA, "a1"))
 	sets()
 	c.keepsRoles(errMarked, "a1")
-	testwait.Eventually(t, "the value is counted", func() bool { return c.fanout.unreadable() > 0 && c.owner.unread.Load() > 0 })
+	testwait.Eventually(t, "the value is counted", func() bool { return c.fanout.unreadable(marksStore) > 0 && c.owner.unread.Load() > 0 })
 	reached, ends := c.hold("owner-1 ends a1")
 	goesOn()
 	reached()
@@ -844,6 +844,8 @@ func TestLoss11AnAnswerThatNobodyCanDecode(t *testing.T) {
 	}
 	testwait.Eventually(t, "mail can have waited for the agent whose mark stands", func() bool { return waits("a2") })
 	testwait.Eventually(t, "nothing is left of a mark that has ended", func() bool { return c.text(mailKey(ownerA, "a3")) == "" })
+	testwait.Eventually(t, "each of the three is counted, also where the slice has written or removed it since", func() bool { return c.fanout.unreadable(fanoutStore) >= 3 })
+	require.Zero(t, c.fanout.unreadable(marksStore), "each mark is one that it can read")
 	c.publishes(directPrefix+"a1", "now")
 	testwait.Eventually(t, "mail waits under that mark", func() bool { return waits("a1") })
 	c.owner = c.startOwner("owner-2", ownerA, c.owner.book)
@@ -951,7 +953,7 @@ func TestLoss13AReaderOfTheOwnerThatStandsStillIsTold(t *testing.T) {
 	require.NotNil(t, c.owner.stalled.Load(), "a pass that brings the block before again ends no report")
 	standing, _ := c.standing(ownerA, "a2")
 	require.Equal(t, marks.Stands, standing, "the reader hides the mark")
-	require.Zero(t, c.fanout.unreadable(), "the server that leads the store can read each value")
+	require.Zero(t, c.fanout.unreadable(marksStore), "the server that leads the store can read each value")
 
 	next, err := bus.NextValue(testwait.Context(t), c.api, marksStore, markKey(ownerA, "*").subject(), stalled.Delivered+1)
 	require.NoError(t, err)

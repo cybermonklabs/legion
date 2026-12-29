@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -845,7 +845,8 @@
+@@ -848,7 +848,8 @@
  func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
  	session := look.Key.Session
  	end := endOf(row, agent, look.Look)
@@ -9,4 +9,4 @@
 +	revision, err := look.Revision, ctx.Err()
  	if err == nil {
  		l.forgetsRefusal(session)
- 		return l.isOver(ctx, row, agent, session, store, revision)
+ 		return l.isOver(ctx, row, agent, session, store, end.ID, revision)

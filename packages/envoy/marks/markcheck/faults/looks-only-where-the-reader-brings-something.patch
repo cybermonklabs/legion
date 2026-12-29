@@ -33,7 +33,7 @@
  			return l.looks(ctx, native.MarkKindMark, session, nil, unanswered)
  		})
  	}
-@@ -456,6 +464,11 @@
+@@ -458,6 +466,11 @@
  	err = l.follows(kind, still, brought, err)
  	newest := map[string]seen{}
  	for _, look := range brought.Looks {

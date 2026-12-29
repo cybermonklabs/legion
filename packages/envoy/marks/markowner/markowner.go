@@ -25,10 +25,10 @@
 //  5. It has its reader bring every mark from the first one again, once that one has brought all before it or stands still.
 //
 // A mark can stand that the record of its agent does not name: an old process has written it late, the servers have lost
-// its end, or the record has come back from before the suspend. In the last case the agent is frozen. So the loop takes that
-// mark into the record and has the program start the agent (marks.Agent.Adopts). The program starts nothing where the agent
-// runs, and calls ReportBack once it has heard from the agent after that. Then the mark ends. Only a mark of an agent that
-// the owner has no more ends at once.
+// its end, a server is behind, or the record has come back from before the suspend. In the last case the agent is frozen.
+// So the loop notes that mark in the record, and ends it only after the agent's next report (marks.Agent.Adopts). What the
+// owner owes for the mark that the record names goes on meanwhile. Only a mark of an agent that the owner has no more, or
+// that it deletes, ends at once.
 //
 // It judges what its readers bring between two passes in the same way. It finds a key first, then reads the
 // record, and then does what marks.Agent says about the two: with the other order, a paused process of the
@@ -43,11 +43,11 @@
 // An owner cannot find a mark whose session it does not know: its reader leaves out a value that its server cannot read,
 // and stops before a block that the server cannot open. So no such mark may come to be.
 //
-//   - The record of an agent is no longer at rest before its mark is written, and it names that mark until the store has
-//     taken the owner's own end of it, which the owner writes once the agent runs. No look proves an end by itself, also
-//     not one that finds the end of somebody else: a server can be behind or unable to read a mark, and an older process
-//     of the owner can be about to write. The store refuses the end where the key holds anything newer than the look has
-//     found, and then it stays owed. No agent waits for that before it starts.
+//   - The record of an agent is no longer at rest before its mark is written, and it owes an end until the store has taken
+//     the owner's own, which the owner writes once the agent runs. No start, report, deletion or other mark takes that
+//     away. No look proves an end by itself, also not one that finds the end of somebody else: a server can be behind or
+//     unable to read a mark, and an older process of the owner can be about to write. The store refuses the end where the
+//     key holds anything newer than the look has found, and then it stays owed. No agent waits for that before it starts.
 //   - The program removes a record only once it is at rest, also for an agent that it deletes (marks.Agent.Delete).
 //   - An end stays in the store for 72 hours, and refuses each write of a mark that was decided before it. A write goes
 //     out only over the connection of its look, which never comes back once it is closed (markstore.Connect), and the
@@ -58,8 +58,10 @@
 // A service keeps its answer until it finds the end of the mark that the answer names, since a missing mark can also be
 // one that the servers have lost. That end can go by its age, or another mark take its place, before the service has
 // read it. So the owner looks at both answers once the agent runs, and owes the end of an answered mark again as long as
-// an answer to it is left. An answer about an agent at rest, or about a session that the owner does not know, leads to
-// the same look. No end takes an answer away that names no mark. Its service does that, and the record waits for it.
+// an answer to it is left. The record says that one can be left (marks.Agent.MayHaveAnswers) from before the first write of
+// a mark until two looks have found none. An answer about an agent at rest, or about a session that the owner does not
+// know, leads to the same look. No end takes an answer away that names no mark. Its service does that, and the record
+// waits for it.
 //
 // The owner looks at both answers before the first mark of a suspend, too: its record can be from before a suspend that
 // they are about. An answer counts as gone only once a second look, begun marks.SecondLookAfter after the first one, has
@@ -79,16 +81,26 @@
 //
 // - in each pass, before Records.Sessions answers, for each agent that its runtime lists, also one without a row. Later in
 // the pass complete is written by the records, and from then on a mark that is lost keeps no role;
-// - in Records.Load, for a record that says that the agent runs. So no end of the owner's own is written while its agent
-// sleeps.
+// - in Records.Load, for a record that says that the agent runs or is suspending. So no end of the owner's own is written
+// while its agent sleeps, and no answer from before a restore freezes the agent.
 //
 // It reads the record first and the runtime second, and saves on the record that it has read: the other way round, a
-// suspend in between looks like such an agent. It changes nothing where the runtime gives no answer or is still changing
-// the agent's state, or where the program itself has suspended the agent for something else, as for maintenance.
+// suspend in between looks like such an agent. Where the runtime gives no answer, or is still changing the agent's state,
+// nobody knows that the agent runs: Sessions and Load say so with an error, and the record stays as it is.
 //
-// The program starts each agent that the record has as starting, and starts it again where the runtime shows it suspended
-// after that: a start can have had no effect. It saves marks.Agent.ReportBack once the agent has reported back, also for a
-// record that says "running" and MustReport. That record then changes under the same state.
+// An agent that the program itself has suspended for something else, as for maintenance, is explained by that. The program
+// does not compare it, and starts it only once that is over, whatever the record says. It starts none that it deletes.
+//
+// The program starts each other agent that the record has as starting. It compares that one too, and starts it again where
+// the runtime still shows it suspended: a start can have had no effect.
+//
+// # Reports
+//
+// The record waits for a report of the agent after each start, and after a look that found a mark that it does not name
+// (marks.Agent.AwaitsReport). Each time it asks under the next number. The program notes that number once it has read the
+// record, and calls marks.Agent.ReportBack with it once the agent has sent a call after that, and after its start. A report
+// under an earlier number changes nothing: the agent can have sent it before it went to sleep. A process that reads a lower
+// number than it has noted drops its notes, since the record has come back from a backup.
 //
 // # Side by side
 //
@@ -111,8 +123,9 @@
 // ends a mark right after a process has written it and stopped. Once a look or an answer says that the open mark stands,
 // it is the one in force. Another store gets another open mark, and nothing else puts one in its place.
 //
-// An agent that is suspending has one mark in all, written once by the process that has put its id into the record. Where
-// that mark is lost, or two looks do not show it, the suspend is given up. The program can suspend the agent again later.
+// An agent that is suspending has one mark in all, written once by the process that has put its id into the record. In each
+// later state that id is one whose end is owed, and never one to write. Where that mark is lost, or two looks do not show
+// it, the suspend is given up. The program can suspend the agent again later.
 // A second write would not be safe: the first can have landed, been answered and been lost, and that answer would freeze
 // the agent over mail that came in between. The open mark of an agent that sleeps or starts is written again by every
 // process, under the same id. It starts the agent once it stands, so no answer to it freezes anybody.
@@ -169,13 +182,15 @@ type Records interface {
 	// cannot be read too, and does not fail for it, since one such row would otherwise stop the pass for every agent.
 	// Load of that session fails, which holds complete back and nothing else. Sessions at rest may be among them.
 	Sessions(ctx context.Context) ([]string, error)
-	// Load reads the record of the agent that has session. One that says that the agent runs is compared with the runtime
-	// first (see "The record and the runtime"), and is an error where the runtime does not say. isKnown is false only where the owner knows that it has no such
-	// agent any more: a row says that it was deleted, or the runtime that runs the agents lists none. The loop then ends a
-	// mark that stands for it. A missing row proves nothing by itself, since the record can have come back from before the
-	// agent was made. The program then makes a row for an agent that its runtime lists, or answers with an error, and the
-	// mark stands. A record that could not be read is an error too. The record of an agent that the owner deletes stays
-	// until it is at rest (marks.Agent.Delete).
+	// Load reads the record of the agent that has session. One that says that the agent runs or is suspending is compared
+	// with the runtime first, and is an error where the runtime does not say (see "The record and the runtime").
+	//
+	// isKnown is false only where the owner knows that it has no such agent any more and nothing is left to do for one: it
+	// has no row for session, and the runtime that runs the agents lists none. The loop then ends a mark that stands for it.
+	// A missing row proves nothing by itself, since the record can have come back from before the agent was made. The program
+	// then makes a row for an agent that its runtime lists, or answers with an error, and the mark stands. A record that could
+	// not be read is an error too. The row of an agent that the owner deletes stays, and is known, until it is at rest
+	// (marks.Agent.Delete), also where the runtime lists that agent no more: what the owner owes is in that row alone.
 	Load(ctx context.Context, session string) (row Row, isKnown bool, err error)
 }
 

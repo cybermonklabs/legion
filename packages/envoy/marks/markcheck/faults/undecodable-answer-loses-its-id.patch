@@ -1,9 +1,9 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -164,7 +164,7 @@
- 	case noAnswer == nil:
+@@ -171,7 +171,7 @@
  		w.answer = answer
  	case w.stored.Data != nil:
+ 		w.isUnknown = true
 -		w.answer.ID, w.isSpoiled = marks.AnsweredMark(native.MarkKindMail, w.stored.Data)
 +		_, w.isSpoiled = marks.AnsweredMark(native.MarkKindMail, w.stored.Data)
  		w.isSpoiled = w.isSpoiled && w.answer.ID == ""

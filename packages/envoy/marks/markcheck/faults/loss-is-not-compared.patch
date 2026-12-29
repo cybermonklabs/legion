@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/marks.go
 +++ b/packages/envoy/internal/fanout/marks/marks.go
-@@ -206,6 +206,9 @@
+@@ -211,6 +211,9 @@
  func (m *Marks) Started() {
  	m.mu.Lock()
  	defer m.mu.Unlock()

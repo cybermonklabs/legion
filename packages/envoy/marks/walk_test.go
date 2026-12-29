@@ -179,21 +179,24 @@ func (w *walk) steps(p place) (steps []step) {
 			isReported: is.FoundID != "" && !is.MustReport, isEndTaken: is.IsMarkOver, isRefused: is.UnmarkedIn == here, endedAs: is.MarkEndedAs, answered: is.OperatorEndedAt}
 	})
 	for _, at := range w.marks {
-		for _, before := range []*marks.Found{nil, &at.found} {
-			steps = append(steps, w.after(p, at, before)...)
+		first, second := is.JudgeMark(here, at.found, nil), is.JudgeMark(here, at.found, &at.found)
+		if steps = append(steps, w.after(p, at, first)...); second != first {
+			steps = append(steps, w.after(p, at, second)...)
 		}
 	}
 	for _, at := range w.answers {
 		for _, kind := range []string{native.MarkKindMail, native.MarkKindRoles} {
-			for _, before := range []*marks.Found{nil, &at.found} {
-				switch act := is.JudgeAnswer(kind, at.found, before); act {
-				case marks.ActKeep:
-					add(at.name, is.Keep(kind, at.found), nil)
-				case marks.ActStart:
-					asks(at.name, is.Start())
-				case marks.ActMarked:
-					steps = append(steps, w.marked(p, at.name))
-				}
+			act := is.JudgeAnswer(kind, at.found, nil)
+			if act == marks.ActLookAgain {
+				act = is.JudgeAnswer(kind, at.found, &at.found)
+			}
+			switch act {
+			case marks.ActKeep:
+				add(at.name, is.Keep(kind, at.found), nil)
+			case marks.ActStart:
+				asks(at.name, is.Start())
+			case marks.ActMarked:
+				steps = append(steps, w.marked(p, at.name))
 			}
 		}
 	}
@@ -209,10 +212,8 @@ func (w *walk) marked(p place, name string) step {
 	return step{name: name, to: next}
 }
 
-func (w *walk) after(p place, at look, before *marks.Found) (steps []step) {
-	is := p.record
-	act := is.JudgeMark(here, at.found, before)
-	name := fmt.Sprintf("%s (%s, second look %t)", at.name, act, before != nil)
+func (w *walk) after(p place, at look, act marks.Act) (steps []step) {
+	is, name := p.record, at.name+" ("+act.String()+")"
 	add := func(how string, record marks.Agent, wrong string, change func(*truth)) {
 		next := place{record, p.truth}
 		next.truth.isMarkSeen = next.truth.isMarkSeen && record.MarkID == is.MarkID

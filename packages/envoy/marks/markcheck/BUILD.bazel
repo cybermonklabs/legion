@@ -325,6 +325,12 @@ _FAULTS = [
         "is started",
     ),
     (
+        "maintenance-explains-no-sleep",
+        ":markcheck",
+        "TestLoss19WhatExplainsASuspendedAgent",
+        "maintenance goes on",
+    ),
+    (
         "mark-is-judged-by-its-state",
         "//packages/envoy/marks",
         "TestLoss9TheServersLoseAMarkWhileNoMachineHasRoom",
@@ -569,6 +575,12 @@ _FAULTS = [
         ":markcheck",
         "TestSuspend13AnotherProcessFreezesTheAgentBetweenTheTwoReads",
         "the agent sleeps on",
+    ),
+    (
+        "suspend-from-before-the-restore-freezes",
+        ":markcheck",
+        "TestLoss17TheOwnersRecordsComeBackFromABackup",
+        "freeze no agent now",
     ),
     (
         "undecodable-answer-loses-its-id",

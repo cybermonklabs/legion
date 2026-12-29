@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -346,7 +346,7 @@
+@@ -353,7 +353,7 @@
  		return true, nil
  	}
  	isServed := func(ctx context.Context) (bool, error) {

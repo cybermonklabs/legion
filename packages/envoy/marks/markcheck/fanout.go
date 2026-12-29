@@ -69,9 +69,9 @@ type fanout struct {
 func (w *world) startFanout(name string, indexes ...int) *fanout {
 	w.t.Helper()
 	f := &fanout{w: w, name: name, conn: w.connect(adminName), served: metrics.New()}
-	f.api = bus.JetStreamAPI{Requests: f.conn}
+	f.api = bus.JetStreamAPI{Requests: f.conn, Unreadable: bus.RegisterUnreadableSubjects(f.served)}
 	var err error
-	f.store, err = markstore.New(f.conn, name, bus.RegisterUnreadableSubjects(f.served))
+	f.store, err = markstore.New(f.conn, name, f.api.Unreadable)
 	require.NoError(w.t, err)
 	f.js, err = jetstream.New(f.conn)
 	require.NoError(w.t, err)
@@ -120,7 +120,14 @@ func (f *fanout) takesOver(index int) {
 		s.marks.ReadAnewAfter = math.MaxUint32
 	}
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
-	s.answering = f.w.runs(s.marks.Run)
+	s.answering = f.w.runs(func(ctx context.Context, failed func(error)) {
+		s.marks.Run(ctx, func(err error) {
+			if errors.Is(err, fanoutmarks.ErrUndecodable) {
+				f.api.CountUnreadable(fanoutStore, f.name)
+			}
+			failed(err)
+		})
+	})
 	f.runs = append(f.runs, s.answering)
 }
 

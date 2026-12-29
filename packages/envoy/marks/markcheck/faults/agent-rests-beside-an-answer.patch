@@ -1,6 +1,6 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -611,7 +611,7 @@
+@@ -613,7 +613,7 @@
  	switch {
  	case unread != nil && (id == "" || agent.IsOver() && id != agent.EndID()):
  		return unread

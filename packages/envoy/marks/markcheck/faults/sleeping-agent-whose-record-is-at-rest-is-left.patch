@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -233,7 +233,7 @@
- // reported back: under a new id, since a process can still write the only mark of a suspend, and since the owner's own end
- // of the last suspend says nothing about this one.
+@@ -295,7 +295,7 @@
+ // An end by somebody else stays recorded. Without one the agent gets a mark again until it has reported back, under a new
+ // id: the owner's own end of the last suspend says nothing about this one.
  func (a Agent) FoundSuspended() Agent {
--	if a.IsDeleted || a.State == AgentSuspended || a.State == AgentStarting {
-+	if a.IsDeleted || a.State == AgentSuspended || a.State == AgentStarting || a.IsAtRest() {
+-	if a.IsDeleted || a.State == AgentSuspended {
++	if a.IsDeleted || a.State == AgentSuspended || a.IsAtRest() {
  		return a
  	}
- 	switch {
+ 	a = a.leavesSuspending()

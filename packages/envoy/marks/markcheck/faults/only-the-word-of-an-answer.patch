@@ -1,8 +1,8 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -282,7 +282,7 @@
+@@ -289,7 +289,7 @@
  	case w.isForeign():
- 		return w.isLost || w.next.judged != w.stores
+ 		return w.isLost || w.next.judged.stores != w.stores
  	default:
 -		return w.isAnswered() && !w.isNoneIn(w.stores)
 +		return false

@@ -1,11 +1,11 @@
 --- a/packages/envoy/marks/markcheck/owner.go
 +++ b/packages/envoy/marks/markcheck/owner.go
-@@ -313,7 +313,7 @@
+@@ -310,7 +310,7 @@
  		return nil
  	}
  	next := read.FoundSuspended()
--	if next.State == read.State && (read.State != marks.AgentStarting || !read.hasStarted) {
-+	if next.State == read.State {
+-	if next.State != marks.AgentStarting || read.State == marks.AgentStarting && !read.hasStarted {
++	if next.State != marks.AgentStarting || read.State == marks.AgentStarting {
  		return nil
  	}
  	o.book.changes(session, read, func(now *entry) {

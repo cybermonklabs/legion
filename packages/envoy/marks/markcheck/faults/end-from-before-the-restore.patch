@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -230,7 +230,7 @@
+@@ -237,7 +237,7 @@
  		return false, err
  	}
  	end, err := w.slice.LogEnd(ctx)

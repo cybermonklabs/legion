@@ -1,7 +1,7 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -830,7 +830,12 @@
- 	return row.Save(ctx, agent.Adopts(mark, marks.NewID(rand.Reader), store), "mark: stands, and the record does not name it")
+@@ -833,7 +833,12 @@
+ 	return row.Save(ctx, agent.Adopts(mark), "mark: stands, and the record does not name it")
  }
  
 +var endsTried sync.Map
@@ -13,7 +13,7 @@
  	found, err := native.DecodeMark(look.Data)
  	if err != nil && agent.EndID() != "" {
  		return l.closes(ctx, row, agent, look, store)
-@@ -843,6 +848,9 @@
+@@ -846,6 +851,9 @@
  }
  
  func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
