@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -236,7 +237,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	case "review", "merge_group":
 	case contracts.GitHubAuthorityKindRepository, contracts.GitHubAuthorityKindInstallation,
 		contracts.GitHubAuthorityKindInstallationRepositories, contracts.GitHubAuthorityKindAuthorization:
-		return false, in.applyGitHubAuthority(ctx, envelope, payload["repo"])
+		return false, in.applyGitHubAuthority(ctx, envelope)
 	default:
 		return false, in.applyWindow(ctx, envelope, payload, fields)
 	}
@@ -481,6 +482,11 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 	if fencedOut(handling) {
 		return
 	}
+	if isDeadlock(err) {
+		notStored = true
+		in.logDeadlockHandBack(msg, err, envelope.SourceEventID)
+		return
+	}
 	if errors.Is(err, errWindowNotRecorded) {
 		notStored = in.windowNotRecorded(withDeliveryID(ctx, envelope.SourceEventID), msg, err)
 		if notStored {
@@ -560,6 +566,51 @@ func (in *Intake) logGitHubAuthorityHandBack(msg *natsgo.Msg, err error, guid st
 		return
 	}
 	in.tuning.log.Warn("dispatch delivery: a GitHub authority event was not applied; handing the envelope back",
+		"subject", msg.Subject, "delivery_guid", guid, "delivery", delivered,
+		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
+}
+
+const sqlStateDeadlockDetected = "40P01"
+
+func isDeadlock(err error) bool {
+	return hasSQLState(err, sqlStateDeadlockDetected)
+}
+
+func hasSQLState(err error, code string) bool {
+	if err == nil {
+		return false
+	}
+	if pgErr, ok := err.(*pgconn.PgError); ok {
+		return pgErr != nil && pgErr.Code == code
+	}
+	if as, ok := err.(interface{ As(any) bool }); ok {
+		var pgErr *pgconn.PgError
+		if as.As(&pgErr) && pgErr != nil && pgErr.Code == code {
+			return true
+		}
+	}
+	switch wrapped := err.(type) {
+	case interface{ Unwrap() error }:
+		return hasSQLState(wrapped.Unwrap(), code)
+	case interface{ Unwrap() []error }:
+		for _, child := range wrapped.Unwrap() {
+			if hasSQLState(child, code) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (in *Intake) logDeadlockHandBack(msg *natsgo.Msg, err error, guid string) {
+	delivered, _ := headWriteDeliveriesSpent(in.tuning.log, msg, in.tuning.headWriteMaxDeliveries)
+	if delivered > in.tuning.headWriteMaxDeliveries {
+		in.tuning.log.Error("dispatch delivery: an event hit a PostgreSQL deadlock past the head-write delivery cap; handing the envelope back, still holding an in-flight slot",
+			"subject", msg.Subject, "delivery_guid", guid, "deliveries", delivered,
+			"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
+		return
+	}
+	in.tuning.log.Warn("dispatch delivery: an event hit a PostgreSQL deadlock; handing the envelope back",
 		"subject", msg.Subject, "delivery_guid", guid, "delivery", delivered,
 		"redeliver_after", in.tuning.headWriteRedeliverAfter, "error", err)
 }
@@ -822,6 +873,7 @@ func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Cli
 // carries it (baseEvent) files no keys at all.
 type commitHead struct {
 	sha, base string
+	commits   int
 	merged    bool
 	baseRead  bool
 	baseEvent bool
@@ -849,6 +901,16 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
+}
+
+func (at commitHead) whole(list githubapp.CommitList, compared bool) bool {
+	if at.sha == "" || list.Last != at.sha || !compared && !at.proves(list) {
+		return false
+	}
+	if at.commits == 0 {
+		return !compared && len(list.Messages) < pullRequestCommitsLimit
+	}
+	return len(list.Messages) == at.commits
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
@@ -917,22 +979,22 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	return list, held.err
 }
 
-func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
+func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (messages []string, whole bool, err error) {
 	list, err := m.read(ctx, waits, client, token, owner, repo, number)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if at.proves(list) {
-		return list.Messages, nil
+		return list.Messages, at.whole(list, false), nil
 	}
 	if at.sha == "" || at.base == "" {
-		return nil, errCommitsOfNoHead
+		return nil, false, errCommitsOfNoHead
 	}
 	compared, err := m.compare(ctx, waits, client, token, owner, repo, at.base, at.sha)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return append([]string{}, compared.Messages...), nil
+	return append([]string{}, compared.Messages...), at.whole(compared, true), nil
 }
 
 func (m *CommitMessageReads) compare(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo, base, head string) (githubapp.CommitList, error) {

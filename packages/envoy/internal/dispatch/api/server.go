@@ -264,6 +264,25 @@ type Deps struct {
 	// row), so a test that changes the listener's sessions sees the change at its next read. A
 	// deployment leaves it false.
 	ListenerRosterUncached bool
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
+=======
+	// CIEvidence reads Dispatch's CI record, which only the CI-lane intake writes, for the check
+	// states settler (checkStatesCIAt), the results routes and the merge bot gate (readCIRecordAt).
+	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
+	// sets it to see or fail the reads.
+	CIEvidence cievents.HeadsReader
+	StagedCI   bool
+	// CIRecords reads the listener's CI bucket for verified absence decisions, the check states
+	// settler, the results routes and the merge bot gate before cutover or after rollback.
+	// It is nil where the process has no NATS, and none of these readers writes it.
+	CIRecords                    delivery.CIRecords
+	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself (cievents.DispatchChecks, which the
+	// server builds from DISPATCH_VERDICT_APP_ID and the merge window's approval check), which the
+	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
+	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
+	DispatchChecks cievents.DispatchChecks
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -505,6 +524,17 @@ type DepsInput struct {
 	// ListenerRosterUncached is for end-to-end test processes only; see
 	// Deps.ListenerRosterUncached.
 	ListenerRosterUncached bool
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
+=======
+	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
+	CIEvidence cievents.HeadsReader
+	StagedCI   bool
+	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
+	CIRecords                    delivery.CIRecords
+	CheckStatesCurrentHeadExpiry bool
+	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
+	DispatchChecks cievents.DispatchChecks
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time; see Deps.Shares.
@@ -655,6 +685,33 @@ func NewDeps(input DepsInput) (Deps, error) {
 	return deps, nil
 }
 
+<<<<<<< 2536e1800696893fb659eca3d8f4310cbdc254e2
+=======
+// ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the
+// record in deps' database.
+func (d Deps) ciEvidence() cievents.HeadsReader {
+	if d.CIEvidence != nil || d.Store == nil {
+		return d.CIEvidence
+	}
+	return cievents.StoreReader{Queryer: d.Store.Pool}
+}
+
+// RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
+func RefuseMixedGitHubCredentials(app *auth.AppConfig, source githubapp.RepositoryTokenSource) error {
+	if source != nil && app != nil && app.PEM != "" {
+		return errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
+	}
+	return nil
+}
+
+func (d *Deps) resultsGitHub() *githubapp.Client {
+	if d.ResultsGitHub != nil {
+		return d.ResultsGitHub
+	}
+	return d.GitHub
+}
+
+>>>>>>> eab70d57575438b2a62f0ad33084c2d640e7ef10
 // server holds the construction fields used by named composite literals and one embedded state
 // value for each handler concern. New fields belong to the state file for their concern, so
 // independent work does not converge on this declaration.
@@ -1409,7 +1466,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// pins: without either, the client is told to continue and the answer waits on its body.
 		handler = s.drainBeforeAnswer(route, handler)
 	}
-	return handler
+	return s.withRouteOwnerRules(route, handler)
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the

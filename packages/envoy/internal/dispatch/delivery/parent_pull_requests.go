@@ -320,10 +320,8 @@ func (r *Reconcile) moveParentRow(ctx context.Context, row parentRowCandidate) (
 	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 		return false, failed(err)
 	}
-	for _, key := range []string{row.repo, row.urlRepo} {
-		if err := lockHeadLinkReadOf(ctx, tx, key, row.number); err != nil {
-			return false, failed(err)
-		}
+	if err := lockStoredPullRequestHeads(ctx, tx, []string{row.repo, row.urlRepo}, []int{row.number, row.number}); err != nil {
+		return false, failed(err)
 	}
 	var urlRepo *string
 	err = tx.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
