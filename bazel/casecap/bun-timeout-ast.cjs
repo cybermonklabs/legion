@@ -219,9 +219,7 @@ function scan(file, text) {
       declaration.isTypeOnly
     )
       return null;
-    return ts.isNamespaceImport(declaration)
-      ? "*"
-      : simple(declaration.propertyName ?? declaration.name);
+    return ts.isNamespaceImport(declaration) ? "*" : simple(declaration.propertyName ?? declaration.name);
   }
   function plainCallee(expr) {
     const own = bunImport(expr);
@@ -230,8 +228,7 @@ function scan(file, text) {
       const left = bunImport(expr.expression);
       if (left === "*") return expr.name.text;
       if (left === "jest") return `jest.${expr.name.text}`;
-      if ((left === "test" || left === "it") && ["each", "skipIf"].includes(expr.name.text))
-        return `${left}.${expr.name.text}`;
+      if ((left === "test" || left === "it") && expr.name.text === "each") return `${left}.each`;
     }
     return null;
   }
@@ -239,27 +236,18 @@ function scan(file, text) {
     const head = node.expression;
     if (!ts.isCallExpression(head)) return plainCallee(head);
     const name = plainCallee(head.expression);
-    if (/^(?:test|it)\.skipIf$/.test(name ?? ""))
-      return head.arguments.length === 1 && ownCondition(head.arguments[0]) ? name : null;
     if (!/^(?:test|it)\.each$/.test(name ?? "") || head.arguments.length !== 1) return null;
     let table = head.arguments[0];
-    while (
-      ts.isAsExpression(table) ||
-      ts.isParenthesizedExpression(table) ||
-      ts.isSatisfiesExpression(table)
-    )
+    while (ts.isAsExpression(table) || ts.isParenthesizedExpression(table) || ts.isSatisfiesExpression(table))
       table = table.expression;
-    return ts.isArrayLiteralExpression(table) && !table.elements.some(ts.isSpreadElement)
-      ? name
-      : null;
+    return ts.isArrayLiteralExpression(table) && !table.elements.some(ts.isSpreadElement) ? name : null;
   }
   const returns = (node) =>
     ts.isReturnStatement(node) || (!ts.isFunctionLike(node) && !!ts.forEachChild(node, returns));
   const named = (node) => {
     const parent = node.parent;
     return (
-      ((ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) &&
-        (parent.name ?? parent.right) === node) ||
+      ((ts.isPropertyAccessExpression(parent) || ts.isQualifiedName(parent)) && (parent.name ?? parent.right) === node) ||
       ((ts.isPropertyAssignment(parent) ||
         ts.isPropertyDeclaration(parent) ||
         ts.isMethodDeclaration(parent) ||
@@ -297,66 +285,23 @@ function scan(file, text) {
       markAssigned(node.left);
     if (
       (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) &&
-      (node.operator === ts.SyntaxKind.PlusPlusToken ||
-        node.operator === ts.SyntaxKind.MinusMinusToken)
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
     )
       markAssigned(node.operand);
     if (ts.isDeleteExpression(node)) markAssigned(node.expression);
-    if (
-      (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
-      !ts.isVariableDeclarationList(node.initializer)
-    )
+    if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer))
       markAssigned(node.initializer);
     ts.forEachChild(node, assignments);
   }
   function topStatement(declaration) {
     let node = declaration;
-    while (
-      ts.isBindingElement(node) ||
-      ts.isObjectBindingPattern(node) ||
-      ts.isArrayBindingPattern(node)
-    )
+    while (ts.isBindingElement(node) || ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node))
       node = node.parent;
     if (ts.isVariableDeclaration(node)) node = node.parent.parent;
-    return (ts.isVariableStatement(node) ||
-      ts.isFunctionDeclaration(node) ||
-      ts.isClassDeclaration(node)) &&
+    return (ts.isVariableStatement(node) || ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) &&
       node.parent === source
       ? node
       : null;
-  }
-  function ownCondition(condition) {
-    const seen = new Set();
-    const own = (node, direct) => {
-      if (ts.isTypeNode(node)) return true;
-      if (
-        (direct && ts.isFunctionLike(node)) ||
-        (ts.isIdentifier(node) && node.text === "require") ||
-        (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword)
-      )
-        return false;
-      if (ts.isIdentifier(node) && !named(node)) {
-        const declaration = (
-          ts.isShorthandPropertyAssignment(node.parent)
-            ? types.getShorthandAssignmentValueSymbol(node.parent)
-            : symbol(node)
-        )?.declarations?.[0];
-        if (!declaration) return true;
-        if (
-          ts.isImportSpecifier(declaration) ||
-          ts.isNamespaceImport(declaration) ||
-          ts.isImportClause(declaration) ||
-          ts.isImportEqualsDeclaration(declaration)
-        )
-          return false;
-        const statement = topStatement(declaration);
-        if (!statement || seen.has(statement)) return true;
-        seen.add(statement);
-        return !ts.forEachChild(statement, (child) => !own(child, false) || undefined);
-      }
-      return !ts.forEachChild(node, (child) => !own(child, direct) || undefined);
-    };
-    return own(condition, true);
   }
   // The top-level declarations that the call's own arguments read, outside its callbacks, and
   // the ones those declarations read in turn: a moved call matches only where each is the same
@@ -364,8 +309,7 @@ function scan(file, text) {
   // nor declared once at the top of the file and never assigned.
   function bindingsOf(node) {
     const roots = [];
-    const inside = (declaration) =>
-      roots.some((root) => declaration.pos >= root.pos && declaration.end <= root.end);
+    const inside = (declaration) => roots.some((root) => declaration.pos >= root.pos && declaration.end <= root.end);
     const refused = (child, direct) => {
       if (ts.isTypeNode(child) || (direct && ts.isFunctionLike(child))) return false;
       if (ts.isIdentifier(child) && !named(child)) {
@@ -376,11 +320,7 @@ function scan(file, text) {
         if (!declarations.length) return direct;
         if (declarations.length > 1) return true;
         const [declaration] = declarations;
-        if (
-          ts.isImportSpecifier(declaration) ||
-          ts.isNamespaceImport(declaration) ||
-          ts.isImportClause(declaration)
-        )
+        if (ts.isImportSpecifier(declaration) || ts.isNamespaceImport(declaration) || ts.isImportClause(declaration))
           return false;
         const statement = topStatement(declaration);
         if (statement && assigned.has(own)) return true;
@@ -399,8 +339,7 @@ function scan(file, text) {
     const call = ts.isExpressionStatement(statement) && ts.skipParentheses(statement.expression);
     if (!call || !ts.isCallExpression(call)) return false;
     const target = ts.skipParentheses(call.expression);
-    if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target))
-      return false;
+    if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) return false;
     const owner = ts.skipParentheses(target.expression);
     const name = ts.isPropertyAccessExpression(target)
       ? target.name.text
@@ -409,19 +348,14 @@ function scan(file, text) {
         : null;
     return (
       ts.isIdentifier(owner) &&
-      ((owner.text === "process" && ["exit", "kill", "abort"].includes(name)) ||
-        (owner.text === "Bun" && name === "exit"))
+      ((owner.text === "process" && ["exit", "kill", "abort"].includes(name)) || (owner.text === "Bun" && name === "exit"))
     );
   };
   // Whether the file hands Bun's default setter on as a value, so that no scan sees what it sets.
   const setters = new Set(["setDefaultTimeout", "jest.setTimeout", "jest", "*"]);
   let setterValue = false;
   function exposed(node) {
-    if (
-      ts.isIdentifier(node) &&
-      ts.isShorthandPropertyAssignment(node.parent) &&
-      node.parent.name === node
-    )
+    if (ts.isIdentifier(node) && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node)
       return aliases.get(types.getShorthandAssignmentValueSymbol(node.parent));
     if (ts.isIdentifier(node) && ts.isExportSpecifier(node.parent))
       return aliases.get(types.getExportSpecifierLocalTargetSymbol(node.parent));
@@ -430,22 +364,16 @@ function scan(file, text) {
   function exposes(node) {
     if (setterValue || ts.isTypeNode(node) || ts.isImportDeclaration(node)) return;
     if (
-      (ts.isIdentifier(node) ||
-        ts.isPropertyAccessExpression(node) ||
-        ts.isElementAccessExpression(node)) &&
+      (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
       !(
         ts.isIdentifier(node) &&
-        (named(node) ||
-          ((ts.isVariableDeclaration(node.parent) || ts.isBindingElement(node.parent)) &&
-            node.parent.name === node))
+        (named(node) || ((ts.isVariableDeclaration(node.parent) || ts.isBindingElement(node.parent)) && node.parent.name === node))
       ) &&
       setters.has(exposed(node))
     ) {
       const parent = node.parent;
       setterValue = !(
-        (ts.isCallExpression(parent) ||
-          ts.isPropertyAccessExpression(parent) ||
-          ts.isElementAccessExpression(parent)) &&
+        (ts.isCallExpression(parent) || ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
         parent.expression === node
       );
     }
@@ -474,10 +402,7 @@ function scan(file, text) {
         !ts.isCallExpression(parent) ||
         parent.arguments.length !== 2 ||
         parent.arguments[1] !== scope ||
-        !(
-          ts.isStringLiteral(parent.arguments[0]) ||
-          ts.isNoSubstitutionTemplateLiteral(parent.arguments[0])
-        )
+        !(ts.isStringLiteral(parent.arguments[0]) || ts.isNoSubstitutionTemplateLiteral(parent.arguments[0]))
       )
         return false;
       node = parent;
@@ -575,11 +500,8 @@ function scan(file, text) {
           `${file}:${lineOf(node)}: put timeouts on the Bun hook or case, not describe`
         );
       node.arguments.forEach((arg, index) => {
-        inspect(
-          arg,
-          index === callbackSlot ? [...scopes, label] : scopes,
-          index === callbackSlot ? dirty || computedName : dirty
-        );
+        inspect(arg, index === callbackSlot ? [...scopes, label] : scopes,
+                index === callbackSlot ? dirty || computedName : dirty);
       });
       return;
     }
@@ -616,9 +538,7 @@ function scan(file, text) {
       line: lineOf(node),
       text: digest([node, ...(bindings ?? [])].map((part) => part.getText(source)).join("\0")),
       plain:
-        (api === root ||
-          api === "jest.setTimeout" ||
-          (kind === "row" && (api === `${root}.each` || api === `${root}.skipIf`))) &&
+        (api === root || api === "jest.setTimeout" || (kind === "row" && api === `${root}.each`)) &&
         bindings !== null &&
         plainOf(node, api),
     });
