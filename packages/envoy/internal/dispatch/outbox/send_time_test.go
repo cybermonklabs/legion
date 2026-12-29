@@ -630,6 +630,68 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	}
 }
 
+// Two processes record the same two events while the publisher hold changes hands. The plain record
+// waits for the first event's row, which a third connection holds, before the other one starts. The
+// other one refuses a session's address of the second event, which its statement reads apart.
+func TestTwoRecordsOfTheSameEventsLockThemInOneOrder(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	message := func(body string) int64 {
+		return appendEvent(t, database, broker, model.Event{
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+		}).ID
+	}
+	first, second := message("first"), message("second")
+	locker, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the first row's holder: %v", err)
+	}
+	defer locker.Rollback(context.WithoutCancel(ctx))
+	if _, err := locker.Exec(ctx, `select 1 from events where id = $1 for update`, first); err != nil {
+		t.Fatalf("lock the first event's row: %v", err)
+	}
+	errs := make(chan error, 2)
+	const refused = "notifications.agent.*"
+	for index, record := range []struct {
+		what     string
+		outcomes []outcome
+	}{
+		{"the plain record", []outcome{{id: first, state: published}, {id: second, state: published}}},
+		{"the record of a first refused address", []outcome{
+			{id: first, state: published, reached: []string{"notifications.agent.reached"}},
+			{id: second, state: published, refused: []refusedDestination{{subject: refused, err: invalidDirectSubject}}},
+		}},
+	} {
+		_, counter := publishedCounter()
+		go func() {
+			_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, record.outcomes, uuid.New(), graphWrite{})
+			if err != nil {
+				err = fmt.Errorf("%s: %w", record.what, err)
+			}
+			errs <- err
+		}()
+		testwait.Until(t, record.what+" to wait for a row", func() (int, bool) {
+			waiting, err := storetest.CountLockWaits(ctx, database, "%")
+			if err != nil {
+				t.Fatalf("count the lock waits: %v", err)
+			}
+			return waiting, waiting > index
+		})
+	}
+	if err := locker.Commit(ctx); err != nil {
+		t.Fatalf("release the first event's row: %v", err)
+	}
+	for range 2 {
+		if err := testwait.Receive(t, "a record to return", errs); err != nil {
+			t.Errorf("two records of the same events: %v", err)
+		}
+	}
+}
+
 // The publisher keeps its hold and its oldest-unsent gauge while its sends to NATS are held, so a
 // stalled delivery shows twice: the gauge served on /metrics rises past 10 while the send waits,
 // and once the send goes through it is observed at more than 10 s from its event's created_at, to

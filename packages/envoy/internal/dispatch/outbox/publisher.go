@@ -1150,6 +1150,10 @@ func deferPastWindow(events []*batchEvent) []outcome {
 // leaves too: they are sent again by the next scan or the next holder. JetStream drops each repeat
 // inside its duplicate window by its MsgId, a role forward's included (roleForward.send), and a
 // role's holder drops a repeat forward by its dedupe key (internal/contracts/dedupe.go).
+//
+// Two processes can record the same events while the publisher hold changes hands. So the statement
+// locks its unpublished events in id order (locked) before any other part of it takes a row: the
+// read of the first refused address locks some of them by itself, and not in the update's order.
 func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid.UUID, reached graphWrite) (bool, error) {
 	if len(outcomes) == 0 {
 		return true, nil
@@ -1253,10 +1257,14 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			select id, jsonb_object_agg(subject, reason) as subjects, bool_or(reason = $18) as direct
 			from unnest($15::bigint[], $16::text[], $17::text[]) as f(id, subject, reason)
 			group by id
+		), locked as (
+			select array_agg(l.id) as ids from (
+				select id from events where id = any($3::bigint[]) and published_at is null order by id for no key update
+			) l
 		), first_direct_refusal as (
 			select e.id
 			from refused f join events e on e.id = f.id
-			where f.direct and e.published_at is null
+			where e.id = any((select ids from locked)::bigint[]) and f.direct and e.published_at is null
 			  and not exists (
 				select 1 from jsonb_each_text(e.refused_destinations) as previous(subject, reason)
 				where previous.reason = $18
@@ -1297,7 +1305,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			left join owed w on w.id = o.id
 			left join refused f on f.id = o.id
 			left join first_direct_refusal d on d.id = o.id
-			where e.id = o.id and e.published_at is null
+			where e.id = o.id and e.id = any((select ids from locked)::bigint[]) and e.published_at is null
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null or o.id = any($19::bigint[]))
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning e.id as event_id, o.state = 'published' as closed, d.id as warning_id

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch: two outbox processes that record the same events while the publisher hold
+  changes hands no longer end in a database deadlock. The record locks its events in id
+  order first.
+time: 2026-12-29T06:54:00Z
+custom:
+  Issue: INFRA-7344
