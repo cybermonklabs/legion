@@ -65,8 +65,14 @@ pub fn read(seen: Seen, root: &Path, leaves_out: &[String]) -> Vec<(Question, An
         })
     };
     let all = seen.lists.into_iter().flat_map(|(_, used)| used).chain(seen.own);
+    // The recorder says that the load named a file of the root by its whole path, and the engine says where the root is:
+    // the load of another checkout then reads other files, and no answer that rests on it holds there.
+    let said = |(question, answer): (Question, Answer)| match question {
+        Question::Place(_) => (question, Answer::Found(root.to_string())),
+        _ => (question, answer),
+    };
     let mut read: Vec<(Question, Answer)> =
-        all.filter(|(question, _)| path_of(question).is_none_or(|path| !is_out(path))).collect();
+        all.map(said).filter(|(question, _)| path_of(question).is_none_or(|path| !is_out(path))).collect();
     read.sort();
     read.dedup();
     read

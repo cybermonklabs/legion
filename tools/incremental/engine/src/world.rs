@@ -1692,6 +1692,27 @@ impl World {
         }
     }
 
+    /// The places whose location the values of these questions hold: the value of a variable, and the arguments with which
+    /// the plug-in started. Whoever has such a value can make a whole path of its own, so a result of such a unit holds in
+    /// that checkout alone. The paths of the questions themselves are [`Places::named_by`].
+    pub fn in_values<'q>(&self, questions: impl IntoIterator<Item = &'q Question>) -> BTreeSet<String> {
+        let mut search = self.places.search();
+        for question in questions {
+            let value = match question {
+                Question::Variable(name) => self.variable(name),
+                Question::Arguments(()) => {
+                    let words: Vec<&str> = self.command.iter().filter_map(|word| word.to_str()).collect();
+                    Answer::Found(words.join(" "))
+                }
+                _ => continue,
+            };
+            if let Answer::Found(text) = value {
+                search.whole(text.as_bytes());
+            }
+        }
+        search.found()
+    }
+
     fn on_path(&self, name: &str) -> io::Result<PathBuf> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path)
