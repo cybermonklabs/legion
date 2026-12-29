@@ -16,7 +16,7 @@ bun scripts/e2e/lib/tree-stop-events.ts consumers --nats URL --project KEY
 
 - `withhold` takes the message at stream sequence `N` out of the stream and prints what `deliver` needs to store it again, so that no consumer takes the event at its own time.
   A message stored again under the event id of an event the daemon already applied is acknowledged as a duplicate before the workflow sees it (`packages/daemon/internal/intake/consume.go`), so an event that must reach the workflow late is held back rather than replayed.
-  It prints `from_seq`, `subject`, `event_id` (the envelope's), `original_msg_id`, `header` (every header but the `Nats-*` ones, as pairs of a name and a value), `data` (the message's bytes in base64), `withheld` (the stream no longer answers `N`) and `stream_answer` (what the stream says about `N` after the delete).
+  It prints `from_seq`, `subject`, `event_id` (the envelope's), `original_msg_id`, `header` (every header but the `Nats-*` ones, as pairs of a name and a value), `data` (the message's bytes in base64), `withheld` (the stream no longer answers `N`) and `stream_answer` (`no message found` when the stream holds no `N` after the delete, else empty).
   It refuses a message that carries no `event_id` before it deletes anything, and fails where the stream keeps the message.
 
 - `deliver` stores the message `withhold` printed, read back from `FILE`: the same subject, the same bytes and the same headers, under a `Nats-Msg-Id` of its own (the original's, or `seq-N`, with `.late.<milliseconds>` added), so the stream's duplicate window does not drop it.
