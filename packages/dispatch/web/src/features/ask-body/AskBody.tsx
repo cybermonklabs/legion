@@ -71,7 +71,7 @@ import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { isIndefinite } from "../inbox/snooze";
 import { handOffFocus, useAnswerFormFocus } from "../inbox/useAnswerFormFocus";
 import { type AskAnswerForm, useAnswerWords } from "../inbox/useAskAnswerForm";
-import { AgentName } from "../refs/AgentName";
+import { AgentName, useAgentText } from "../refs/AgentName";
 import { REF_PICKER_ASK_ANSWER_WORDS } from "../refs/ref-picker";
 import type { DocumentOwner } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
@@ -219,6 +219,11 @@ function AskByline({
   status?: AskBodyStatusLine;
 }): ReactNode {
   const tooltips = useTooltips();
+  const agentText = useAgentText(author);
+  const askerTitle =
+    author.kind === "session"
+      ? `${agentText.label(author)} · ${author.id}`
+      : agentText.label(author);
   // On touch the asker's link fills the byline's 44 px row: the touch floor every other link
   // gets (styles.css), which BYLINE_NAME's `py-0!` takes from the inline link.
   const named =
@@ -247,7 +252,11 @@ function AskByline({
         data-byline-line=""
       >
         {author.id === "" ? null : (
-          <span className="flex min-w-0 items-center font-medium" data-byline-name="">
+          <span
+            className="flex min-w-0 items-center font-medium"
+            data-byline-name=""
+            title={tooltips ? askerTitle : undefined}
+          >
             {named}
           </span>
         )}
