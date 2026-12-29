@@ -33,7 +33,7 @@ function timestamp(when: string) {
   return Date.parse(when);
 }
 
-function normalizeEvidence(text: string) {
+export function normalizeEvidence(text: string) {
   return text.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
@@ -49,7 +49,7 @@ export class ReplayRead {
     readonly askedAt: string,
     private readonly versions: readonly ReplayVersion[],
     forbidden: ForbiddenEvidence,
-    private readonly clock: () => string = () => new Date().toISOString(),
+    private readonly clock: () => string = () => new Date().toISOString()
   ) {
     this.cutoff = timestamp(askedAt);
     this.answerTexts = forbidden.answer.map(normalizeEvidence).filter(Boolean);
@@ -74,15 +74,19 @@ export class ReplayRead {
   read(key: string, servedAt = this.askedAt) {
     try {
       const instant = timestamp(servedAt);
-      if (instant > this.cutoff) throw new Error("Requested read is later than the decision request");
-      const matches = this.versions.filter((entry) => entry.key === key)
+      if (instant > this.cutoff)
+        throw new Error("Requested read is later than the decision request");
+      const matches = this.versions
+        .filter((entry) => entry.key === key)
         .map((entry) => ({ entry, time: timestamp(entry.at) }))
         .filter(({ time }) => time <= instant)
         .sort((a, b) => b.time - a.time);
       if (matches.length === 0) throw new Error("No dated version at the requested time");
-      if (matches[0].time === matches[1]?.time) throw new Error("Several versions at the same time");
+      if (matches[0].time === matches[1]?.time)
+        throw new Error("Several versions at the same time");
       const { entry } = matches[0];
-      if (entry.phase === "argument" && !this.committed) throw new Error("Argument requires first verdict");
+      if (entry.phase === "argument" && !this.committed)
+        throw new Error("Argument requires first verdict");
       const text = this.inspect(key, entry.text, this.committed !== undefined);
       this.reads.push({ key, servedAt, versionAt: entry.at, text });
       return text;
@@ -92,13 +96,18 @@ export class ReplayRead {
     }
   }
 
-  async commitFirst(text: string, persistAndReadBack: (record: FirstVerdict) => Promise<FirstVerdict>) {
-    if (this.committed || this.committing) throw new Error("First verdict already fixed or being written");
+  async commitFirst(
+    text: string,
+    persistAndReadBack: (record: FirstVerdict) => Promise<FirstVerdict>
+  ) {
+    if (this.committed || this.committing)
+      throw new Error("First verdict already fixed or being written");
     if (!text.trim()) throw new Error("Empty first verdict");
     this.committing = true;
     try {
       const at = this.clock();
-      if (timestamp(at) < this.cutoff) throw new Error("First verdict precedes the decision request");
+      if (timestamp(at) < this.cutoff)
+        throw new Error("First verdict precedes the decision request");
       const hash = createHash("sha256").update(text).digest("hex");
       const saved = await persistAndReadBack({ text, hash, at });
       if (saved.text !== text || saved.hash !== hash || saved.at !== at) {

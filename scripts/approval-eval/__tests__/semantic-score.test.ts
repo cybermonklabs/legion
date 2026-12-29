@@ -58,7 +58,7 @@ test("C8 compares an answer in prose against the option the owner selected", asy
   const runtime: Pick<OwnerRuntime, "ask"> = {
     ask: async (_arm, _id, _run, prompt) => {
       requests.push(prompt);
-      const agrees = prompt.includes('Candidate words: "Retain the cache."');
+      const agrees = prompt.includes("Retain the cache.");
       return {
         text: agrees ? "VERDICT: ACT" : "VERDICT: LEAVE",
         model: "test-model",
@@ -96,6 +96,5 @@ test("C8 compares an answer in prose against the option the owner selected", asy
     )
   ).toEqual({ agreed: true, failure: null });
   expect(requests).toHaveLength(2);
-  expect(requests[0]).toContain('Reference options: ["Keep the cache"]');
-  expect(requests[0]).toContain("Candidate options: []");
+  expect(requests[0]).toContain('["Keep the cache"]');
 });

@@ -80,7 +80,17 @@ test("the same checks observe verdict disclosure in a packet, a tool response an
 });
 
 test("the facts projection withholds the actual argument when its ask is also embedded in a requested document", () => {
-  const text = `Keep the budget at 4 GB.\n\n:::ask{id="the-case"}\n${argument}\n:::\n\nThe cache uses 3 GB.`;
+  const earlier = ":::decision{#prior}\nThe owner accepted two retries yesterday.\n:::";
+  const unrelatedAsk = ":::ask{#other}\nUse the existing deployment window?\n:::";
+  const note = ":::ask-note{#note}\nThe next maintenance window begins Friday.\n:::";
+  const text = [
+    "Keep the budget at 4 GB.",
+    `:::ask{#the-case}\n${argument}\n:::`,
+    earlier,
+    unrelatedAsk,
+    note,
+    "The cache uses 3 GB.",
+  ].join("\n\n");
   const check = (packet: string) =>
     verifyJudgeReads({
       caseId: "embedded-case",
@@ -93,8 +103,11 @@ test("the facts projection withholds the actual argument when its ask is also em
       argument: [argument],
     });
   expect(() => check(text)).toThrow(/embedded-case: asker's argument/);
-  const facts = withholdEmbeddedDispatchAsks(text);
+  const facts = withholdEmbeddedDispatchAsks(text, [argument]);
   expect(facts).toContain("Keep the budget at 4 GB.");
   expect(facts).toContain("The cache uses 3 GB.");
+  expect(facts).toContain(earlier);
+  expect(facts).toContain(unrelatedAsk);
+  expect(facts).toContain(note);
   expect(check(facts)).toEqual([]);
 });

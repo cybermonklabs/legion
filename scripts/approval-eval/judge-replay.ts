@@ -1,7 +1,17 @@
-import { ReplayRead, type ReplayVersion } from "./replay-read";
+import { normalizeEvidence, ReplayRead, type ReplayVersion } from "./replay-read";
 
-export function withholdEmbeddedDispatchAsks(markdown: string): string {
-  return markdown.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
+export function withholdEmbeddedDispatchAsks(
+  markdown: string,
+  argument: readonly string[]
+): string {
+  const withheld = argument.map(normalizeEvidence).filter(Boolean);
+  return markdown.replace(
+    /^(:{3,})(?:ask|decision)(?=[{ \t\r\n])[^\n]*\n[\s\S]*?^\1[ \t]*\r?$/gm,
+    (block) => {
+      const evidence = normalizeEvidence(block);
+      return withheld.some((text) => evidence.includes(text)) ? "" : block;
+    }
+  );
 }
 
 type DatedRead = { operation: string; at: string; value: unknown };

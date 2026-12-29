@@ -126,7 +126,10 @@ async function prepareCase(
         ? [
             {
               link: `dispatch://${issueKey}/artifact/${document.artifactId}@v${document.version}`,
-              text: withholdEmbeddedDispatchAsks(renderDocument(document.markdown, at)),
+              text: withholdEmbeddedDispatchAsks(
+                renderDocument(document.markdown, at),
+                entries.map(({ text }) => text)
+              ),
             },
           ]
         : []
