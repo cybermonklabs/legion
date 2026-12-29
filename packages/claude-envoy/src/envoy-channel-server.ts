@@ -300,6 +300,7 @@ const CHANNEL_INSTRUCTIONS =
 const CHANNEL_INBOX_LIMIT = 50
 const encoder = new TextEncoder()
 const HANDOFF_POLL_MS = 250
+const STOP_ANSWERS_WAIT_MS = 3_000
 const HANDOFF_FLUSH_TIMEOUT_MS = 10_000
 
 async function withTimeout<T>(promise: Promise<T>, ms: number, what: string): Promise<T> {
@@ -1052,6 +1053,8 @@ interface ChannelSessionOf<Event> {
   observe(event: Event): void
   messageOf(row: string): string | undefined
   shutdown(retainRegistration?: () => Promise<boolean>): Promise<void>
+  /** Settles once a stopped session's host records are closed, which an answer still to come holds back. */
+  readonly recordsClosed?: Promise<void>
 }
 
 export type ChannelSession = ChannelSessionOf<ModEvent>
@@ -2326,7 +2329,9 @@ interface PersonTurnSetupContext {
 function personTurnSetup(context: PersonTurnSetupContext) {
   const { options, sessionStderr } = context
   const landing = pendingWrites()
-  const routers = new Set<Pick<UserTurnRouter, "idle">>()
+  const routers = new Set<
+    Pick<UserTurnRouter, "idle"> & Partial<Pick<UnrecordedTurnRouter, "answersPosted">>
+  >()
   const taken = (take: TakenMessage): Promise<void> =>
     landing.track(
       recordTakenMessage(options.stateDirectory, take).catch((error: unknown) => {
@@ -2469,8 +2474,15 @@ function installChannelSetup<Host extends object, Mod>(
   const sessionStderr = gatedStderr(() => vars.shuttingDown)
   const terminalMod = turnStopParts?.terminalMod({ options })
   const { landing, routers, taken } = personTurnSetup({ options, sessionStderr })
-  const { recordRuntimes, recordSteps, retireRecords, recordsEnd, closeRecords, endRecords } =
-    claudeRecordLifetime()
+  const {
+    recordRuntimes,
+    recordSteps,
+    retireRecords,
+    recordsEnd,
+    closeRecords,
+    recordsClosed,
+    endRecords,
+  } = claudeRecordLifetime()
   if (vars.shuttingDown) void closeRecords()
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
   const legacyInput: ChannelDeliveryInput = {
@@ -2626,6 +2638,7 @@ function installChannelSetup<Host extends object, Mod>(
     retireRecords,
     recordsEnd,
     closeRecords,
+    recordsClosed,
     endRecords,
     delivery,
     turnStopLifetime,
@@ -4101,6 +4114,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     landing,
     routers,
     closeRecords,
+    recordsClosed,
     endRecords,
     delivery,
     turnStopLifetime,
@@ -4473,17 +4487,19 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     stopping() {
       return vars.shuttingDown
     },
+    recordsClosed,
     async shutdown(retainRegistration) {
       if (shutdownStarted) return
       shutdownStarted = true
       turnStopLifetime?.abort()
       endTraffic()
+      const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
       const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
       const recordsEnded =
         options.hostRecords === undefined
           ? undefined
-          : endRecords([...closing, vars.stateWriter?.idle()], settleBy)
+          : endRecords([...closing, vars.stateWriter?.idle()], settleBy, answersBy)
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
@@ -4513,6 +4529,10 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         )
       }
       await recordsEnded
+      await settledWithin(
+        Promise.all(Array.from(routers, (router) => router.answersPosted?.())),
+        Math.max(0, answersBy - Date.now()),
+      )
       await vars.stateWriter?.idle()
       for (const idle of dispatchIdles({ routers, landing })) await idle
     },

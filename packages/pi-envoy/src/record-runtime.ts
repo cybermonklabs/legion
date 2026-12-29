@@ -103,6 +103,8 @@ export interface RecordRuntime {
   ): Promise<HandledOutcome>;
   shown(identity: HandledIdentity): Promise<HandledOutcome | undefined>;
   written(identity: HandledIdentity): Promise<HandledOutcome>;
+  took(identity: HandledIdentity): void;
+  mayOwnLine(identity: HandledIdentity): Promise<boolean>;
   answered(delivery: DispatchDelivery): DispatchAnswer;
   gap(notice: KeyedGapNotice): Promise<void>;
   saveFollows(state: LedgerState): Promise<void>;
@@ -381,6 +383,11 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
         },
         writtenAt: Date.now(),
       };
+    },
+    took: records.took,
+    async mayOwnLine(identity) {
+      const read = await settled(() => records.mayOwnLine(identity));
+      return read.kind === "found" && read.value;
     },
     answered: (delivery) => ({
       kind: "dispatch-answer",

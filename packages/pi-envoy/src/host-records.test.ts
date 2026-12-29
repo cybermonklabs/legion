@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { digestOfWords } from "@legion/envoy-client/host/identity";
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity";
 import {
   type ConfirmedHostRecords,
   type HostRecord,
@@ -33,6 +33,7 @@ import {
   confirmCalls,
   earlierRow,
   type JournalRow,
+  type PersonMail,
   personMail,
   RECORDED_AGENT,
   RECORDED_MESSAGE,
@@ -3669,4 +3670,268 @@ describe("showCard under confirmed request durability", () => {
       runtime.close();
     }
   });
+});
+
+const CORRECTED = "Where is the new dashboard?";
+const LATER_ATTEMPTS = [
+  ["a Retry in another mode", { mode: "aside" }],
+  ["a corrected Retry", { body: CORRECTED, editedAt: "2027-01-01T00:00:00.000Z" }],
+  ["a post's Retry in another mode", { mode: "aside", post: true }],
+] as const satisfies readonly (readonly [string, PersonMail])[];
+
+const mailsOf = (change: PersonMail) =>
+  ({
+    1: personMail({ post: change.post === true }),
+    2: personMail({ ...change, attempt: 2 }),
+  }) as const;
+
+const cardAttempts = (journal: ConfirmedJournal): unknown[] =>
+  journal.cards("").flatMap((row) => {
+    const { envoyIdentity } = row.details as { readonly envoyIdentity?: HandledIdentity };
+    return envoyIdentity === undefined ? [] : [envoyIdentity.person?.attempt];
+  });
+
+type RecordedTestHost = Awaited<ReturnType<typeof bootRecordedHost>>;
+
+async function queueBehindTurn(host: RecordedTestHost, sequence: number, raw: string) {
+  await host.startTurn();
+  const inbox = host.relay(sequence, raw);
+  await until(
+    "the host to queue the message",
+    rowProbe(() => host.queued(RECORDED_MESSAGE))
+  );
+  return inbox;
+}
+
+/** Ends the turn while the store refuses, and the process with it: the line stays, and no record of it. */
+async function dieAtTheLine(host: RecordedTestHost): Promise<ConfirmedJournal> {
+  const journal = host.journal();
+  journal.fail(new Error("the journal's store did not answer"));
+  await host.endTurn();
+  const kept = journal.reopened("all");
+  expect(typedRows(kept)).toHaveLength(1);
+  expect(completionsIn(kept.rows)).toEqual([]);
+  expect(attemptsIn(kept.rows).map(({ identity }) => identity.person?.attempt)).toEqual([1, 2]);
+  journal.leave();
+  return kept;
+}
+
+async function comesBack(
+  host: RecordedTestHost,
+  mails: ReturnType<typeof mailsOf>,
+  order: readonly (1 | 2)[]
+): Promise<void> {
+  for (const attempt of order) {
+    const inbox = host.relay(attempt, mails[attempt], { delivered: 2 });
+    await settlement(host, inbox);
+    expect(host.settled(inbox)).toEqual(["done"]);
+  }
+}
+
+describe("a typed line belongs to the attempt that Dispatch gave the session", () => {
+  const ORDERS = [
+    ["the message", [1, 2]],
+    ["the Retry", [2, 1]],
+  ] as const;
+  const RETURNING = LATER_ATTEMPTS.flatMap(([name, change]) =>
+    ORDERS.map(([first, order]) => [name, first, change, order] as const)
+  );
+
+  test.each(LATER_ATTEMPTS)(
+    "%s that Dispatch refuses while its message waits for the end of a turn takes no line from it, and neither shows again after a kill",
+    async (name, change) =>
+      await inRow(async () => {
+        const mails = mailsOf(change);
+        const label = `line-kept-${name.length}`;
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(label, journal, { dispatch: service() });
+        const first = await queueBehindTurn(host, 1, mails[1]);
+        const retry = host.relay(2, mails[2]);
+        await settlement(host, retry);
+        await host.endTurn();
+        await settlement(host, first);
+
+        expect([first, retry].map((inbox) => host.settled(inbox))).toEqual([["done"], ["done"]]);
+        const lines = typedRows(journal);
+        expect(lines).toHaveLength(1);
+        expect(cardAttempts(journal)).toEqual([2]);
+        const rowOf = (entryId: string | undefined) => ({
+          outcome: { effect: { row: { location: { entryId } } } },
+        });
+        const saved = completionsIn(journal.rows);
+        expect(saved).toHaveLength(2);
+        expect(saved.find(({ identity }) => identity.person?.attempt === 1)).toMatchObject(
+          rowOf(lines[0]?.id)
+        );
+
+        const kept = journal.reopened();
+        const dispatch = new RecordedDispatch(host.dispatch);
+        await host.kill();
+        const back = await bootRecordedHost(`${label}-back`, kept, { dispatch });
+        await comesBack(back, mails, [1, 2]);
+        expect(back.typed).toEqual([]);
+        expect(back.shown("")).toEqual([]);
+      })()
+  );
+
+  test.each(RETURNING)(
+    "after a kill before Dispatch answered %s, the line stays the message's, and the Retry is one card, where %s comes back first",
+    async (name, first, change, order) =>
+      await inRow(async () => {
+        const mails = mailsOf(change);
+        const label = `line-killed-${name.length}-${first.length}`;
+        const dispatch = service();
+        const retried = holdRequest(dispatch, "/deliveries/2/");
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+        await queueBehindTurn(host, 1, mails[1]);
+        host.relay(2, mails[2]);
+        await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
+        const kept = await dieAtTheLine(host);
+
+        const later = new RecordedDispatch(dispatch);
+        later.silent = true;
+        const back = await bootRecordedHost(`${label}-back`, kept, { dispatch: later });
+        const unanswered = back.relay(order[0], mails[order[0]], { delivered: 2 });
+        await settlement(back, unanswered);
+        expect(back.settled(unanswered)).toEqual(["nak"]);
+        expect(back.shown("")).toEqual([]);
+
+        later.silent = false;
+        await comesBack(back, mails, order);
+        expect(back.typed).toEqual([]);
+        expect(typedRows(kept)).toHaveLength(1);
+        expect(cardAttempts(kept)).toEqual([2]);
+      })()
+  );
+
+  const refusesReads = (status: 403 | 404, code: string) => (dispatch: RecordedDispatch) => {
+    dispatch.refusesReads = { status, code };
+  };
+  const NEVER_SAID = [
+    ["says that the message is gone", refusesReads(404, "MESSAGE_NOT_FOUND")],
+    ["refuses the read", refusesReads(403, "FORBIDDEN")],
+    [
+      "shows no attempt of this session",
+      (dispatch: RecordedDispatch) => {
+        const answer = dispatch.answer.bind(dispatch);
+        const withoutAttempts = async (answered: Response | Promise<Response>) => {
+          const { message } = (await (await answered).json()) as { readonly message: object };
+          return Response.json({ message: { ...message, deliveries: [] }, replies: [] });
+        };
+        dispatch.answer = (url, init) => {
+          const answered = answer(url, init);
+          return answered !== undefined && url.pathname.endsWith(RECORDED_MESSAGE)
+            ? withoutAttempts(answered)
+            : answered;
+        };
+      },
+    ],
+  ] as const;
+
+  test.each(
+    NEVER_SAID.flatMap(([what, prepare]) =>
+      ORDERS.map(([first, order]) => [what, first, prepare, order] as const)
+    )
+  )(
+    "after a kill a line stands for both attempts where Dispatch %s, and nothing shows again, where %s comes back first",
+    async (what, first, prepare, order) =>
+      await inRow(async () => {
+        const mails = mailsOf({ mode: "aside" });
+        const label = `line-unsaid-${what.length}-${first.length}`;
+        const dispatch = service();
+        const retried = holdRequest(dispatch, "/deliveries/2/");
+        const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+        await queueBehindTurn(host, 1, mails[1]);
+        host.relay(2, mails[2]);
+        await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
+        const kept = await dieAtTheLine(host);
+
+        const later = new RecordedDispatch(dispatch);
+        prepare(later);
+        const back = await bootRecordedHost(`${label}-back`, kept, { dispatch: later });
+        await comesBack(back, mails, order);
+        expect(back.typed).toEqual([]);
+        expect(back.shown("")).toEqual([]);
+        expect(typedRows(kept)).toHaveLength(1);
+      })()
+  );
+
+  test(
+    "after a kill between the message's record and Dispatch's answer to its Retry, the Retry still shows",
+    inRow(async () => {
+      const mails = mailsOf({ mode: "aside" });
+      const dispatch = service();
+      const retried = holdRequest(dispatch, "/deliveries/2/");
+      const journal = new ConfirmedJournal();
+      const host = await bootRecordedHost("line-recorded", journal, { dispatch });
+      const first = await queueBehindTurn(host, 1, mails[1]);
+      host.relay(2, mails[2]);
+      await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
+      await host.endTurn();
+      await settlement(host, first);
+      const kept = journal.reopened();
+      journal.leave();
+
+      const later = new RecordedDispatch(dispatch);
+      const back = await bootRecordedHost("line-recorded-back", kept, { dispatch: later });
+      await comesBack(back, mails, [2, 1]);
+      expect(back.typed).toEqual([]);
+      expect(cardAttempts(kept)).toEqual([2]);
+    })
+  );
+
+  test.each(ORDERS)(
+    "after two kills the line stays with the Retry that Dispatch took, where %s comes back first",
+    async (first, order) =>
+      await inRow(async () => {
+        const mails = mailsOf({ mode: "aside" });
+        const label = `line-of-retry-${first.length}`;
+        const unasked = service();
+        const accept = holdRequest(unasked, "/deliveries/1/");
+        const journal = new ConfirmedJournal();
+        const host = await bootRecordedHost(label, journal, { dispatch: unasked });
+        host.relay(1, mails[1]);
+        await until("the message to reach Dispatch", rowProbe(accept.isAsked));
+        const begun = journal.reopened();
+        journal.leave();
+
+        const dispatch = new RecordedDispatch(unasked);
+        const second = await bootRecordedHost(`${label}-second`, begun, { dispatch });
+        await queueBehindTurn(second, 2, mails[2]);
+        const kept = await dieAtTheLine(second);
+
+        const later = new RecordedDispatch(dispatch);
+        const back = await bootRecordedHost(`${label}-back`, kept, { dispatch: later });
+        await comesBack(back, mails, order);
+        expect(back.typed).toEqual([]);
+        expect(typedRows(kept)).toHaveLength(1);
+        expect(cardAttempts(kept)).toEqual([1]);
+      })()
+  );
+
+  test(
+    "after a kill a message does not run as the command that its refused Retry made of it",
+    inRow(async () => {
+      const cwd = workDirectory();
+      const body = "!echo run >> runs";
+      const mails = mailsOf({ body, editedAt: "2027-01-01T00:00:00.000Z" });
+      const dispatch = service();
+      const retried = holdRequest(dispatch, "/deliveries/2/");
+      const host = await bootRecordedHost("line-command", new ConfirmedJournal(), {
+        cwd,
+        dispatch,
+      });
+      await queueBehindTurn(host, 1, mails[1]);
+      host.relay(2, mails[2]);
+      await until("the Retry to reach Dispatch", rowProbe(retried.isAsked));
+      const kept = await dieAtTheLine(host);
+
+      const later = new RecordedDispatch(dispatch);
+      const back = await bootRecordedHost("line-command-back", kept, { cwd, dispatch: later });
+      await comesBack(back, mails, [1, 2]);
+      expect(existsSync(join(cwd, "runs"))).toBe(false);
+      expect(back.typed).toEqual([]);
+      expect(back.shown(WORDS)).toEqual([]);
+    })
+  );
 });

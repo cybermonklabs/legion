@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,16 +27,16 @@ var givingUpLines = []string{intakeHoldLost, durableDeliversElsewhere}
 func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBind(t *testing.T) {
 	logs, logger := captureTestLogs(t)
 	_, uri := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{})
 	observer := reconnectTestClient(t, uri)
 
 	gate := make(chan struct{})
-	t.Cleanup(bus.HoldFirstConnectForTest(gate))
-	client, err := bus.Connect([]string{uri}, bus.WithConnectInBackground(), bus.WithLogger(logger))
+	t.Cleanup(envoybustest.HoldFirstConnectForTest(gate))
+	client, err := envoybustest.Connect([]string{uri}, envoybustest.WithConnectInBackground(), envoybustest.WithLogger(logger))
 	if err != nil {
 		t.Fatalf("connect the intake's client in the background: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	openGate := sync.OnceFunc(func() { close(gate) })
 	t.Cleanup(openGate)
 	testwait.Until(t, "the intake's client to read connected while its first-connect callback is held", func() (string, bool) {
@@ -131,7 +131,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	hold := testwait.Until(t, "the durable's hold to be renewed by the move, after "+renewing.Format(time.RFC3339Nano), func() (holdRead, bool) {
 		var read holdRead
 		if err := pool.QueryRow(ctx, "select holder::text, token, expires_at - make_interval(secs => $2) >= $3 from duty_holds where name = $1",
-			intakeHoldName(bus.DispatchDeliveryDurable), holdRowDay.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
+			intakeHoldName(consumernames.DispatchDeliveryDurable), holdRowDay.Seconds(), renewing).Scan(&read.holder, &read.token, &read.renewed); err != nil {
 			t.Fatalf("read the durable's hold: %v", err)
 		}
 		return read, read.renewed

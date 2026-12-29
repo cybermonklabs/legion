@@ -17,6 +17,8 @@ claude-envoy is the same design for Claude Code.
 
 - Registration and role state change only inside `src/registration-state.ts`: through its two serial queues, reconcile passes and role moves, or through a named operation it makes on purpose outside any queue, such as `refreshRegistration`.
   Each queued step goes through a handle that refuses it past the deadline or once its session is no longer open, so a pass the host left writes nothing.
+  Registration and delivery state belong to the open session, which may change during any `await`.
+  In a reconcile pass or a branch that spends a person's delivery attempt, read `sessionOpen` again after each `await` (`src/registration-state.ts`).
   Every registration goes through the extension's one `registrationLane` (`packages/envoy-client/ARCHITECTURE.md`).
   A pass's registration is checked against its pass each time it is sent, so a pass that may no longer act sends nothing.
   Each pass and its inbound-open state belong to the lane's visit, not the session id, so leaving and returning to an id reopens its relay and cannot revive an old pass.
@@ -78,7 +80,9 @@ claude-envoy is the same design for Claude Code.
   Oh My Pi gives an extension the confirmed calls only from `session_start` on, so nothing asks for them at load.
   A copied journal, such as a fork's, also holds the records of the session it was copied from, and the projection passes over those.
   A save that failed may have left its entry in the journal, so the next try confirms that entry and adds no second one.
-  A typed turn's tag names the message and not the attempt, so the row of an attempt is the one between its own acceptance and the next.
+  A typed turn's tag names the message and not the attempt, and an attempt is saved before Dispatch is asked for it, so a refused Retry can stand between a message and its line.
+  Dispatch gives a session one attempt of a message, and the line belongs to that one: the plugin knows it from the answer to its accept, and after a restart from how the other attempts ended.
+  Where two attempts are left, the line belongs to neither until a returning copy of one has asked Dispatch, and to both where Dispatch will never say, so the words show once in each case.
   A host without the confirmed calls reports a message a moment before it lists the message's entry, so the records look for that row one turn of the event loop later.
   Oh My Pi copies the whole list of entries for each call, so the records ask for it only once the journal's leaf has moved, and they find a card by the keys in its `details`, which loads no old card's text.
 

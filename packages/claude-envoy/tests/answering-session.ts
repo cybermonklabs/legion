@@ -247,6 +247,7 @@ export function useAnsweringSessions() {
       unread = 0,
       turnEnd,
       runCommand = async () => "",
+      ask = async () => ANSWER,
       nats = new FakeNats(),
       listener = {},
     }: {
@@ -255,6 +256,7 @@ export function useAnsweringSessions() {
       readonly unread?: number
       readonly turnEnd?: Promise<void>
       readonly runCommand?: () => Promise<string>
+      readonly ask?: () => Promise<string>
       readonly nats?: FakeNats
       readonly listener?: Partial<
         Pick<ChannelSessionOptions, "client" | "handoffPid" | "scheduleRetry">
@@ -396,7 +398,7 @@ export function useAnsweringSessions() {
                 ? createCodexUserTurnRouter({
                     ask: async () => {
                       asked += 1
-                      return ANSWER
+                      return await ask()
                     },
                     deliver: codex.deliver,
                     dispatch,
