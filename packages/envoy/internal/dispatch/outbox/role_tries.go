@@ -90,13 +90,9 @@ func pastRoleLimit(triedFor float64, since time.Duration) bool {
 }
 
 func (e *batchEvent) pastRoleLimit(role string, now time.Time) bool {
-	triedFor, tried := e.roleTriedFor[role]
-	return tried && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(triedFor, now.Sub(e.readAt))
+	triedFor := e.roleSends[role].TriedFor
+	return triedFor != nil && e.event.Type != model.ControllerFeedEventType && pastRoleLimit(*triedFor, now.Sub(e.readAt))
 }
-
-const roleTriedForSQL = `(select jsonb_object_agg(r.addressee, extract(epoch from now() - r.first_tried_at))
-	        from event_recipients r
-	        where r.event_id = e.id and r.addressee_kind = '` + model.RecipientKindRole + `' and r.first_tried_at is not null)`
 
 // roleRowsSQL is whether r is a row of event_recipients for event and role. It compares the names as
 // claims, since a row holds the role as the event's route spells it, and an expiry notice its claim's key.
