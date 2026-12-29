@@ -23,7 +23,6 @@
 ["TestEachShadowReadsEveryPayloadShapeProductionHolds"]	300
 ["TestEveryShadowAnswersEveryColumnOfItsTable"]	300
 ["TestParseCutRoundsDownToTheMicrosecond"]	300
-["TestTheAbsentFieldsFixtureIsAbsentFields"]	300
 ["TestTheAsOfReadOfAMessageGivesItsSendRequestKey"]	300
 ["TestTheIssueListingAtACutOrdersRanksAsThePresentDoes"]	300
 ["TestTheIssueShadowTakesTheNewestPayloadBySeqAtTheCut"]	300

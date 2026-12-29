@@ -12,7 +12,12 @@ import {
 import { basename, join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { processStarted } from "../src/codex/codex-process-reads"
-import { codexRuntime, codexRuntimesDirectory, holdCodexRuntime } from "../src/codex/codex-runtime"
+import {
+  codexRuntime,
+  codexRuntimesDirectory,
+  holdCodexRuntime,
+  putBackInstall,
+} from "../src/codex/codex-runtime"
 
 const makeDirectory = temporaryDirectories("codex-runtime")
 
@@ -47,7 +52,7 @@ function exitedPid(): number {
 }
 
 describe("codexRuntime", () => {
-  test("copies a build's dist and manifest once, under its version, and answers the same copy again", async () => {
+  test("copies a build once, under its version, and answers the same copy again", async () => {
     const { root, state } = scratch()
     const installRoot = install(root, "10.4.0", DIST)
     const copy = await codexRuntime(installRoot, state)
@@ -134,5 +139,57 @@ describe("codexRuntime", () => {
     rmSync(join(noManifest, "package.json"))
     await expect(codexRuntime(noManifest, state)).rejects.toThrow("ENOENT")
     expect(existsSync(state)).toBe(false)
+  })
+})
+
+describe("putBackInstall", () => {
+  async function deletedInstall() {
+    const { root, state } = scratch()
+    const installRoot = install(root, "10.4.0", DIST)
+    mkdirSync(join(installRoot, "hooks"))
+    writeFileSync(join(installRoot, "hooks", "hooks.json"), "{}")
+    const files = readdirSync(installRoot, { recursive: true }).sort()
+    const copy = await codexRuntime(installRoot, state)
+    rmSync(installRoot, { recursive: true })
+    return { copy, files, installRoot, root, state }
+  }
+
+  test("puts a deleted version back whole while a newer one is installed", async () => {
+    const { copy, files, installRoot, root, state } = await deletedInstall()
+    install(root, "10.10.0", DIST)
+
+    await putBackInstall(copy, installRoot)
+
+    expect(readdirSync(installRoot, { recursive: true }).sort()).toEqual(files)
+    expect(readFileSync(join(installRoot, "dist", "dispatch.js"), "utf8")).toBe("dispatch")
+    expect(readdirSync(codexRuntimesDirectory(state))).toEqual([basename(copy)])
+  })
+
+  test("leaves a version deleted when the newer one goes while the copy is made", async () => {
+    const { copy, installRoot, root, state } = await deletedInstall()
+    const newer = install(root, "10.10.0", DIST)
+    const copying = () =>
+      readdirSync(codexRuntimesDirectory(state)).some((name) => name.startsWith(".copy-"))
+
+    const putBack = putBackInstall(copy, installRoot)
+    while (!copying()) await new Promise(setImmediate)
+    rmSync(newer, { recursive: true })
+    await putBack
+
+    expect(existsSync(installRoot)).toBe(false)
+    expect(copying()).toBe(false)
+  })
+
+  test("leaves a version deleted where the plugin was uninstalled or rolled back to an older version", async () => {
+    const { copy, installRoot, root } = await deletedInstall()
+    await putBackInstall(copy, installRoot)
+    expect(existsSync(installRoot)).toBe(false)
+
+    install(root, "10.3.0", DIST)
+    await putBackInstall(copy, installRoot)
+    expect(existsSync(installRoot)).toBe(false)
+
+    await putBackInstall(copy, join(root, "removed", "10.4.0"))
+    expect(existsSync(join(root, "removed"))).toBe(false)
   })
 })

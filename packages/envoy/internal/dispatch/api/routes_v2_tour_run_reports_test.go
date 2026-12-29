@@ -1,7 +1,10 @@
+//go:build testhooks
+
 package api
 
 import (
 	"net/http"
+	"net/url"
 	"testing"
 
 	"github.com/google/uuid"
@@ -15,7 +18,7 @@ func init() { addTourSteps("run-reports", runReportTourSteps) }
 func runReportTourSteps() []tourStep {
 	const run = "/issues/{key}/runs/{run}"
 	const launches = run + "/launches/{number}"
-	const submission = run + "/report"
+	const submission = runReportSubmissionPattern
 	var steps []tourStep
 	for _, operation := range []struct {
 		method, pattern string
@@ -24,7 +27,7 @@ func runReportTourSteps() []tourStep {
 		{http.MethodPut, launches, false, false},
 		{http.MethodDelete, launches, true, false},
 		{http.MethodPut, submission, true, false},
-		{http.MethodGet, submission, true, true},
+		{http.MethodGet, run + "/report", true, true},
 		{http.MethodGet, run + "/reports/{receipt}", true, true},
 		{http.MethodPut, run + "/report-returns/{receipt}", true, true},
 		{http.MethodPut, run + "/report-applications/{receipt}", true, true},
@@ -46,12 +49,13 @@ func runReportTourSteps() []tourStep {
 				worker := tourCaller{Token: token, Broker: caller}
 				binding := report.Binding{Session: answer.Session, Start: 1, BindingID: uuid.NewString()}
 				names := map[string]string{"key": issue.Key, "run": runID, "number": "1"}
-				bind := tourRequest{Path: names, As: daemon, Body: binding}
+				bind := tourRequest{Path: names, As: daemon, Body: binding, Query: url.Values{"report_write_route": {"reports"}}}
 				if operation.bound {
 					wantStatus(t, "bind the toured run", tour.send(t, tour.requireMounted(t, http.MethodPut, launches), bind, ""), http.StatusOK)
 				}
 				facts := report.Facts{Summary: "report for the route tour", Commit: "0123456789abcdef0123456789abcdef01234567", Body: "{}"}
-				submit := tourRequest{Path: names, As: worker, Body: report.Submission{Launch: 1, BindingID: binding.BindingID, Facts: facts}}
+				submit := tourRequest{Path: names, As: worker, Key: uuid.NewString(),
+					Body: report.Submission{Launch: 1, BindingID: binding.BindingID, Facts: facts}}
 				if operation.reported {
 					accepted := wantStatus(t, "record a report for the tour", tour.send(t, tour.requireMounted(t, http.MethodPut, submission), submit, ""), http.StatusOK)
 					names["receipt"] = decodeBody[report.Receipt](t, accepted).ID

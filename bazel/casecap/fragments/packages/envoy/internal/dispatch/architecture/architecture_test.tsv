@@ -29,7 +29,7 @@
 ["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300
 ["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300
 ["TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce"]	300
-["TestAnImportPassReadsASourceAtMostHourlyAfterASuccessfulSync"]	300
+["TestAnImportPassReadsASourceHourlyAfterASuccessAndNotAfterARefusalOfItsNotes"]	300
 ["TestAnImportPassSyncsEverySourceAndGoesOnPastAFailure"]	300
 ["TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing"]	300
 ["TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds"]	300

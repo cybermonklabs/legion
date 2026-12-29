@@ -303,13 +303,3 @@ func Home(home string) []string {
 		"JJ_CONFIG=" + filepath.Join(home, "no-jj-config.toml"),
 	}
 }
-
-func Unset(t testing.TB, names ...string) {
-	t.Helper()
-	for _, name := range names {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatalf("unset %s: %v", name, err)
-		}
-	}
-}

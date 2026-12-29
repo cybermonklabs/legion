@@ -22,8 +22,8 @@ workspace_sources(
 )
 
 workspace_sources(
-    name = "go_validations",
-    kind = "go_validation",
+    name = "go_files_tree",
+    kind = "go_files",
 )
 
 workspace_sources(
@@ -131,6 +131,21 @@ harness_test(
     ],
 )
 
+# The worker image's system rc, docker/bazel.bazelrc, read by the pinned Bazel: its startup line
+# reaches the server's JVM, and JAVA_TOOL_OPTIONS reaches no server.
+harness_test(
+    name = "bazel_rc_test",
+    size = "small",
+    src = "docker/bazel-rc.test.sh",
+    data = [
+        "docker/bazel.bazelrc",
+        "//bazel/tools:bazel",
+    ],
+    deadline = 60,
+    env = {"BAZEL_RC_BAZEL": "$(rlocationpath //bazel/tools:bazel)"},
+    tags = ["block-network"],
+)
+
 # keep
 go_vet(
     name = "go_vet_e2e",
@@ -187,6 +202,16 @@ exports_files(
         "//packages/daemon/internal/workspace:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "docker/bazel.bazelrc",
+    ],
+    visibility = [
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
     ],
 )
 
