@@ -871,27 +871,19 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 }
 
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
-	settings := searchScanSettings(scan, bound)
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.deps.Store.Pool.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, setting := range settings {
-			if _, err := tx.Exec(ctx, setting); err != nil {
-				_ = tx.Rollback(context.WithoutCancel(ctx))
-				return nil, err
-			}
-		}
-		return tx, nil
-	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, strings.Join(settings, "; ")); err != nil {
-		_ = tx.Rollback(context.WithoutCancel(ctx))
-		return nil, err
+	settings := searchScanSettings(scan, bound)
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		settings = []string{strings.Join(settings, "; ")}
+	}
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+			return nil, err
+		}
 	}
 	return tx, nil
 }

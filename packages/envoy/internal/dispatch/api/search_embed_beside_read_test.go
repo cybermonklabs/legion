@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -198,10 +199,27 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	handler, database, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: trace, cutStatementBound: pastTheRun})
 	database.TextVersionsReachMargin = asOfReachMargin
 	issue := createInteractionIssue(t, handler, "BESIDE", "Sextant calibration", "The sextant drifts by a degree.")
+	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "The sextant needs oil."}, "alice")
+	embedWindowsAs(t, database, &embedder.fakeEmbedder, "message_block", "message/"+message.ID, queryVector())
+	processAllPending(t, database, embedder)
 	awaitBackgroundWrites(t, srv)
 	safeHorizon(t, srv)
 	cut := databaseCut(t, database)
 	fillTextVersionsPast(t, database, cut)
+	target := withAsOf(t, "/api/v1/search/results?q=sextant", cut)
+	read := func(response *httptest.ResponseRecorder) displaymodel.SearchResponse {
+		t.Helper()
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if answer.Degraded != "" {
+			t.Fatalf("the search answered without its query's embedding: %q", answer.Degraded)
+		}
+		answer.TookMS, answer.SearchID = 0, ""
+		return answer
+	}
+	close(embedder.gate)
+	before := read(serveSearch(handler, searchAs(target, "alice", "")))
+	testwait.Receive(t, "the first search's query embedding", embedder.entered)
+	embedder.gate = make(chan struct{})
 	mark := len(trace.recorded())
 	sent := func(part string, ended bool) int {
 		return slices.IndexFunc(trace.recorded()[mark:], func(event statementTraceEvent) bool {
@@ -209,9 +227,7 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 		})
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- serveSearch(handler, searchAs(withAsOf(t, "/api/v1/search/results?q=sextant", cut), "alice", ""))
-	}()
+	go func() { answered <- serveSearch(handler, searchAs(target, "alice", "")) }()
 	testwait.Receive(t, "the search's query embedding to start", embedder.entered)
 	testwait.Until(t, "the words to be ranked while the query embedding is held", func() (string, bool) {
 		at := sent("'standing', (select", true)
@@ -220,11 +236,18 @@ func TestASearchAtACutRanksItsWordsWhileItsQueryIsEmbedded(t *testing.T) {
 	if at := sent("meaning_ask_candidates", false); at >= 0 {
 		t.Errorf("the page's statement was sent at %d, before the query was embedded", at)
 	}
+	asOfWrite(t, handler, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, "alice")
 	close(embedder.gate)
-	response := testwait.Receive(t, "the search at the cut", answered)
-	answer := decodeBody[displaymodel.SearchResponse](t, response)
-	if answer.Degraded != "" || len(answer.Results) == 0 || answer.Results[0].ID != issue.Key {
-		t.Errorf("the search answered %+v degraded %q, want first the issue %s, unmarked", answer.Results, answer.Degraded, issue.Key)
+	held := read(testwait.Receive(t, "the search at the cut", answered))
+	after := read(serveSearch(handler, searchAs(target, "alice", "")))
+	names := func(answer displaymodel.SearchResponse, id string) bool {
+		return slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == id })
+	}
+	if !names(before, issue.Key) || !names(before, message.ID) || names(after, message.ID) {
+		t.Fatalf("the search answers %+v before the message's delete and %+v after it, want the message in the first alone", before.Results, after.Results)
+	}
+	if !reflect.DeepEqual(held, before) {
+		t.Errorf("a message deleted between the words and the page changed the answer:\ngot  %+v\nwant %+v", held, before)
 	}
 }
 
