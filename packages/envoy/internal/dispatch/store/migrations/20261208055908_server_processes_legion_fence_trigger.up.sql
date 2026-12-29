@@ -21,5 +21,4 @@
 -- rolls the attempt back and applies the migration again.
 set local lock_timeout = '500ms';
 
-create or replace trigger server_processes_legion_fence_activation before insert on public.server_processes
-  for each row execute function public.legion_fence_activation();
+select 1;
