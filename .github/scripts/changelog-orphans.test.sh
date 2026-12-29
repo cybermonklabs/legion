@@ -228,10 +228,12 @@ at_head "$envoy" packages/pi-envoy/.changie.yaml
 fold_orphans
 check 'the registered Pi Envoy prefix can publish the tracked fixture' "$([ "$rc|$out" = '0|' ] && echo true)"
 cp "$inventory" "$inventory.original"
-jq '.pi_envoy.changelog.prefix = "pi-envoy-next-v"' "$inventory.original" > "$inventory"
-fold_orphans
-check 'the early guard refuses a Pi Envoy tag prefix that the publisher cannot reserve' \
-  "$([ "$rc" = 1 ] && names pi_envoy packages/pi-envoy pi-envoy-next-v && echo true)"
+for prefix in pi-envoy-next-v pi-envoy-v1; do
+  jq --arg prefix "$prefix" '.pi_envoy.changelog.prefix = $prefix' "$inventory.original" > "$inventory"
+  fold_orphans
+  check "the early guard refuses the mismatched Pi Envoy tag prefix $prefix" \
+    "$([ "$rc" = 1 ] && names pi_envoy packages/pi-envoy "$prefix" && echo true)"
+done
 mv "$inventory.original" "$inventory"
 
 cp "$workflow" "$workflow.original"

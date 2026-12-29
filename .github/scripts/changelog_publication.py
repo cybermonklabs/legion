@@ -91,11 +91,11 @@ def check_checkout(root):
     publisher = Path(__file__).with_name("release-create.sh")
     for family, entry in inventory.items():
         prefix = entry["prefix"]
-        result = subprocess.run(["bash", publisher, "--automatic-family", prefix + "0.0.0"],
+        result = subprocess.run(["bash", publisher, "--classify-automatic-tag", prefix + "0.0.0"],
                                 capture_output=True, text=True)
-        require(result.returncode == 0 and result.stdout == family + "\n",
+        require(result.returncode == 0 and result.stdout == f"{family}\t{prefix}\n",
                 f"release family {family} for {entry['package']} has prefix {prefix!r}, "
-                "which the publisher cannot reserve for that family")
+                "which does not match the publisher's tag prefix for that family")
 
 
 if __name__ == "__main__":

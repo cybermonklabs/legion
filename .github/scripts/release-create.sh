@@ -15,12 +15,12 @@ gh_http_status() {
 }
 
 reserve=false
-automatic_family_only=false
+classify_only=false
 notes_family=
 expected_notes_digest=
-if [ "${1:-}" = --automatic-family ]; then
+if [ "${1:-}" = --classify-automatic-tag ]; then
   [ "$#" -eq 2 ] || refuse 'Supply exactly one tag to classify.'
-  automatic_family_only=true
+  classify_only=true
   shift
 elif [ "${1:-}" = --reserve ]; then
   reserve=true
@@ -33,7 +33,7 @@ elif [ "${1:-}" = --notes-digest ]; then
 fi
 [[ ${1:-} != -* ]] || refuse "Unknown option: $1"
 tag=${1:?release tag}
-if ! $automatic_family_only; then
+if ! $classify_only; then
   repo=${GITHUB_REPOSITORY:?repository}
   sha=${GITHUB_SHA:?source commit}
   [[ $tag =~ ^[a-zA-Z0-9._-]+$ && $sha =~ ^[0-9a-f]{40}$ ]] ||
@@ -41,21 +41,22 @@ if ! $automatic_family_only; then
 fi
 number='(0|[1-9][0-9]*)'
 semver="$number\\.$number\\.$number"
-automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|pi-dispatch|claude-envoy|envoy-infra)-v$semver$"
+automatic_tag="^((legion|legion-envoy|pi-envoy|pi-legion|pi-dispatch|claude-envoy|envoy-infra)-v)$semver$"
 provider_tag="^envoy-infra-aws-v$semver-infra8591\\.[1-9][0-9]*$"
 provider=false
 if [[ $tag =~ $provider_tag ]]; then
   provider=true
 elif [[ $tag =~ $automatic_tag ]]; then
-  tag_family=${BASH_REMATCH[1]//-/_}
+  tag_prefix=${BASH_REMATCH[1]}
+  tag_family=${BASH_REMATCH[2]//-/_}
 else
   refuse "Tag $tag belongs to no release family."
 fi
-if $automatic_family_only; then
+if $classify_only; then
   if $provider; then
     refuse "Tag $tag uses the provider release path."
   fi
-  printf '%s\n' "$tag_family"
+  printf '%s\t%s\n' "$tag_family" "$tag_prefix"
   exit 0
 fi
 work=$(mktemp -d)
