@@ -332,6 +332,14 @@ function PaneDocument({
 
 function noVersionChange(): void {}
 
+export function DocumentLoading({ name }: { name: string }): ReactNode {
+  return (
+    <div data-inbox-document-loading="">
+      <LoadingSkeleton label={`Opening ${name}`} />
+    </div>
+  );
+}
+
 export function DocumentPane({
   after,
   anchoredThread,
@@ -384,9 +392,7 @@ export function DocumentPane({
     }
     const drawn =
       !document.ready || artifact === undefined || user === undefined ? (
-        <div data-inbox-document-loading="">
-          <LoadingSkeleton label={`Opening ${loadingName}`} />
-        </div>
+        <DocumentLoading name={loadingName} />
       ) : (
         <PaneDocument
           anchoredThread={anchoredThread}

@@ -1757,6 +1757,9 @@ for (const press of ["click", "Enter"] as const) {
 
 test("a stopped approval says it may have been recorded", async () => {
   const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
@@ -1770,6 +1773,7 @@ test("a stopped approval says it may have been recorded", async () => {
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 
@@ -2009,6 +2013,47 @@ for (const state of ["awaiting", "approved"] as const) {
     }
   });
 }
+
+test("a change of an answered ask keeps its box in the foot held at the column's bottom", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answer = {
+    at: "2026-10-08T01:00:00Z",
+    selected: ["Ship"],
+    text: "First note",
+    user: "alice",
+  };
+  const answered = issueAsk({
+    answer,
+    options: [{ label: "Ship" }, { label: "Hold" }],
+    question: "Which release path?",
+    state: "answered",
+    thread: {
+      answers: [answer],
+      claimant: null,
+      edits: [],
+      followers: [],
+      replies: [],
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    },
+  });
+  const { view } = renderPane({ ask: answered });
+  try {
+    await user.click(await screen.findByRole("button", { name: "Change answer" }));
+    const box = await screen.findByRole("textbox", { name: "Your answer" });
+    const card = screen.getByTestId("inbox-pane").querySelector(`[data-ask-card="${answered.id}"]`);
+    const slot = card?.querySelector<HTMLElement>(":scope > [data-held-foot-slot]");
+    if (slot == null) throw new Error("the card holds no foot slot under its scroller");
+    expect(slot.contains(box)).toBe(true);
+    expect(box.closest("[data-held-foot]")).not.toBeNull();
+    expect(within(slot).getByRole("button", { name: "Save answer" })).toBeDefined();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("an approval whose document could not be read keeps both of its decisions, a send and its link to the document on the card", async () => {
   const quiet = quietConsoleError();

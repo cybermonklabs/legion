@@ -271,7 +271,7 @@ export const AskCard = memo(function AskCard({
         paneHoldsFoot &&
         head !== undefined &&
         completed === null &&
-        (displayedAsk.state === "open" || (form.answerOut && !form.changing))
+        (displayedAsk.state === "open" || form.changing || form.answerOut)
       }
       documentLink={documentLink}
       form={form}
