@@ -555,6 +555,7 @@ export function AskBody({
   const menu = useAskCardMenu({
     askBackRefused: () => askBackRefusedRef.current?.(),
     assignee: ask.issue?.assignee ?? null,
+    decisionInFoot: approvalFoot !== undefined,
     form,
     formRef,
     marks,

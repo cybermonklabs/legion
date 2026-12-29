@@ -45,7 +45,7 @@ import { replyRow, seedUnread } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { AskMoreMenu } from "./AskFrameHead";
-import { answerDraft } from "./answer-drafts";
+import { answerDraft, setAnswerPick } from "./answer-drafts";
 import {
   answeredAsk,
   type DrawnCard,
@@ -2239,15 +2239,34 @@ function NoteWrites({ children }: { children: ReactNode }): ReactNode {
   return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
 }
 
-function approvalNoteCard(ask: Ask, onAnswered: () => void): ReactNode {
+type FootDocuments = Parameters<typeof ApprovalRequestReview>[0]["documents"];
+
+const APPROVED_DOCUMENTS: FootDocuments = [
+  {
+    document: { artifact_id: "artifact-1", name: "spec.md", requested_version: 12, version: 12 },
+    state: "approved",
+  },
+];
+
+const STORED_PICK = { held: false, other: false, selected: ["Approve"] };
+
+function approvalNoteCard(
+  ask: Ask,
+  onAnswered: () => void,
+  {
+    approvalAwaits,
+    documents = NOTE_DOCUMENTS,
+  }: { approvalAwaits?: boolean; documents?: FootDocuments } = {}
+): ReactNode {
   return (
     <NoteWrites>
       <AskCard
+        approvalAwaits={approvalAwaits}
         approvalFoot={(note) => (
           <ApprovalRequestReview
             artifact={noteDocument(ask.id)}
             ask={ask as unknown as InboxRow}
-            documents={NOTE_DOCUMENTS}
+            documents={documents}
             look="foot"
             note={note}
             onAnswered={onAnswered}
@@ -2322,6 +2341,42 @@ test("an approval Dispatch refused keeps its note in the box", async () => {
     expect(await scope.findByText("Dispatch refused this approval.")).toBeInTheDocument();
     expect(answerDraft(open.id)).toBe(APPROVAL_NOTE);
     expect(scope.getByRole("textbox", NOTE)).toHaveValue(APPROVAL_NOTE);
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
+test("Ctrl+Enter in an approval's note box replies, and sends no approval, while a pick the foot never drew is stored", async () => {
+  const user = userEvent.setup();
+  const open = { ...approvalAsk(), id: "ask-stored-pick-key" };
+  const answer = answerAskAnswers().mockImplementation(() => Promise.withResolvers<Ask>().promise);
+  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  setAnswerPick(open.id, STORED_PICK);
+  const drawn = renderCard(approvalNoteCard(open, () => {}));
+  const scope = within(drawn.view.container);
+  try {
+    await user.type(await scope.findByRole("textbox", NOTE), APPROVAL_NOTE);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await afterFrameAndTasks();
+    expect(answer).not.toHaveBeenCalled();
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: APPROVAL_NOTE });
+  } finally {
+    drawn.view.unmount();
+  }
+});
+
+test("an approval that no longer awaits review keeps its Reply while a pick the foot never drew is stored", async () => {
+  const open = { ...approvalAsk(earlierApproval), id: "ask-stored-pick-reply" };
+  setAnswerPick(open.id, STORED_PICK);
+  const drawn = renderCard(
+    approvalNoteCard(open, () => {}, { approvalAwaits: false, documents: APPROVED_DOCUMENTS })
+  );
+  const scope = within(drawn.view.container);
+  try {
+    expect(await scope.findByRole("textbox", NOTE)).toBeInTheDocument();
+    expect(scope.getByRole("button", { name: "Reply" })).toBeInTheDocument();
+    expect(scope.queryByRole("button", { name: "Approve" })).toBeNull();
   } finally {
     drawn.view.unmount();
   }
