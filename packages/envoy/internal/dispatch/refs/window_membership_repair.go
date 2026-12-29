@@ -1,0 +1,160 @@
+package refs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// WindowMembershipRepairKinds is the seed order of the release-specific membership repair.
+var WindowMembershipRepairKinds = [...]string{"document", "comment", "message", "ask"}
+
+// WindowMembershipSeedBatch describes one committed keyset page, not owner reconciliation.
+type WindowMembershipSeedBatch struct {
+	Read                  int
+	NewKind, Seeded, Done bool
+	Held                  time.Duration
+}
+
+// SeedWindowMembershipBatch inserts independent owner debt and advances its cursor atomically.
+// It must run only after the writer barrier; ordinary window stamps cannot certify this repair.
+func SeedWindowMembershipBatch(ctx context.Context, pool *store.Pool, limit int) (WindowMembershipSeedBatch, error) {
+	if limit < 1 {
+		return WindowMembershipSeedBatch{}, fmt.Errorf("seed window membership: limit must be positive")
+	}
+	started := time.Now()
+	var batch WindowMembershipSeedBatch
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return batch, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+		return batch, err
+	}
+	var kind int
+	var after *string
+	var drained, done bool
+	if err := tx.QueryRow(ctx, `select seed_kind, after_id::text, writers_drained_at is not null,
+		completed_at is not null from embedding_window_membership_repair where id for update`).Scan(
+		&kind, &after, &drained, &done); err != nil {
+		return batch, err
+	}
+	batch.Done, batch.Seeded = done, kind == len(WindowMembershipRepairKinds)
+	if !done && !batch.Seeded {
+		if !drained {
+			return batch, errors.New("window membership writers have not drained")
+		}
+		table := [...]string{"artifacts", "comments", "messages", "asks"}[kind]
+		var last *string
+		if err := tx.QueryRow(ctx, `with page as materialized (
+			select id from `+table+` where ($1::uuid is null or id > $1::uuid)
+			order by id limit $2
+		), owed as (
+			insert into embedding_window_membership_owed (kind, id)
+			select $3, id from page on conflict do nothing
+		)
+		select count(*), (array_agg(id order by id desc))[1]::text from page`, after, limit,
+			WindowMembershipRepairKinds[kind]).Scan(&batch.Read, &last); err != nil {
+			return batch, err
+		}
+		batch.NewKind = batch.Read < limit
+		if batch.NewKind {
+			kind++
+			last = nil
+		}
+		if _, err := tx.Exec(ctx, `update embedding_window_membership_repair
+			set seed_kind = $1, after_id = $2::uuid where id`, kind, last); err != nil {
+			return batch, err
+		}
+		batch.Seeded = kind == len(WindowMembershipRepairKinds)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return batch, err
+	}
+	batch.Held = time.Since(started)
+	return batch, nil
+}
+
+// WindowMembershipOwners reads independent debt in key order so a deferred owner cannot pin a pass.
+func WindowMembershipOwners(ctx context.Context, q store.Queryer, kind, after string, limit int) ([]string, error) {
+	rows, err := q.Query(ctx, `select id::text from embedding_window_membership_owed
+		where kind = $1 and id > $2::uuid order by id limit $3`, kind, uuidAfter(after), limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// SettleWindowMembership must share the successful reconstruction's owner-locked transaction.
+// A terminal absent-source proof under the same owner protocol may also settle the debt.
+func SettleWindowMembership(ctx context.Context, tx pgx.Tx, kind, id string) error {
+	_, err := tx.Exec(ctx, `delete from embedding_window_membership_owed where kind = $1 and id = $2::uuid`, kind, id)
+	return err
+}
+
+// RepairItemWindowMembership distinguishes an absent source from an index that is not ready.
+// Debt settlement shares the owner's lock and the successful window write's transaction.
+func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) (bool, error) {
+	tables, err := kind.tables()
+	if err != nil {
+		return false, err
+	}
+	found, err := LockItemOwner(ctx, tx, kind, id)
+	if err != nil {
+		return false, err
+	}
+	if !found {
+		return true, SettleWindowMembership(ctx, tx, string(kind), id)
+	}
+	var exists, ready bool
+	if err := tx.QueryRow(ctx, `select exists (select from `+tables.items+` where id = $1::uuid),
+		exists (select from `+tables.state+` where `+tables.item+` = $1::uuid
+		and body_sha256 is not null and owed_at is null)`, id).Scan(&exists, &ready); err != nil {
+		return false, err
+	}
+	if !exists {
+		return true, SettleWindowMembership(ctx, tx, string(kind), id)
+	}
+	if !ready {
+		return false, markItemBlocksOwed(ctx, tx, kind, tables, id)
+	}
+	written, err := WriteItemWindows(ctx, tx, kind, id)
+	if err != nil || !written {
+		return false, err
+	}
+	return true, SettleWindowMembership(ctx, tx, string(kind), id)
+}
+
+// CompleteWindowMembership proves seeded ranges, writer drain and an empty queue under the seed lock.
+func CompleteWindowMembership(ctx context.Context, pool *store.Pool) (bool, error) {
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
+		return false, err
+	}
+	var ready, done bool
+	if err := tx.QueryRow(ctx, `select writers_drained_at is not null and seed_kind = 4,
+		completed_at is not null from embedding_window_membership_repair where id for update`).Scan(&ready, &done); err != nil {
+		return false, err
+	}
+	if ready && !done {
+		if err := tx.QueryRow(ctx, `select not exists (select from embedding_window_membership_owed)`).Scan(&done); err != nil {
+			return false, err
+		}
+		if done {
+			if _, err := tx.Exec(ctx, `update embedding_window_membership_repair set completed_at = clock_timestamp() where id`); err != nil {
+				return false, err
+			}
+		}
+	}
+	return done, tx.Commit(ctx)
+}

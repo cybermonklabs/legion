@@ -171,7 +171,83 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
 		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
 		"comment_windows_empty", "message_windows_empty", "ask_windows_empty", "meaning_vector_graphs",
+		"window_membership_repaired",
 	}
+
+	if !t.Run("window_membership_repair", func(t *testing.T) {
+		observeUnrepaired := func(label string) {
+			t.Helper()
+			probeCtx, cancel := context.WithCancel(ctx)
+			defer cancel()
+			var sample map[string]any
+			h.Record = func(label string, value any) error {
+				sample = value.(map[string]any)
+				t.Logf("%s: %+v", label, sample)
+				cancel()
+				return nil
+			}
+			if _, err := h.Warm(probeCtx, p, label); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Warm returned %v before the membership repair completed; want cancellation after observing not-ready", err)
+			}
+			for _, key := range readyProbes {
+				want := key != "window_membership_repaired"
+				if sample[key] != want {
+					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+				}
+			}
+		}
+		changed, err := database.Pool.Exec(ctx, `update embedding_window_membership_repair
+			set writers_drained_at = default, seed_kind = default, after_id = default, completed_at = default
+			where id and completed_at is not null`)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("return the server's completed membership repair to its start: changed %d rows: %v", changed.RowsAffected(), err)
+		}
+		observeUnrepaired("window-membership-unseeded")
+
+		var barrier store.WindowMembershipBarrier
+		testwait.Eventually(t, "the membership repair to see every earlier writer end", func() bool {
+			drained, err := store.DrainWindowMembershipWriters(ctx, database.Pool, &barrier)
+			if err != nil {
+				t.Fatalf("drain the earlier window writers: %v", err)
+			}
+			return drained
+		})
+		for seeded := false; !seeded; {
+			batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 10)
+			if err != nil {
+				t.Fatalf("seed the membership debt: %v", err)
+			}
+			seeded = batch.Seeded
+		}
+		owners := []string{document, items[refs.ItemComment], items[refs.ItemMessage], items[refs.ItemAsk]}
+		var owed int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_window_membership_owed
+			where id = any($1::uuid[])`, owners).Scan(&owed); err != nil || owed != len(owners) {
+			t.Fatalf("the seeded repair owes %d of the fixture's %d owners: %v", owed, len(owners), err)
+		}
+		observeUnrepaired("window-membership-owed")
+
+		documents := docs.New(docs.Deps{Store: database, Settle: time.Hour})
+		defer func() { _ = documents.Shutdown(context.Background()) }()
+		testwait.Eventually(t, "the real consumer to commit the membership repair's completion", func() bool {
+			if _, err := documents.ReconcileWindowMembership(ctx); err != nil {
+				t.Fatalf("reconcile the fixture's window membership: %v", err)
+			}
+			var completed bool
+			if err := database.Pool.QueryRow(ctx, `select completed_at is not null
+				from embedding_window_membership_repair where id`).Scan(&completed); err != nil {
+				t.Fatalf("read the committed membership completion: %v", err)
+			}
+			return completed
+		})
+		h.Record = record
+		if _, err := h.Warm(ctx, p, "window-membership-repaired"); err != nil {
+			t.Fatalf("Warm did not become ready after the real consumer completed the membership repair: %v", err)
+		}
+	}) {
+		return
+	}
+
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
 	for _, row := range []struct {

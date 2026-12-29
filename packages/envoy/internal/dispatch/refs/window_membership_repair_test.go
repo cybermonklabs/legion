@@ -1,0 +1,92 @@
+package refs
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestWindowMembershipSeedResumesCommittedPagesAndLeavesBehindCursorWritesToOrdinaryWork(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		createReferenceProject(t, tx, "CORE")
+		createReferenceIssue(t, tx, "CORE-1", "CORE")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const first = "80000000-0000-4000-8000-000000000001"
+	const second = "90000000-0000-4000-8000-000000000001"
+	write := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'CORE', 'one', 'One', 'doc', '{"kind":"user","id":"alice"}'),
+		($2, 'CORE', 'two', 'Two', 'doc', '{"kind":"user","id":"alice"}')`, first, second)
+	if _, err := SeedWindowMembershipBatch(ctx, database.Pool, 0); err == nil {
+		t.Fatal("zero page size accepted")
+	}
+	if _, err := SeedWindowMembershipBatch(ctx, database.Pool, 1); err == nil {
+		t.Fatal("seed ran before writer drain")
+	}
+	var barrier store.WindowMembershipBarrier
+	if drained, err := store.DrainWindowMembershipWriters(ctx, database.Pool, &barrier); err != nil || !drained {
+		t.Fatalf("drain: %t, %v", drained, err)
+	}
+	batch, err := SeedWindowMembershipBatch(ctx, database.Pool, 1)
+	if err != nil || batch.Read != 1 || batch.Seeded {
+		t.Fatalf("first page: %+v, %v", batch, err)
+	}
+	var after string
+	if err := database.Pool.QueryRow(ctx, `select after_id::text from embedding_window_membership_repair where id`).Scan(&after); err != nil || after != first {
+		t.Fatalf("committed cursor = %s, %v", after, err)
+	}
+	if done, err := CompleteWindowMembership(ctx, database.Pool); err != nil || done {
+		t.Fatalf("partial seed completed: %t, %v", done, err)
+	}
+	write(`insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ('10000000-0000-4000-8000-000000000001', 'CORE', 'later-behind', 'Later', 'doc', '{"kind":"user","id":"alice"}')`)
+	write(`insert into artifact_versions (artifact_id, number, markdown)
+		values ('10000000-0000-4000-8000-000000000001', 1, 'Written behind the cursor.')`)
+	for {
+		batch, err := SeedWindowMembershipBatch(ctx, database.Pool, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if batch.Seeded {
+			break
+		}
+	}
+	ids, err := WindowMembershipOwners(ctx, database.Pool, "document", "", 10)
+	if err != nil || !reflect.DeepEqual(ids, []string{first, second}) {
+		t.Fatalf("resumed debt = %v, %v", ids, err)
+	}
+	var ordinarilyOwed bool
+	if err := database.Pool.QueryRow(ctx, `select version is null and windows_owed_at is not null
+		from document_block_versions where artifact_id = '10000000-0000-4000-8000-000000000001'`).Scan(&ordinarilyOwed); err != nil || !ordinarilyOwed {
+		t.Fatalf("behind-cursor version lost ordinary work: %t, %v", ordinarilyOwed, err)
+	}
+	for _, id := range ids {
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := SettleWindowMembership(ctx, tx, "document", id); err != nil {
+				return err
+			}
+			return context.Canceled
+		}); err != context.Canceled {
+			t.Fatal(err)
+		}
+	}
+	if got, err := WindowMembershipOwners(ctx, database.Pool, "document", "", 10); err != nil || !reflect.DeepEqual(got, ids) {
+		t.Fatalf("rollback lost debt: %v, %v", got, err)
+	}
+}

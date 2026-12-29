@@ -16,6 +16,9 @@ case ${1-} in
   corpus)
     modules=("corpus_copy_test.CorpusCopyTest${2:+.$2}")
     ;;
+  corpus-membership-repair)
+    modules=(corpus_copy_test.CorpusMembershipRepairTest)
+    ;;
   corpus-server)
     modules=(corpus_copy_test.CorpusServerTest)
     ;;
@@ -27,7 +30,7 @@ case ${1-} in
              quality_gate_test quality_leave_out_test quality_output_test quality_candidates_test)
     ;;
   *)
-    echo 'usage: unittest.test.sh --list | judge | copy | corpus [method] | corpus-server | measure | quality' >&2
+    echo 'usage: unittest.test.sh --list | judge | copy | corpus [method] | corpus-membership-repair | corpus-server | measure | quality' >&2
     exit 2
     ;;
 esac

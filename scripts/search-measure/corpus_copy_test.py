@@ -51,6 +51,7 @@ else:
 PREPARATION_VERSION = 20261229073104
 FIXTURE_PREPARATION = 20991231000000
 FIXTURE_SWITCH = 20991231000001
+MEMBERSHIP_REPAIR_VERSION = 20261229174720
 FIXTURE_REMOVAL = 20991231000002
 PREPARATION_SQL = """
 CREATE TABLE public.search_upkeep_switched (id boolean PRIMARY KEY DEFAULT true CHECK (id));
@@ -233,6 +234,22 @@ class CorpusFixture(JobFixture):
             self.assertFalse((run.work / "restore-pg/postmaster.pid").exists())
             return run, str(error)
         return run, None
+
+    def round_trip(self, source, *, columns=VECTOR_COLUMNS, expected=VECTORS, rewrite=None):
+        copied = job.CopyJob(self.plan, self.writer, self.scratch, tool_tree=ROOT)
+        self.addCleanup(copied.close)
+        copied.trees[self.commit] = self.restore_tree
+        copied.database = source.database
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            port = free.getsockname()[1]
+        with patch.object(job, "PG_PORT", port - 1):
+            copied.round_trip({}, [], self.migrate, rewrite)
+        self.assertNotEqual(copied.database, source.database)
+        rows = copied.psql(f"COPY (SELECT {', '.join(columns)} FROM public.embeddings"
+                           " ORDER BY kind, id) TO STDOUT;")
+        self.assertEqual([row.split("\t") for row in rows.splitlines()],
+                         sorted(expected, key=lambda row: (row[0], row[1])))
+        return copied
 
     def waiting(self, run):
         rows = run.psql(f"SET TimeZone = 'UTC';\nCOPY (SELECT {', '.join(QUEUE_COLUMNS)} FROM public.embedding_queue"
@@ -436,22 +453,6 @@ COMMIT;
                 else:
                     self.assertIsNone(refusal)
 
-    def round_trip(self, source, *, columns=VECTOR_COLUMNS, expected=VECTORS, rewrite=None):
-        copied = job.CopyJob(self.plan, self.writer, self.scratch, tool_tree=ROOT)
-        self.addCleanup(copied.close)
-        copied.trees[self.commit] = self.restore_tree
-        copied.database = source.database
-        with socket.create_server(("127.0.0.1", 0)) as free:
-            port = free.getsockname()[1]
-        with patch.object(job, "PG_PORT", port - 1):
-            copied.round_trip({}, [], self.migrate, rewrite)
-        self.assertNotEqual(copied.database, source.database)
-        rows = copied.psql(f"COPY (SELECT {', '.join(columns)} FROM public.embeddings"
-                           " ORDER BY kind, id) TO STDOUT;")
-        self.assertEqual([row.split("\t") for row in rows.splitlines()],
-                         sorted(expected, key=lambda row: (row[0], row[1])))
-        return copied
-
     def test_a_round_trip_preserves_switched_waiting_text_dead_retries_and_permanent_record(self):
         source, refusal = self.restore(self.night(self.versions, vectors(), queue(WAITING), record(True)))
         self.assertIsNone(refusal)
@@ -529,6 +530,40 @@ COMMIT;
                                      " public.search_upkeep_kept_triggers_stand();"), "t|t")
         self.assertEqual(self.waiting(copied), [])
         self.assertEqual(self.coverage(copied), (4, 2, 2))
+
+
+class CorpusMembershipRepairTest(CorpusFixture):
+    def prepare_migrations(self):
+        super().prepare_migrations()
+        migrations = self.restore_tree / job.MIGRATIONS_DIR
+        source = ROOT / job.MIGRATIONS_DIR / f"{MEMBERSHIP_REPAIR_VERSION}_embedding_window_membership_repair.up.sql"
+        shutil.copyfile(source, migrations / source.name)
+        self.versions |= {MEMBERSHIP_REPAIR_VERSION}
+
+    def test_a_copy_restarts_database_local_membership_repair_after_loading_owners(self):
+        self.assertNotIn("embedding_window_membership_repair", job.TABLES)
+        self.assertNotIn("embedding_window_membership_owed", job.TABLES)
+        night = self.night(self.versions, vectors(), queue(WAITING), record(True))
+        write_dump(night, "artifacts",
+                   ("artifacts", ("id", "issue_key", "slug", "name", "kind", "created_by", "project_key"),
+                    [[OWNER, "ACME-1", "repair-owner", "Repair owner", "doc", "{}", "ACME"]]))
+        source, refusal = self.restore(night)
+        self.assertIsNone(refusal)
+        fresh = ("SELECT writers_drained_at IS NULL, seed_kind = 0, after_id IS NULL, completed_at IS NULL,"
+                 " NOT EXISTS (SELECT FROM public.embedding_window_membership_owed)"
+                 " FROM public.embedding_window_membership_repair WHERE id;")
+        self.assertEqual(source.psql(fresh), "t|t|t|t|t")
+        self.assertEqual(source.psql("SELECT count(*) FROM public.artifacts WHERE id = :'owner'::uuid;",
+                                    owner=OWNER), "1")
+        source.psql("UPDATE public.embedding_window_membership_repair"
+                    " SET writers_drained_at = now(), seed_kind = 4, completed_at = now() WHERE id;")
+        copied = self.round_trip(source)
+        self.assertEqual(copied.psql(fresh), "t|t|t|t|t")
+        self.assertEqual(copied.psql("SELECT count(*) FROM public.artifacts WHERE id = :'owner'::uuid;",
+                                    owner=OWNER), "1")
+        self.assertEqual(self.waiting(copied), WAITING)
+        self.assertEqual(copied.psql("SELECT completed_at IS NOT NULL"
+                                    " FROM public.embedding_window_membership_repair WHERE id;"), "f")
 
 
 class CorpusServerTest(CorpusFixture):

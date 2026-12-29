@@ -173,6 +173,11 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	if err != nil {
 		s.log().Error("dispatch: block index reconciliation", "error", err)
 	}
+	repairFull, repairErr := s.ReconcileWindowMembership(ctx)
+	if repairErr != nil && ctx.Err() == nil {
+		s.log().Error("dispatch: window membership repair", "error", repairErr)
+	}
+	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
 		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||

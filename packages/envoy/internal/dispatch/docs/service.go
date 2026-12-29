@@ -152,6 +152,7 @@ type Service struct {
 	buildCommit                 string
 	markingRule                 int
 	blockIndexBound             int
+	windowMembership            windowMembershipRepair
 	horizonOnce                 sync.Once
 	eventHorizon                *events.Horizon
 	objectPassFinished          atomic.Int64

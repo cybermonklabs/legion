@@ -186,18 +186,42 @@ After preparation, restore one complete night from that prepared schema before t
 `20261229073000_embedding_window_restore` restores current text, hash and incoming block IDs before deleting satisfied window work.
 It preserves retry state when only block membership changes and leaves unchanged rows untouched.
 While legacy rows are authoritative, waiting windows with unchanged text receive incoming block IDs there too, so activation cannot restore stale membership.
-`20261229073104_search_upkeep_switched` then records completed activation in the activation's own transaction and backfills an already active database.
+The function replacement repairs later writes; it does not revisit windows whose ordinary debt and version stamp already agree with their source.
+`20261229174720_embedding_window_membership_repair` creates separate database-local repair progress and owner debt without scanning source rows in the migration.
+After earlier transactions drain, the block-index worker seeds every document, comment, message and ask in committed primary-key pages.
+It rebuilds each owner's membership from source blocks under the owner lock, then clears that owner's repair debt in the same transaction.
+An unready index keeps its repair debt and requests only that owner's ordinary indexing.
+Newer content, unsupported declared schema, unrelated read errors and reconstruction disagreement keep their debt.
+An unloadable, outside-schema or absent-state document can settle with no blocks only when its supported latest version already has a current zero-row index under the owner lock.
+Retired documents use their latest stored version without changing their held index; a never-indexed retired document settles without reading its text or rewriting historical windows.
+Reconstruction errors never become empty windows without that explicit terminal proof.
+The pass runs after ordinary indexing and windows, so new edits continue while inherited rows are repaired.
+Repair completion requires the writer drain, all four seeded ranges and no remaining owner debt; a cleared ordinary marker alone proves none of these.
+The pass preserves retry, dead and age fields when text is unchanged, and a vector already current for the reconstructed text needs no embedding call.
+`20261229073104_search_upkeep_switched` records completed activation in the activation's own transaction and backfills an already active database.
 The older trigger functions and compatibility probe keep their preceding behavior.
 The permanent record alone does not stop their work.
 
 Do not delete the record during a reset or image rollback.
 Its presence says that an older embedding or coverage shape can have missed later writes.
-The preparation down files refuse once it exists; rolling back an application image needs no schema downgrade.
+The switch-record and window-writer down files refuse once it exists; rolling back an application image needs no schema downgrade.
 Before the switch, undo the record migration before the writer repair.
+Remove membership-repair schema only after every consumer of that schema has stopped.
 
 Before a later deployment changes the compatibility probe, record the applied writer-repair version and database time after its commit.
 From a fresh authorized connection, confirm that no serving transaction started before that time remains, no prepared transaction remains, and no non-idle virtual-transaction holder has an unobservable start.
 An invocation already open can retain the earlier window-writer body, so migration ancestry alone does not prove that every writer uses the repair.
+The inherited-data pass captures virtual transaction IDs after migration and commits its drain before seeding.
+It treats activity it cannot inspect as a possible writer and waits for current-database prepared transactions too.
+A restart before that drain commits captures the possible writers again.
+An older application image normally invokes the replaced SQL function on its next call; an invocation already running can still finish its earlier body.
+Do not replace the separate deployment writer-drain proof with a migration timestamp or a completed ordinary window marker.
+
+Confirm `completed_at is not null`, `writers_drained_at is not null` and `seed_kind = 4` in `embedding_window_membership_repair`, with no row in `embedding_window_membership_owed`, before qualifying inherited membership.
+The repair does not reset search-upkeep activation or change project labels.
+Compatible corpus restore omits both repair tables from copied data and replays the migration to create fresh unfinished progress before loading owners.
+Start the worker only after that load, so an empty pre-load database cannot complete the pass on behalf of the restored owners.
+Browser reset preserves the singleton but deletes all source owners and their repair debt together; later scenarios use the repaired writer and ordinary indexing.
 
 ### Ranking and paging
 

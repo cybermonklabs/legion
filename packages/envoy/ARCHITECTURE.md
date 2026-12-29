@@ -191,6 +191,13 @@ The three share one module, which pins their dependency versions, and one image;
   The activation writes its record in the same transaction, and preparation preserves every older upkeep function and its compatibility probe.
   Restore tooling must preserve queued text and the record before a schema begins recording activation.
   The window writer is repaired in a separate deployment before any later compatibility-probe replacement, because an invocation already open can retain the preceding function body.
+  The block-index worker separately repairs inherited window membership after those earlier transactions drain.
+  Its database-local singleton records drain, keyset seed position and completion; independent owner debt survives older writers clearing ordinary markers.
+  A successful reconstruction and its debt settlement share the owner-locked read-committed transaction.
+  A recognized unreadable or absent-state document may clear stale windows only with supported schema and a locked current zero-block index; other failed reconstructions retain debt.
+  A retired document can retain an older block index, so its readable latest-version windows need not equal that older index; a never-indexed retirement settles without reading document state or rewriting windows.
+  Completion requires every seed range and an empty debt table under the seed lock.
+  Corpus restore replays the migration for fresh unfinished progress rather than copying completion from another database.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.

@@ -208,6 +208,7 @@ sql	refs/comment_nodes.go	CommentWrite.Queue	update comments#1	W129	`CommentWrit
 call	refs/decision_nodes.go	DecisionIndexing.Queue	graphstore.QueueNodes#1	W62	`refs.PlanDecisionNodes` (`refs/decision_nodes.go:485`) → `DecisionIndexing.Queue` (`:593`
 sql	refs/one_source_seed.go	oweOneSourceQuery	insert into refs_one_source_seed_owed#1	W144	`oweOneSourceQuery` → `SeedOneSourceBatch`
 sql	refs/rebuild.go	RebuildMarkStatement	insert into document_block_versions#1	W52	`RebuildMarkStatement` (`refs/rebuild.go:169-175`)
+sql	refs/window_membership_repair.go	SeedWindowMembershipBatch	insert into embedding_window_membership_owed#1	W145	`refs/window_membership_repair.go:SeedWindowMembershipBatch`
 migration	store/migrations/0009_project_artifacts.up.sql	-	-	W140	`store/migrations/0009_project_artifacts.up.sql:23`
 migration	store/migrations/0029_ask_followers.up.sql	-	-	W140	`store/migrations/0029_ask_followers.up.sql:12-23`
 migration	store/migrations/0035_drop_action_asks.up.sql	-	-	W140	`store/migrations/0035_drop_action_asks.up.sql:6`

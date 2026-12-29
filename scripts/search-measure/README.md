@@ -629,7 +629,9 @@ bazel test //scripts/search-measure:unittest_corpus_test --test_output=all
 Each target keeps the 60-second budget.
 The target starts its own PostgreSQL 18 server and runs the shipped `corpus-copy.sh` through `CopyJob.restore`.
 Its migration tree copies only production migrations before `20261229073104`, then adds explicit scratch fixtures for the permanent record, the switched compatibility probe and physical removal.
-It does not read future production migrations or require them to exist.
+Those cases do not read later production migrations or require them to exist.
+The separate `unittest_corpus_membership_repair_test` adds the real `20261229174720` repair migration to that fixture tree.
+It loads owners before a server starts and round-trips completed source repair state, requiring fresh unfinished repair progress at the destination.
 The cases retain waiting text, retry/dead state and the permanent record across restore and identity reset; distinguish legacy from queue-authoritative coverage; refuse split or incomplete dumps; and check legacy bucket ordering.
 The removal cases also rewrite identity with the old coverage tables absent and round-trip the contracted source through real `pg_dump`.
 Migration replay can recreate retired objects, so those assertions distinguish replay from the later identity change on an already retired database.

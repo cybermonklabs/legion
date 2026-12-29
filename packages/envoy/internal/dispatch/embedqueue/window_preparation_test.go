@@ -25,9 +25,35 @@ func openPreparedWindowDatabase(t *testing.T) *store.Store {
 		if err != nil {
 			return err
 		}
+		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
 		return database.MigrateThrough(ctx, 20261229073104)
 	})
+}
+
+func seedPreparedWindowDocument(t *testing.T, database *store.Store, projectKey, projectName, slug, name, owner string) func(secondID, paragraph string) {
+	t.Helper()
+	mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ($1, $2, 'alice')`, projectKey, projectName)
+	mustExec(t, database.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1::uuid, $2, $3, $4, 'doc', '{"kind":"user","id":"alice"}')`, owner, projectKey, slug, name)
+	mustExec(t, database.Pool, `insert into document_block_versions (artifact_id, version, windows_owed_at)
+		values ($1::uuid, 1, now())`, owner)
+	return func(secondID, paragraph string) {
+		t.Helper()
+		markdown, blocks := documentOf(
+			[3]string{"first", "paragraph", "The first paragraph."},
+			[3]string{secondID, "paragraph", paragraph},
+		)
+		ctx := t.Context()
+		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+			if err := store.LockOwner(ctx, tx, store.ArtifactOwner(owner)); err != nil {
+				return err
+			}
+			return refs.WriteDocumentWindows(ctx, tx, owner, markdown, blocks)
+		}); err != nil {
+			t.Fatalf("write the document windows through refs: %v", err)
+		}
+	}
 }
 
 func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
@@ -44,26 +70,7 @@ func TestPreparedRefsWindowEmbedsCurrentTextAfterAModelChange(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
 			database := openPreparedWindowDatabase(t)
-			mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ('MODW', 'Model windows', 'alice')`)
-			mustExec(t, database.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
-				values ($1::uuid, 'MODW', 'prepared-notes', 'Prepared notes', 'doc', '{"kind":"user","id":"alice"}')`, owner)
-			mustExec(t, database.Pool, `insert into document_block_versions (artifact_id, version, windows_owed_at)
-				values ($1::uuid, 1, now())`, owner)
-			write := func(secondID, paragraph string) {
-				t.Helper()
-				markdown, blocks := documentOf(
-					[3]string{"first", "paragraph", "The first paragraph."},
-					[3]string{secondID, "paragraph", paragraph},
-				)
-				if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-					if err := store.LockOwner(ctx, tx, store.ArtifactOwner(owner)); err != nil {
-						return err
-					}
-					return refs.WriteDocumentWindows(ctx, tx, owner, markdown, blocks)
-				}); err != nil {
-					t.Fatalf("write the document windows through refs: %v", err)
-				}
-			}
+			write := seedPreparedWindowDocument(t, database, "MODW", "Model windows", "prepared-notes", "Prepared notes", owner)
 			write("old", "The stored current paragraph.")
 			activateTestQueue(t, database)
 			initial := newPlaceEmbedder(foreignIdentity)
@@ -155,11 +162,7 @@ func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T)
 	pendingSince := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	nextAttempt := pendingSince.Add(time.Hour)
 	wantHash := fmt.Sprintf("%x", sha256.Sum256([]byte(currentText)))
-	mustExec(t, database.Pool, `insert into projects (key, name, default_assignee) values ('WAIT', 'Waiting windows', 'alice')`)
-	mustExec(t, database.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1::uuid, 'WAIT', 'waiting-notes', 'Waiting notes', 'doc', '{"kind":"user","id":"alice"}')`, owner)
-	mustExec(t, database.Pool, `insert into document_block_versions (artifact_id, version, windows_owed_at)
-		values ($1::uuid, 1, now())`, owner)
+	writeWindow := seedPreparedWindowDocument(t, database, "WAIT", "Waiting windows", "waiting-notes", "Waiting notes", owner)
 	var beforeSwitch bool
 	if err := database.Pool.QueryRow(ctx, `select public.search_upkeep_kept_triggers_stand()
 		and activated_at is null and not exists (select from search_upkeep_switched)
@@ -168,18 +171,7 @@ func TestPreparedWaitingWindowKeepsIncomingCoversThroughActivation(t *testing.T)
 	}
 	write := func(secondID string) {
 		t.Helper()
-		markdown, blocks := documentOf(
-			[3]string{"first", "paragraph", "The first paragraph."},
-			[3]string{secondID, "paragraph", "The waiting paragraph."},
-		)
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if err := store.LockOwner(ctx, tx, store.ArtifactOwner(owner)); err != nil {
-				return err
-			}
-			return refs.WriteDocumentWindows(ctx, tx, owner, markdown, blocks)
-		}); err != nil {
-			t.Fatalf("write the waiting document windows through refs: %v", err)
-		}
+		writeWindow(secondID, "The waiting paragraph.")
 	}
 	requireStates := func(stage, secondID, state string) {
 		t.Helper()

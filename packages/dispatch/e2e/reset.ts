@@ -116,6 +116,7 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  "embedding_window_membership_owed",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "embedding_queue",
@@ -330,6 +331,8 @@ const kept: Readonly<Record<string, string>> = {
     "the 65,536 slots migration 20261224030048 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
   search_upkeep_switched:
     "the permanent record of completed search-upkeep activation, written with search_upkeep_state by its activation trigger: clearing temporary activation state cannot make the older embedding and coverage shape current again, so a reset preserves this record across later compatibility-probe changes and image rollback (search_upkeep_has_switched)",
+  embedding_window_membership_repair:
+    "the database-local inherited-window repair cursor and completion record: the reset deletes every source and its independent debt together, so retained seed progress covers no surviving old owner; later scenarios use the repaired writer and ordinary indexing, never copied completion for inherited data",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_process_version_forms:
@@ -397,7 +400,7 @@ const kept: Readonly<Record<string, string>> = {
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
   qualified_need_legacy_instances:
-    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+    "runtime identities below block schema 25, recorded by the trigger on server_processes registration (migration 20261228190652_qualified_need_activation) and intentionally retained after that registry row ends: the deployer's fence compares its inventory with this list, and no row is a scenario's",
   qualified_need_activation:
     "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
 };
