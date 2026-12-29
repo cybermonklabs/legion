@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
@@ -234,8 +235,6 @@ func TestAClaimWriteAndItsOwedWorkerEventsCommitTogether(t *testing.T) {
 	}
 }
 
-// taskThatHoldsADecision queues a task that names a person's answer for the architect of issue. confirm writes its
-// confirmation, and owed counts the decisions that the daemon still owes.
 func taskThatHoldsADecision(t *testing.T, st *store.Store, issue string) (architect supervise.Claim, confirm func(context.Context) error, owed func() int) {
 	t.Helper()
 	ctx, at := context.Background(), time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
@@ -299,6 +298,7 @@ func TestAResultWhoseCommitReplyWasLostIsQueuedOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	st.Pool().UseProject(testpg.Project)
 	w := &workflowRuntime{pool: st.Pool(), records: r.records, dispatchProject: "LEGION", stateRun: stateTestRun}
 	result := workerevent.Event{ID: "prompt_result:delivery-1.send-1", Kind: workerevent.PromptResult, Issue: "LEGION-1", Role: "implementer",
 		Session: "session-1", Delivery: "delivery-1", Send: "delivery-1.send-1", Outcome: "sent"}
