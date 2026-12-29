@@ -24,6 +24,7 @@ puts a measured load on it and writes tables of what happened.
   The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images.
   Another installed PostgreSQL 18 can be selected with `LOADTEST_PG_BINDIR`.
   Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
+  With `LOADTEST_PG_STAT_STATEMENTS=1`, for the read-limits run, it must supply contrib `pg_stat_statements` too.
   `setup` checks their control files and shared libraries through that installation's own `pg_config`.
   It also checks `pg_textsearch--1.5.1.sql`.
   The worker image recipe is `packages/daemon/docker/worker.Dockerfile`.
@@ -72,6 +73,7 @@ Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into th
 packages/envoy/loadtest/run-step.sh <name> --events <per s> --sessions <n> --requests <per s> \
   [--duration 180s] [--warmup 30s] [--grace 20s] [--event-mix <preset or kind=w,...>] \
   [--route-mix <file>] [--human 0.1] [--live <n>] [--rng-seed 1] [--xact-interval 10ms] \
+  [--readers <file>] [--preflight <command>] [--before-generators <command>] \
   [--heap-samples] [--out <dir>] \
   [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>] \
   [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>] \
@@ -87,8 +89,49 @@ Example, the 1x step:
 packages/envoy/loadtest/run-step.sh step-1x --events 4 --sessions 400 --requests 60
 ```
 
-The step name comes first. It can hold only letters, digits, `.`, `_` and `-`. Every flag takes a
-value but `--heap-samples` and `--replay`, which take none.
+The step name comes first.
+It holds at most 184 ASCII letters, digits, `.`, `_` and `-`.
+`loadgen run -name` and its default from the output directory have the same bound.
+That leaves room in Dispatch's 256-byte access-log field for the largest uint64 sequence and the longest user-agent tag without losing the request's join or conditional mode.
+Every flag takes a value but `--heap-samples` and `--replay`, which take none.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--events` | required | Writes per second. `0` sends no writes. With `--schedule`, the 1x rate. |
+| `--sessions` | required | Simulated sessions, 1 or more. A schedule does not change it. |
+| `--requests` | required | GET requests per second. `0` sends no requests. With `--schedule`, the 1x rate. |
+| `--duration` | `180s` | The measured window. More than 0. With `--schedule`, the schedule's total; a `--duration` given must equal it, or `loadgen run` refuses the step. |
+| `--warmup` | `30s` | Load before the window. Nothing in it is counted. It runs at 1x under a schedule. |
+| `--group-warmup` | `0s` | Only with a `--route-mix` whose rows run in groups: each group's warm-up, at most `--warmup`. The groups run one after another, each for its warm-up and then its judged minutes, group 1's warm-up the last of `--warmup`; the window runs from group 1's judged start to the last group's judged end, so each group's judged minutes are `--duration` less the later groups' warm-ups, over the groups. A row of a group runs in its group's span alone, a row with no group throughout, and no request of a warm-up is counted. |
+| `--grace` | `20s` | The wait for late receipts after the generators stop. |
+| `--event-mix` | `production-2026-10-26` | A preset name or `kind=weight,...`. |
+| `--route-mix` | the committed `routes-2026-10-26-1719Z.txt` | A route-mix file. It must be a file. |
+| `--readers` | `person-0` through `person-6` | One login per line. Each `person` line draws uniformly from these logins; `agent` lines still use the stack's bearer. Passed to `loadgen run`. |
+| `--preflight` | none | Bash command run after reset and before `loadgen run`, with the absolute step directory appended as its last argument. A non-zero exit refuses the step. |
+| `--before-generators` | none | Bash command run by `loadgen run` after listener setup and heartbeat start, before the generators start. A non-zero exit refuses the step. |
+| `--human` | `0.1` | The share of writes that a person makes, 0 to 1. |
+| `--live` | `max(1, round(requests × f / 30))` | Dashboard streams, each subscribed to the event feed as a dashboard tab is, with f the highest factor of `--schedule` (1 without one): 2 at 60 req/s, 20 at 600 req/s, 10 at 60 req/s under a schedule that peaks at 5x. They open `GET /ws/live`, or `GET /api/v1/events` against a build that serves no live socket. |
+| `--rng-seed` | `1` | The seed of the event, request and editor schedules. |
+| `--xact-interval` | `10ms` | The interval of the transaction-id hold sampler. `0` turns it off, for a control step without its reads. |
+| `--heap-samples` | off (no value) | Read Dispatch's heap profile every 15 s inside the window, which fills the `heap live MiB` column. Off by default: Dispatch writes the profile itself, so the read is charged to the CPU the step measures. |
+| `--out` | `$LOADTEST_ROOT/runs/<name>` | The step directory. It must not exist, or it must be empty. |
+| `--schedule` | none | The load over the window, `<factor>x:<duration>,...`. |
+| `--recovery-ref-p99` | the last three recovery windows | Only with a `--schedule` that has a drop: the reference request p99, in ms, of the recovery criterion. |
+| `--live-resume` | `0` | `1`: each live socket reconnects as the dashboard does, subscribing with `resume: {since: <last id>}`, and its reconnects are measured. |
+| `--live-stale` | `0` | Of the `--live` sockets, how many reconnect once at the restart with `since` the event 12,600 rows below the newest. Needs `--live-resume 1`, `--restart-at` and an event log of at least 12,601 rows (`stack.sh seed --min-events 13000`). |
+| `--restart-at` | none | A Go duration into the window, less than `--duration`: `stack.sh restart-dispatch` runs then. |
+| `--mention-frac` | `0` | The share of comment writes (`comment`, `anchored`, `reply`) that mention `--mentions` live sessions, 0 to 1. |
+| `--mentions` | `3` | The sessions each such comment mentions: 1 to 10, and fewer than `--sessions`. |
+| `--envoy-rtt` | none | A Go duration such as `200ms`: Dispatch's `ENVOY_URL` goes through a latency proxy with that round trip in front of the listener. `loadgen` itself reaches the listener directly. |
+| `--editors` | `0` | Browser editors on document websockets. `0` starts none. `--schedule`'s factors do not scale them. |
+| `--editor-rate` | `2` | Updates per second per editor. More than 0. |
+| `--editor-docs` | `10` | The documents the editors share: the first N seeded specs in key order. With fewer editors than documents, the editors edit only as many documents as there are editors. |
+| `--before-window` | none | An executable script, run with the step's directory once the reset has started Dispatch, before `--probe`'s probe, so that it reads the database as the reset left it, and before `loadgen run` (and before `LOADTEST_STATS_SNAPSHOT`'s first snapshot). Where it exits non-zero, Dispatch and the listener's latency proxy stop and the step is refused before its window. `polls-check.sh` is the polls steps'. |
+| `--probe` | off (no value) | Between the reset and `loadgen run`, `loadgen probe` tries once, on the clone the step measures, each write of the step's `--event-mix` and a read with each identity, and refuses the step before its window when one fails. Not a replay flag. |
+
+Rates are used as given. `0` is a real zero. The event, request and editor schedules are open-loop
+Poisson from the RNG seed, so two runs of one step with one seed offer the same arrivals. Without
+`--schedule`, a step draws exactly the arrivals that it drew before `--schedule` existed.
 
 `run-step.sh` does these steps in order:
 
@@ -123,6 +166,35 @@ holds the restored replay seed (`stack.sh replay-seed`'s dump), whose
 
 For a current build, use `--manifest` with the manifest of a dump prepared by **Finishing the seed's one-time fills** below.
 The default manifest's migration 114 is refused by `replay-get` before it downloads or restores the seed.
+
+```bash
+# One replay step (setup, start, replay-get, replay-prepare, reset --replay, loadgen run, tables).
+# LOADTEST_REPLAY_ISSUE names the issue the bundle's and the seed's parts are file artifacts of:
+LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05 --replay --rate 0.05 --manifest <finished-seed-manifest>
+# The same on another commit compatible with that seed's migration ledger, Dispatch on one core:
+LOADTEST_REPLAY_ISSUE=<issue> packages/envoy/loadtest/run-step.sh replay-f0.05-rev --replay --rate 0.05 --manifest <finished-seed-manifest> --dispatch-commit <rev> --gomaxprocs 1
+# What a run would send, without a stack (counts only; no issue, it downloads nothing):
+packages/envoy/loadtest/stack.sh loadgen replay-plan -replay-inputs "$LOADTEST_ROOT/replay/bundle" -replay-rate 0.05
+```
+
+**Running a replay step.** `LOADTEST_REPLAY_ISSUE=<issue> run-step.sh <name> --replay [--rate F]
+[--reads RHO] [--read-mix M] [--uploads U] [--rng-seed N] [--from D --to D] [--roster N]
+[--keys-file FILE] [--warmup D] [--gomaxprocs N] [--dispatch-commit REV] [--manifest FILE]
+[--out DIR]` runs, in order (`LOADTEST_REPLAY_ISSUE` names the issue the manifest's parts are file
+artifacts of; a `--replay` step without it is refused before anything starts):
+
+1. `stack.sh setup` (incremental). `--dispatch-commit REV` builds `envoy-dispatch` alone from REV
+   (`LOADTEST_DISPATCH_COMMIT`); a REV that names no commit is refused before anything starts.
+2. `stack.sh start`. The synthetic seed (`dispatch_seed`) and its migration check are not used.
+3. `stack.sh replay-get --manifest FILE` (default `replay-2026-10-26.json`) checks the manifest's migration against this build before downloading or restoring.
+   Current builds refuse the default seed; give a finished-seed manifest instead.
+   On repeated calls it still checks compatibility, then verifies the parts' and bundle files' hashes before reusing them.
+4. `stack.sh replay-prepare`: this build's template, made once per build.
+5. `stack.sh reset --replay`, whose `last-reset.json` it copies into the step directory.
+6. `loadgen run -source replay -events 0 -requests 0 -replay-inputs $LOADTEST_ROOT/replay/bundle`,
+   with `--rate`, `--reads`, `--read-mix`, `--uploads`, `--from`, `--to`, `--roster` and
+   `--keys-file` as `-replay-rate`, `-replay-reads`, `-replay-read-mix`, `-replay-uploads`,
+   `-replay-from`, `-replay-to`, `-replay-roster` and `-replay-keys-file`, then `loadgen tables`.
 
 **Finishing the seed's one-time fills.** Dispatch no longer runs ten one-time fills of earlier
 releases, so on a seed they never reached, the build under test leaves the seed's rows out of
