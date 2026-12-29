@@ -1,4 +1,8 @@
+import { time } from "./record-model";
+
 export type Service = "dispatch" | "github" | "broker";
+
+export const dispatchAnswerRoutes = ["/api/v1/asks/{id}/answer", "/api/v2/asks/{id}/answer"];
 
 export interface EvidenceNames {
   projects: ReadonlySet<string>;
@@ -195,6 +199,7 @@ export function recordsBody(service: Service, path: string, status: number) {
       "/api/v1/events/log",
       "/api/v2/events",
       "/api/v2/events/{id}",
+      ...dispatchAnswerRoutes,
     ].includes(path);
   if (service === "broker") return path === "/v1/requests" || path === "/v1/requests/{id}";
   return (
@@ -210,6 +215,21 @@ export function recordsBody(service: Service, path: string, status: number) {
 export function projectReply(service: Service, path: string, value: unknown, names: EvidenceNames) {
   const root = object(value);
   const items = Array.isArray(value) ? value : Array.isArray(root?.items) ? root.items : undefined;
+  if (service === "dispatch" && dispatchAnswerRoutes.includes(path)) {
+    const item = id(root?.id);
+    if (item) {
+      try {
+        return {
+          schema: "dispatch-answer",
+          item,
+          at: time(object(root?.answer)?.at, "Dispatch answer receipt time"),
+        };
+      } catch {
+        return { schema: "unexpected" };
+      }
+    }
+    return { schema: "unexpected" };
+  }
   if (service === "dispatch" && path === "/api/v1/inbox" && items) {
     const kinds = { question: 0, approval: 0, ask: 0, unknown: 0 };
     for (const item of items) kinds[kind(object(item)?.kind)]++;

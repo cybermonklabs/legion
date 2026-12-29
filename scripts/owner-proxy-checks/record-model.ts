@@ -39,6 +39,12 @@ export interface Actor {
   owner?: string;
 }
 
+export interface DispatchAnswerAct {
+  session: string | null;
+  token_id: string | null;
+  has_personal_token: boolean;
+}
+
 export interface HistoryEvent extends EvidenceItem {
   type: "event";
   source: Source;
@@ -54,6 +60,7 @@ export interface HistoryEvent extends EvidenceItem {
   source_ref?: string;
   answer_at?: string;
   answer_by?: string;
+  answer_act?: DispatchAnswerAct | null;
 }
 
 export type Snapshot = Record<string, EvidenceItem[]>;

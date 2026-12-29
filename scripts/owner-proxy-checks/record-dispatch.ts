@@ -232,6 +232,7 @@ export class DispatchRecorder {
     const actingOwner = text(a.owner);
     if (actingOwner !== null) actor.owner = actingOwner;
     const answer = payload.answer == null ? null : object(payload.answer, "Dispatch event answer");
+    const act = answer?.act == null ? null : object(answer.act, "Dispatch answer act");
     const capture = action === "close" ? prior : itemOf(evidence, this.config.owner);
     return {
       ...capture,
@@ -252,6 +253,18 @@ export class DispatchRecorder {
       source_ref: `${dispatchLog}?after=${event.id - 1}&limit=1`,
       ...(text(answer?.at) ? { answer_at: time(answer?.at, "Dispatch answer time") } : {}),
       ...(text(answer?.user) ? { answer_by: required(answer?.user, "Dispatch answer actor") } : {}),
+      ...(event.type === "ask.answered" && answer !== null
+        ? {
+            answer_act:
+              act === null
+                ? null
+                : {
+                    session: text(act.session),
+                    token_id: text(act.token_id),
+                    has_personal_token: act.token_id != null || act.token_name != null,
+                  },
+          }
+        : {}),
     };
   }
 }

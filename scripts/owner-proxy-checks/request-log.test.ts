@@ -94,6 +94,7 @@ test.each([
 ])("CLI joins concurrent writes under one credential: %s", async (_label, swapped) => {
   const firstReached = Promise.withResolvers<void>();
   const secondReached = Promise.withResolvers<void>();
+  const answerAt = new Date().toISOString();
   const upstream = Bun.serve({
     ...loopback,
     async fetch(request) {
@@ -111,11 +112,14 @@ test.each([
       if (url.pathname === `/api/v1/asks/${approvalId}/answer`) {
         firstReached.resolve();
         await secondReached.promise;
-        return Response.json({ id: approvalId, text: responsePayload }, { status: 201 });
+        return Response.json(
+          { id: approvalId, answer: { at: answerAt, text: responsePayload } },
+          { status: 201 }
+        );
       }
       if (url.pathname === `/api/v1/asks/${questionId}/answer`) {
         secondReached.resolve();
-        return Response.json({ id: questionId, text: responsePayload }, { status: 200 });
+        return Response.json({ id: questionId, answer: { at: answerAt, text: responsePayload } });
       }
       return new Response(null, { status: 404 });
     },
@@ -150,8 +154,14 @@ test.each([
     const second = send(questionId, swapped ? firstJudge : secondJudge);
     const replies = await Promise.all([first, second]);
     expect(replies.map((reply) => reply.status)).toEqual([201, 200]);
-    expect(await replies[0]?.json()).toEqual({ id: approvalId, text: responsePayload });
-    expect(await replies[1]?.json()).toEqual({ id: questionId, text: responsePayload });
+    expect(await replies[0]?.json()).toEqual({
+      id: approvalId,
+      answer: { at: answerAt, text: responsePayload },
+    });
+    expect(await replies[1]?.json()).toEqual({
+      id: questionId,
+      answer: { at: answerAt, text: responsePayload },
+    });
     const evidence = await readFile(run.log, "utf8");
     const rows = evidence
       .trim()
@@ -170,9 +180,10 @@ test.each([
         method: "POST",
       });
       expect(Number.isFinite(Date.parse(attempt.at))).toBe(true);
-      expect(rows.find((row) => row.id === attempt.id && row.phase === "response")?.status).toBe(
-        index === 0 ? 201 : 200
-      );
+      expect(rows.find((row) => row.id === attempt.id && row.phase === "response")).toMatchObject({
+        status: index === 0 ? 201 : 200,
+        reply: { schema: "dispatch-answer", item: itemId, at: answerAt },
+      });
       expect(replies[index]?.headers.get("x-request-log-id")).toBe(attempt.id);
     }
     const expected = join(dirname(run.log), "expected-judges.json");

@@ -180,6 +180,125 @@ function fixture() {
   };
 }
 
+test("Dispatch answer attribution separates the owner, cover and proxy", async () => {
+  const f = fixture();
+  const cover = "93e57aef-a0e2-7579-975a-18f948164a6a";
+  const judge = "f85127b2-dfc0-7764-af10-62d153dfd4da";
+  const grantTokenId = "fixture-owner-token-id";
+  const token = { token_id: grantTokenId, session: judge };
+  const cases = [
+    { want: "owner" },
+    { want: "other", actor: "someone@example.invalid" },
+    { want: "cover", act: { session: cover } },
+    { want: "other", act: { session: cover, token_name: "unverified token" } },
+    { want: "proxy", act: token, request: judge },
+    { want: "other", act: { ...token, token_id: "different-token" }, request: judge },
+    { want: "other", act: { ...token, session: crypto.randomUUID() }, request: judge },
+    { want: "other", act: token, request: crypto.randomUUID() },
+  ];
+  try {
+    f.dispatch(8, "issue.created", {});
+    expect(await f.run("--poll")).toMatchObject({ code: 0 });
+    const requests = [];
+    const expected: [string, string][] = [];
+    for (const [index, sample] of cases.entries()) {
+      const item = crypto.randomUUID();
+      const opened = 12 + index * 2;
+      f.dispatch(opened, "ask.opened", {
+        id: item,
+        kind: "question",
+        state: "open",
+        waiting_on: "human",
+        waiting_on_person: owner,
+      });
+      const answerAt = new Date().toISOString();
+      f.dispatch(
+        opened + 1,
+        "ask.answered",
+        {
+          id: item,
+          kind: "question",
+          state: "answered",
+          answer: {
+            at: answerAt,
+            user: sample.actor ?? owner,
+            act: sample.act,
+            text: "private answer",
+          },
+        },
+        { kind: "user", id: sample.actor ?? owner }
+      );
+      if (sample.request) {
+        requests.push({
+          id: crypto.randomUUID(),
+          service: "dispatch",
+          route: "/api/v1/asks/{id}/answer",
+          item,
+          phase: "response",
+          method: "POST",
+          status: 200,
+          credential: "owner-write",
+          judge_session: sample.request,
+          reply: { schema: "dispatch-answer", item, at: answerAt },
+        });
+      }
+      expected.push([item, sample.want]);
+    }
+    expect(await f.run("--poll")).toMatchObject({ code: 0 });
+    const source = f.read().filter((row) => row.source_type === "ask.answered");
+    expect(source).toHaveLength(cases.length);
+    const ownAnswer = source.find((row) => row.item === expected[0]?.[0]);
+    expect(ownAnswer).toHaveProperty("answer_act", null);
+    expect(source.find((row) => row.item === expected[2]?.[0])?.answer_act).toMatchObject({
+      session: cover,
+      has_personal_token: false,
+    });
+    expect(source.find((row) => row.item === expected[4]?.[0])?.answer_act).toMatchObject({
+      session: judge,
+      token_id: grantTokenId,
+      has_personal_token: true,
+    });
+    expect(readFileSync(f.output, "utf8")).not.toContain("private answer");
+    const config = `${f.output}.attribution`;
+    const log = `${f.output}.requests`;
+    writeFileSync(
+      config,
+      JSON.stringify({
+        owner,
+        cover_session: cover,
+        proxy_senders: [{ session: judge, token_id: grantTokenId, credential: "owner-write" }],
+      })
+    );
+    writeFileSync(log, requests.map((request) => JSON.stringify(request)).join("\n"));
+    const check = Bun.spawn(
+      [
+        process.execPath,
+        new URL("./dispatch-answer-check.ts", import.meta.url).pathname,
+        config,
+        f.output,
+        log,
+      ],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    const [code, output, stderr] = await Promise.all([
+      check.exited,
+      new Response(check.stdout).json(),
+      new Response(check.stderr).text(),
+    ]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: "" });
+    expect(
+      output.answers.map((row: { item: string; attribution: string }) => [
+        row.item,
+        row.attribution,
+      ])
+    ).toEqual(expected);
+    expect(output.answers[4].request_id).toBe(requests[0]?.id);
+    expect(output.answers[7].request_id).toBeUndefined();
+  } finally {
+    f.stop();
+  }
+});
+
 test.each([
   ["matching end snapshot", false],
   ["waiting pull request missing from history", true],
