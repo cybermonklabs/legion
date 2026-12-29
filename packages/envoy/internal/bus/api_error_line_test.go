@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -70,7 +71,7 @@ func TestAConsumerReadOfAMissingConsumerWritesOneAPIErrorLine(t *testing.T) {
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url}, answered(t)...)
+	client, err := ConnectOwningStream([]string{url}, answered(t, WithKeepClock(clocktest.Held()), WithStreamSubjectsRefresh(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
