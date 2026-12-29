@@ -303,6 +303,7 @@ func TestAnEventAFenceRefusesIsLeftWithItsDurable(t *testing.T) {
 			t.Parallel()
 			logs := captureIntakeLogs(t)
 			pool, ctx := deliveryTestPool(t)
+			seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 			natsClient := intakeTestClient(t)
 			entered, release := make(chan struct{}), make(chan struct{})
 			releaseRead := sync.OnceFunc(func() { close(release) })

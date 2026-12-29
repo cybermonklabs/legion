@@ -57,9 +57,7 @@ func TestARetainedRoleProbeHasOneTerminalAnswer(t *testing.T) {
 			original := session.receive(t, 1)[0]
 			requireFrames(t, []relayedFrame{original}, item)
 			awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-			expireReceiptWait(t, fake)
-			backoff := fake.Now().Add(relayPauseFirst)
-			fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+			backoff := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 			var answers probeTerminalAnswers
 			withHeldRelayFrame(t, rig, original, func(frame *relayFrame) {
 				answers.SessionAcker = frame.acker
@@ -163,9 +161,7 @@ func TestATakenOverProbeIsForgottenAndItsLateDoneCountsOnce(t *testing.T) {
 	original := session.receive(t, 1)[0]
 	requireFrames(t, []relayedFrame{original}, item)
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, holder)
-	expireReceiptWait(t, rig.fake)
-	backoff := rig.fake.Now().Add(relayPauseFirst)
-	rig.fake.AwaitArmedAt(t, "the paused relay's first probe", backoff)
+	backoff := expireReceiptWaitIntoPause(t, rig.fake, relayPauseFirst)
 	var answers probeTerminalAnswers
 	withHeldRelayFrame(t, rig.relayRig, original, func(frame *relayFrame) {
 		answers.SessionAcker = frame.acker

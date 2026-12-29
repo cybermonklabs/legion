@@ -27,6 +27,9 @@
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
+// A start waits at most five seconds for the first comparison of the list of private projects with
+// the database before it serves, so a NATS outage delays a start and stops none.
+//
 // nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //
@@ -735,8 +738,8 @@
 // with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
 // parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
 // and passes from its token case); it reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the row locks above
-// that do other work do.
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //

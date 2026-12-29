@@ -246,8 +246,8 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	}
 
 	cached := createIssueInput{Needs: json.RawMessage(`["SPELL-2","SPELL-1","SPELL-2"]`)}
-	if err := cached.validateJSONBody(nil); err != nil {
-		t.Fatalf("validateJSONBody: %v", err)
+	if err := cached.ValidateJSONBody(nil); err != nil {
+		t.Fatalf("ValidateJSONBody: %v", err)
 	}
 	resolved, err := resolveIssueWaits(cached.waits)
 	if err != nil || !slices.Equal(resolved.targets, []string{"SPELL-1", "SPELL-2"}) {
@@ -583,6 +583,18 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 			want := "invalid JSON body: " + stringListErr.Error()
 			if got == nil || got.Error() != want {
 				t.Fatalf("%s blocked_by %s: the route's refusal %v, the []string decoder's %q", route.owner, raw, got, want)
+			}
+		}
+		for _, sent := range []struct{ body, named string }{
+			{`{"blocked_by":5,"title":7}`, ".blocked_by of type "},
+			{`{"title":7,"blocked_by":5}`, ".title of type "},
+		} {
+			request := rawJSONRequest(route.method, route.path, sent.body)
+			request.Header.Set("X-Dispatch-User", "alice")
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if got := decodeBody[errorBody](t, response); response.Code != http.StatusBadRequest || got.Code != "INVALID_JSON" || !strings.Contains(got.Error, sent.named) {
+				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
 		}
 		for _, row := range []struct {

@@ -63,6 +63,17 @@ class Rig {
 const STANDS = { result: "stands" } as const;
 
 describe("the session's heartbeat", () => {
+  test("a repeat just before the regular one takes its place", () => {
+    const rig = new Rig(randomFrom(330)).on({ kind: "up" }).wait(20 * MINUTE);
+    const times = rig
+      .since()
+      .filter((what) => what.includes("beat"))
+      .map(parseFloat);
+    const gaps = times.slice(1).map((at, i) => at - (times[i] ?? 0));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(1);
+    expect(Math.max(...gaps)).toBeLessThanOrEqual(30);
+  });
+
   test("goes at once on a new connection, then every 90 seconds", () => {
     const rig = new Rig()
       .answering(STANDS)
@@ -266,4 +277,17 @@ describe("the session's heartbeat", () => {
     rig.answering({ result: "unavailable", retry_after_ms: 60 * SECOND }).on({ kind: "end" });
     expect(rig.wait(SECOND / 2).since()).toEqual(["1 end", "1.25 end", "1.5 end"]);
   });
+});
+
+test("rule 14: a heartbeat that is refused or does not fit has its answer, so the host hears no silence", () => {
+  for (const [answer, notice] of [
+    [{ result: "refused", code: "bad_request" }, "presence-refused"],
+    [{ result: "unfit", field: "directory" }, "presence-unfit"],
+  ] as const) {
+    const rig = new Rig()
+      .answering(answer)
+      .on({ kind: "up" })
+      .wait(10 * MINUTE);
+    expect(rig.since().filter((what) => what.startsWith("presence"))).toEqual([notice]);
+  }
 });
