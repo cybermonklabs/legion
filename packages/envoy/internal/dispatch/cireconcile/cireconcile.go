@@ -168,6 +168,8 @@ const (
 // Its collaborators are fields its caller sets, as redeliver.Sweeper's are, so a test passes its
 // own. One Reconciler runs one pass and one verify pass at a time.
 type Reconciler struct {
+	unreadPerPass int
+
 	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
 	// one whose read leaves a record that carries nothing or whose look into the bucket after the
 	// read's writes fails (unreadHeads, stampRead, leaveUnread),
@@ -399,6 +401,13 @@ func (r *Reconciler) deadlineClock() clock.Clock {
 		return r.passClock
 	}
 	return clock.Real()
+}
+
+func (r *Reconciler) perPass() int {
+	if r.unreadPerPass > 0 {
+		return r.unreadPerPass
+	}
+	return UnreadPerPass
 }
 
 // period is the period of the loop the pass runs in, the interval it runs the pass on:
