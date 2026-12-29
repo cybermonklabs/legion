@@ -436,5 +436,4 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # ARTIFACT_NOT_DELETABLE 409 # #6573's refusal is gone: both delete routes remove only an untouched document of an open issue again, and refuse any other ARTIFACT_NOT_UNTOUCHED or ARTIFACT_PROJECT_DOCUMENT
-# SEARCH_COVERAGE_NOT_FILLED 503 # #14158 removed the fill of the coverage counts, so the coverage route reads them without waiting
 # SEARCH_ITEMS_NOT_FILLED 503 # #14158 removed the search_items fill, so no search of the present waits for it
