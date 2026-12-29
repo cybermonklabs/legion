@@ -98,7 +98,7 @@ func afterRead(raw []byte, s standing) (verdict, error) {
 	h := a.Holder
 	switch {
 	case h == nil || h.Session != s.session:
-		if concerns {
+		if concerns || !s.wanted {
 			return verdict{do: lose, holder: h}, nil
 		}
 	case h.ClientInstanceID != s.instance:
@@ -156,7 +156,7 @@ func afterEnd(raw []byte) (verdict, error) {
 func afterRelease(raw []byte) (verdict, error) {
 	v, err := afterEnd(raw)
 	if v.do == askHolder {
-		v.do = settled
+		v.do = claimAgain
 	}
 	return v, err
 }

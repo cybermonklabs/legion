@@ -474,27 +474,25 @@ func (h *holder) stopReading() {
 }
 
 func (h *holder) drop() {
-	h.suspend()
-	h.row.giveUp()
-	h.held, h.leaseless, h.owes = false, false, false
-	delete(h.silent, native.RoleCallVerbCatchup)
-	h.dropEnds()
-	clear(h.newer)
+	h.leave()
+	h.owes = false
+	clear(h.ends)
 }
 
 func (h *holder) letGo() {
-	h.suspend()
-	h.row.giveUp()
+	h.leave()
 	h.releaseEnds()
-	h.held, h.leaseless = false, false
-	delete(h.silent, native.RoleCallVerbCatchup)
 }
 
-func (h *holder) dropEnds() {
+func (h *holder) leave() {
+	h.suspend()
+	h.row.giveUp()
+	h.held, h.leaseless = false, false
+	delete(h.silent, native.RoleCallVerbCatchup)
+	clear(h.newer)
 	for _, c := range h.ends {
 		c.stop()
 	}
-	clear(h.ends)
 }
 
 func (h *holder) lose(holder *native.RoleLeaseHolder) {
@@ -557,8 +555,7 @@ func (h *holder) keep() {
 
 func (h *holder) superseded(now time.Time) {
 	h.dead = max(h.dead, h.epoch)
-	h.drop()
-	h.releaseEnds()
+	h.letGo()
 	if !h.wanted {
 		return
 	}

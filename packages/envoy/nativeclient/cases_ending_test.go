@@ -1649,3 +1649,145 @@ func TestCase_E3_TheClaimAfterLostLeasesHasNoAnswer(t *testing.T) {
 		}
 	}
 }
+
+func TestCase_E3_TheLookAfterALossFindsTheOwnClaim(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []string{"release", "hand back", "keep"} {
+		for _, handles := range []time.Duration{0, time.Second, 4 * time.Second} {
+			t.Run(fmt.Sprintf("the host says %s, and handles the second message after %s", gone, handles), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.host.answers = func(*given) *nativeclient.Answer { return nil }
+					r.svc.store(reviewer, "one")
+					r.svc.store(reviewer, "two")
+					r.start(t)
+					after(3 * time.Second)
+					first := r.svc.leaseOf(reviewer).epoch
+					r.svc.with(func() {
+						r.svc.treat = func(q request, n int) *treatment {
+							switch {
+							case q.Verb == native.RoleCallVerbClaim && n == 2:
+								return &treatment{loseAnswer: true}
+							case q.Verb == native.RoleCallVerbReceipt && n == 1:
+								return &treatment{delay: 3 * time.Second, answer: endAnswer(native.RoleEndResultSuperseded)}
+							case q.Verb == native.RoleCallVerbRead:
+								return &treatment{delay: 3 * time.Second}
+							}
+							return nil
+						}
+					})
+					two := r.host.open(reviewer)[1]
+					r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+					after(50 * time.Millisecond)
+					r.svc.with(func() { delete(r.svc.leases, reviewer) })
+					_ = r.Claim(reviewer, false)
+					r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+					after(100 * time.Millisecond)
+					l := r.svc.leaseOf(reviewer)
+					if !tenureMine(l) || l.epoch == first {
+						t.Fatalf("the lost claim took no new lease: %+v", l)
+					}
+					switch gone {
+					case "release":
+						r.Release(reviewer)
+					case "hand back":
+						r.HandBack(reviewer)
+					}
+					after(handles)
+					r.host.answer(two, nativeclient.Handled)
+					after(5 * time.Minute)
+					if n := r.svc.unread(reviewer); n != 0 {
+						t.Errorf("%d handled messages are left; receipts %+v", n, r.svc.sent(native.RoleCallVerbReceipt, reviewer))
+					}
+					wantTexts(t, r, reviewer, "one", "two")
+					if gone == "keep" {
+						tenureReleased(t, r, reviewer)
+					} else {
+						tenureReleased(t, r, reviewer, l.epoch)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCase_E3_TheEpochIsOverAndTheOwnClaimHasTheNext(t *testing.T) {
+	t.Parallel()
+	const slowReceipt = 3 * time.Second
+	for _, run := range []struct {
+		name     string
+		play     func(t *testing.T, r *rig, one *given)
+		released int
+	}{
+		{"a new connection reads the mail beside the claim", func(t *testing.T, r *rig, one *given) {
+			r.svc.lose(nil)
+			r.svc.with(func() { delete(r.svc.leases, reviewer) })
+			r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+			r.Release(reviewer)
+			r.host.answer(one, nativeclient.Handled)
+		}, 1},
+		{"the host has released when the receipt is answered", func(t *testing.T, r *rig, one *given) {
+			r.host.answer(one, nativeclient.Handled)
+			after(50 * time.Millisecond)
+			r.svc.with(func() { delete(r.svc.leases, reviewer) })
+			_ = r.Claim(reviewer, false)
+			after(time.Second)
+			r.Release(reviewer)
+		}, 1},
+		{"the host refuses the message between the word and the look", func(t *testing.T, r *rig, one *given) {
+			r.svc.lose(nil)
+			r.svc.with(func() { delete(r.svc.leases, reviewer) })
+			r.svc.await(native.RoleCallVerbRead, reviewer, 1, 10*time.Millisecond)
+			r.host.answer(one, nativeclient.Never("too late"))
+			after(10 * time.Millisecond)
+			r.Release(reviewer)
+		}, 1},
+		{"the release of the old epoch is answered", func(t *testing.T, r *rig, one *given) {
+			r.svc.with(func() { delete(r.svc.leases, reviewer) })
+			_ = r.Claim(reviewer, false)
+			after(time.Second)
+			r.Release(reviewer)
+			r.svc.await(native.RoleCallVerbRelease, reviewer, 1, 10*time.Millisecond)
+			after(time.Second)
+			r.host.answer(one, nativeclient.Handled)
+		}, 2},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				r.start(t)
+				after(3 * time.Second)
+				first := r.svc.leaseOf(reviewer).epoch
+				r.svc.with(func() {
+					r.svc.treat = func(q request, n int) *treatment {
+						switch {
+						case q.Verb == native.RoleCallVerbClaim && n == 2:
+							return &treatment{loseAnswer: true}
+						case q.Verb == native.RoleCallVerbReceipt && n == 1 && q.Epoch == first:
+							return &treatment{delay: slowReceipt, answer: endAnswer(native.RoleEndResultSuperseded)}
+						case q.Verb == native.RoleCallVerbCatchup && q.Epoch == first:
+							return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded})}
+						case q.Verb == native.RoleCallVerbRead:
+							return &treatment{delay: time.Second}
+						}
+						return nil
+					}
+				})
+				run.play(t, r, r.host.open(reviewer)[0])
+				after(5 * time.Minute)
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("the next holder gets a message that the host is done with; receipts %+v", r.svc.sent(native.RoleCallVerbReceipt, reviewer))
+				}
+				wantTexts(t, r, reviewer, "one")
+				l, sent := r.svc.leaseOf(reviewer), r.svc.sent(native.RoleCallVerbRelease, reviewer)
+				if l.epoch == first || !l.free || len(sent) != run.released || sent[len(sent)-1].Epoch != l.epoch {
+					t.Errorf("the lease is %+v after the releases %+v, want %d and the last one for it", l, sent, run.released)
+				}
+			})
+		})
+	}
+}
