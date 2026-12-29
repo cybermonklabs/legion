@@ -475,6 +475,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	switch {
+	case session.Instance != "":
+		decided.Registration = registrationRecord("pod", session.Instance, decided.Session)
+	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
+		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
+	}
+	switch {
 	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:
 		decided.LegionOwner = legionOwner(p.exchange.Registry, session.Principal)
 	case session.Registrar != "":
@@ -533,6 +539,10 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			delete(resp.ToMap(), "scope")
 		}
 		resp.SetExtra(oauthwire.ExtraApproveRequest, answer)
+	}
+	if err := p.tellPath(ctx, request, resp, binding.ID != ""); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
 	}
 	p.oauth.WriteAccessResponse(ctx, w, request, resp)
 }
@@ -1319,11 +1329,12 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
-	createdAt, err := p.store.SignInCreatedAt(ctx, person, thumbprint)
+	signIn, createdAt, err := p.store.SignInRow(ctx, person, thumbprint)
 	if err != nil {
 		return SignInState{}, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
 	decided.AccountIssuer, decided.AccountSubject = oidc.CanonicalIssuer(issuer), subject
+	decided.PersonSignInID = signIn
 	recordCredentialCreatedAt(decided, createdAt)
 	return state, nil
 }
