@@ -132,6 +132,11 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 		{"its owner has not, and a mark of another one stands", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, standing) }, unresponsive},
 		{"its owner has not, but has written this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, standing) }, unresponsive},
 		{"its owner has not, but has ended this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, endOfA(s)) }, gone},
+		{"its owner has not, but has ended this mark, whose answer is of a later release", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			s.world.Mark(markOfA, endOfA(s))
+			put(s.T, &s.world.Links, answerOfA, `{"id":"`+standing.ID+`","state":"later"}`)
+		}, gone},
 		{"its owner has not, but has ended another mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, ended(s)) }, ""},
 		{"its owner has not, and only the answer to no mark is there", func(s *passScene) {
 			s.world.LoseMarks("owner-1")
@@ -280,6 +285,9 @@ func TestAPassNotesThatEachSuspendMarkHasItsAnswer(t *testing.T) {
 			s.world.Mark(rolelease.MarkName{Owner: "owner-2", Session: "ses_c"}, rolelease.Mark{Spoiled: true})
 		}, nil, "", true},
 		{"nobody can decode the answer to one mark", func(s *passScene) { put(s.T, &s.world.Links, answerOfA, "{}") }, nil, "", true},
+		{"a later release wrote the answer to one mark", func(s *passScene) {
+			put(s.T, &s.world.Links, answerOfA, `{"id":"`+standing.ID+`","state":"later"}`)
+		}, nil, "", true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s := newPassScene(t)
@@ -325,21 +333,26 @@ func TestAPassNotesThatEachSuspendMarkHasItsAnswer(t *testing.T) {
 		t.Errorf("after a loss of the marks the chain of a session whose mark had no answer = %+v", got)
 	}
 
-	// The pass meets a value that names no mark and stops before it replaces it. Once the end of another mark lets the
-	// key go, only a note could make the chain say that no mark ever stood.
-	s = newPassScene(t)
-	suspendedAgent(s)
-	link(t, s, "ses_b", "ses_a", "person-1")
-	put(t, &s.world.Links, answerOfA, "{}")
-	if err := s.on(storetest.Around(s.world.Stores(), refuses("Links.Write "+answerOfA))).Pass(t.Context()); err == nil || stands(s) != "" {
-		t.Errorf("a pass that cannot replace a value without an id notes %q (%v)", stands(s), err)
-	}
-	s.world.LoseMarks("owner-1")
-	s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: s.world.Now()})
-	_ = s.engine.Pass(t.Context())
-	s.world.Pass(2 * time.Hour)
-	if got := s.chain(chainOf("ses_b")); record(t, &s.world.Links, answerOfA).Found || got.Outcome != native.RoleChainOutcomeUnavailable {
-		t.Errorf("without the key and without a note the chain = %+v", got)
+	// The pass meets a value that it cannot decode, and stops before it replaces one that names no mark. Once the end of
+	// a mark lets the key go, only a note could make the chain say that no mark ever stood.
+	for value, ended := range map[string]string{
+		"{}": strings.Repeat("b", 32),
+		`{"id":"` + standing.ID + `","state":"later"}`: standing.ID,
+	} {
+		s = newPassScene(t)
+		suspendedAgent(s)
+		link(t, s, "ses_b", "ses_a", "person-1")
+		put(t, &s.world.Links, answerOfA, value)
+		if err := s.on(storetest.Around(s.world.Stores(), refuses("Links.Write "+answerOfA))).Pass(t.Context()); err == nil || stands(s) != "" {
+			t.Errorf("a pass that meets the answer %s notes %q (%v)", value, stands(s), err)
+		}
+		s.world.LoseMarks("owner-1")
+		s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, ID: ended, EndedAt: s.world.Now()})
+		_ = s.engine.Pass(t.Context())
+		s.world.Pass(2 * time.Hour)
+		if got := s.chain(chainOf("ses_b")); record(t, &s.world.Links, answerOfA).Found || got.Outcome != native.RoleChainOutcomeUnavailable {
+			t.Errorf("without the key, which held %s, and without a note the chain = %+v", value, got)
+		}
 	}
 
 	s = newPassScene(t)

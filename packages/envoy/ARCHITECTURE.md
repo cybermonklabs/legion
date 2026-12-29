@@ -650,7 +650,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   Its text counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
-  The answer to a suspend mark has no version, and counts by its `id` and its `state`.
+  The answer to a suspend mark has no version, and counts by its `id` alone.
   Whatever lies in a stream of role mail under no copy's subject, or in another role's stream, would never end, so a pass deletes it, but for the barrier of an operator's hold.
   One with the header of a copy stays and raises the alarm: a release that places copies otherwise can have stored it.
 

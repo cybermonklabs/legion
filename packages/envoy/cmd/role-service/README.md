@@ -268,6 +268,7 @@ Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `re
 Behind the auth service neither a listener nor `catchup` hears the answer of `successors` yet, since the service's grant holds no publish into their inboxes.
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call but `successors` states the caller's scope in the header `Envoy-Role-Authority`.
+Without it a `read` of a daemon or of Dispatch hears `not_allowed`, and every other call hears `unavailable`, though nothing is down.
 
 | What the service meets | What the caller hears |
 | --- | --- |
@@ -324,7 +325,7 @@ An answer whose id is 32 zeros answers no mark, and an owner ignores it.
 A value under `roles.<owner>.<session>` that this release cannot decode is judged by its `id`:
 
 - With the id of a mark it is an answer like the others: a later release can have written it.
-  Only the end of that mark takes it away, and what turns `none` into `waits` turns it too.
+  What takes the others away takes it away, and what turns `none` into `waits` turns it too.
   Until then `envoy_role_service_unreadable_records_total` counts it.
 
 - Without one the last good value of the key comes back.
@@ -422,7 +423,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_marks_read` | 1 while the last pass could read every suspend mark, else 0. The log names each mark that cannot be read. |
 | `envoy_role_service_roles_held_back` | How many held roles no soft claim can take, since the marks of the holder's `owner` are not complete. A role whose lease is lost counts by the key that keeps it for its suspended holder. Above 0 for 10 minutes: let that owner complete its marks, or do it for an owner that is gone (`envoy-infra fanout marks complete`). |
 | `envoy_role_service_unreadable_copies` | Role messages that cannot be read. Each keeps its place until an operator deletes it, and the log names its role. |
-| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an answer to a suspend mark, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. |
+| `envoy_role_service_unreadable_records_total` | Reads of a lease, a link, a suspended role's key, an answer to a suspend mark, an outcome or a group's record that the store cannot return, that has no good value left, or that this release cannot decode, and reads of [an older lease](#an-older-lease) or [an older record of a group](#an-older-record-of-a-group). Every act on that role hears `unavailable` until an operator deletes the key, which the log names. An older lease can also come right by itself. Never delete an answer (`roles.<owner>.<session>`) by hand: once its mark is lost, nothing else starts its agent for its mail ("A suspended agent"). |
 | `envoy_role_service_foreign_messages_total` | Messages that this service did not store: replaced by the last good value of a record or by `waits`, or deleted. Look in NATS for the client that has answers of the server sent to these subjects. |
 | `envoy_role_service_unplaced_messages_total` | Messages that were stored though their projects cannot be read, so that nobody gets them. The alert `envoy_role_message_unplaced` fires at once (`alerts/README.md`). |
 | `envoy_role_service_copies_passed_over_total` | How often a page left such a message out. |

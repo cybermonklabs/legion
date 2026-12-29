@@ -3,7 +3,6 @@ package roleservice
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -43,25 +42,25 @@ func (e *Engine) suspendedRole(ctx context.Context, role rolelease.Role) (*rolel
 	return &key, record.Revision, e.decoded(err)
 }
 
-// undecodable is the error of an answer that nobody can decode. id is that of the mark that it names, empty if it names
-// none.
-type undecodable struct {
-	id  string
-	err error
-}
+// undecodable is the error of an answer that nobody can decode.
+type undecodable struct{ error }
 
-func (u undecodable) Error() string { return u.err.Error() }
-
+// answer is the answer that stands under key. One that nobody can decode comes beside its undecodable error: with its id
+// alone, or as none if it names no mark. No other error comes with an answer.
 func (e *Engine) answer(ctx context.Context, key string) (*native.Answer, uint64, error) {
 	record, err := e.stores.Links.Read(ctx, key)
 	if err != nil || !record.Found {
 		return nil, record.Revision, err
 	}
 	answer, err := native.DecodeAnswer(record.Value)
-	if e.decoded(err) != nil {
-		return nil, record.Revision, undecodable{strings.TrimPrefix(marks.AnswerID(record.Value), rolelease.NoMark), fmt.Errorf("the answer at %s: %w", key, err)}
+	if e.decoded(err) == nil {
+		return &answer, record.Revision, nil
 	}
-	return &answer, record.Revision, nil
+	err = undecodable{fmt.Errorf("the answer at %s: %w", key, err)}
+	if id := marks.AnswerID(record.Value); id != "" && id != rolelease.NoMark {
+		return &native.Answer{ID: id}, record.Revision, err
+	}
+	return nil, record.Revision, err
 }
 
 func (e *Engine) writeAnswer(ctx context.Context, key string, next native.Answer, read uint64) (bool, error) {

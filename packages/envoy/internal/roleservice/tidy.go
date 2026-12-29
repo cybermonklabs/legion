@@ -63,7 +63,7 @@ func (e *Engine) tidyAnswers(ctx context.Context, answers answerNames) error {
 			return err
 		}
 		answer, revision, err := e.answer(ctx, key)
-		if err == nil && answer != nil && e.mark(ctx, names[i]).Stands == rolelease.No {
+		if answer != nil && e.mark(ctx, names[i]).Stands == rolelease.No {
 			found[i] = unmarked{key, names[i].Session, revision}
 		}
 		return err
