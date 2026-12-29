@@ -463,33 +463,39 @@ func TestAPrivateProjectOfTheSeedIsReadByItsPeopleAndNoOther(t *testing.T) {
 		t.Fatalf("WriteSeed on an empty database = %v, %v; want the seed written", written, err)
 	}
 	server := seededServer(t, database)
-	read := func(person string) int {
-		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/issues?project="+private.Key+"&limit=5", nil)
+	count := func(route, field, person string) (int, int) {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+route+"?project="+private.Key+"&limit=5", nil)
 		request.Header.Set("X-Dispatch-User", person)
 		response := httptest.NewRecorder()
 		server.ServeHTTP(response, request)
 		if response.Code != http.StatusOK {
-			return 0
+			return response.Code, 0
 		}
-		var read struct {
-			Issues []json.RawMessage `json:"issues"`
-		}
+		var read map[string]json.RawMessage
 		if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
 			t.Fatalf("decode the read of %s as %s: %v", private.Key, person, err)
 		}
-		return len(read.Issues)
-	}
-	for _, person := range append([]string{private.Owner}, private.Members...) {
-		if issues := read(person); issues == 0 {
-			t.Errorf("%s, who holds project %s, reads none of its issues", person, private.Key)
+		var rows []json.RawMessage
+		if err := json.Unmarshal(read[field], &rows); err != nil {
+			t.Fatalf("the read of %s as %s holds no %s: %s", private.Key, person, field, clip(response.Body.String()))
 		}
+		return response.Code, len(rows)
 	}
-	for _, person := range seed.People {
-		if person.Login == private.Owner || slices.Contains(private.Members, person.Login) {
-			continue
+	for _, route := range []struct{ path, field string }{{"/api/v1/issues", "issues"}, {"/api/v2/issues", "items"}} {
+		for _, person := range append([]string{private.Owner}, private.Members...) {
+			if status, rows := count(route.path, route.field, person); rows == 0 {
+				t.Errorf("GET %s answered %d and %d rows to %s, who holds project %s: the check cannot see rows at all",
+					route.path, status, rows, person, private.Key)
+			}
 		}
-		if issues := read(person.Login); issues > 0 {
-			t.Errorf("%s, who holds no part of project %s, reads %d of its issues, so they answer the questions of every task", person.Login, private.Key, issues)
+		for _, person := range seed.People {
+			if person.Login == private.Owner || slices.Contains(private.Members, person.Login) {
+				continue
+			}
+			if status, rows := count(route.path, route.field, person.Login); rows > 0 {
+				t.Errorf("GET %s answered %d and %d rows of project %s to %s, who holds no part of it",
+					route.path, status, rows, private.Key, person.Login)
+			}
 		}
 	}
 }
