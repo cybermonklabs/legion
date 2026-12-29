@@ -2049,6 +2049,51 @@ esac
                     self.assertEqual(logged, ["view --json --prefer-online @sjawhar/claude-envoy version"],
                                      f"npm stub called with wrong args: {logged}")
 
+    def test_untagged_cipher_package_plans_from_its_tracked_layout(self):
+        """A Cipher package with no prior release tag plans from git ls-files.
+        The unreleased directory must contain only .yaml Changie fragments;
+        any other tracked file (such as a .gitkeep placeholder) makes
+        release-plan.sh exit with 'Not a Changie fragment'."""
+        workspace = self.work / "cipher-plan"
+        workspace.mkdir()
+        origin = workspace / "origin.git"
+        repo = workspace / "repo"
+        git_env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null")
+        subprocess.run(["git", "init", "--bare", "--initial-branch=main", str(origin)],
+                        capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "clone", str(origin), str(repo)],
+                        capture_output=True, check=True, env=git_env)
+        shutil.copytree(SCRIPTS.parent.parent / "plugins" / "pi-cipher", repo / "plugins" / "pi-cipher",
+                         symlinks=True, ignore=shutil.ignore_patterns("BUILD.bazel", "test", "node_modules"))
+        subprocess.run(["git", "-C", str(repo), "add", "."], capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=test", "-c", "user.email=test@test",
+                         "commit", "-m", "init"], capture_output=True, check=True, env=git_env)
+        subprocess.run(["git", "-C", str(repo), "push"], capture_output=True, check=True, env=git_env)
+        notes = workspace / "notes.md"
+        bin_dir = workspace / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "gh").write_text("#!/usr/bin/env bash\nexit 1\n")
+        (bin_dir / "gh").chmod(0o755)
+        (bin_dir / "npm").write_text(
+            '#!/usr/bin/env bash\n'
+            'printf \'{"error":{"code":"E404"}}\\n\'\n'
+            'exit 1\n')
+        (bin_dir / "npm").chmod(0o755)
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "release-plan.sh"),
+             "pi-cipher-v", "plugins/pi-cipher", str(notes),
+             "--npm", "@sjawhar/pi-cipher",
+             "--content-decision", "changed"],
+            capture_output=True, text=True, cwd=str(repo),
+            env=git_env | {"GITHUB_REPOSITORY": "example/project",
+                           "PATH": f"{bin_dir}:{os.environ['PATH']}"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+        self.assertNotEqual(output.get("skip"), "true",
+                             f"expected a release, got skip: {result.stdout}")
+        self.assertRegex(output.get("version", ""), r'^\d+\.\d+\.\d+$',
+                          f"expected semver version, got: {result.stdout}")
+
 
 if __name__ == "__main__":
     unittest.main()
