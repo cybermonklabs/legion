@@ -78,8 +78,10 @@ if (!${JSON.stringify(defaultSignal)}) {
   process.on("SIGTERM", () => {
     if (childProc) {
       childProc.kill("SIGTERM");
+      childProc.on("exit", () => process.exit(exitCode));
+    } else {
+      process.exit(exitCode);
     }
-    process.exit(exitCode);
   });
 }
 
