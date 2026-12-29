@@ -183,9 +183,6 @@ func (g goingSources) addRows(rows goingReadRows, items []any) {
 	}
 }
 
-// rowDeleted says whether a row the agent read is of a comment, a message or a document that was
-// already deleted when it read it. The answer cites no such row, so it is no source of the answer:
-// recorded as one, it would withhold the whole answer from a reader who lost nothing.
 func rowDeleted(row map[string]any) bool {
 	if deleted, isFlag := row["deleted"].(bool); isFlag && deleted {
 		return true
@@ -434,9 +431,6 @@ func (s *server) goingRunSights(ctx context.Context, reader model.Actor, runs []
 	return sights, nil
 }
 
-// runWordsSights judges a run that recorded no source, which every run made before the sources
-// were recorded did, and which a run that read nothing still does. The words it shows are
-// withheld when they name an issue or a project that the reader may not see.
 func (s *server) runWordsSights(ctx context.Context, reader model.Actor, runs []string) (map[string]bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `select r.id::text, coalesce(r.words, ''),
 			coalesce((select string_agg(e.data::text, E'\n') from going_run_events e where e.run_id = r.id), '')
@@ -465,9 +459,6 @@ func (s *server) runWordsSights(ctx context.Context, reader model.Actor, runs []
 
 var goingWordsProject = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}\b`)
 
-// readableWords says whether the words of a run may be shown to the reader when no source of them
-// was recorded. An issue key or a project key that the run wrote and the question does not name
-// must be one the reader may see; the person's own words are theirs whatever happens to the project.
 func (s *server) readableWords(ctx context.Context, reader model.Actor, reply, words string) (bool, error) {
 	if strings.TrimSpace(reply) == "" {
 		return true, nil
@@ -488,8 +479,7 @@ func (s *server) readableWords(ctx context.Context, reader model.Actor, reply, w
 	var hidden bool
 	if len(issues) > 0 {
 		if err := s.deps.Store.Pool.QueryRow(ctx, `select exists (select from unnest($1::text[]) wanted(key)
-			where not exists (select from issues i where i.key = wanted.key and `+access.IssueProjectClause("i.key", "$2")+`))`,
-			issues, visibility).Scan(&hidden); err != nil || hidden {
+			where `+access.IssueKeyHiddenClause("wanted.key", "$2")+`)`, issues, visibility).Scan(&hidden); err != nil || hidden {
 			return false, err
 		}
 	}

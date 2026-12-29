@@ -176,9 +176,6 @@ func (s *server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 	return goingRunWithPlan{Run: run, Reply: reply, Plan: plan, Undoable: undoable}, true
 }
 
-// planWithoutWords takes the words out of a plan whose run was made from a source the reader may
-// no longer see. Each row keeps what it did and to what, so the person can still see which
-// changes were made and undo them, and loses the words the run wrote from that source.
 func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
 	if plan == nil {
 		return nil
@@ -186,35 +183,47 @@ func planWithoutWords(plan *goingplan.Plan) *goingplan.Plan {
 	without := *plan
 	without.Titles = nil
 	without.Rows = slices.Clone(plan.Rows)
-	for at, row := range without.Rows {
-		without.Rows[at].Arguments = argumentsWithoutWords(row.Arguments)
+	for at := range without.Rows {
+		row := &without.Rows[at]
+		row.Arguments, row.Before, row.After = withoutWords(row.Arguments), withoutWords(row.Before), withoutWords(row.After)
 		if row.Reason != "" {
-			without.Rows[at].Reason = goingWordsHidden
+			row.Reason = goingWordsHidden
 		}
 	}
 	return &without
 }
 
-// argumentsWithoutWords keeps the arguments that name a record or a field and takes out every
-// value a model wrote from what it read.
-func argumentsWithoutWords(arguments json.RawMessage) json.RawMessage {
-	var held map[string]any
-	if len(arguments) == 0 || json.Unmarshal(arguments, &held) != nil {
-		return arguments
+var goingPlanNames = []string{
+	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
+	"status", "assignee", "kind", "route", "rank", "priority_from",
+}
+
+func withoutWords(written json.RawMessage) json.RawMessage {
+	var held any
+	if len(written) == 0 || json.Unmarshal(written, &held) != nil {
+		return nil
 	}
-	for name, value := range held {
-		if _, isText := value.(string); !isText {
-			continue
-		}
-		switch name {
-		case "issue", "project", "parent", "artifact", "ask", "comment", "message", "status", "assignee", "label", "kind", "state", "slug", "id", "target":
-		default:
-			held[name] = goingWordsHidden
-		}
-	}
-	written, err := json.Marshal(held)
+	kept, err := json.Marshal(valueWithoutWords("", held))
 	if err != nil {
-		return arguments
+		return nil
 	}
-	return written
+	return kept
+}
+
+func valueWithoutWords(name string, value any) any {
+	switch value := value.(type) {
+	case string:
+		if !slices.Contains(goingPlanNames, name) {
+			return goingWordsHidden
+		}
+	case []any:
+		for at, each := range value {
+			value[at] = valueWithoutWords(name, each)
+		}
+	case map[string]any:
+		for field, each := range value {
+			value[field] = valueWithoutWords(field, each)
+		}
+	}
+	return value
 }
