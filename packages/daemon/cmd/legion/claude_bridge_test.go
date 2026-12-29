@@ -177,6 +177,7 @@ func serveClaudeDescriptionMCP(in io.Reader, out io.Writer) {
 const modelKeyCommandFileEnv = "LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"
 
 func TestClaudeModelKeyCommandFailsSafely(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, command, want string
 	}{
@@ -561,8 +562,6 @@ printf 'synthetic-model-credential-%%s\n' "$call"
 	}
 
 	checked := map[string]bool{}
-	// Claude Code's helpers can outlive the bridge. Close registration so a late helper
-	// cannot start writing a capture, then wait for those that registered before the cutoff.
 	defer func() {
 		started := filepath.Join(dir, "started")
 		if err := os.Rename(starting, started); err != nil {
@@ -585,7 +584,6 @@ printf 'synthetic-model-credential-%%s\n' "$call"
 			}
 			return pending == 0
 		})
-		// Also close the capture paths if a helper failed to finish.
 		ready := filepath.Join(dir, "ready")
 		if err := os.Rename(captures, ready); err != nil {
 			t.Fatal(err)
@@ -674,7 +672,6 @@ func nativeClaudeKeyTurns(t *testing.T, dir string, env []string, binary, flag, 
 		}
 	}()
 	frames := bufio.NewScanner(out)
-	// Claude Code can return its cached key while refreshing it asynchronously.
 	for turn := 1; turn <= 2 || refreshed != nil && ctx.Err() == nil && !refreshed(); turn++ {
 		id := fmt.Sprintf("turn-%d", turn)
 		if err := json.NewEncoder(in).Encode(shimwire.Prompt{ID: id, DeliveryID: "delivery-" + id, Message: "Say done."}); err != nil {
