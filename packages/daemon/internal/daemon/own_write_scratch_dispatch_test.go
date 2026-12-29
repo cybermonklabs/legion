@@ -304,7 +304,6 @@ func TestAnOutboxWriteFencesAnUnsettledWriteAtItsReading(t *testing.T) {
 	}
 }
 
-
 func TestTheOutboxFenceRejectsAStaleStatusWriteAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	base, token := startScratchDispatch(t)
