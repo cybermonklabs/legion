@@ -1053,7 +1053,7 @@ export function AskBody({
       </div>
     );
   const questionClass = framed
-    ? `text-sm leading-5 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
+    ? `text-sm leading-5 touch-floor:leading-6 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
     : `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const question =
     inBlock && ownWording === undefined ? null : (

@@ -426,6 +426,47 @@ test.describe("on a touch screen", () => {
       scrolls: true,
     });
     expect(await buttonTops(), "the buttons stay where they are").toEqual(before);
+// SLOW(>=2s): one question of three paragraphs seeded, its card read in the phone's reading view.
+test("on a touch floor the card's question sits on 24 px lines in the reading view @phone @phone-only", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({ project: "CARD", title: "Lease mirror" });
+  const ask = await createAsk(
+    issue.key,
+    {
+      options: OPTIONS,
+      question: [
+        QUESTION,
+        "",
+        "The ledger reads the lease before each write.",
+        "",
+        "[Upper choice](https://example.invalid/upper)\\\n[Lower choice](https://example.invalid/lower)",
+      ].join("\n"),
+    },
+    agent
+  );
+  const card = await openCard(page, 390, ask.id);
+  expect(
+    await page.evaluate(() => matchMedia("(width < 80rem) and (any-pointer: coarse)").matches),
+    "the touch floor applies"
+  ).toBe(true);
+  const paragraphs = card.locator("[data-ask-question] p");
+  await expect(paragraphs).toHaveCount(3);
+  await expect(paragraphs.last().getByRole("link", { name: "Lower choice" })).toBeVisible();
+  const drawn = await paragraphs.evaluateAll((all) =>
+    all.map((one) => {
+      const style = getComputedStyle(one);
+      return `${style.fontSize}/${style.lineHeight}`;
+    })
+  );
+  expect(drawn, "each paragraph's size and line").toEqual(["14px/24px", "14px/24px", "14px/24px"]);
+  expect(
+    Math.round((await boxOf(paragraphs.last(), "the two-line paragraph")).height),
+    "the paragraph of two links takes two 24 px lines"
+  ).toBe(48);
+});
+
   });
 });
 
