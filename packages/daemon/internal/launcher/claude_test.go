@@ -1090,7 +1090,9 @@ func pgxRows(t *testing.T, r *runKeeperRig) *pgx.Conn {
 
 func (r *runKeeperRig) claimedKeeper(conversation, claim string, generation uint64) *claudeKeeper {
 	r.t.Helper()
-	k, err := agentKeeper(r.order(conversation), r.env, "", r.log)
+	command := r.order(conversation)
+	command.Claim, command.Generation = claim, generation
+	k, err := agentKeeper(command, r.env, "", r.log)
 	if err != nil || k == nil {
 		r.t.Fatalf("the keeper of a run under a claim: %v, %v", k != nil, err)
 	}
@@ -1100,15 +1102,6 @@ func (r *runKeeperRig) claimedKeeper(conversation, claim string, generation uint
 		r.t.Fatal(err)
 	}
 	return k
-}
-
-func (r *runKeeperRig) takeClaim(k *claudeKeeper, claim string, generation uint64) {
-	r.t.Helper()
-	fence := ompsessions.KeeperFence{Claim: claim, Session: k.session, Generation: generation, Owner: "the launcher that took the claim"}
-	files := ompsessions.KeeperFiles{Transcript: k.transcript.path, Phase: k.record.path, Records: k.hostRecords.path}
-	if _, err := ompsessions.AcquireKeeper(context.Background(), r.conn, fence, files, nil); err != nil {
-		r.t.Fatal(err)
-	}
 }
 
 func (r *runKeeperRig) wantNoRow(path, when string) {
@@ -1124,20 +1117,91 @@ func (r *runKeeperRig) wantNoRow(path, when string) {
 
 func TestAClaimTakenBeforeTheFirstConversationPreventsEverySave(t *testing.T) {
 	t.Parallel()
-	r := newRunKeeperRig(t)
-	k := r.claimedKeeper("", "role-before-first", 1)
-	r.takeClaim(k, "role-before-first", 2)
-	first := r.file(claudeSession)
-	write(t, first, "{\"n\":1}\n", time.Now())
-	r.opens(k)(claudeSession)
-	r.save(k)
-	r.wantNoRow(first, "after the claim was taken before the first conversation opened")
-	appendTo(t, first, "{\"n\":2}\n")
-	r.save(k)
-	r.wantNoRow(first, "after a later save of the same conversation")
-	if !k.stale {
-		t.Error("the keeper did not stop saving for the rest of the generation")
+	for _, tc := range []struct {
+		name          string
+		opened, saved bool
+	}{
+		{name: "no conversation opened"},
+		{name: "first conversation opened but not saved", opened: true},
+		{name: "first conversation saved but not reported", opened: true, saved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			k := r.claimedKeeper("", "role-before-first", 1)
+			first := r.file(claudeSession)
+			write(t, first, "{\"n\":1}\n", time.Now())
+			if tc.opened {
+				r.opens(k)(claudeSession)
+			}
+			if tc.saved {
+				r.save(k)
+				r.wantRow(first, "{\"n\":1}\n", "before the other launcher opens")
+			}
+			r.claimedKeeper("", "role-before-first", 2)
+			held := r.row(first)
+			if !tc.opened {
+				r.opens(k)(claudeSession)
+			}
+			for range 2 {
+				appendTo(t, first, "{\"n\":2}\n")
+				r.save(k)
+				if tc.saved {
+					r.wantRow(first, held, "after an independent launcher opened the higher generation")
+				} else {
+					r.wantNoRow(first, "after an independent launcher opened the higher generation")
+				}
+			}
+			if !k.stale {
+				t.Error("the keeper did not stop saving for the rest of the generation")
+			}
+		})
 	}
+}
+
+func TestAnOrderedConversationOfANewLauncherTakesTheWholeClaim(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	old := r.claimedKeeper("", "ordered-takeover", 1)
+	write(t, r.file(claudeSession), "{\"old\":1}\n", time.Now())
+	r.opens(old)(claudeSession)
+	r.save(old)
+	next := r.claimedKeeper(nextClaudeSession, "ordered-takeover", 2)
+	write(t, r.file(nextClaudeSession), "{\"new\":1}\n", time.Now())
+	r.save(next)
+	r.wantRow(r.file(nextClaudeSession), "{\"new\":1}\n", "after the ordered replacement saves")
+	held := r.row(r.file(claudeSession))
+	appendTo(t, r.file(claudeSession), "{\"old\":2}\n")
+	r.save(old)
+	r.wantRow(r.file(claudeSession), held, "after the replacement opened a different ordered conversation")
+}
+
+func TestAHigherGenerationInTheSamePodSavesItsOwnConversation(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.claimedKeeper("", "same-pod", 1)
+	write(t, r.file(claudeSession), "{\"old\":1}\n", time.Now())
+	r.opens(first)(claudeSession)
+	r.save(first)
+	next := r.claimedKeeper("", "same-pod", 2)
+	write(t, r.file(nextClaudeSession), "{\"new\":1}\n", time.Now())
+	r.opens(next)(nextClaudeSession)
+	r.save(next)
+	r.wantRow(r.file(nextClaudeSession), "{\"new\":1}\n", "after the higher generation starts in the same pod")
+}
+
+func TestTheSameGenerationAndOwnerCanOpenTheClaimAgain(t *testing.T) {
+	t.Parallel()
+	r := newRunKeeperRig(t)
+	first := r.claimedKeeper("", "same-opening", 1)
+	write(t, r.file(claudeSession), "{\"n\":1}\n", time.Now())
+	r.opens(first)(claudeSession)
+	r.save(first)
+	again := r.claimedKeeper("", "same-opening", 1)
+	write(t, r.file(nextClaudeSession), "{\"n\":2}\n", time.Now())
+	r.opens(again)(nextClaudeSession)
+	r.save(again)
+	r.wantRow(r.file(nextClaudeSession), "{\"n\":2}\n", "after the same generation and owner open again")
 }
 
 func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards(t *testing.T) {
@@ -1151,7 +1215,7 @@ func TestALauncherWhoseClaimWasTakenKeepsNoConversationTheAdapterOpensAfterwards
 	r.save(k)
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 
-	r.takeClaim(k, "role-c", 2)
+	r.claimedKeeper("", "role-c", 2)
 	held := r.row(first)
 	appendTo(t, first, "{\"n\":2}\n")
 	write(t, second, "{\"m\":1}\n", time.Now())
@@ -1181,7 +1245,7 @@ func TestALauncherWhoseClaimWasTakenReturnsToNoConversationItLeft(t *testing.T) 
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
-	r.takeClaim(k, "role-d", 2)
+	r.claimedKeeper("", "role-d", 2)
 	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")
 	opens(claudeSession)
@@ -1223,7 +1287,7 @@ func TestALauncherWhoseClaimWasTakenWritesNothingOfEitherConversation(t *testing
 	r.wantRow(first, "{\"n\":1}\n", "while the launcher holds the claim")
 	r.wantRow(second, "{\"m\":1}\n", "while the launcher holds the claim")
 
-	r.takeClaim(k, "role-b", 2)
+	r.claimedKeeper("", "role-b", 2)
 	held := map[string]string{first: r.row(first), second: r.row(second)}
 	appendTo(t, first, "{\"n\":2}\n")
 	appendTo(t, second, "{\"m\":2}\n")
