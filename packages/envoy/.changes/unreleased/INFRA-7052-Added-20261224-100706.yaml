@@ -9,8 +9,9 @@ body: |-
   too, and the later stores still apply. Apply never makes a bucket a listener copies:
   it names a missing one with the repair `ENVOY_COPIED_BUCKET_REPAIR` selects and exits 1, and the
   topology grant no longer holds their creates. Its first request probes whether its grant holds
-  the create of `ENVOY_CI_EVENTS`, and it exits without acting unless the probe shows the grant its
-  pod input expects. A run whose connection to the hub ends exits 1 and connects to no other of its
+  the create of `ENVOY_CI_EVENTS`, and it exits without acting unless the probe shows the grant that
+  its cut state and its hold expect: the pre-cut grant before the cut, the post-cut grant after it,
+  and either one after the cut while the reserved rows are held. A run whose connection to the hub ends exits 1 and connects to no other of its
   `--servers`, and so do `check` and `deny-check`.
   With `ENVOY_TOPOLOGY_REPORT` set it records its run, digest, result, refused
   and owed differences and `job-hold` in that ConfigMap. A create of `ENVOY_NOTIFICATIONS` carries

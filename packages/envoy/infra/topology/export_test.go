@@ -114,8 +114,8 @@ func ShortenProbeWait(t *testing.T, wait time.Duration) {
 	t.Cleanup(func() { probeWait = held })
 }
 
-// ExpectedGrantOf is the grant the pod input env expects, "pre-cut" or "post-cut", or "" where the
-// run exits without acting, read as apply reads its environment.
+// ExpectedGrantOf is the grant the pod input env expects, "pre-cut", "post-cut" or "either", or ""
+// where the run exits without acting, read as apply reads its environment.
 func ExpectedGrantOf(env map[string]string) (string, error) {
 	input, err := readPodInput(func(key string) (string, bool) {
 		value, ok := env[key]
@@ -128,18 +128,16 @@ func ExpectedGrantOf(env map[string]string) (string, error) {
 		return "pre-cut", nil
 	case input.expect == postCut:
 		return "post-cut", nil
+	case input.expect == eitherGrant:
+		return "either", nil
 	}
 	return "", nil
 }
 
-// WrittenRecord is the record a run leaves after its first write, with its job-hold where
-// generations is not nil, and its end write over changes and err.
-func WrittenRecord(runID, digest, hold string, generations map[string]int64, changes []reconcile.Change, err error) map[string]string {
-	var held *jobHold
-	if generations != nil {
-		held = &jobHold{Hold: hold, RunID: runID, Generations: generations}
-	}
-	return endData(startData(nil, runID, digest, held), outcomeOf(changes, err))
+// WrittenRecord is the record a run leaves after its first write and its end write over changes and
+// err.
+func WrittenRecord(runID, digest, hold string, changes []reconcile.Change, err error) map[string]string {
+	return endData(startData(nil, runID, digest, hold), outcomeOf(changes, err))
 }
 
 var NewRunID = newRunID

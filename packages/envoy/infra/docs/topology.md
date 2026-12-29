@@ -257,19 +257,22 @@ usage error:
 
 | Variable | Values |
 | --- | --- |
-| `ENVOY_TOPOLOGY_AUTH_SWITCH` | `on`, `off`, `mixed`; empty or unset is no switch value |
 | `ENVOY_TOPOLOGY_STAND_UP` | `1`, or unset |
 | `ENVOY_TOPOLOGY_CUT_STATE` | `set` or `unset`; unset means the render predates the pod input |
 | `ENVOY_TOPOLOGY_REPORT` | `<namespace>/<name>` of the record's ConfigMap, or unset; `envoy-deny-proofs` is read in its namespace |
-| `ENVOY_TOPOLOGY_AUTH_GENERATIONS` | `<namespace>/<deployment>=<generation>`, comma-separated; read only with `ENVOY_TOPOLOGY_REPORT` |
 | `ENVOY_TOPOLOGY_AUTH_CONF` | `<namespace>/<name>` of the ConfigMap whose key `auth.conf` holds the hub's static users, read by name; `deny-check` alone reads it, and unset is a fault of every protected family |
 | `ENVOY_TOPOLOGY_ACCOUNTS_BLOCK` | `none` where the render holds no accounts block, or the 64 lowercase hex digits of the applied block, which the key `layout` of `envoy-deny-proofs` must name; `deny-check` alone judges it, and unset is a fault of every protected family |
 
-The first rule that matches names the grant the run expects: the stand-up value, the grant of the
-cut state it passes (post-cut where `set`, pre-cut where `unset`); the cut state `unset` with no
-switch value, a stack with no auth callout, the pre-cut grant; the cut state `set` with no switch
-value, or all three absent, none; the switch `on`, the post-cut grant; `off`, the pre-cut grant;
-`mixed`, none.
+The cut state, the stand-up value and `ENVOY_TOPOLOGY_HOLD` name the grant the run expects:
+
+| Cut state | Stand-up value | Hold | The run expects |
+| --- | --- | --- | --- |
+| `unset`, a stack that has not cut or has no auth callout | any | any | the pre-cut grant |
+| `set` | `1` | any | the post-cut grant |
+| `set` | none | `off` | the post-cut grant |
+| `set` | none | `reserved` or unset | either grant, since the auth services move to the post-cut grant one after another; the reserved rows stay held |
+| absent | any | any | none |
+
 A run that expects no grant exits 1 without connecting.
 Its first request after admission is a create of `ENVOY_CI_EVENTS` with a body nats-server cannot
 parse, so it changes nothing: a JetStream error answer shows the pre-cut grant, and the server's
@@ -283,10 +286,7 @@ through the pod's Kubernetes API access (the ServiceAccount token and CA at
 Its first write, after the probe, sets `run-id`, 32 lowercase hex characters, and `digest`, the
 lowercase hex SHA-256 of the bytes `list --json` prints, removes `result`, `refused`, `owed` and
 `failure`, and keeps every other key.
-The same write sets `job-hold`, `{"hold":"reserved"|"off","runId":...,"generations":{"<namespace>/<deployment>":<generation>}}`,
-from `ENVOY_TOPOLOGY_AUTH_GENERATIONS`.
-Under the stand-up input and on a stack with no callout the run writes no `job-hold`; elsewhere,
-empty or missing generations write no `job-hold`, record `failed` naming the input and exit 1.
+The same write sets `job-hold`, `{"hold":"reserved"|"off","runId":...}`, this run's hold and its id.
 Its end write sets `result`: `passed`; `refused`, where it refused a difference, found a copied
 bucket missing, or left a reserved stream absent that is not withheld; or
 `failed`, where another error ended it.

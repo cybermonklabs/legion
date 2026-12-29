@@ -91,15 +91,15 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     ENVOY_COPIED_BUCKET_REPAIR names the repair of a missing copied bucket: create, plain
       envoy-infra buckets create; restore, Recovery of the hub in the hub's manual, for a hub no
       plain create can repair. Unset names buckets create with --break-glass.
-    ENVOY_TOPOLOGY_AUTH_SWITCH (on, off, mixed or empty), ENVOY_TOPOLOGY_STAND_UP (1 or unset)
-      and ENVOY_TOPOLOGY_CUT_STATE (set, unset or absent) name the grant the run expects. apply's
-      first request is a create of ENVOY_CI_EVENTS the server cannot parse: its JetStream error
-      shows the pre-cut grant and its refusal the post-cut grant. A run that expects no grant, or
-      whose probe shows another or neither within 5 seconds, exits 1 without acting.
+    ENVOY_TOPOLOGY_CUT_STATE (set, unset or absent), ENVOY_TOPOLOGY_STAND_UP (1 or unset) and
+      ENVOY_TOPOLOGY_HOLD name the grant the run expects: before the cut the pre-cut grant; after
+      it the post-cut grant, or either one while the hold is reserved outside a stand-up; with no
+      cut state, none. apply's first request is a create of ENVOY_CI_EVENTS the server cannot
+      parse: its JetStream error shows the pre-cut grant and its refusal the post-cut grant. A run
+      that expects no grant, or whose probe shows another or neither within 5 seconds, exits 1
+      without acting.
     ENVOY_TOPOLOGY_REPORT, <namespace>/<name>, names the ConfigMap apply records its run in,
-      through the pod's Kubernetes API access, and ENVOY_TOPOLOGY_AUTH_GENERATIONS,
-      <namespace>/<deployment>=<generation>, comma-separated, the generations its job-hold
-      key records. Unset, apply writes no record.
+      through the pod's Kubernetes API access. Unset, apply writes no record.
   list prints the declared table, at its own inputs, as one JSON object without connecting: the
     table's version, fileStore (the bytes each hub member's file store needs: the byte limits of
     the stores that have one and of the retired streams, with a tenth more for Raft; a store
