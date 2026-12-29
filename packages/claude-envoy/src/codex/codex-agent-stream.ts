@@ -386,14 +386,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     attachRollout(next) {
       if (control.stopped) return () => undefined
-      hold.hold()
+      const read = hold.restart()
       forget()
       publisher.resetConversation()
       work.reset()
       rollout = next
       publisher.attachHistory(session, next)
       return () => {
-        if (rollout === next) hold.release()
+        if (rollout === next) read()
       }
     },
     rebind(next) {

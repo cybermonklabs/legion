@@ -17,7 +17,7 @@ export interface WorkDeps {
 
 export class WorkHold {
   readonly #send: WorkDeps["publish"]
-  #held = false
+  readonly #holds = new Set<object>()
   #lists: Parameters<WorkDeps["publish"]> | undefined
 
   constructor(send: WorkDeps["publish"]) {
@@ -25,17 +25,30 @@ export class WorkHold {
   }
 
   readonly publish: WorkDeps["publish"] = (plan, subagents) => {
-    if (this.#held) this.#lists = [plan, subagents]
+    if (this.#holds.size > 0) this.#lists = [plan, subagents]
     else this.#send(plan, subagents)
   }
 
-  hold(): void {
-    this.#held = true
+  hold(): () => void {
+    const read = {}
+    this.#holds.add(read)
+    return () => {
+      if (this.#holds.delete(read) && this.#holds.size === 0) this.#flush()
+    }
+  }
+
+  restart(): () => void {
+    this.#holds.clear()
+    return this.hold()
   }
 
   release(): void {
+    this.#holds.clear()
+    this.#flush()
+  }
+
+  #flush(): void {
     const lists = this.#lists
-    this.#held = false
     this.#lists = undefined
     if (lists !== undefined) this.#send(...lists)
   }
