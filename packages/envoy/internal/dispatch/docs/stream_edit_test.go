@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -136,7 +137,8 @@ func TestStreamedApplyOpsPreconditionsStoreTheWholeToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "完成", With: "refused"}}, actor, &model.EditPrecondition{Document: "sha256:" + strings.Repeat("0", 64)})
-	if _, ok := err.(*ErrPreconditionFailed); !ok {
+	var stale *ErrPreconditionFailed
+	if !errors.As(err, &stale) {
 		t.Fatalf("stale token: %v; want precondition refusal", err)
 	}
 	after, err := service.currentToken(context.Background(), artifactID)
