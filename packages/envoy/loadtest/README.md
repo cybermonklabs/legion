@@ -271,6 +271,7 @@ Production data goes to no shared build namespace or bucket; single-machine chec
 
    Flags add merges (`--merges-per-day`, `--merge-views`, needing `--github-fake`), signed webhooks (`--webhook-rates`, refused unless of `-mix`'s day), access probes, faults and rolls.
    Document reads couple owner/slug marginals over held pairs; *summary.json.mix.documents* reports feasible mass, deficit and offered/sent counts.
+   Each document edit carries at most 40 operations; larger transitions pass through valid document texts in the document's next scheduled edits, without adding requests.
    `--create-project KEY` (`-mix-create-project KEY`) moves only creates to a prepared project; empty keeps `original`. *summary.json.mix* records `mix_mode`, `create_project` and `creates_by_project`.
    Production `tenfold` needs `--github-fake`; with it, `tenfold` and the pre-window phase need `--webhook-rates` ([30 November's](webhook-rates-2026-11-30.json)) or `--webhook-no-record WHY`.
    Split layout's `--background-multiple M` (≤ copy multiple) adds the phase: steps 0 to 3 and 5 to 7, with no step 4, open-documents drive or receipt probe; any failed step stops it.
