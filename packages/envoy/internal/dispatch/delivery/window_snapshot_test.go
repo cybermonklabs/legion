@@ -323,6 +323,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T) {
 	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "C")
 	h.Issue("ACME-3", "ACME", 1, "B")

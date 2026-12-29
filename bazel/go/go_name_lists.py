@@ -57,11 +57,9 @@ A by-hand sh_binary owns the untagged binary its data holds too. Each public ent
 as its binary's package, race, gotags and sources with the effective arguments it passes. A shell
 service test holds no inner Go test, so it is no target here either.
 
-Two holes need no rule here, since the targets cannot make them: a name an alone list holds that
+One hole needs no rule here, since the targets cannot make it: a name an alone list holds that
 another package declares too (each package's own target skips only its own list, not the
-module's), and a by-name file (a _test.go file whose tests a plain part's -test.run names, such as
-the pg_stat_statements rows') that lost its `//go:build !race` (its tests
-would then run twice, in the race target and in their part, not nowhere).
+module's).
 
 Usage: go_name_lists.py [--rules FILE] [--findings FILE]   (run from the repository's root)
 BAZEL names the Bazel command to run (default: bazel). Prints each problem, and exits 1 on any.
@@ -455,7 +453,7 @@ def module_of(directory: Path) -> Path:
 
 @cache
 def file_test_names(path: Path) -> tuple[frozenset[str], frozenset[str]]:
-    """Parse each compiled source once for the declared and build-specific name checks."""
+    """(the test names, the benchmark names) the file at `path` declares, each file parsed once."""
     code = go_code_only(path.read_text(errors="replace"))
     return frozenset(name for _, name in tests_of(code)), frozenset(GO_BENCHMARK_FUNC.findall(code))
 
@@ -973,7 +971,7 @@ def go_tests(saved=None, *, graph=None) -> dict:
         if rule.get("ruleClass") in ("go_test", "go_test_binary"):
             test = GoTest(package, strings(attributes, "args"),
                           attributes.get("race", {}).get("stringValue") == "on", None,
-                          tuple(sorted(set(bazel_patterns.built_gotags(strings(attributes, "gotags"))))),
+                          bazel_patterns.built_gotags(strings(attributes, "gotags")),
                           tuple(strings(attributes, "srcs")))
             if "ci-inner" in tags or label in held_by_hand:
                 inners[label] = test
@@ -1364,7 +1362,7 @@ def main() -> str | None:
     # find faults in the others that are none.
     refused = set()
     for label, test in sorted(rules.items()):
-        for flag in ("-test.run", "-test.skip", "-test.bench"):
+        for flag in READ_FLAGS:
             if (pattern := flag_value(test.args, flag)) and (reason := unread_filter(pattern)):
                 problems.append(f"{label}: this check cannot read its {flag} {pattern!r} ({reason}), so it checks no "
                                 f"target of {test.package}: write the list with anchored() of bazel/go/defs.bzl")
@@ -1382,7 +1380,7 @@ def main() -> str | None:
     needed |= {
         test.package
         for test in rules.values()
-        if any(flag_value(test.args, flag) is not None for flag in ("-test.run", "-test.skip", "-test.bench"))
+        if any(flag_value(test.args, flag) is not None for flag in READ_FLAGS)
     } | {groups.parent.as_posix() for groups in group_files}
     declared, benchmarks = declared_by_package(needed)
     selections_of: dict = {}
