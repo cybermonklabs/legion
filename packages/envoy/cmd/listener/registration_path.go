@@ -160,6 +160,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	if !d.consumers.bindingHeld() {
 		return
 	}
+	body.HolderEpochs = nil
 	if body.Delivery != nil {
 		delivery := *body.Delivery
 		delivery.Resume, delivery.ConfirmedGap = nil, nil
