@@ -795,8 +795,9 @@ function PaletteDialog({
   const allHitsRows: AllHitsRow[] =
     firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
   const newIssue = useNewIssueOffer({
-    firstMessage: !answerCard,
-    offered: showHits && results.length === 0 && !question,
+    context: scope.context,
+    login,
+    offered: showHits && results.length === 0 && !question && capability?.can_change === true,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();
