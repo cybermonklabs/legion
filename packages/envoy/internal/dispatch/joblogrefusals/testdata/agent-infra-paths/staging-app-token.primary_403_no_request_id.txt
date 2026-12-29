@@ -1,0 +1,33 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run token=$(github/staging-app-token 1501882465) || exit 1
+2026-12-28T10:00:00.0002026Z token=$(github/staging-app-token 1501882465) || exit 1
+2026-12-28T10:00:00.0003039Z echo "::add-mask::$token"
+2026-12-28T10:00:00.0004052Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0005065Z ##[endgroup]
+2026-12-28T10:00:00.0006078Z GitHub refused the call: status 403, x-ratelimit-remaining: 0, retry-after: none, x-github-request-id: none: API rate limit exceeded for installation ID 4242.
+2026-12-28T10:00:00.0007091Z github-rate-refusal class=primary credential=app-key:repo-settings-github-app-key answer=1 words=GitHub refused the call: status 403, x-ratelimit-remaining: 0, retry-after: none, x-github-request-id: none: API rate limit exceeded for installation ID 4242.
+2026-12-28T10:00:00.0008104Z staging-app-token: GitHub returned no theorem-labs installation ID
+2026-12-28T10:00:00.0009117Z ##[error]Process completed with exit code 1.
+2026-12-28T10:00:00.0010130Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0011143Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:00.0012156Z if [ -e "$marks" ]; then
+2026-12-28T10:00:00.0013169Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:00.0014182Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:00.0015195Z fi
+2026-12-28T10:00:00.0016208Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:00.0017221Z   state=lost
+2026-12-28T10:00:00.0018234Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:00.0019247Z fi
+2026-12-28T10:00:00.0020260Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:00.0021273Z   state=lost
+2026-12-28T10:00:00.0022286Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:00.0023299Z fi
+2026-12-28T10:00:00.0024312Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:00.0025325Z rm -f -- "$marks.probe"
+2026-12-28T10:00:00.0026338Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:00.0027351Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0028364Z ##[endgroup]
+2026-12-28T10:00:00.0029377Z github-rate-refusal class=primary credential=app-key:repo-settings-github-app-key answer=1 words=GitHub refused the call: status 403, x-ratelimit-remaining: 0, retry-after: none, x-github-request-id: none: API rate limit exceeded for installation ID 4242.
+2026-12-28T10:00:00.0030390Z ##[group]Run true
+2026-12-28T10:00:00.0031403Z true
+2026-12-28T10:00:00.0032416Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:00.0033429Z ##[endgroup]

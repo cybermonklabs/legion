@@ -1,0 +1,6 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run python3 legion/litellm_source_archive.py archive theorem-labs/litellm ca740d6b0de19f3eb4df4a2a95f478498b8da328 0000000000000000000000000000000000000000000000000000000000000000 "$RUNNER_TEMP/source.tar"
+2026-12-28T10:00:00.0002026Z python3 legion/litellm_source_archive.py archive theorem-labs/litellm ca740d6b0de19f3eb4df4a2a95f478498b8da328 0000000000000000000000000000000000000000000000000000000000000000 "$RUNNER_TEMP/source.tar"
+2026-12-28T10:00:00.0003039Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0004052Z ##[endgroup]
+2026-12-28T10:00:00.0005065Z litellm-source-archive: fetch failed: git fetch of theorem-labs/litellm at ca740d6b0de19f3eb4df4a2a95f478498b8da328 from https://github.com/theorem-labs/litellm exited 128: error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403
+2026-12-28T10:00:00.0006078Z ##[error]Process completed with exit code 1.

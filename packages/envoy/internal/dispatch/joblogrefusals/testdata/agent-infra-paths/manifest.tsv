@@ -1,0 +1,139 @@
+log	path	case	records	classes	receipt	finding
+ci-lane-state-read.primary_403_request_id.txt	ci-lane-state-read	primary_403_request_id	1	primary	1 whole	0
+ci-lane-state-read.primary_403_no_request_id.txt	ci-lane-state-read	primary_403_no_request_id	1	primary	1 whole	0
+ci-lane-state-read.writer_meets_file_size_limit.txt	ci-lane-state-read	writer_meets_file_size_limit	1	primary	0 lost	2
+ci-lane-state-read.gh_forbidden_then_secondary_line.txt	ci-lane-state-read	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+ci-lane-state-read.crossed_403_limit_with_nested_permission.txt	ci-lane-state-read	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+ci-lane-state-read.saml_403.txt	ci-lane-state-read	saml_403	0	-	0 whole	6
+ci-lane-state-read.ip_allow_list_403.txt	ci-lane-state-read	ip_allow_list_403	0	-	0 whole	6
+ci-lane-state-read.suspended_installation_403.txt	ci-lane-state-read	suspended_installation_403	0	-	0 whole	6
+sessions-renovate-alert.primary_403_request_id.txt	sessions-renovate-alert	primary_403_request_id	1	primary	1 whole	0
+sessions-renovate-alert.primary_403_no_request_id.txt	sessions-renovate-alert	primary_403_no_request_id	1	primary	1 whole	0
+sessions-renovate-alert.writer_meets_file_size_limit.txt	sessions-renovate-alert	writer_meets_file_size_limit	1	primary	0 lost	2
+sessions-renovate-alert.gh_forbidden_then_secondary_line.txt	sessions-renovate-alert	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+sessions-renovate-alert.crossed_403_limit_with_nested_permission.txt	sessions-renovate-alert	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+sessions-renovate-alert.saml_403.txt	sessions-renovate-alert	saml_403	0	-	0 whole	6
+sessions-renovate-alert.ip_allow_list_403.txt	sessions-renovate-alert	ip_allow_list_403	0	-	0 whole	6
+sessions-renovate-alert.suspended_installation_403.txt	sessions-renovate-alert	suspended_installation_403	0	-	0 whole	6
+renovate-debian-snapshot.primary_403_request_id.txt	renovate-debian-snapshot	primary_403_request_id	1	primary	1 whole	0
+renovate-debian-snapshot.primary_403_no_request_id.txt	renovate-debian-snapshot	primary_403_no_request_id	1	primary	1 whole	0
+renovate-debian-snapshot.writer_meets_file_size_limit.txt	renovate-debian-snapshot	writer_meets_file_size_limit	1	primary	0 lost	2
+renovate-debian-snapshot.gh_forbidden_then_secondary_line.txt	renovate-debian-snapshot	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+renovate-debian-snapshot.crossed_403_limit_with_nested_permission.txt	renovate-debian-snapshot	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+renovate-debian-snapshot.saml_403.txt	renovate-debian-snapshot	saml_403	0	-	0 whole	6
+renovate-debian-snapshot.ip_allow_list_403.txt	renovate-debian-snapshot	ip_allow_list_403	0	-	0 whole	6
+renovate-debian-snapshot.suspended_installation_403.txt	renovate-debian-snapshot	suspended_installation_403	0	-	0 whole	6
+renovate-pin-metadata-net.primary_403_request_id.txt	renovate-pin-metadata-net	primary_403_request_id	1	primary	1 whole	0
+renovate-pin-metadata-net.primary_403_no_request_id.txt	renovate-pin-metadata-net	primary_403_no_request_id	1	primary	1 whole	0
+renovate-pin-metadata-net.renovate_two_tasks_429_no_request_id.txt	renovate-pin-metadata-net	renovate_two_tasks_429_no_request_id	2	unclassified,unclassified	2 whole	1
+renovate-pin-metadata-net.writer_meets_file_size_limit.txt	renovate-pin-metadata-net	writer_meets_file_size_limit	1	primary	0 lost	2
+renovate-pin-metadata-net.crossed_403_limit_with_nested_permission.txt	renovate-pin-metadata-net	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+renovate-pin-metadata-net.saml_403.txt	renovate-pin-metadata-net	saml_403	0	-	0 whole	6
+renovate-pin-metadata-net.ip_allow_list_403.txt	renovate-pin-metadata-net	ip_allow_list_403	0	-	0 whole	6
+renovate-pin-metadata-net.suspended_installation_403.txt	renovate-pin-metadata-net	suspended_installation_403	0	-	0 whole	6
+renovate-pin-metadata-attestation.primary_403_request_id.txt	renovate-pin-metadata-attestation	primary_403_request_id	1	primary	1 whole	0
+renovate-pin-metadata-attestation.primary_403_no_request_id.txt	renovate-pin-metadata-attestation	primary_403_no_request_id	1	primary	1 whole	0
+renovate-pin-metadata-attestation.writer_meets_file_size_limit.txt	renovate-pin-metadata-attestation	writer_meets_file_size_limit	1	primary	0 lost	2
+renovate-pin-metadata-attestation.crossed_403_limit_with_nested_permission.txt	renovate-pin-metadata-attestation	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+renovate-pin-metadata-attestation.saml_403.txt	renovate-pin-metadata-attestation	saml_403	0	-	0 whole	6
+renovate-pin-metadata-attestation.ip_allow_list_403.txt	renovate-pin-metadata-attestation	ip_allow_list_403	0	-	0 whole	6
+renovate-pin-metadata-attestation.suspended_installation_403.txt	renovate-pin-metadata-attestation	suspended_installation_403	0	-	0 whole	6
+renovate-pin-metadata-git.git_unable_to_access_429.txt	renovate-pin-metadata-git	git_unable_to_access_429	1	git_transport|unclassified	1 whole	0
+renovate-pin-metadata-git.git_unable_to_access_404.txt	renovate-pin-metadata-git	git_unable_to_access_404	0	-	0 whole	0
+renovate-pin-metadata-git.git_rpc_403_curl_22.txt	renovate-pin-metadata-git	git_rpc_403_curl_22	1	git_transport|unclassified	1 whole	4
+renovate-pin-metadata-git.git_rpc_429_curl_22.txt	renovate-pin-metadata-git	git_rpc_429_curl_22	1	git_transport|unclassified	1 whole	4
+renovate-pin-metadata-git.git_rpc_403_curl_92.txt	renovate-pin-metadata-git	git_rpc_403_curl_92	1	git_transport|unclassified	1 whole	4
+renovate-pin-metadata-git.git_rpc_429_curl_92.txt	renovate-pin-metadata-git	git_rpc_429_curl_92	1	git_transport|unclassified	1 whole	4
+researcher-manual-release.primary_403_request_id.txt	researcher-manual-release	primary_403_request_id	1	primary	-	0
+researcher-manual-release.primary_403_no_request_id.txt	researcher-manual-release	primary_403_no_request_id	1	primary	-	0
+researcher-manual-release.crossed_403_limit_with_nested_permission.txt	researcher-manual-release	crossed_403_limit_with_nested_permission	1	primary	-	5
+researcher-manual-release.saml_403.txt	researcher-manual-release	saml_403	0	-	-	6
+researcher-manual-release.ip_allow_list_403.txt	researcher-manual-release	ip_allow_list_403	0	-	-	6
+researcher-manual-release.suspended_installation_403.txt	researcher-manual-release	suspended_installation_403	0	-	-	6
+ctx-applied.primary_403_request_id.txt	ctx-applied	primary_403_request_id	1	primary	1 whole	0
+ctx-applied.primary_403_no_request_id.txt	ctx-applied	primary_403_no_request_id	1	primary	1 whole	0
+ctx-applied.writer_meets_file_size_limit.txt	ctx-applied	writer_meets_file_size_limit	1	primary	0 lost	2
+ctx-applied.gh_forbidden_then_secondary_line.txt	ctx-applied	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+ctx-applied.crossed_403_limit_with_nested_permission.txt	ctx-applied	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+ctx-applied.saml_403.txt	ctx-applied	saml_403	0	-	0 whole	6
+ctx-applied.ip_allow_list_403.txt	ctx-applied	ip_allow_list_403	0	-	0 whole	6
+ctx-applied.suspended_installation_403.txt	ctx-applied	suspended_installation_403	0	-	0 whole	6
+fenced-receipt.primary_403_request_id.txt	fenced-receipt	primary_403_request_id	1	primary	1 whole	0
+fenced-receipt.primary_403_no_request_id.txt	fenced-receipt	primary_403_no_request_id	1	primary	1 whole	0
+fenced-receipt.writer_meets_file_size_limit.txt	fenced-receipt	writer_meets_file_size_limit	1	primary	0 lost	2
+fenced-receipt.gh_forbidden_then_secondary_line.txt	fenced-receipt	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+fenced-receipt.crossed_403_limit_with_nested_permission.txt	fenced-receipt	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+fenced-receipt.saml_403.txt	fenced-receipt	saml_403	0	-	0 whole	6
+fenced-receipt.ip_allow_list_403.txt	fenced-receipt	ip_allow_list_403	0	-	0 whole	6
+fenced-receipt.suspended_installation_403.txt	fenced-receipt	suspended_installation_403	0	-	0 whole	6
+candidate-pass.primary_403_request_id.txt	candidate-pass	primary_403_request_id	1	primary	1 whole	0
+candidate-pass.primary_403_no_request_id.txt	candidate-pass	primary_403_no_request_id	1	primary	1 whole	0
+candidate-pass.graphql_rate_limited.txt	candidate-pass	graphql_rate_limited	1	primary	1 whole	0
+candidate-pass.writer_meets_file_size_limit.txt	candidate-pass	writer_meets_file_size_limit	1	primary	0 lost	2
+candidate-pass.gh_forbidden_then_secondary_line.txt	candidate-pass	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+candidate-pass.crossed_403_limit_with_nested_permission.txt	candidate-pass	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+candidate-pass.saml_403.txt	candidate-pass	saml_403	0	-	0 whole	6
+candidate-pass.ip_allow_list_403.txt	candidate-pass	ip_allow_list_403	0	-	0 whole	6
+candidate-pass.suspended_installation_403.txt	candidate-pass	suspended_installation_403	0	-	0 whole	6
+billing-load.primary_403_request_id.txt	billing-load	primary_403_request_id	1	primary	1 whole	0
+billing-load.primary_403_no_request_id.txt	billing-load	primary_403_no_request_id	1	primary	1 whole	0
+billing-load.writer_meets_file_size_limit.txt	billing-load	writer_meets_file_size_limit	1	primary	0 lost	2
+billing-load.gh_forbidden_then_secondary_line.txt	billing-load	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+billing-load.crossed_403_limit_with_nested_permission.txt	billing-load	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+billing-load.saml_403.txt	billing-load	saml_403	0	-	0 whole	6
+billing-load.ip_allow_list_403.txt	billing-load	ip_allow_list_403	0	-	0 whole	6
+billing-load.suspended_installation_403.txt	billing-load	suspended_installation_403	0	-	0 whole	6
+billing-token-scope.primary_403_request_id.txt	billing-token-scope	primary_403_request_id	1	primary	1 whole	0
+billing-token-scope.primary_403_no_request_id.txt	billing-token-scope	primary_403_no_request_id	1	primary	1 whole	0
+billing-token-scope.writer_meets_file_size_limit.txt	billing-token-scope	writer_meets_file_size_limit	1	primary	0 lost	2
+billing-token-scope.crossed_403_limit_with_nested_permission.txt	billing-token-scope	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+billing-token-scope.saml_403.txt	billing-token-scope	saml_403	0	-	0 whole	6
+billing-token-scope.ip_allow_list_403.txt	billing-token-scope	ip_allow_list_403	0	-	0 whole	6
+billing-token-scope.suspended_installation_403.txt	billing-token-scope	suspended_installation_403	0	-	0 whole	6
+app-token.primary_403_request_id.txt	app-token	primary_403_request_id	1	primary	1 whole	0
+app-token.primary_403_no_request_id.txt	app-token	primary_403_no_request_id	1	primary	1 whole	0
+app-token.writer_meets_file_size_limit.txt	app-token	writer_meets_file_size_limit	1	primary	0 lost	2
+app-token.crossed_403_limit_with_nested_permission.txt	app-token	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+app-token.saml_403.txt	app-token	saml_403	0	-	0 whole	6
+app-token.ip_allow_list_403.txt	app-token	ip_allow_list_403	0	-	0 whole	6
+app-token.suspended_installation_403.txt	app-token	suspended_installation_403	0	-	0 whole	6
+staging-app-token.primary_403_request_id.txt	staging-app-token	primary_403_request_id	1	primary	1 whole	0
+staging-app-token.primary_403_no_request_id.txt	staging-app-token	primary_403_no_request_id	1	primary	1 whole	0
+staging-app-token.writer_meets_file_size_limit.txt	staging-app-token	writer_meets_file_size_limit	1	primary	0 lost	2
+staging-app-token.crossed_403_limit_with_nested_permission.txt	staging-app-token	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+staging-app-token.saml_403.txt	staging-app-token	saml_403	0	-	0 whole	6
+staging-app-token.ip_allow_list_403.txt	staging-app-token	ip_allow_list_403	0	-	0 whole	6
+staging-app-token.suspended_installation_403.txt	staging-app-token	suspended_installation_403	0	-	0 whole	6
+deploy-app-token.primary_403_request_id.txt	deploy-app-token	primary_403_request_id	1	primary	1 whole	0
+deploy-app-token.primary_403_no_request_id.txt	deploy-app-token	primary_403_no_request_id	1	primary	1 whole	0
+deploy-app-token.writer_meets_file_size_limit.txt	deploy-app-token	writer_meets_file_size_limit	1	primary	0 lost	2
+deploy-app-token.crossed_403_limit_with_nested_permission.txt	deploy-app-token	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+deploy-app-token.saml_403.txt	deploy-app-token	saml_403	0	-	0 whole	6
+deploy-app-token.ip_allow_list_403.txt	deploy-app-token	ip_allow_list_403	0	-	0 whole	6
+deploy-app-token.suspended_installation_403.txt	deploy-app-token	suspended_installation_403	0	-	0 whole	6
+envoy-infra-attested.primary_403_request_id.txt	envoy-infra-attested	primary_403_request_id	1	primary	1 whole	0
+envoy-infra-attested.primary_403_no_request_id.txt	envoy-infra-attested	primary_403_no_request_id	1	primary	1 whole	0
+envoy-infra-attested.writer_meets_file_size_limit.txt	envoy-infra-attested	writer_meets_file_size_limit	1	primary	0 lost	2
+envoy-infra-attested.crossed_403_limit_with_nested_permission.txt	envoy-infra-attested	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+envoy-infra-attested.saml_403.txt	envoy-infra-attested	saml_403	0	-	0 whole	6
+envoy-infra-attested.ip_allow_list_403.txt	envoy-infra-attested	ip_allow_list_403	0	-	0 whole	6
+envoy-infra-attested.suspended_installation_403.txt	envoy-infra-attested	suspended_installation_403	0	-	0 whole	6
+spend-actions-load.primary_403_request_id.txt	spend-actions-load	primary_403_request_id	1	primary	1 whole	0
+spend-actions-load.primary_403_no_request_id.txt	spend-actions-load	primary_403_no_request_id	1	primary	1 whole	0
+spend-actions-load.gh_forbidden_then_secondary_line.txt	spend-actions-load	gh_forbidden_then_secondary_line	1	secondary|unclassified	1 whole	3
+spend-actions-load.crossed_403_limit_with_nested_permission.txt	spend-actions-load	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+spend-actions-load.saml_403.txt	spend-actions-load	saml_403	0	-	0 whole	6
+spend-actions-load.ip_allow_list_403.txt	spend-actions-load	ip_allow_list_403	0	-	0 whole	6
+spend-actions-load.suspended_installation_403.txt	spend-actions-load	suspended_installation_403	0	-	0 whole	6
+spend-actions-records.primary_403_request_id.txt	spend-actions-records	primary_403_request_id	1	primary	1 whole	0
+spend-actions-records.primary_403_no_request_id.txt	spend-actions-records	primary_403_no_request_id	1	primary	1 whole	0
+spend-actions-records.crossed_403_limit_with_nested_permission.txt	spend-actions-records	crossed_403_limit_with_nested_permission	1	primary	1 whole	5
+spend-actions-records.saml_403.txt	spend-actions-records	saml_403	0	-	0 whole	6
+spend-actions-records.ip_allow_list_403.txt	spend-actions-records	ip_allow_list_403	0	-	0 whole	6
+spend-actions-records.suspended_installation_403.txt	spend-actions-records	suspended_installation_403	0	-	0 whole	6
+litellm-source-archive.git_unable_to_access_429.txt	litellm-source-archive	git_unable_to_access_429	1	git_transport|unclassified	-	0
+litellm-source-archive.git_unable_to_access_404.txt	litellm-source-archive	git_unable_to_access_404	0	-	-	0
+litellm-source-archive.git_rpc_403_curl_22.txt	litellm-source-archive	git_rpc_403_curl_22	1	git_transport|unclassified	-	4
+litellm-source-archive.git_rpc_429_curl_22.txt	litellm-source-archive	git_rpc_429_curl_22	1	git_transport|unclassified	-	4
+litellm-source-archive.git_rpc_403_curl_92.txt	litellm-source-archive	git_rpc_403_curl_92	1	git_transport|unclassified	-	4
+litellm-source-archive.git_rpc_429_curl_92.txt	litellm-source-archive	git_rpc_429_curl_92	1	git_transport|unclassified	-	4

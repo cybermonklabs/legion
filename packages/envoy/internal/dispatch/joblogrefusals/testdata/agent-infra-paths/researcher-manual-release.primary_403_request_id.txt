@@ -1,0 +1,35 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run tag="researcher-manual-$GITHUB_SHA"
+2026-12-28T10:00:00.0002026Z tag="researcher-manual-$GITHUB_SHA"
+2026-12-28T10:00:00.0003039Z file="$RUNNER_TEMP/release/researcher-manual.md"
+2026-12-28T10:00:00.0004052Z # gh's "release not found" is no release. Any other failed read, a rate refusal among
+2026-12-28T10:00:00.0005065Z # them, fails the job with gh's own line in its log, once: Dispatch's job-log reader reads
+2026-12-28T10:00:00.0006078Z # the log of every failed job, so the job marks nothing and has no receipt to give.
+2026-12-28T10:00:00.0007091Z if ! draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2> "$RUNNER_TEMP/view.err"); then
+2026-12-28T10:00:00.0008104Z   if [ "$(< "$RUNNER_TEMP/view.err")" != 'release not found' ]; then
+2026-12-28T10:00:00.0009117Z     cat -- "$RUNNER_TEMP/view.err" >&2
+2026-12-28T10:00:00.0010130Z     exit 1
+2026-12-28T10:00:00.0011143Z   fi
+2026-12-28T10:00:00.0012156Z   draft=missing
+2026-12-28T10:00:00.0013169Z fi
+2026-12-28T10:00:00.0014182Z case $draft in
+2026-12-28T10:00:00.0015195Z   missing)
+2026-12-28T10:00:00.0016208Z     gh release create "$tag" "$file" --target main --prerelease --latest=false \
+2026-12-28T10:00:00.0017221Z       --title "Researcher manual ${GITHUB_SHA:0:12}" \
+2026-12-28T10:00:00.0018234Z       --notes "$(printf 'Build source: %s\nPages: %s\n' "$GITHUB_SHA" "$PAGE_URL")" ;;
+2026-12-28T10:00:00.0019247Z   true)
+2026-12-28T10:00:00.0020260Z     gh release upload "$tag" "$file" --clobber
+2026-12-28T10:00:00.0021273Z     gh release edit "$tag" --draft=false --prerelease --latest=false ;;
+2026-12-28T10:00:00.0022286Z   false)
+2026-12-28T10:00:00.0023299Z     published=$(mktemp -d)
+2026-12-28T10:00:00.0024312Z     gh release download "$tag" --pattern researcher-manual.md --dir "$published"
+2026-12-28T10:00:00.0025325Z     cmp "$published/researcher-manual.md" "$file" ||
+2026-12-28T10:00:00.0026338Z       { echo "::error::Release $tag holds a different researcher-manual.md"; exit 1; } ;;
+2026-12-28T10:00:00.0027351Z esac
+2026-12-28T10:00:00.0028364Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:00.0029377Z env:
+2026-12-28T10:00:00.0030390Z   GH_TOKEN: ***
+2026-12-28T10:00:00.0031403Z   GH_REPO: ***
+2026-12-28T10:00:00.0032416Z   PAGE_URL: ***
+2026-12-28T10:00:00.0033429Z ##[endgroup]
+2026-12-28T10:00:00.0034442Z HTTP 403: API rate limit exceeded for installation ID 4242. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (https://api.github.com/repos/theorem-labs/agent-infra/releases/tags/researcher-manual-0123456789abcdef0123456789abcdef01234567)
+2026-12-28T10:00:00.0035455Z ##[error]Process completed with exit code 1.

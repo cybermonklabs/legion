@@ -1,0 +1,168 @@
+﻿2026-12-28T10:00:00.0001013Z ##[group]Run log=$RENOVATE_LOG_FILE
+2026-12-28T10:00:00.0002026Z log=$RENOVATE_LOG_FILE
+2026-12-28T10:00:00.0003039Z if [ ! -s "$log" ]; then
+2026-12-28T10:00:00.0004052Z   echo "::error::Renovate wrote no log at $log, so no step can tell whether a move lost its derived values"
+2026-12-28T10:00:00.0005065Z   exit 1
+2026-12-28T10:00:00.0006078Z fi
+2026-12-28T10:00:00.0007091Z # legion/pin-metadata.py gives the reason for each move it writes, holds back or refuses only in
+2026-12-28T10:00:00.0008104Z # these lines, and a wait or a held step is its normal answer: print them, fail nothing on them.
+2026-12-28T10:00:00.0009117Z lines=$(jq -Rr 'fromjson? | select(type == "object")
+2026-12-28T10:00:00.0010130Z   | select(.msg == "Executed post-upgrade task")
+2026-12-28T10:00:00.0011143Z   | (.branch // "(no branch)" | tostring) as $branch
+2026-12-28T10:00:00.0012156Z   | (.stdout // "") | tostring | split("\n")[] | select(startswith("pin-metadata: "))
+2026-12-28T10:00:00.0013169Z   | $branch + ": " + .' "$log" | sort -u) || {
+2026-12-28T10:00:00.0014182Z   echo "::error::jq could not read Renovate's log at $log"
+2026-12-28T10:00:00.0015195Z   exit 1
+2026-12-28T10:00:00.0016208Z }
+2026-12-28T10:00:00.0017221Z if [ -n "$lines" ]; then
+2026-12-28T10:00:00.0018234Z   echo "legion/pin-metadata.py's lines, by branch:"
+2026-12-28T10:00:00.0019247Z   printf '%s\n' "$lines"
+2026-12-28T10:00:00.0020260Z fi
+2026-12-28T10:00:00.0021273Z # pin-metadata.py runs in Renovate's container, which holds neither $RUNNER_TEMP nor the marks
+2026-12-28T10:00:00.0022286Z # library, and Renovate goes on after each of its runs: it prints one line for each answer of
+2026-12-28T10:00:00.0023299Z # GitHub's that refused one of its reads, and this step marks each such line of each run, two
+2026-12-28T10:00:00.0024312Z # answers with the same words twice, so that Dispatch's job-log reader joins the mark to the line
+2026-12-28T10:00:00.0025325Z # printed above: by its request ID, or, where GitHub named none, by the whole line as printed.
+2026-12-28T10:00:00.0026338Z . "$GITHUB_WORKSPACE/.github/scripts/github-rate-refusal.sh"
+2026-12-28T10:00:00.0027351Z refusals=$(jq -Rr 'fromjson? | select(type == "object")
+2026-12-28T10:00:00.0028364Z   | select(.msg == "Executed post-upgrade task")
+2026-12-28T10:00:00.0029377Z   | (.branch // "(no branch)" | tostring) as $branch
+2026-12-28T10:00:00.0030390Z   | (.stdout // "") | tostring | split("\n")[] | select(startswith("pin-metadata: GitHub refused the call ("))
+2026-12-28T10:00:00.0031403Z   | $branch + ": " + .' "$log") || {
+2026-12-28T10:00:00.0032416Z   echo "::error::jq could not read Renovate's log at $log"
+2026-12-28T10:00:00.0033429Z   exit 1
+2026-12-28T10:00:00.0034442Z }
+2026-12-28T10:00:00.0035455Z # A run of pin-metadata.py that exits 1 loses its stdout: Renovate keeps only its stderr, in an
+2026-12-28T10:00:00.0036468Z # entry of an artifactErrors record, where it wrote each refusal line once in base64, which no
+2026-12-28T10:00:00.0037481Z # reader reads as evidence. Decode each line of each entry, print it here and mark it as above:
+2026-12-28T10:00:00.0038494Z # two lines with the same words are two refusals. Renovate can log a record again, so each
+2026-12-28T10:00:00.0039507Z # entry is read once, by its repository, its branch, its place in the record and its stderr.
+2026-12-28T10:00:00.0040520Z failed=$(jq -Rnr '[inputs | fromjson? | select(type == "object") | select(.msg == "artifactErrors")
+2026-12-28T10:00:00.0041533Z   | [(.repository // "" | tostring), (.branch // "(no branch)" | tostring)] as $run
+2026-12-28T10:00:00.0042546Z   | path(.. | objects | select(.stderr? | type == "string")) as $at | $run + [$at, getpath($at).stderr]]
+2026-12-28T10:00:00.0043559Z   | unique[] | .[1] as $branch | .[3] | split("\n")[]
+2026-12-28T10:00:00.0044572Z   | select(startswith("pin-metadata: GitHub refused the call, base64: "))
+2026-12-28T10:00:00.0045585Z   | ltrimstr("pin-metadata: GitHub refused the call, base64: ") | (try @base64d catch empty)
+2026-12-28T10:00:00.0046598Z   | select(startswith("pin-metadata: GitHub refused the call ("))
+2026-12-28T10:00:00.0047611Z   | $branch + ": " + .' "$log") || {
+2026-12-28T10:00:00.0048624Z   echo "::error::jq could not read Renovate's log at $log"
+2026-12-28T10:00:00.0049637Z   exit 1
+2026-12-28T10:00:00.0050650Z }
+2026-12-28T10:00:00.0051663Z if [ -n "$failed" ]; then
+2026-12-28T10:00:00.0052676Z   echo "legion/pin-metadata.py's refusal lines from the stderr of its runs that exited nonzero, by branch:"
+2026-12-28T10:00:00.0053689Z   printf '%s\n' "$failed"
+2026-12-28T10:00:00.0054702Z   refusals=${refusals:+$refusals$'\n'}$failed
+2026-12-28T10:00:00.0055715Z fi
+2026-12-28T10:00:00.0056728Z named='\(class=([a-z]+) credential=([^ )]+)\): ' request='x-github-request-id: ([0-9A-Fa-f]{2,}(:[0-9A-Fa-f]+){3,}), (GET|gh) '
+2026-12-28T10:00:00.0057741Z while IFS= read -r line; do
+2026-12-28T10:00:00.0058754Z   [[ $line =~ $named ]] || continue
+2026-12-28T10:00:00.0059767Z   class=${BASH_REMATCH[1]} credential=${BASH_REMATCH[2]}
+2026-12-28T10:00:01.0000000Z   if [[ $line =~ $request ]]; then
+2026-12-28T10:00:01.0001013Z     github_rate_refusal "$class" "$credential" "${BASH_REMATCH[1]}" || :
+2026-12-28T10:00:01.0002026Z   else
+2026-12-28T10:00:01.0003039Z     github_rate_refusal "$class" "$credential" '' "$line" || :
+2026-12-28T10:00:01.0004052Z   fi
+2026-12-28T10:00:01.0005065Z done <<< "$refusals"
+2026-12-28T10:00:01.0006078Z # Renovate logs why it holds back a move that has no branch yet only at debug level, in this file,
+2026-12-28T10:00:01.0007091Z # which no step keeps: print the scalar fields that say so, fail nothing on them.
+2026-12-28T10:00:01.0008104Z dispatch=$(jq -Rr 'fromjson? | select(type == "object") | select(.branch == "renovate/dispatch-envoy")
+2026-12-28T10:00:01.0009117Z   | .msg // "" | tostring' "$log") || echo "::warning::jq could not read Renovate's log at $log"
+2026-12-28T10:00:01.0010130Z if [ -n "$dispatch" ]; then
+2026-12-28T10:00:01.0011143Z   echo "Renovate's records for renovate/dispatch-envoy:"
+2026-12-28T10:00:01.0012156Z   printf '%s\n' "$dispatch"
+2026-12-28T10:00:01.0013169Z fi
+2026-12-28T10:00:01.0014182Z limits=$(jq -Rr 'fromjson? | select(type == "object") | select(.msg // "" | tostring | test("limit"; "i"))
+2026-12-28T10:00:01.0015195Z   | . as $r | [($r.branch // "(no branch)"), $r.msg]
+2026-12-28T10:00:01.0016208Z     + [("hourlyPrCount", "hourlyPrLimit", "hourlyCommitCount", "hourlyCommitLimit", "limitKey", "currentCount", "current", "max")
+2026-12-28T10:00:01.0017221Z       | select($r[.] | type == "number" or type == "string") | "\(.)=\($r[.])"]
+2026-12-28T10:00:01.0018234Z   | map(tostring) | join(" ")' "$log") || echo "::warning::jq could not read Renovate's log at $log"
+2026-12-28T10:00:01.0019247Z if [ -n "$limits" ]; then
+2026-12-28T10:00:01.0020260Z   echo "Renovate's records about a limit, by branch:"
+2026-12-28T10:00:01.0021273Z   printf '%s\n' "$limits"
+2026-12-28T10:00:01.0022286Z fi
+2026-12-28T10:00:01.0023299Z envoy=$(jq -Rr 'fromjson? | select(type == "object") | select(.msg == "packageFiles with updates")
+2026-12-28T10:00:01.0024312Z   | .config | objects | .[] | arrays | .[] | objects | (.packageFile // "-" | tostring) as $file
+2026-12-28T10:00:01.0025325Z   | .deps[]? | objects | select(.depName == "ghcr.io/cybermonklabs/legion/envoy")
+2026-12-28T10:00:01.0026338Z   | "\($file) \(.depType // "-") currentValue=\(.currentValue // "-") skipReason=\(.skipReason // "-") updates: "
+2026-12-28T10:00:01.0027351Z     + ([.updates[]? | objects | "\(.newValue // "-") (\(.updateType // "-"))"] | if length == 0 then "none" else join(", ") end)' \
+2026-12-28T10:00:01.0028364Z   "$log") || echo "::warning::jq could not read Renovate's log at $log"
+2026-12-28T10:00:01.0029377Z if [ -n "$envoy" ]; then
+2026-12-28T10:00:01.0030390Z   echo "Renovate's lookup of ghcr.io/cybermonklabs/legion/envoy, by file:"
+2026-12-28T10:00:01.0031403Z   printf '%s\n' "$envoy"
+2026-12-28T10:00:01.0032416Z fi
+2026-12-28T10:00:01.0033429Z branches=$(jq -Rr 'fromjson? | select(type == "object")
+2026-12-28T10:00:01.0034442Z   | select(.msg == "artifactErrors"
+2026-12-28T10:00:01.0035455Z       or .msg == "PR is older than 2 hours, raise PR with lock file errors"
+2026-12-28T10:00:01.0036468Z       or .msg == "PR is less than 2 hours old but branchExists so updating anyway"
+2026-12-28T10:00:01.0037481Z       or .msg == "PR has no releaseTimestamp")
+2026-12-28T10:00:01.0038494Z   | .branch // "(no branch)" | tostring' "$log" | sort -u) || {
+2026-12-28T10:00:01.0039507Z   echo "::error::jq could not read Renovate's log at $log"
+2026-12-28T10:00:01.0040520Z   exit 1
+2026-12-28T10:00:01.0041533Z }
+2026-12-28T10:00:01.0042546Z if [ -n "$branches" ]; then
+2026-12-28T10:00:01.0043559Z   echo "::error::Renovate wrote a move without the values its post-upgrade command derives, on: $(paste -sd, <<< "$branches")"
+2026-12-28T10:00:01.0044572Z   exit 1
+2026-12-28T10:00:01.0045585Z fi
+2026-12-28T10:00:01.0046598Z refused=$(jq -Rr 'fromjson? | select(type == "object")
+2026-12-28T10:00:01.0047611Z   | select(.msg == "Executed post-upgrade task" and ((.stdout // "") | tostring | test("(^|\n)pin-metadata: refused ")))
+2026-12-28T10:00:01.0048624Z   | .branch // "(no branch)" | tostring' "$log" | sort -u) || {
+2026-12-28T10:00:01.0049637Z   echo "::error::jq could not read Renovate's log at $log"
+2026-12-28T10:00:01.0050650Z   exit 1
+2026-12-28T10:00:01.0051663Z }
+2026-12-28T10:00:01.0052676Z if [ -n "$refused" ]; then
+2026-12-28T10:00:01.0053689Z   echo "::error::legion/pin-metadata.py refused a move, and Renovate pushed no change for it, on: $(paste -sd, <<< "$refused")"
+2026-12-28T10:00:01.0054702Z   exit 1
+2026-12-28T10:00:01.0055715Z fi
+2026-12-28T10:00:01.0056728Z if [ -z "${RENOVATE_REPOSITORIES:-}" ]; then
+2026-12-28T10:00:01.0057741Z   echo "::error::RENOVATE_REPOSITORIES is empty, so this step can name no repository that did not finish"
+2026-12-28T10:00:01.0058754Z   exit 1
+2026-12-28T10:00:01.0059767Z fi
+2026-12-28T10:00:02.0000000Z for repository in $(tr ',' ' ' <<< "$RENOVATE_REPOSITORIES"); do
+2026-12-28T10:00:02.0001013Z   result=$(jq -Rr --arg repository "$repository" 'fromjson? | select(type == "object")
+2026-12-28T10:00:02.0002026Z     | select(.msg == "Repository finished" and .repository == $repository) | .result // "(none)" | tostring' "$log") || {
+2026-12-28T10:00:02.0003039Z     echo "::error::jq could not read Renovate's log at $log"
+2026-12-28T10:00:02.0004052Z     exit 1
+2026-12-28T10:00:02.0005065Z   }
+2026-12-28T10:00:02.0006078Z   if [ "$result" != "done" ]; then
+2026-12-28T10:00:02.0007091Z     echo "::error::Renovate finished $repository with result ${result:-(none)}, not done"
+2026-12-28T10:00:02.0008104Z     exit 1
+2026-12-28T10:00:02.0009117Z   fi
+2026-12-28T10:00:02.0010130Z done
+2026-12-28T10:00:02.0011143Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:02.0012156Z env:
+2026-12-28T10:00:02.0013169Z   RENOVATE_REPOSITORIES: ***
+2026-12-28T10:00:02.0014182Z   RENOVATE_LOG_FILE: ***
+2026-12-28T10:00:02.0015195Z ##[endgroup]
+2026-12-28T10:00:02.0016208Z legion/pin-metadata.py's lines, by branch:
+2026-12-28T10:00:02.0017221Z renovate/dispatch-envoy: pin-metadata: GitHub refused the call (class=primary credential=installation:4242): x-github-request-id: 1445:121DD8:F80C44:2C543C7:6B284D79, gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:25d62c7754b4c87c8e83688497359677596a5189e41d05543e6bc970341aa013: Error: failed to fetch attestations from cybermonklabs/legion: HTTP 403: API rate limit exceeded for installation ID 4242. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa?per_page=30)
+2026-12-28T10:00:02.0018234Z renovate/dispatch-envoy: pin-metadata: put 1 file back as HEAD holds it, so the branch carries no change
+2026-12-28T10:00:02.0019247Z renovate/dispatch-envoy: pin-metadata: refused Dispatch's production pins: gh gave no verdict on the attestations of ghcr.io/cybermonklabs/legion/envoy@sha256:25d62c7754b4c87c8e83688497359677596a5189e41d05543e6bc970341aa013 in cybermonklabs/legion (exit 1): GitHub refused gh's read, class primary, credential installation:4242, x-github-request-id: 1445:121DD8:F80C44:2C543C7:6B284D79
+2026-12-28T10:00:02.0020260Z github-rate-refusal class=primary credential=installation:4242 request=1445:121DD8:F80C44:2C543C7:6B284D79 answer=1
+2026-12-28T10:00:02.0021273Z Renovate's records for renovate/dispatch-envoy:
+2026-12-28T10:00:02.0022286Z Executed post-upgrade task
+2026-12-28T10:00:02.0023299Z ##[error]legion/pin-metadata.py refused a move, and Renovate pushed no change for it, on: renovate/dispatch-envoy
+2026-12-28T10:00:02.0024312Z ##[error]Process completed with exit code 1.
+2026-12-28T10:00:02.0025325Z ##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:02.0026338Z marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0
+2026-12-28T10:00:02.0027351Z if [ -e "$marks" ]; then
+2026-12-28T10:00:02.0028364Z   cat -- "$marks" || state=lost
+2026-12-28T10:00:02.0029377Z   count=$(grep -c '^github-rate-refusal class=' "$marks") || count=0
+2026-12-28T10:00:02.0030390Z fi
+2026-12-28T10:00:02.0031403Z if [ -e "$marks.lost" ]; then
+2026-12-28T10:00:02.0032416Z   state=lost
+2026-12-28T10:00:02.0033429Z   cat -- "$marks.lost" || :
+2026-12-28T10:00:02.0034442Z fi
+2026-12-28T10:00:02.0035455Z if [ -n "${GITHUB_RATE_REFUSAL_MARKS_LOST:-}" ]; then
+2026-12-28T10:00:02.0036468Z   state=lost
+2026-12-28T10:00:02.0037481Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
+2026-12-28T10:00:02.0038494Z fi
+2026-12-28T10:00:02.0039507Z { : >> "$marks" && (printf x > "$marks.probe") && ! grep -qszx "github-rate-refusal-lo[s]t $marks" /proc/[0-9]*/cmdline; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:02.0040520Z rm -f -- "$marks.probe"
+2026-12-28T10:00:02.0041533Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:02.0042546Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:02.0043559Z ##[endgroup]
+2026-12-28T10:00:02.0044572Z github-rate-refusal class=primary credential=installation:4242 request=1445:121DD8:F80C44:2C543C7:6B284D79 answer=1
+2026-12-28T10:00:02.0045585Z ##[group]Run true
+2026-12-28T10:00:02.0046598Z true
+2026-12-28T10:00:02.0047611Z shell: /usr/bin/bash -e {0}
+2026-12-28T10:00:02.0048624Z ##[endgroup]
