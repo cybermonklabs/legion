@@ -8,6 +8,7 @@ import (
 
 var (
 	issueClosedRefusal           = apicode.Refusal{Condition: apicode.OwnerIssueClosed, Code: apicode.IssueClosed}
+	ownerBusyRefusal             = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	postDeletedRefusal           = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}
 	valuePastBoundRefusal        = apicode.Refusal{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded}
 	artifactNotDocumentRefusal   = apicode.Refusal{Condition: apicode.ArtifactNotDocument, Code: apicode.NotDocument}
