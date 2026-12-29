@@ -284,7 +284,7 @@ and refuses `frontDoorReplicas` and `frontDoorPdbMinAvailable`. It still takes t
 `allowedNamespaces` is optional there: the entrance forwards to the app's Service `<hostname>` on port 8766, or straight to the app's pods, labelled `app=<hostname>`, through a network endpoint group of that Service.
 
 Beside the tailnet group, `publicOrigin` is the canonical address too, and the front door's name, `https://<hostname>.<tailnetDnsName>`, is a served address, the first entry of `DISPATCH_SERVED_ORIGINS`.
-Dispatch then serves both addresses. See Moving from the tailnet address to a load balancer's address.
+Dispatch then serves both addresses. The move from one address to the other, and the step that unprotects the Tailscale Service before the last apply, are in [More than one address](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#more-than-one-address).
 No object of the front door reads Dispatch's address, so each one renders as it does without `publicOrigin`, and no front-door pod restarts.
 The load balancer that serves `publicOrigin` there, its backend and the policy that admits it are the deployment's own.
 So `loadBalancerSourceRanges` and `networkEndpointGroupName` are refused beside the tailnet group, each naming itself, and so is `iapAudience` (below).
@@ -730,7 +730,7 @@ key cannot come back. Before it registers a resource the component refuses a neg
 which names no resource, and a repeated one, which would render the same key twice and which the
 server refuses at its boot; each refusal is a `core.InputError` naming `signingKeyGenerations`
 and the position and generation it refuses. Rotating the key is three applies of this input,
-under Rotating Dispatch's session key.
+under [Changing the session key](../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#changing-the-session-key).
 
 The component takes no input for the Web Push key.
 It generates 32 random bytes once per Dispatch deployment and stores them as unpadded base64url in `DISPATCH_PUSH_VAPID_KEY` in the Secret `<hostname>-dispatch`.
