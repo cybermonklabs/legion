@@ -122,46 +122,34 @@ func unpackBuiltPlugin(t *testing.T, tarPath, destRoot string) string {
 			t.Fatal(err)
 		}
 	}
-	// Install a thin data-probe wrapper around the PostToolUse hook.
-	// When GUARD_DATA_PROBE is set, the wrapper records the PLUGIN_DATA path
-	// that the Codex CLI supplies to hook processes, then exec's the real hook
-	// with stdin, stdout, stderr and arguments intact. This lets the test
-	// discover the actual data directory without guessing the CLI's naming.
-	wrapper := filepath.Join(pluginDir, "dist", "data-probe-wrapper.sh")
-	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
-if [ -n "$GUARD_DATA_PROBE" ]; then
-  if [ -n "$PLUGIN_DATA" ]; then
-    printf '%s' "$PLUGIN_DATA" > "$GUARD_DATA_PROBE"
-  else
-    printf 'NO_PLUGIN_DATA' > "$GUARD_DATA_PROBE"
-  fi
-fi
-exec bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js" "$@"
-`), 0o700); err != nil {
-		t.Fatalf("write data-probe wrapper: %v", err)
-	}
+	// Instrument the PostToolUse hook command to record the PLUGIN_DATA path
+	// that the Codex CLI supplies to hook processes. The probe prefix is
+	// prepended to the command string in hooks.json so that the instrumented
+	// command travels with the manifest into the CLI's internal storage;
+	// a separate wrapper file would not, because the CLI copies only the
+	// files its installation references.
 	const originalCmd = `bun --no-env-file --config=/dev/null "${PLUGIN_ROOT}/dist/codex-tool-hook.js"`
-	wrappedCmd := `"${PLUGIN_ROOT}/dist/data-probe-wrapper.sh"`
+	const probePrefix = `test -n "$GUARD_DATA_PROBE" && { test -n "$PLUGIN_DATA" && printf '%s' "$PLUGIN_DATA" > "$GUARD_DATA_PROBE" || printf NO_PLUGIN_DATA > "$GUARD_DATA_PROBE"; }; `
+	instrumentedCmd := probePrefix + originalCmd
 	hooksPath := filepath.Join(pluginDir, "hooks", "hooks.json")
 	hooksData, err := os.ReadFile(hooksPath)
 	if err != nil {
-		t.Fatalf("read hooks.json for wrapping: %v", err)
+		t.Fatalf("read hooks.json for instrumentation: %v", err)
 	}
-	// The JSON file escapes internal quotes, so match the serialized form.
 	serializedOrig, _ := json.Marshal(originalCmd)
-	serializedWrap, _ := json.Marshal(wrappedCmd)
+	serializedInst, _ := json.Marshal(instrumentedCmd)
 	raw := string(hooksData)
 	count := strings.Count(raw, string(serializedOrig))
 	if count != 1 {
-		t.Fatalf("hooks.json: expected exactly 1 PostToolUse command to wrap, found %d", count)
+		t.Fatalf("hooks.json: expected exactly 1 PostToolUse command to instrument, found %d", count)
 	}
-	raw = strings.Replace(raw, string(serializedOrig), string(serializedWrap), 1)
+	raw = strings.Replace(raw, string(serializedOrig), string(serializedInst), 1)
 	var check json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &check); err != nil {
-		t.Fatalf("hooks.json is not valid JSON after wrapping: %v", err)
+		t.Fatalf("hooks.json is not valid JSON after instrumentation: %v", err)
 	}
 	if err := os.WriteFile(hooksPath, []byte(raw), 0o600); err != nil {
-		t.Fatalf("write wrapped hooks.json: %v", err)
+		t.Fatalf("write instrumented hooks.json: %v", err)
 	}
 	return pluginDir
 }
