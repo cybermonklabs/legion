@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func pointerSpec(t *testing.T, handler http.Handler) (model.Issue, string) {
@@ -330,22 +331,31 @@ func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) 
 	requireReferenceNotFound(t, handler, url.Values{"to": {missing}}, `no block "nowhere" in dispatch://`+issue.Key+"/spec")
 }
 
+const issueSettleRetryReach = 100 * time.Millisecond
+
 func settleIssueDocumentsOn(t *testing.T, documents *docs.Service, issueKey string, settles *clocktest.Fake) {
 	t.Helper()
+	returned := make(chan error, 1)
+	go func() { returned <- documents.SettleIssueDocuments(context.Background(), issueKey) }()
 	var err error
-	returned := make(chan struct{})
-	go func() {
-		defer close(returned)
-		err = documents.SettleIssueDocuments(context.Background(), issueKey)
-	}()
-	awaitSettledOn(t, "the settlement of "+issueKey+"'s documents to return (whether it had)", func() (bool, bool) {
+	testwait.Until(t, "the settlement of "+issueKey+"'s documents to return (how far ahead each deadline on its clock is)", func() ([]time.Duration, bool) {
 		select {
-		case <-returned:
-			return true, true
+		case err = <-returned:
+			return nil, true
 		default:
-			return false, false
 		}
-	}, settles)
+		var ahead []time.Duration
+		settles.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			for _, at := range armed {
+				ahead = append(ahead, at.Sub(now))
+			}
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], ahead[0] <= issueSettleRetryReach
+		})
+		return ahead, false
+	})
 	if err != nil {
 		t.Fatalf("settle the issue's documents: %v", err)
 	}
