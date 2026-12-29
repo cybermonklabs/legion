@@ -243,6 +243,8 @@ test("an administrator opens a private project's access record without seeing it
   const page = renderPage("/projects/CORE/access", [], "admin@example.com");
   try {
     expect(await screen.findByRole("switch", { name: "Private project" })).toBeChecked();
+    expect(screen.getByText("Private project")).toBeInTheDocument();
+    expect(screen.queryByText(/^Visibility:/)).not.toBeInTheDocument();
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
     expect(document.title).toBe("CORE access · Dispatch");
   } finally {
