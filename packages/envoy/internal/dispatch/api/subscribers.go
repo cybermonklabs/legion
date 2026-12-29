@@ -298,9 +298,10 @@ func (s *server) subscriptionRemover(w http.ResponseWriter, r *http.Request, nam
 	if human {
 		return s.actingPerson(w, r)
 	}
-	asTheSession, sessionErr := bearerSessionActor(r, caller, named)
+	asTheSession, noted, sessionErr := resolveBearerSession(r, caller, named)
 	switch {
 	case sessionErr == nil && asTheSession.ID == r.PathValue("session_id"):
+		noteActorSession(r, noted, named)
 		return asTheSession, true
 	case caller.Credential.Holds(model.ScopePerson):
 		acting, ok := actingPersonOf(w, r, caller)
