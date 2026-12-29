@@ -149,7 +149,7 @@ describe("host and gaps", () => {
     bench.service.role("reviewer").gapAt = 200;
     await bench.run(30);
     expect(bench.asked("catchup").map((text) => text.split(" ").at(-1))).toEqual(["0", "1", "0"]);
-    expect(bench.hears().filter((word) => word.startsWith("gap"))).toEqual(["gap 100", "gap 200"]);
+    expect(bench.hears()).toEqual(["m1", "gap 100", "gap 200"]);
   });
 
   test("G2: a gap that comes after a crash covers the one that the crash left unsaved", async () => {
