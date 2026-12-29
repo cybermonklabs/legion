@@ -590,6 +590,18 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
 	marked := time.Now()
+	if _, err := in.pool.Exec(ctx, `update pull_request_heads h
+		set head_sha = $3, verified_head_repository = h.repo,
+		    verified_repository_head_sha = $3, verified_repository_event_at = h.event_at
+		where h.repo = $1 and h.number = $2 and h.state = 'merged'
+		  and h.head_sha = '' and h.merge_commit_sha <> '' and $3 <> ''
+		  and $3 = (select e.head from merge_window_events e
+		    where e.repo = h.repo and e.number = h.number and e.source = 'github'
+		      and e.kind in ('push', 'reopened') and e.event_at < h.event_at
+		    order by e.event_at desc, e.id desc limit 1)`,
+		repo, number, payload["sha"]); err != nil {
+		return err
+	}
 	if err := in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement); err != nil {
 		return err
 	}
