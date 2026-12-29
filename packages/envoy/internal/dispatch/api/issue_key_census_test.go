@@ -43,6 +43,11 @@ var issueKeyPathAnswers = map[string]struct {
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":              {http.StatusTeapot, "CENSUS_PROBE"},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":               {http.StatusTeapot, "CENSUS_PROBE"},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":                       {http.StatusTeapot, "CENSUS_PROBE"},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":            {http.StatusTeapot, "CENSUS_PROBE"},
+	"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution":   {http.StatusTeapot, "CENSUS_PROBE"},
 }
 
 // The census parts below send each write that takes an issue key the next key of a project, which
