@@ -420,8 +420,9 @@ func (s *server) answeredBySession(r *http.Request, id string) (bool, error) {
 }
 
 type deliveryAnswer struct {
-	Actor    *model.Actor    `json:"actor"`
-	Mentions json.RawMessage `json:"mentions"`
+	Actor          *model.Actor     `json:"actor"`
+	Mentions       json.RawMessage  `json:"mentions"`
+	CommandOutcome *json.RawMessage `json:"command_outcome"`
 }
 
 func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
@@ -433,6 +434,8 @@ func readDeliveryAnswer(r *http.Request) (deliveryAnswer, error) {
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	return answer, nil
 }
+
+const outcomeOfAnotherSession = "command_outcome requires the original session of an accepted direct command Send or Aside"
 
 func (answer deliveryAnswer) namesMentions() bool {
 	var mentions []json.RawMessage
@@ -496,6 +499,10 @@ func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.
 		}
 		if !in {
 			writeError(w, r, route.Caller.Refusal, outside)
+			return
+		}
+		if answers && answer.CommandOutcome != nil && actor.ID != owner {
+			writeError(w, r, apicode.ReplyForbidden, outcomeOfAnotherSession)
 			return
 		}
 		if answers && answer.namesMentions() {

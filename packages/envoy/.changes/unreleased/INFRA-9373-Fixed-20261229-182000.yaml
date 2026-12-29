@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A session that took over a direct conversation no longer gets the first session's answer when it
+  repeats that session's report on a command under the same request key. It gets `403
+  REPLY_FORBIDDEN`, as it does under a key of its own: only the session that took the command
+  reports its outcome.
+time: 2026-12-29T18:20:00Z
+custom:
+  Issue: INFRA-9373
