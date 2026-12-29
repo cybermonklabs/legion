@@ -1693,7 +1693,7 @@ test("FO12: a word whose heartbeat answer was lost comes once with a later list"
 test("FO16: a loss of all stores after the first stored is no new session", () => {
   let state = signed([], true);
   state = heartbeat(state, state.listAnswers, knownMail({ log_id: "l1", list_seq: null }));
-  expect(nextList(state, 0)).toMatchObject({ start: true, new_session: false });
+  expect(nextList(state, 0)).toMatchObject({ start: false, new_session: false });
   state = forgotten(state);
   expect(nextList(state, 0)).toMatchObject({ whole: true, new_session: false });
 });
