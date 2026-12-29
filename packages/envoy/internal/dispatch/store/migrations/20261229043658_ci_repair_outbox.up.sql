@@ -1,7 +1,7 @@
 -- 20261229043658_ci_repair_outbox.up.sql
 --
--- The CI receipt repair stores here each answer a read is about to publish, before the publish, in
--- the transaction that writes the read's claim (ci_receipt_repairs, whose row it locks first). From
+-- The CI receipt repair stores here each answer a read is about to publish, before the publish, in a
+-- transaction that first locks the row of the read's claim (ci_receipt_repairs). From
 -- that commit the answer is published by the read or, where the process stops first, by a later
 -- pass (publishOutbox), so a stop between GitHub's answer and the broker's store costs no second
 -- GitHub read.
@@ -24,8 +24,9 @@
 -- subject. A pending row stored 71 hours or more before, or under another notification stream
 -- incarnation, is deleted, and the lease of its claim ends 30 minutes after stored_at at the latest;
 -- one of another copy stream incarnation is deleted and its claim released. 'set_aside': the answer
--- does not decode; no pass publishes or deletes the row, and the lease of its claim ends 30 minutes
--- after stored_at at the latest. Every claim write matches the row's claim_gen.
+-- does not decode to a message of the row's message_id; no pass publishes or deletes the row, and
+-- the lease of its claim ends 30 minutes after stored_at at the latest. Every claim write matches
+-- the row's claim_gen.
 --
 -- The release before this one neither reads nor writes the table, so it serves beside this one while
 -- the release rolls (internal/dispatch/store/README.md, "Rolling releases"). Rolling back past this
