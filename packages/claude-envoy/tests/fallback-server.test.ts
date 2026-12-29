@@ -146,16 +146,26 @@ async function syntheticLauncher(dir: string): Promise<SyntheticLauncher> {
 let dirs: string[] = []
 let launchers: SyntheticLauncher[] = []
 let cleanups: Array<() => void> = []
+let ownedProcs: Array<{ kill(signal?: number | string): void; readonly exited: Promise<number> }> =
+  []
 
 beforeEach(() => {
   dirs = []
   launchers = []
   cleanups = []
+  ownedProcs = []
 })
 
-afterEach(() => {
+afterEach(async () => {
   for (const fn of cleanups) fn()
   cleanups = []
+  for (const proc of ownedProcs) {
+    try {
+      proc.kill("SIGKILL")
+    } catch {}
+    await proc.exited
+  }
+  ownedProcs = []
   for (const launcher of launchers) launcher.close()
   launchers = []
   for (const dir of dirs) {
@@ -3236,6 +3246,7 @@ describe("real server process", () => {
         procD.kill("SIGKILL")
       } catch {}
     })
+    ownedProcs.push(procC, procD)
 
     const raceStart = performance.now()
     const raceResult = await waitUntil("one process exits", () => {
@@ -4287,6 +4298,7 @@ describe("built binary with scripted relay", () => {
         proc.kill("SIGTERM")
       } catch {}
     })
+    ownedProcs.push(proc)
 
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
@@ -4374,6 +4386,7 @@ describe("built binary with scripted relay", () => {
         proc.kill("SIGTERM")
       } catch {}
     })
+    ownedProcs.push(proc)
 
     await launcher.nextRequest("conversation")
     launcher.sendConversationUpdate({
