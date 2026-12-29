@@ -47,6 +47,8 @@ func (e *ErrPrefixAmbiguous) Error() string {
 	return fmt.Sprintf("the id prefix %q names %d items; write more of the id", e.Prefix, len(e.Candidates))
 }
 
+// Viewer is the reader an id prefix is resolved for: Human whether they read every direct post, and
+// Session the session they read as otherwise (DirectPostReader), or the one their request names.
 type Viewer struct {
 	Human     bool
 	Session   string
@@ -147,7 +149,6 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	})
 	hidden := "false"
 	if kind == "comment" && !viewer.Human {
-		visible += ` and (item.issue_key is not null or item.artifact_id is not null or item.direct_session_id is not null)`
 		hidden = `(item.issue_key is null and item.artifact_id is null and not ` +
 			directPostParty("item", "false", args.param(viewer.Session), args.param(confirmedSuccessorsOf(ctx))) + `)`
 	}

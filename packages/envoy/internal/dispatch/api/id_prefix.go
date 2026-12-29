@@ -78,7 +78,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			handler(w, r)
 			return
 		}
-		actor, human, ok := s.admittedCaller(w, r)
+		actor, _, ok := s.admittedCaller(w, r)
 		if !ok {
 			return
 		}
@@ -92,7 +92,8 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		if !ok {
 			return
 		}
-		viewer := refs.Viewer{Human: human, Session: session, Origins: s.deps.Origins, Projects: seen, Documents: true}
+		person, _ := refs.DirectPostReader(actor)
+		viewer := refs.Viewer{Human: person, Session: session, Origins: s.deps.Origins, Projects: seen, Documents: true}
 		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
@@ -197,14 +198,14 @@ func (s *server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, ca
 		if candidate.Kind != "comment" || candidate.FirstLine != "" || candidate.DeletedAt != nil {
 			continue
 		}
-		direct, owner, head, found, err := s.directPostOwner(ctx, candidate.ID)
+		direct, owner, head, _, err := s.directPostOwner(ctx, candidate.ID)
 		if err != nil {
 			return nil, false, err
 		}
-		if !found || !direct || owner == nil || asked[*owner] {
+		if !direct || asked[owner] {
 			continue
 		}
-		asked[*owner] = true
+		asked[owner] = true
 		_, successor, err := s.inDirectConversation(r, owner, head, viewer.Session)
 		if err != nil {
 			slog.Warn("dispatch: ask the listener whether an id prefix's caller succeeds a direct post's session; the post's first line stays out of the ambiguous answer",
@@ -212,7 +213,7 @@ func (s *server) withConfirmedSuccessors(r *http.Request, viewer refs.Viewer, ca
 			continue
 		}
 		if successor {
-			ctx = refs.WithConfirmedSuccessorOf(ctx, *owner)
+			ctx = refs.WithConfirmedSuccessorOf(ctx, owner)
 			confirmed = true
 		}
 	}

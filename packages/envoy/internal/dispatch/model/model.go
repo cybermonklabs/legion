@@ -1554,8 +1554,12 @@ type Comment struct {
 	// BroadcastPosition is a broadcast copy's place in the order its sender listed the sessions
 	// (comments.broadcast_position), which a broadcast's read orders its copies by; nil on every
 	// other comment. No answer carries it.
-	BroadcastPosition *int      `json:"-"`
-	Scope             TextScope `json:"-"`
+	BroadcastPosition *int `json:"-"`
+	// AnswerTarget is the target of the attempt that the comment, a session's answer or its
+	// follow-up, answers, which a message's answer was written to; nil on every other comment. Only a
+	// message route reads it.
+	AnswerTarget *string   `json:"-"`
+	Scope        TextScope `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and

@@ -219,6 +219,30 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	}
 	rig := newDirectPostRig(t)
 	person := directCallers[len(directCallers)-1]
+	t.Run("a person's token", func(t *testing.T) {
+		text := directText("A post a person's token reads")
+		post := rig.post(t, "v1", directSession, text)
+		token := mintPersonalToken(t, rig.handler, "alice", "direct-post-reader", nil).Token
+		read := func(route apiRoute, id string) *httptest.ResponseRecorder {
+			return bearerTokenRequest(t, rig.handler, route.Method, directPath(route.Pattern, id, rig.issue), token, nil)
+		}
+		for _, route := range sessionReads {
+			for _, id := range []string{post, post[:13]} {
+				if response := read(route, id); response.Code != http.StatusOK ||
+					directPostRoutes[route.Method+" "+route.Pattern].text && !strings.Contains(response.Body.String(), text) {
+					t.Errorf("%s %s by %s: status=%d body=%s, want 200 as the person reads it", route.Method, route.Pattern, id, response.Code, response.Body.String())
+				}
+			}
+		}
+		seedExec(t, rig.database, "write a post whose id starts as the first one's",
+			`insert into comments (id, direct_session_id, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'Another post to S.')`,
+			post[:9]+"0000-4000-8000-000000000000", directSession)
+		for _, route := range sessionReads {
+			if response := read(route, post[:8]); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), text) {
+				t.Errorf("%s %s by the prefix of two posts: status=%d body=%s, want 409 with the post's first line", route.Method, route.Pattern, response.Code, response.Body.String())
+			}
+		}
+	})
 	written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages", map[string]any{"body": "A post of the issue."}, "alice")
 	if written.Code != http.StatusCreated {
 		t.Fatalf("alice's post on %s: status=%d body=%s, want 201", rig.issue, written.Code, written.Body.String())

@@ -324,20 +324,24 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 //
 // (a) With no private project: S, W (a session that wrote in the conversation), S's successor the
 // listener confirms and a person read it by id and through the id-prefix answer, S and the
-// successor also as the shared agent token names them; T is refused 403 THREAD_FORBIDDEN and a
-// credential without the person scope that names no session 400 SESSION_REQUIRED, each refusal
-// holding none of the conversation's text. By reference it resolves for the person, S, W and the
-// successor, and for neither T nor the shared agent token. Where a prefix S's post shares with
-// another post is ambiguous, the answer names the post's first line to S, W and the successor, and
-// not to T, nor to the successor while the listener cannot answer, whose 409 then lists the post
-// with its line left out; T that names S in its session parameter is 403 ACTOR_SESSION_MISMATCH.
+// successor also as the shared agent token names them, and the person also through a token of theirs
+// that holds the person scope, one that proves T among them; T is refused 403 THREAD_FORBIDDEN and a
+// credential without the person scope that names no session, a person's own among them, 400
+// SESSION_REQUIRED, each refusal holding none of the conversation's text. By reference it resolves
+// for the person and those tokens, S, W and the successor, and for neither T nor a credential
+// without the person scope that proves no session. Where a prefix S's post shares with another post
+// is ambiguous, the answer names the post's first line to the same readers, and not to T, nor to the
+// successor while the listener cannot answer, whose 409 then lists the post with its line left out;
+// T that names S in its session parameter is 403 ACTOR_SESSION_MISMATCH. No read by the person scope
+// asks the listener.
 //
 // (b) With a private project, in c-direct-post's fixture: the session pairs are filled, S is tied
 // to alice alone, S acted in the private project, which alice owns, and main's message rule admits
 // alice and refuses bob for a message between the same parties (the precheck). S and alice's
 // person scope read the post by id, through the id-prefix answer and by reference; bob's person
-// scope, W, the successor, T and the shared agent token each get the route's not-found answer, as
-// main's gate gives each of them for the message. In the same fixture a direct post to S whose node
+// scope, W, the successor, T, the shared agent token and alice's tokens, which list no private
+// project, each get the route's not-found answer, as main's gate gives each of them for the message.
+// In the same fixture a direct post to S whose node
 // has the base's shape (no project and no parties) is read, before the comment pass restates it,
 // by S and alice by id, by its reply's id, through the id-prefix answer and by reference.
 //
@@ -346,8 +350,9 @@ func requireBaseShapedNode(t *testing.T, rig *directPostRig, post string) {
 // Controls: the gate reading a direct post by access.ItemOwnerClause answers S 404 in (b); the
 // person scope passing every direct post answers bob 200 in (b); a session credential passing the
 // gate answers W and the successor 200 in (b); a reference rule that drops the confirmed successor
-// refuses the successor by reference in (a); the rule over the parties the node stores refuses S
-// the base-shaped post in (b).
+// refuses the successor by reference in (a), and one that knows the person scope on a browser alone
+// refuses alice's tokens; a prefix read that drops the credential leaves the line out for them; the
+// rule over the parties the node stores refuses S the base-shaped post in (b).
 func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -386,6 +391,16 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 		}
 	}
+	byPersonalToken := func(name string, scopes []string) func(t *testing.T, path string) *httptest.ResponseRecorder {
+		token := mintPersonalToken(t, rig.handler, "alice", name, scopes).Token
+		return func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return bearerTokenRequest(t, rig.handler, http.MethodGet, path, token, nil)
+		}
+	}
+	const agentToken = "a-person-scoped-token-that-proves-t"
+	agentAnswer := personScopedTokenAnswer(rig.caller.jkt)
+	agentAnswer.Session = strangerSession
+	rig.broker.Says(agentToken, agentAnswer)
 	alice := sightReader{"alice's person scope", byBrowser("alice")}
 	bob := sightReader{"bob's person scope", byBrowser("bob")}
 	s := sightReader{"S by its own token", byToken(directSession)}
@@ -396,8 +411,13 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	outside := sightReader{"T by its own token", byToken(strangerSession)}
 	outsideShared := sightReader{"T as the shared agent token names it", bySharedToken(strangerSession)}
 	shared := sightReader{"a credential without the person scope that names no session", bySharedToken("")}
+	aliceToken := sightReader{"alice's personal token that holds the person scope", byPersonalToken("direct-post-person", nil)}
+	aliceAgent := sightReader{"alice's person-scoped token that proves T", func(t *testing.T, path string) *httptest.ResponseRecorder {
+		return rig.asSession(t, agentToken, http.MethodGet, path, nil)
+	}}
+	unscoped := sightReader{"alice's personal token without the person scope", byPersonalToken("direct-post-settings", []string{model.ScopeSettings})}
 	// Each reader that names no session in a query parameter, which a reference read takes none of.
-	referenceReaders := []sightReader{alice, bob, s, w, successor, outside, shared}
+	referenceReaders := []sightReader{alice, bob, aliceToken, aliceAgent, unscoped, s, w, successor, outside, shared}
 
 	reads := directPostReads(post, text, reply, replyText)
 	reference := "dispatch://" + rig.issue + "/comment/" + post
@@ -411,6 +431,9 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			want   directAnswer
 		}{
 			{bob, ok},
+			{aliceToken, ok},
+			{aliceAgent, ok},
+			{unscoped, directAnswer{http.StatusBadRequest, "SESSION_REQUIRED"}},
 			{s, ok},
 			{sShared, ok},
 			{w, ok},
@@ -428,12 +451,18 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			reader   sightReader
 			resolves bool
 		}{
-			{bob, true}, {s, true}, {w, true}, {successor, true}, {outside, false}, {shared, false},
+			{bob, true}, {aliceToken, true}, {aliceAgent, true}, {s, true}, {w, true}, {successor, true},
+			{outside, false}, {shared, false}, {unscoped, false},
 		} {
 			t.Run("by reference/"+row.reader.name, func(t *testing.T) {
 				requireReferenceRead(t, row.reader, reference, row.resolves)
 			})
 		}
+		t.Run("by reference while the listener cannot answer/"+aliceAgent.name, func(t *testing.T) {
+			rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{unavailable: true})
+			defer rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{successors: []string{successorSession}, principal: named})
+			requireReferenceRead(t, aliceAgent, reference, true)
+		})
 		t.Run("an ambiguous id-prefix answer", func(t *testing.T) {
 			// A post of S's conversation whose id shares post's first eight digits.
 			digits := "0000"
@@ -454,6 +483,7 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 				named  bool
 			}{
 				{s, false, true}, {w, false, true}, {successor, false, true}, {outside, false, false}, {successor, true, false},
+				{aliceToken, false, true}, {aliceAgent, true, true}, {unscoped, false, false},
 			} {
 				path := "/api/v1/comments/" + post[:8]
 				if row.down {
@@ -561,6 +591,9 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 			{s, true, true},
 			{alice, true, true},
 			{bob, false, true},
+			{aliceToken, false, true},
+			{aliceAgent, false, true},
+			{unscoped, false, true},
 			{w, false, true},
 			{successor, false, true},
 			{outside, false, true},

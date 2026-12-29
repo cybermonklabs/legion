@@ -132,7 +132,10 @@ func (s *server) postGraphReader(ctx context.Context, caller model.Actor, id str
 		return model.Actor{}, err
 	}
 	_, owner, _, _, err := s.directPostOwner(ctx, id)
-	return asPostOwner(reader, owner), err
+	if err != nil || owner == "" {
+		return reader, err
+	}
+	return asPostOwner(reader, &owner), nil
 }
 
 func asPostOwner(reader model.Actor, owner *string) model.Actor {

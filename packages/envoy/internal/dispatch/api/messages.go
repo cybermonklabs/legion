@@ -144,12 +144,17 @@ func (s *server) threadDelivery(ctx context.Context, key, id string) (*string, s
 	}
 	var target, delivery *string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2)
-		select (select min(m.target) from comment_mentions m where m.comment_id = head.id and m.added_at is null having count(*) = 1),
+		with head as (select coalesce(c.reply_to, c.id) as id from comments c where c.id = $1 and c.issue_key = $2),
+		thread as (
+			select head.id,
+			       (select min(m.target) from comment_mentions m where m.comment_id = head.id and m.added_at is null having count(*) = 1) as target
+			from head)
+		select thread.target,
 		       (select d.delivery from comment_deliveries d join comments t on t.id = d.comment_id
-		        where t.id = head.id or t.reply_to = head.id
-		        order by d.created_at desc, d.attempt desc limit 1)
-		from head`, id, key).Scan(&target, &delivery)
+		        where (t.id = thread.id or t.reply_to = thread.id)
+		          and (d.target = thread.target or 'session:' || d.session_id = thread.target)
+		        order by d.created_at desc, t.created_at desc, t.id desc, d.target desc, d.attempt desc limit 1)
+		from thread`, id, key).Scan(&target, &delivery)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && target == nil {
 		return nil, "", nil
 	}
