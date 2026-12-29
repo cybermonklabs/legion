@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  `natsgrant.Dispatch` loses its two reads of the control store,
+  `$JS.API.STREAM.INFO.ENVOY_CONTROL` and `$JS.API.STREAM.MSG.GET.ENVOY_CONTROL`, and with it
+  `DispatchPermissions` and the auth service's `dispatch` kind. No program of Dispatch makes
+  either call. From the containment cut on, the account layout no longer imports them into
+  `CLIENTS`.
+
+  Move Dispatch to this release first, and the auth service after Dispatch has rolled out. The
+  `dispatch-grant.json` of an older Dispatch still names both reads, so a deployment that compares
+  that file with the auth service's grant refuses the other order. The two reads change no deny
+  digest, so a clustered hub takes the change by a reload.
+time: 2026-12-29T07:25:00Z
+custom:
+  Issue: INFRA-9582

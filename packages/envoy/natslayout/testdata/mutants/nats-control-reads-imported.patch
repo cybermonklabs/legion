@@ -1,0 +1,17 @@
+# nats-control-reads-imported: at the containment cut CLIENTS imports the control store's info and its stored-message get from STORE.
+# package: ./natslayout/
+# must fail: TestTheControlStoreDoesNotCrossIntoCLIENTSAtContainment
+# package: ./infra/core/
+# must fail: TestDispatchReadsNothingOfTheControlStore/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -269,6 +269,9 @@
+ 			}
+ 		}
+ 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
++		for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET."} {
++			b.service(holder(topology.ControlStream), ClientsAccount, jsAPI+read+topology.ControlStream, Response{})
++		}
+ 	}
+ 	for _, family := range clientsFamilies() {
+ 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})

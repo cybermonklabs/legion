@@ -31,8 +31,6 @@ const streamNames = "$JS.API.STREAM.NAMES"
 
 const mergeStatePurge = "$JS.API.STREAM.PURGE.KV_envoy_merge_state"
 
-var controlReads = []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
-
 func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	for _, allow := range grant.Publish {
 		meet, ok := natsgrant.SubjectsMeet(allow, pattern)
@@ -43,26 +41,17 @@ func allowsSomeOf(grant natsgrant.Permissions, pattern string) bool {
 	return false
 }
 
-// Dispatch reads the control store at its leader alone: its grant publishes the stream's info and
-// its stored-message get, which no deny of it refuses; no entry of its publish, less its denies,
-// reaches the stream's direct get, $JS.API.DIRECT.GET.ENVOY_CONTROL or a subject under it; and no
-// other entry names the stream.
-func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
+func TestDispatchReachesNoCallOfTheControlStore(t *testing.T) {
 	for _, id := range []string{"example-dispatch", "example-hub"} {
 		grant := natsgrant.Dispatch(id)
-		for _, read := range controlReads {
-			require.True(t, publishes(grant, read), "Dispatch(%q) does not publish %s", id, read)
+		for _, call := range []string{
+			"$JS.API.STREAM.*.ENVOY_CONTROL", "$JS.API.STREAM.MSG.*.ENVOY_CONTROL",
+			"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>",
+			"$JS.API.CONSUMER.*.ENVOY_CONTROL", "$JS.API.CONSUMER.*.ENVOY_CONTROL.>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CONTROL.>",
+			"$JS.ACK.ENVOY_CONTROL.>",
+		} {
+			require.False(t, allowsSomeOf(grant, call), "Dispatch(%q) publishes a subject of %s", id, call)
 		}
-		for _, get := range []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "$JS.API.DIRECT.GET.ENVOY_CONTROL.>"} {
-			require.False(t, allowsSomeOf(grant, get), "Dispatch(%q) publishes a subject of %s", id, get)
-		}
-		var named []string
-		for _, entry := range grant.Publish {
-			if slices.Contains(strings.Split(entry, "."), "ENVOY_CONTROL") {
-				named = append(named, entry)
-			}
-		}
-		require.Equal(t, controlReads, named, "Dispatch(%q)'s entries that name the control store", id)
 	}
 }
 

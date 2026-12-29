@@ -1403,38 +1403,18 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 	})
 }
 
-// The control store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from
-// JETSTREAM carries Dispatch's two reads of it, and in STORE at the containment cut, where CLIENTS
-// imports from STORE exactly those two reads, each same-name, the stream's info and its
-// stored-message get, whose exports answer once, nats-server's one answer: no flow control,
-// acknowledgement, key, publish or other call of the stream crosses into CLIENTS. The reads are
-// written here as literals.
-func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T) {
+// The control store sits in JETSTREAM at the first hold, where CLIENTS' whole-API import from JETSTREAM
+// reaches it as it reaches every store there, and in STORE at the containment cut, where no call, key or
+// message of it crosses into CLIENTS.
+func TestTheControlStoreDoesNotCrossIntoCLIENTSAtContainment(t *testing.T) {
 	t.Parallel()
 	const control = "ENVOY_CONTROL"
-	reads := []string{"$JS.API.STREAM.INFO.ENVOY_CONTROL", "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
-
-	first := declared(t, StepFirstHold, Inputs{})
-	require.Equal(t, "JETSTREAM", holderOf(first, control), "the first hold's holder of %s", control)
-	clients := mustAccount(t, first, "CLIENTS")
-	for _, read := range reads {
-		k := slices.IndexFunc(clients.ServiceImports, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, read) })
-		require.GreaterOrEqual(t, k, 0, "no import of CLIENTS carries %s at the first hold", read)
-		require.Equal(t, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"}, clients.ServiceImports[k], "the first hold's import that carries %s", read)
-	}
-
+	require.Equal(t, "JETSTREAM", holderOf(declared(t, StepFirstHold, Inputs{}), control), "the first hold's holder of %s", control)
 	contained := declared(t, StepContainment, Inputs{})
 	require.Equal(t, "STORE", holderOf(contained, control), "the containment cut's holder of %s", control)
 	services, streams := importsReaching(t, contained, "CLIENTS", control, "notifications.envoy.control.>")
-	require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, services, "CLIENTS' imports of %s's calls", control)
+	require.Empty(t, services, "CLIENTS' service imports that reach %s", control)
 	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", control)
-	store := mustAccount(t, contained, "STORE")
-	for _, read := range reads {
-		k := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == read })
-		require.GreaterOrEqual(t, k, 0, "STORE exports no %s", read)
-		require.Contains(t, store.ServiceExports[k].To, "CLIENTS", "STORE's export of %s", read)
-		require.Equal(t, Response{}, store.ServiceExports[k].Response, "the response of STORE's export of %s", read)
-	}
 }
 
 func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {

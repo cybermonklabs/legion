@@ -1,6 +1,6 @@
 # nats-control-store-today: the store table marks the control store as one today's clients reach, so the containment cut crosses its every client call into CLIENTS, the direct get among them.
 # package: ./natslayout/
-# must fail: TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone
+# must fail: TestTheControlStoreDoesNotCrossIntoCLIENTSAtContainment
 # package: ./infra/core/
 # must fail: TestEachStepRendersItsGolden
 --- a/packages/envoy/natslayout/declared.go

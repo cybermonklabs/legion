@@ -1,7 +1,6 @@
 package core_test
 
 import (
-	"encoding/json"
 	"strconv"
 	"testing"
 
@@ -12,26 +11,16 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-type storedMessage struct {
-	Message struct {
-		Subject string `json:"subject"`
-		Seq     uint64 `json:"seq"`
-		Data    []byte `json:"data"`
-	} `json:"message"`
-}
-
-// Dispatch reads the control store through CLIENTS at each step, on one server started from the
-// step's render. ENVOY_CONTROL is made in the account that holds it, capturing
-// topology.ControlSubjects with no allow_direct, holding a canary. The render's Dispatch user, under
-// natsgrant.Dispatch's grant in CLIENTS, gets the stream's info and the canary by its stored-message
-// get, last by subject and by sequence, at the stream's leader: through CLIENTS' whole-API import at
-// the first hold and its two literal imports at the containment cut. Its direct get of the stream,
-// by subject and stream-level, is refused by its own grant, and the canary stays. So is its publish
-// on a control subject. A CLIENTS client allowed every subject draws no responders there and stores
-// nothing, where the store side's own publish is stored. At the containment cut that client also
-// draws no responders on the stream's consumer create and stored-message delete, and the stream
-// keeps its consumers and messages, where the store side's own create and delete succeed.
-func TestDispatchReadsTheControlStoreThroughCLIENTS(t *testing.T) {
+// Dispatch reads nothing of the control store at each step, on one server started from the step's
+// render. ENVOY_CONTROL is made in the account that holds it, capturing topology.ControlSubjects with no
+// allow_direct, holding a canary. The render's Dispatch user, under natsgrant.Dispatch's grant in
+// CLIENTS, is refused by its own grant the stream's info, its stored-message get, its direct get, by
+// subject and stream-level, and a publish on a control subject, and the canary stays. A CLIENTS client
+// allowed every subject draws no responders on a control subject and stores nothing, where the store
+// side's own publish is stored. At the containment cut that client also draws no responders on the
+// stream's info, stored-message get, consumer create and stored-message delete, and the stream keeps its
+// consumers and messages, where the store side's own calls succeed.
+func TestDispatchReadsNothingOfTheControlStore(t *testing.T) {
 	t.Parallel()
 	const (
 		control = "ENVOY_CONTROL"
@@ -59,28 +48,21 @@ func TestDispatchReadsTheControlStoreThroughCLIENTS(t *testing.T) {
 
 			dispatch := static(t, s.url, rigDispatch, h.seeds[rigDispatch])
 			require.Equal(t, natslayout.ClientsAccount, s.account(t, dispatch.Conn), "the account the server holds Dispatch's user in")
-			info := requireAPIAnswer(t, dispatch.Conn, "$JS.API.STREAM.INFO."+control, nil)
-			require.Equal(t, control, streamInfoName(t, info.Data), "the stream Dispatch's info names")
-			for name, body := range map[string]string{
-				"last-by-subject": `{"last_by_subj":"` + canary + `"}`,
-				"by-sequence":     `{"seq":` + strconv.FormatUint(seq, 10) + `}`,
+			info, get := "$JS.API.STREAM.INFO."+control, "$JS.API.STREAM.MSG.GET."+control
+			last := []byte(`{"last_by_subj":"` + canary + `"}`)
+			for _, read := range []struct {
+				subject string
+				body    []byte
+			}{
+				{info, nil},
+				{get, last},
+				{"$JS.API.DIRECT.GET." + control + "." + canary, nil},
+				{"$JS.API.DIRECT.GET." + control, last},
 			} {
-				msg := requireAPIAnswer(t, dispatch.Conn, "$JS.API.STREAM.MSG.GET."+control, []byte(body))
-				var got storedMessage
-				require.NoError(t, json.Unmarshal(msg.Data, &got), "the %s get's answer: %s", name, msg.Data)
-				require.Equal(t, canary, got.Message.Subject, "the %s get's subject", name)
-				require.Equal(t, seq, got.Message.Seq, "the %s get's sequence", name)
-				require.Equal(t, "canary", string(got.Message.Data), "the %s get's body", name)
-			}
-
-			for _, get := range []struct{ subject, body string }{
-				{"$JS.API.DIRECT.GET." + control + "." + canary, ""},
-				{"$JS.API.DIRECT.GET." + control, `{"last_by_subj":"` + canary + `"}`},
-			} {
-				_, err := jsRequest(t, dispatch.Conn, get.subject, []byte(get.body))
+				_, err := jsRequest(t, dispatch.Conn, read.subject, read.body)
 				v, ok := violationOf(err)
-				require.True(t, ok && v == violation{operation: "Publish", subject: get.subject}, "Dispatch's direct get %s was not refused by its grant: %v", get.subject, err)
-				require.Equal(t, stored, streamMsgs(t, stream), "Dispatch's direct get changed %s", control)
+				require.True(t, ok && v == violation{operation: "Publish", subject: read.subject}, "Dispatch's read %s was not refused by its grant: %v", read.subject, err)
+				require.Equal(t, stored, streamMsgs(t, stream), "Dispatch's read changed %s", control)
 			}
 
 			requireRefusedPublish(t, dispatch, witness, "", []byte("witness"))
@@ -92,6 +74,11 @@ func TestDispatchReadsTheControlStoreThroughCLIENTS(t *testing.T) {
 			if step != natslayout.StepContainment {
 				return
 			}
+			requireNoRespondersTo(t, clients.Conn, info, nil)
+			requireNoRespondersTo(t, clients.Conn, get, last)
+			require.Equal(t, control, streamInfoName(t, requireAPIAnswer(t, side.Conn, info, nil).Data), "the stream the store side's info names")
+			requireAPIAnswer(t, side.Conn, get, last)
+
 			const reader = "fixture-control-reader"
 			create := "$JS.API.CONSUMER.CREATE." + control + "." + reader
 			config := []byte(`{"stream_name":"` + control + `","config":{"name":"` + reader + `","ack_policy":"explicit"}}`)

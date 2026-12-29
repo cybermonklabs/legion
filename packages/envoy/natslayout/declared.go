@@ -269,9 +269,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 			}
 		}
 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
-		for _, read := range natsgrant.DispatchControlReads() {
-			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
-		}
 	}
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})

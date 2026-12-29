@@ -1,8 +1,8 @@
 # nats-control-catchup-into-clients: the control store's catch-up lane crosses from CLIENTS into the account that holds ENVOY_CONTROL.
 # package: ./infra/core/
 # must fail: TestCatchupsRecordsLandInTheStreamsNamedForThem/control/clients
-# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/first-hold
-# must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
+# must fail: TestDispatchReadsNothingOfTheControlStore/first-hold
+# must fail: TestDispatchReadsNothingOfTheControlStore/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
 @@ -362,6 +362,7 @@
