@@ -156,6 +156,14 @@ func TestAQuestionMapTagRefusesAlteredAuthenticatedInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	opened, err := sidebyside.OpenQuestionMapTag(key, found.AAD, tag)
+	if err != nil {
+		t.Fatal("the unaltered fixture did not authenticate")
+	}
+	var control questionMapTagState
+	if err := json.Unmarshal(opened, &control); err != nil || control.DocID != document || control.DocRev != 4 {
+		t.Fatal("the unaltered fixture did not return its state")
+	}
 	held, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(tag, `"qm3.`), `"`))
 	if err != nil {
 		t.Fatal("the fixture tag is not base64url")
@@ -164,16 +172,18 @@ func TestAQuestionMapTagRefusesAlteredAuthenticatedInput(t *testing.T) {
 	altered := `"qm3.` + base64.RawURLEncoding.EncodeToString(held) + `"`
 	keyText := base64.RawURLEncoding.EncodeToString(key)
 	aadText := base64.RawURLEncoding.EncodeToString(aad)
+	const authenticationError = "the question-map ETag does not open for its key and associated data"
 	for _, tc := range []struct {
 		name     string
 		key, aad []byte
 		tag      string
+		want     string
 	}{
-		{"altered tag", key, found.AAD, altered},
-		{"another associated data", key, append(bytes.Clone(found.AAD), 'x'), tag},
-		{"another key", bytes.Repeat([]byte{'x'}, 32), found.AAD, tag},
-		{"missing key", nil, found.AAD, tag},
-		{"missing associated data", key, nil, tag},
+		{"altered tag", key, found.AAD, altered, authenticationError},
+		{"another associated data", key, append(bytes.Clone(found.AAD), 'x'), tag, authenticationError},
+		{"another key", bytes.Repeat([]byte{'x'}, 32), found.AAD, tag, authenticationError},
+		{"missing key", nil, found.AAD, tag, "the question-map ETag needs a 32-byte key"},
+		{"missing associated data", key, nil, tag, "the question-map ETag needs its captured associated data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -186,6 +196,9 @@ func TestAQuestionMapTagRefusesAlteredAuthenticatedInput(t *testing.T) {
 				if strings.Contains(msg, secret) {
 					t.Fatal("the authentication error leaked key, associated data or plaintext")
 				}
+			}
+			if msg != tc.want {
+				t.Fatal("the fixture was rejected by a different branch")
 			}
 		})
 	}

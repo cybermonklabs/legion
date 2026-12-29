@@ -198,6 +198,25 @@ func TestAQuestionMapsTagThatCannotOpenEndsTheRunNonZero(t *testing.T) {
 	)
 	aad := []byte("trees=true\nparser=1\nbuild=\"\"\nroute=\"/api/v1/references/questions\"\nkind=\"artifact\"\nid=\"" + document + "\"\ncred=\"user:alice\"\n")
 	validHeadTag := sealedMap(t, key, aad, `{"d":"`+document+`","dr":4}`)
+	if plain, err := sidebyside.OpenQuestionMapTag(key, aad, validHeadTag); err != nil || string(plain) != `{"d":"`+document+`","dr":4}` {
+		t.Fatal("the unaltered fixture did not authenticate to its state")
+	}
+	t.Run("unaltered runner control", func(t *testing.T) {
+		left, right := newStub(t, ""), newStub(t, "")
+		left.tagKey, right.tagKey = key, key
+		serveQuestionMapAnswer(left, validHeadTag)
+		serveQuestionMapAnswer(right, validHeadTag)
+		withTagControl(t, left.sideServers, func(tag string) ([]byte, bool) { return aad, tag == validHeadTag })
+		withTagControl(t, right.sideServers, func(tag string) ([]byte, bool) { return aad, tag == validHeadTag })
+		log, err := runQuestionMapPair(t, left, right, []sidebyside.Request{{
+			Mount: mount, Caller: caller, Method: http.MethodGet, Target: "/api/v1/references/questions",
+			Answer: &sidebyside.Answer{Status: http.StatusOK},
+		}})
+		if err != nil {
+			t.Fatal("the unaltered runner fixture did not complete")
+		}
+		noneFound(t, log)
+	})
 	held, err := base64.RawURLEncoding.DecodeString(strings.TrimSuffix(strings.TrimPrefix(validHeadTag, `"qm3.`), `"`))
 	if err != nil {
 		t.Fatal(err)
@@ -215,18 +234,21 @@ func TestAQuestionMapsTagThatCannotOpenEndsTheRunNonZero(t *testing.T) {
 		document,
 	}
 
+	const authenticationError = "the question-map ETag does not open for its key and associated data"
 	for _, tc := range []struct {
 		name    string
 		headTag string
 		headKey []byte
 		headAAD []byte
 		hasAAD  bool
+		want    string
 	}{
-		{"altered tag", alteredTag, key, aad, true},
-		{"another associated data", validHeadTag, key, append(bytes.Clone(aad), 'x'), true},
-		{"another key", validHeadTag, bytes.Repeat([]byte{'x'}, 32), aad, true},
-		{"missing key", validHeadTag, nil, aad, true},
-		{"no captured associated data", validHeadTag, key, nil, false},
+		{"altered tag", alteredTag, key, aad, true, authenticationError},
+		{"another associated data", validHeadTag, key, append(bytes.Clone(aad), 'x'), true, authenticationError},
+		{"another key", validHeadTag, bytes.Repeat([]byte{'x'}, 32), aad, true, authenticationError},
+		{"missing key", validHeadTag, nil, aad, true, "the question-map ETag needs a 32-byte key"},
+		{"no captured associated data", validHeadTag, key, nil, false,
+			"read the question-map ETag's captured context: the control server answered 400: the question-map ETag has no captured producer context\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -254,6 +276,9 @@ func TestAQuestionMapsTagThatCannotOpenEndsTheRunNonZero(t *testing.T) {
 				if strings.Contains(text, secret) {
 					t.Fatal("stderr leaked key, associated data or plaintext")
 				}
+			}
+			if err.Error() != "request 0 ("+mount+" as "+caller+") on the head: "+tc.want {
+				t.Fatal("the runner fixture failed at a different branch")
 			}
 			for _, want := range []string{mount, caller, "head"} {
 				if !strings.Contains(text, want) {
