@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -1050,5 +1051,34 @@ func TestGitsPathNamesTheAccountOnGitHub(t *testing.T) {
 			t.Errorf("%s with %s's placeholder: github.com saw Authorization %q; want %q", row.path, carriedSlot(row.carried), got, want)
 		}
 		checkAccountLine(t, row.path, r.logs.callsAtLeast(t, carried)[carried-1], workerName, requests.GitHubSlot(row.account), row.account, "path", 0)
+	}
+}
+
+// TestAnAccountRefusalRepeatsLittleOfALongName: the names in a request are the caller's own text, as
+// long as its header or its GraphQL body.
+func TestAnAccountRefusalRepeatsLittleOfALongName(t *testing.T) {
+	long := strings.Repeat("k", 10*answer.FieldBytes)
+	kept := strings.Repeat("k", answer.FieldBytes)
+	rr := newRoutedRig(t, routedStand(), appGrant(routedApp, "acme"))
+	for _, row := range []struct {
+		name, body, repository, code, says string
+	}{
+		{"two accounts", graphQL(`{a:repository(owner:"acme",name:"a"){id} b:repository(owner:"`+long+`",name:"b"){id}}`, `{}`), "",
+			codeGitHubAccountsMixed, "acme and " + kept + ";"},
+		{"an account of no installation", graphQL(`{repository(owner:"`+long+`",name:"`+long+`"){id}}`, `{}`), "",
+			codeGitHubRepositoryNotServed, "no installation for " + kept + "/" + kept},
+		{"a header that names no repository", graphQL(`{viewer{login}}`, `{}`), long,
+			codeGitHubAccountUnnamed, `"` + kept + `" is no OWNER/REPO`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			headers := []string{"Content-Type", "application/json"}
+			if row.repository != "" {
+				headers = append(headers, proxyrules.CipherRepositoryHeader, row.repository)
+			}
+			got, body := rr.call(http.MethodPost, githubGraphQLPath, row.body, rr.holder(routedApp, "acme"), headers...)
+			if got.Header.Get(codeHeader) != row.code || !strings.Contains(body, row.says) || strings.Contains(body, kept+"k") {
+				t.Errorf("answered %d %s, %d bytes %.700q; want %s naming the first %d bytes", got.StatusCode, got.Header.Get(codeHeader), len(body), body, row.code, answer.FieldBytes)
+			}
+		})
 	}
 }
