@@ -137,7 +137,7 @@ async function docker(
   }
   if (cutOff) {
     throw new Error(
-      `docker ${args.join(" ")} exited 0, but a process it started still held its output open when ${whose} time ran out, so its output is incomplete: ${stderr.trim()}`
+      `docker ${args.join(" ")} exited 0, but the reader could not confirm complete output before ${whose} time ran out: ${stderr.trim()}`
     );
   }
   return { stdout: stdout.trim(), stderr: stderr.trim() };

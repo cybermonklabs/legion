@@ -163,7 +163,7 @@ test.each([
     "after docker has exited",
     (descendants: string) =>
       `case "$1" in create) sleep 20 & echo $! >> ${descendants}; exit 0 ;; *) exec sleep 60 ;; esac`,
-    /\bexited 0\b.*\boutput open\b.*\btime ran out\b/,
+    /\bexited 0\b.*\bcomplete output\b.*\btime ran out\b/,
   ],
 ])(
   "the NATS test server's docker reader fails at its deadline when a child of docker holds its output open %s",
@@ -213,7 +213,7 @@ test("the NATS test server's log read fails, and returns no part of the log, whe
     expect({ exitCode, stderr }).toEqual({ exitCode: 0, stderr: "" });
     expect(existsSync(descendants)).toBe(true);
     expect(stdout).toContain("docker logs");
-    expect(stdout).toMatch(/\bexited 0\b.*\boutput open\b/);
+    expect(stdout).toMatch(/\bexited 0\b.*\bcomplete output\b/);
     expect(stdout).toMatch(/\blog read\b.*\btime ran out\b/);
     expect(stdout).not.toMatch(/^log /m);
     expect(tookMs(stdout)).toBeLessThan(10_000);
