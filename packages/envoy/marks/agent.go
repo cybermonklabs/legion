@@ -9,7 +9,8 @@ import (
 )
 
 // SecondLookAfter is how long an owner waits at least before it looks again at a key for which it was
-// told ActLookAgain: a server that was behind has caught up by then.
+// told ActLookAgain: a server that was behind has caught up by then. A write that the store refused counts as
+// a first look for as long.
 const SecondLookAfter = 5 * time.Second
 
 // Found is what an owner found under one of its keys, by a look or from its reader: the bytes, nil where
@@ -241,16 +242,13 @@ func (a Agent) judgeOwedEnd(found Found, isKnown bool, mark native.Mark, before 
 	}
 }
 
-// JudgeMail judges what the owner found under the key of fan-out's answer. before is what it found in the
-// look for which it was told ActLookAgain, else nil.
-func (a Agent) JudgeMail(found Found, before *Found) Act { return a.judgeAnswer(a.Mail, found, before) }
-
-// JudgeRoles judges the role service's answer as JudgeMail does fan-out's.
-func (a Agent) JudgeRoles(found Found, before *Found) Act {
-	return a.judgeAnswer(a.Roles, found, before)
-}
-
-func (a Agent) judgeAnswer(kept, found Found, before *Found) Act {
+// JudgeAnswer judges what the owner found under the key of an answer: fan-out's for native.MarkKindMail, and the role
+// service's for native.MarkKindRoles. before is what it found in the look for which it was told ActLookAgain, else nil.
+func (a Agent) JudgeAnswer(kind string, found Found, before *Found) Act {
+	kept := a.Mail
+	if kind == native.MarkKindRoles {
+		kept = a.Roles
+	}
 	switch a.State {
 	case AgentSuspending:
 		answer, err := native.DecodeAnswer(found.Data)

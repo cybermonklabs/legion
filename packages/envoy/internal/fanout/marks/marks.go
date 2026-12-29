@@ -2,12 +2,24 @@ package marks
 
 import (
 	"context"
+	"hash/crc32"
 	"maps"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks/markstore"
+)
+
+const (
+	// CompareEvery is how often Run compares each mark with what the slice knows, and how often a Watch lists the
+	// answers.
+	CompareEvery = time.Minute
+	// JudgedAnewAfter is how many comparisons lie between two in which a mark is judged anew, whatever is known of it.
+	JudgedAnewAfter = 10
+
+	triesAgainEvery = time.Second
+	workers         = 8
 )
 
 // Store is what Marks reads and writes of the store of marks. A markstore.Store is one.
@@ -17,8 +29,15 @@ type Store interface {
 }
 
 // Marks answers the marks of the sessions of one slice. Its methods are safe for concurrent use, and each but Run
-// returns at once. It calls the slice under no lock of its own, so a slice may call these methods under its own.
+// returns at once. It asks the slice only within Run, and under no lock of its own, so a slice may call these methods
+// under its own.
+//
+// Every method but Run says that something has changed. A slice changes its own memory first and calls after that:
+// the other way round, an agent can sleep on until the next comparison.
 type Marks struct {
+	// CompareEvery replaces the constant of its name, for a test. It is set before Run.
+	CompareEvery time.Duration
+
 	slice   Slice
 	records Records
 	store   Store
@@ -26,33 +45,27 @@ type Marks struct {
 
 	mu       sync.Mutex
 	sessions map[string]map[string]*mark
-	// woken and due are the marks to work on, those that a copy woke first. busy are those that a worker has.
-	woken, due, busy map[Name]struct{}
-	// failed are due again within a second, unread once the store of marks answers, and waiting once the slice has come
-	// further.
-	failed, unread, waiting map[Name]struct{}
-	hasProgressed           bool
-	hasStarted, isSilent    bool
-	wake                    chan struct{}
+	queues
+	comparisons   uint32
+	hasProgressed bool
+	hasStarted    bool
+	isSilent      bool
+	wake          chan struct{}
 }
 
-// mark is what is known of one owner's mark on a session.
+type queues struct {
+	woken, due, busy, failed, unread, waiting map[Name]struct{}
+}
+
 type mark struct {
-	at     time.Time
-	stands bool
-	// waitsSince is since when mail has waited under this mark, by its answer.
-	waitsSince time.Time
-	// asks counts the events after which the session's record counts anew, and asked those of them that are judged.
+	id          string
+	at          time.Time
+	stands      bool
+	waitsSince  time.Time
 	asks, asked uint64
-	// waitsFor is the end of the log that the slice has to pass before the mark waitsID gets its first answer.
-	waitsFor  Position
-	waitsID   string
-	hasPassed bool
-	// compared is what the answer "nothing waits" was last compared with.
-	compared *comparison
-	// shown are the stored projects, once isShown says that they are known.
-	shown   []byte
-	isShown bool
+	waitsFor    Position
+	hasPassed   bool
+	compared    *comparison
 }
 
 type comparison struct {
@@ -63,9 +76,10 @@ type comparison struct {
 
 // New returns the marks of slice in store. now is the clock of the answers.
 func New(slice Slice, records Records, store Store, now func() time.Time) *Marks {
-	return &Marks{slice: boundedSlice{slice}, records: boundedRecords{records}, store: boundedStore{store}, now: now,
-		sessions: map[string]map[string]*mark{}, woken: map[Name]struct{}{}, due: map[Name]struct{}{}, busy: map[Name]struct{}{},
-		failed: map[Name]struct{}{}, unread: map[Name]struct{}{}, waiting: map[Name]struct{}{}, wake: make(chan struct{}, workers)}
+	return &Marks{CompareEvery: CompareEvery, slice: boundedSlice{slice}, records: boundedRecords{records}, store: boundedStore{store},
+		now: now, sessions: map[string]map[string]*mark{}, wake: make(chan struct{}, workers),
+		queues: queues{woken: map[Name]struct{}{}, due: map[Name]struct{}{}, busy: map[Name]struct{}{},
+			failed: map[Name]struct{}{}, unread: map[Name]struct{}{}, waiting: map[Name]struct{}{}}}
 }
 
 // MarkChanged says that owner's mark on session was written, has gone, or cannot be read.
@@ -84,23 +98,22 @@ func (m *Marks) learns(of Name) {
 	if owners[of.Owner] == nil {
 		owners[of.Owner] = &mark{}
 	}
-	owners[of.Owner].asks++
+	m.asks(of, owners[of.Owner])
+}
+
+func (m *Marks) asks(of Name, known *mark) {
+	known.asks++
 	m.makeDue(of)
 }
 
 // Answered says which answers and projects fan-out's bucket holds. A former owner of the slice can write one at any
-// time after the present one has started, so a name that is new is worked on, and so are projects where none may be.
+// time after the present one has started, so a name that is new is worked on.
 func (m *Marks) Answered(keys []native.MarkKeyName) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, key := range keys {
-		of := Name{key.Owner, key.Session}
-		switch known := m.sessions[of.Session][of.Owner]; {
-		case known == nil:
-			m.learns(of)
-		case key.Kind == native.MarkKindProjects && known.isShown && known.shown == nil:
-			known.isShown = false
-			m.makeDue(of)
+		if m.sessions[key.Session][key.Owner] == nil {
+			m.learns(Name{key.Owner, key.Session})
 		}
 	}
 }
@@ -142,8 +155,7 @@ func (m *Marks) ListChanged(session string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for owner, known := range m.sessions[session] {
-		known.asks++
-		m.makeDue(Name{owner, session})
+		m.asks(Name{owner, session}, known)
 	}
 }
 
@@ -151,10 +163,6 @@ func (m *Marks) ListChanged(session string) {
 func (m *Marks) Progressed() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.progresses()
-}
-
-func (m *Marks) progresses() {
 	if len(m.waiting) > 0 {
 		m.hasProgressed = true
 		m.signal()
@@ -169,23 +177,16 @@ func (m *Marks) Started() {
 	m.hasStarted = true
 	for session, of := range m.sessions {
 		for owner, known := range of {
-			known.asks++
-			m.makeDue(Name{owner, session})
+			m.asks(Name{owner, session}, known)
 		}
 	}
 }
 
-// Minute compares each mark with what the slice knows, and makes those due that differ or that say that mail waits. A
-// Watch calls it.
-func (m *Marks) Minute() {
-	m.mu.Lock()
-	all := map[Name]mark{}
-	for session, of := range m.sessions {
-		for owner, known := range of {
-			all[Name{owner, session}] = *known
-		}
+func (m *Marks) compares() {
+	all, hasStarted := m.takesAll()
+	if !hasStarted {
+		return
 	}
-	m.mu.Unlock()
 	stores := m.slice.Stores()
 	maps.DeleteFunc(all, func(of Name, known mark) bool { return m.isSettled(of, known, stores) })
 	m.mu.Lock()
@@ -195,13 +196,31 @@ func (m *Marks) Minute() {
 	}
 }
 
+func (m *Marks) takesAll() (all map[Name]mark, hasStarted bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.comparisons++
+	all = map[Name]mark{}
+	for session, of := range m.sessions {
+		isAnew := crc32.ChecksumIEEE([]byte(session))%JudgedAnewAfter == m.comparisons%JudgedAnewAfter
+		for owner, known := range of {
+			if isAnew {
+				known.asks++
+			}
+			all[Name{owner, session}] = *known
+		}
+	}
+	return all, m.hasStarted
+}
+
 func (m *Marks) isSettled(of Name, known mark, stores Stores) bool {
 	newest, isKnown := m.slice.Newest(of.Session)
 	return known.stands && isKnown && known.isComparedWith(comparison{newest, stores, m.slice.List(of.Session)})
 }
 
 func (k mark) isComparedWith(now comparison) bool {
-	return k.compared != nil && k.compared.newest == now.newest && k.compared.stores == now.stores && k.compared.list.equal(now.list)
+	return k.asked == k.asks && k.compared != nil && k.compared.newest == now.newest && k.compared.stores == now.stores &&
+		k.compared.list.equal(now.list)
 }
 
 func (m *Marks) makeDue(of Name) {
@@ -209,7 +228,6 @@ func (m *Marks) makeDue(of Name) {
 	m.signal()
 }
 
-// signal wakes a worker that has nothing to do. Each place in the channel is for one worker.
 func (m *Marks) signal() {
 	select {
 	case m.wake <- struct{}{}:

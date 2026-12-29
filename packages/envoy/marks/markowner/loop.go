@@ -9,12 +9,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -44,7 +41,10 @@ type Options struct {
 	// What another process of the owner did first is no failure. A pass that could not put every mark right after a
 	// loss of the store names the sessions, for complete stays unwritten until it can.
 	Passed, Failed func(error)
-	// Unreadable is told of each look at a mark that nobody can read or decode.
+	// Unreadable is told of a mark that nobody can read. For a value that cannot be decoded that is at each look. A key
+	// that no server reads looks like a missing one, so there it is once the store has refused the write a second time,
+	// or, for an agent that is suspending, once a second look has found nothing again. A mark that was lost in between
+	// can look the same.
 	Unreadable func(session string)
 }
 
@@ -457,11 +457,7 @@ func (l *Loop) judgesOnce(ctx context.Context, look seen, before *note) error {
 	if err != nil {
 		return err
 	}
-	judge := agent.JudgeMail
-	if look.Key.Kind == native.MarkKindRoles {
-		judge = agent.JudgeRoles
-	}
-	act := judge(look.Found, before.about(agent.MarkID, l.storeNow()))
+	act := agent.JudgeAnswer(look.Key.Kind, look.Found, before.about(agent.MarkID, l.storeNow()))
 	l.remembers(look, agent, act)
 	switch act {
 	case marks.ActKeep:
@@ -586,7 +582,7 @@ func (l *Loop) sets(ctx context.Context, row Row, agent marks.Agent, look seen, 
 	}
 	host, title := row.Label()
 	revision, err := l.keys.Set(ctx, store, look.Look, native.Mark{State: native.MarkStateStands, ID: agent.MarkID, At: agent.SuspendedAt,
-		Host: shown(host, native.MarkHostMaxBytes), Title: shown(title, native.MarkTitleMaxBytes)})
+		Host: native.FitText(host, native.MarkHostMaxBytes), Title: native.FitText(title, native.MarkTitleMaxBytes)})
 	if isStoreRefusal(err) {
 		l.notesRefusal(session, note{found: look.Found, at: time.Now(), markID: recorded, store: store})
 	}
@@ -710,21 +706,4 @@ func newID() string {
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
 	return hex.EncodeToString(id)
-}
-
-// shown is text as a mark can hold it: without control characters, and cut to limit at a whole character.
-func shown(text string, limit int) string {
-	text = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, strings.ToValidUTF8(text, "\uFFFD"))
-	if len(text) <= limit {
-		return text
-	}
-	for limit > 0 && !utf8.RuneStart(text[limit]) {
-		limit--
-	}
-	return text[:limit]
 }

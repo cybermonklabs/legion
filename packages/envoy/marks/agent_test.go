@@ -201,11 +201,10 @@ func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
 		found.Revision = revision
 		return found
 	}
-	services := map[string]func(marks.Agent, marks.Found, *marks.Found) marks.Act{
-		"mail":  marks.Agent.JudgeMail,
-		"roles": marks.Agent.JudgeRoles,
-	}
-	for name, judge := range services {
+	for _, name := range []string{native.MarkKindMail, native.MarkKindRoles} {
+		judge := func(a marks.Agent, found marks.Found, before *marks.Found) marks.Act {
+			return a.JudgeAnswer(name, found, before)
+		}
 		t.Run(name, func(t *testing.T) {
 			for _, state := range []marks.AgentState{marks.AgentRunning, marks.AgentStarting} {
 				for _, found := range []marks.Found{nothing, none, waits, later} {
@@ -223,7 +222,7 @@ func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
 			require.Equal(t, marks.ActStart, judge(suspending, refused, nil))
 
 			suspended := marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here}
-			if name == "mail" {
+			if name == native.MarkKindMail {
 				suspended.Mail, suspended.Roles = kept, none
 			} else {
 				suspended.Mail, suspended.Roles = none, kept

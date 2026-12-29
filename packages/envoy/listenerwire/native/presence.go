@@ -79,19 +79,21 @@ func (p Presence) Key() (string, error) {
 // would have to change, since a cut layout describes no window, and writes into neither p's list nor
 // its tmux place.
 func FitPresence(p Presence) Presence {
-	p.Plugin = fitText(p.Plugin, PresencePluginMaxBytes)
-	p.PluginVersion = fitText(p.PluginVersion, PresencePluginVersionMaxBytes)
-	p.MachineID = fitText(p.MachineID, PresenceMachineIDMaxBytes)
-	p.Host = fitText(p.Host, PresenceHostMaxBytes)
-	p.MachineLabel = fitText(p.MachineLabel, PresenceMachineLabelMaxBytes)
-	p.Dir = fitText(p.Dir, PresenceDirMaxBytes)
-	p.Title = fitText(p.Title, PresenceTitleMaxBytes)
+	p.Plugin = FitText(p.Plugin, PresencePluginMaxBytes)
+	p.PluginVersion = FitText(p.PluginVersion, PresencePluginVersionMaxBytes)
+	p.MachineID = FitText(p.MachineID, PresenceMachineIDMaxBytes)
+	p.Host = FitText(p.Host, PresenceHostMaxBytes)
+	p.MachineLabel = FitText(p.MachineLabel, PresenceMachineLabelMaxBytes)
+	p.Dir = FitText(p.Dir, PresenceDirMaxBytes)
+	p.Title = FitText(p.Title, PresenceTitleMaxBytes)
 	p.Capabilities = fitCapabilities(p.Capabilities)
 	p.TmuxPlace = fitTmuxPlace(p.TmuxPlace)
 	return p
 }
 
-func fitText(text string, max int) string {
+// FitText cuts text to at most max bytes at the start of a character, with a space for each control character and U+FFFD
+// for each byte that is no UTF-8.
+func FitText(text string, max int) string {
 	text = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
@@ -120,9 +122,9 @@ func fitTmuxPlace(place *TmuxPlace) *TmuxPlace {
 	}
 	fitted := *place
 	for _, name := range []*string{&fitted.Socket, &fitted.ServerPID, &fitted.SessionName, &fitted.WindowID, &fitted.WindowName, &fitted.PaneID} {
-		*name = fitText(*name, PresenceTmuxNameMaxBytes)
+		*name = FitText(*name, PresenceTmuxNameMaxBytes)
 	}
-	if fitText(place.Layout, PresenceTmuxLayoutMaxBytes) != place.Layout {
+	if FitText(place.Layout, PresenceTmuxLayoutMaxBytes) != place.Layout {
 		fitted.Layout = ""
 	}
 	return &fitted

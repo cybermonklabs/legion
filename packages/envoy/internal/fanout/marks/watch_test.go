@@ -1,14 +1,10 @@
 package marks_test
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,83 +13,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/marks"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	rules "github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
 )
-
-var errNoLeader = errors.New("no leader")
-
-// fakeNews gives each of news once, and then nothing new.
-type fakeNews struct {
-	*calls
-	mu       sync.Mutex
-	asked    []markstore.Position
-	news     []markstore.News
-	complete string
-}
-
-func newNews(news ...markstore.News) *fakeNews {
-	return &fakeNews{calls: newCalls(), complete: "marks-1", news: news}
-}
-
-func (n *fakeNews) Since(ctx context.Context, from markstore.Position) (markstore.News, error) {
-	if err := n.call(ctx, "since", ""); err != nil {
-		return markstore.News{}, err
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.asked = append(n.asked, from)
-	if len(n.news) == 0 {
-		return markstore.News{Next: from}, nil
-	}
-	next := n.news[0]
-	n.news = n.news[1:]
-	return next, nil
-}
-
-func (n *fakeNews) Read(ctx context.Context, owner, _ string) (markstore.Reading, error) {
-	if err := n.call(ctx, "complete", owner); err != nil {
-		return markstore.Reading{}, err
-	}
-	value, err := native.EncodeComplete(native.Complete{Store: n.complete})
-	return markstore.Reading{Owner: owner, Store: "marks-1", Complete: markstore.Value{Data: value, Revision: 1}}, err
-}
-
-func entriesOf(sessions ...string) []markstore.Entry {
-	entries := make([]markstore.Entry, len(sessions))
-	for i, session := range sessions {
-		entries[i] = markstore.Entry{Owner: owner, Session: session}
-	}
-	return entries
-}
-
-func at(number uint64) markstore.Position {
-	return markstore.Position{Store: "marks-1", Number: number}
-}
-
-func ownsAll(string) bool                { return true }
-func owns(only string) func(string) bool { return func(session string) bool { return session == only } }
-
-// looksAt are the sessions whose marks were worked on since the last call.
-func (r *rig) looksAt() []string {
-	r.Helper()
-	r.works()
-	r.slice.mu.Lock()
-	looked := r.slice.looked
-	r.slice.looked = nil
-	r.slice.mu.Unlock()
-	slices.Sort(looked)
-	return slices.Compact(looked)
-}
-
-// watched runs a watch over news and answers until the test ends.
-func watched(t *testing.T, news *fakeNews, answers marks.Answers) *marks.Watch {
-	watch := marks.NewWatch(news, answers, rules.Owners{owner: {}}, time.Now)
-	go watch.Run(t.Context(), func(error) {})
-	synctest.Wait()
-	return watch
-}
 
 func TestTheWatchGivesEachSliceTheNewMarksOfItsSessions(t *testing.T) {
 	t.Parallel()
@@ -151,13 +73,13 @@ func TestNeitherStoreHoldsBackWhatTheOtherSays(t *testing.T) {
 	}
 }
 
-func TestTheWatchHasEachSliceCompareItsMarksOnceAMinute(t *testing.T) {
+func TestTheMarksAreComparedOnceAMinuteWhateverTheListDoes(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		watch := watched(r.T, newNews(), r.slice)
 		watch.Attach(r.marks, ownsAll)
 		r.frozen()
-		r.slice.list = marks.List{}
+		r.slice.states(marks.List{})
 		r.slice.fail("answered", errNoLeader)
 		time.Sleep(marks.CompareEvery - time.Second)
 		r.works()
@@ -195,6 +117,63 @@ func TestAListOfAnswersThatFailsIsReadAgainSoonAndTakesNothingAway(t *testing.T)
 		r.arrives()
 		r.works()
 		require.Equal(r, r.waits(second), r.answer(), "the slice still knows of the answer")
+	})
+}
+
+func TestAListOfAnswersThatHangsHoldsBackNoComparison(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		watch := watched(r.T, newNews(), r.slice)
+		watch.Attach(r.marks, ownsAll)
+		r.frozen()
+		r.slice.hang("answered")
+		r.slice.states(marks.List{})
+		time.Sleep(marks.CompareEvery)
+		r.works()
+		require.Equal(r, r.waits(first), r.answer())
+		asked := r.slice.count("answered")
+		time.Sleep(marks.CompareEvery)
+		r.works()
+		require.Greater(r, r.slice.count("answered"), asked, "a list that nobody answers is given up and asked for again")
+	})
+}
+
+func TestASliceIsAskedNothingOnceRunHasReturned(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		watch := watched(r.T, newNews(), r.slice)
+		watch.Attach(r.marks, ownsAll)
+		r.frozen()
+		r.slice.then(func(call string) {
+			if call == "answered" {
+				time.Sleep(3 * time.Second)
+			}
+		})
+		time.Sleep(marks.CompareEvery + time.Second)
+		watch.Detach(r.marks)
+		r.stops()
+		r.slice.memory.Store(0)
+		time.Sleep(2 * marks.CompareEvery)
+		require.Zero(r, r.slice.memory.Load(), "the slice left while the list was read")
+	})
+}
+
+func TestASliceThatStartsWhileTheStoreIsKnownToBeSilentWakesAtOnce(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.stores(mailOf(session), r.encoded(r.none(first, 7)))
+		news := newNews(markstore.News{IsWhole: true, Next: at(3), Entries: entriesOf(session)})
+		watch := watched(r.T, news, r.slice)
+		news.fail("since", errNoLeader)
+		r.store.hang("read")
+		time.Sleep(marks.AskEvery)
+		synctest.Wait()
+		news.hang("since")
+		r.has(session, 8)
+		watch.Attach(r.marks, ownsAll)
+		r.works()
+		require.Equal(r, r.waits(first), r.answer(), "no time has passed")
+		require.Zero(r, r.store.count("read"))
 	})
 }
 

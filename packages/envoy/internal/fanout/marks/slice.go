@@ -4,15 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"slices"
 
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/marks/markstore"
 )
-
-// ErrChanged is wrapped by the error of Slice.Write where the key is no longer at the revision that it names.
-var ErrChanged = errors.New("the key has changed since it was read")
 
 // Stores are the stores under which a slice copies, each by its identity: the mailbox, the log, and the
 // store of the sessions' records. An answer that mail does not wait holds under these three alone.
@@ -90,9 +86,9 @@ type Name struct {
 // wait for a call to NATS. Each call with a context has a deadline. A slice that gets no answer returns the error and
 // tries nothing again by itself: Marks does, within a second.
 //
-// A slice that loses its partition ends the context of Run, and waits until Run has returned before it forgets its
-// state. A write that is under way then can land later. It is harmless, by the condition on its revision and by the
-// comparison of the next owner.
+// A slice that loses its partition first leaves the Watch (Watch.Detach), then ends the context of Run, then waits
+// until Run has returned, and only then forgets its state. A write that is under way then can land later. It is
+// harmless, by the condition on its revision and by what the next owner compares and judges anew.
 type Slice interface {
 	// Stores are the present stores. The slice knows them before it calls Marks.Started.
 	Stores() Stores
@@ -115,12 +111,13 @@ type Slice interface {
 	// LastOfList is the last entry on the subject of the session's list, at the log's leader.
 	LastOfList(ctx context.Context, session string) (List, error)
 	// Stored is what fan-out's bucket holds under key, at its leader, by the guard for a missing key. A key that the
-	// leader lists and does not return is bus.ErrUnreadableSubject, never ErrChanged.
+	// leader lists and does not return is the error bus.ErrUnreadableSubject, so IsUnreadable is never true.
 	Stored(ctx context.Context, key string) (markstore.Value, error)
-	// Write stores data under key on the condition that the key is at revision, 0 for a missing one, else ErrChanged. At
-	// revision 0 it asks the guard again right before it writes (bus.CreateIfAbsent), and a value that it finds is
-	// ErrChanged: a server can take a key that it lists and cannot read for a missing one. Nil data removes the key by a
-	// delete marker that goes after an hour, and never comes with revision 0.
+	// Write stores data under key on the condition that the key is at revision, 0 for a missing one. Where it is not,
+	// the error wraps markstore.ErrChanged. At revision 0 it asks the guard again right before it writes
+	// (bus.CreateIfAbsent), and a value that it finds is markstore.ErrChanged: a server can take a key that it lists
+	// and cannot read for a missing one. Nil data removes the key by a delete marker that goes after an hour, and never
+	// comes with revision 0.
 	//
 	// A write that is refused or gets no answer can still land. Marks reads the key again before it decides anew, so a
 	// write of its own that landed after all counts as written. That the slice still has this owner is no condition: a
