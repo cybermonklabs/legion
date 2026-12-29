@@ -197,6 +197,14 @@ func TestANewVerificationVersionMovesTheRequestThatNamesBoth(t *testing.T) {
 	if returned.Code != http.StatusCreated {
 		t.Fatalf("hand the request of both back: status=%d body=%s", returned.Code, returned.Body.String())
 	}
+	type approvalAnswer struct {
+		Approval model.ArtifactApproval `json:"approval"`
+	}
+	answered := decodeBody[approvalAnswer](t, returned).Approval
+	read := decodeBody[approvalAnswer](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")).Approval
+	if len(read.Documents) != 2 || asJSON(t, answered) != asJSON(t, read) {
+		t.Errorf("the hand-back answers the approval %s, and the document read after it %s, want one and the same for both documents", asJSON(t, answered), asJSON(t, read))
+	}
 	stated := requestedVersions(t, handler, issue.Key, askID)
 	if want := []string{"ask.opened 1 [1] [1]", "ask.edited 1 [1] [1]", "ask.edited 1 [1] [2]", "ask.handed_back 1 [1] [2]"}; !slices.Equal(stated, want) {
 		t.Fatalf("the request's events ask about %q, want %q", stated, want)

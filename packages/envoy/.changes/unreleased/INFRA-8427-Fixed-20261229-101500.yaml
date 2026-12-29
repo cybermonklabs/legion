@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Asking again for the approval of a specification and its Verification document answers one version
+  for each document. The `approval` in the answer of `POST /api/v1/artifacts/{id}/approval-requests`,
+  and of its v2 form, still named the version that the request had asked about before.
+time: 2026-12-29T10:15:00Z
+custom:
+  Issue: INFRA-8427
