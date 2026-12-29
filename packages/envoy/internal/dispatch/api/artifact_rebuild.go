@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -46,22 +48,21 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
-	tx, err := s.begin(r.Context())
+	eventOwner := ownerForArtifact(artifact)
+	tx, err := s.beginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, *store.OwnerOf(eventOwner.IssueKey, eventOwner.ArtifactID)); err != nil {
+			return err
+		}
+		if input.Markdown == nil {
+			return nil
+		}
+		return s.requirePlanDocumentWrite(r, tx, artifact, actor)
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if input.Markdown != nil && artifact.IssueKey != nil {
-		if err := store.LockOwner(r.Context(), tx, store.IssueOwner(*artifact.IssueKey)); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if err := s.requirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	}
 	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	report, written, err := s.deps.Docs.RebuildDocument(documentCtx, artifact.ID, input.Markdown, actor, documentPrecondition(nil, input.DeleteCount))
@@ -84,7 +85,7 @@ func (s *server) rebuildDocument(w http.ResponseWriter, r *http.Request, actor m
 	}
 	var published []*model.Event
 	if written.Wrote {
-		event, err := s.commitArtifactVersionEvent(ledger, ownerForArtifact(artifact), actor, artifact.ID, artifact.Name, written, nil)
+		event, err := s.commitArtifactVersionEvent(ledger, eventOwner, actor, artifact.ID, artifact.Name, written, nil)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
