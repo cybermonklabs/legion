@@ -221,7 +221,7 @@ function AskByline({
     agentNames === "live" ? (
       <AgentName
         actor={author}
-        className={`flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&_a]:py-0! [&>[role=img]]:order-last [&>[role=img]]:mr-0 [&>[role=img]]:ml-1 [&>[role=img]]:self-center ${tooltips ? "[&_a]:no-underline" : ""}`}
+        className={`flex min-w-0 items-center [&_a]:block [&_a]:min-w-0 [&_a]:truncate [&_a]:py-0! [&>[role=img]]:order-last [&>[role=img]]:mr-0 [&>[role=img]]:ml-1 [&>[role=img]]:shrink-0 ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
@@ -238,55 +238,38 @@ function AskByline({
           <AskAvatar actor={author} />
         </span>
       )}
-      <span className="flex min-w-0 flex-wrap items-start gap-x-2" data-byline-line="">
-        {/* On narrow cards the two-line provenance uses the full row, with status below it. */}
-        <span
-          className={`inline-grid min-h-(--byline-box) min-w-0 max-w-full items-baseline gap-x-2 @max-[24rem]/ask-body:gap-x-1 ${author.id === "" ? "grid-cols-1" : "grid-cols-[minmax(min-content,1fr)_auto] @max-[20rem]/ask-body:basis-full @max-[20rem]/ask-body:grid-cols-[minmax(0,1fr)]"}`}
-          data-byline-provenance=""
-        >
+      <span
+        className="flex min-h-(--byline-box) min-w-0 items-center gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1"
+        data-byline-line=""
+      >
+        {author.id === "" ? null : (
+          <span className="flex min-w-0 items-center font-medium" data-byline-name="">
+            {named}
+          </span>
+        )}
+        <span className="shrink-0" data-byline-asked="" {...marks?.pageChrome}>
           {author.id === "" ? null : (
-            <span
-              className="min-w-min font-medium [overflow-wrap:normal] @max-[20rem]/ask-body:min-w-0"
-              data-byline-name=""
-            >
-              {named}
+            <span aria-hidden="true" className="mr-2 @max-[24rem]/ask-body:mr-1">
+              ·
             </span>
           )}
-          <span className="inline-flex min-w-min items-baseline gap-x-2 whitespace-nowrap @max-[24rem]/ask-body:gap-x-1">
-            <span
-              className="inline-flex min-h-(--byline-box) items-center @max-[20rem]/ask-body:min-h-0"
-              data-byline-asked=""
-              {...marks?.pageChrome}
-            >
-              {author.id === "" ? null : (
-                <span
-                  aria-hidden="true"
-                  className="mr-2 @max-[24rem]/ask-body:mr-1 @max-[20rem]/ask-body:hidden"
-                >
-                  ·
-                </span>
+          {ASK_LINE_WORDS.asked}
+        </span>
+        <span className="shrink-0" data-byline-time="" {...marks?.authorText}>
+          <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
+        </span>
+        {status === undefined && rewrite === undefined ? null : (
+          <span className="relative grid w-max shrink-0" data-byline-badge-room="">
+            <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
+            <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
+              {status !== undefined ? (
+                <BylineWriteStatus status={status} />
+              ) : rewrite === undefined ? null : (
+                <RewriteBadge {...rewrite} />
               )}
-              {`${author.id === "" ? "" : " "}${ASK_LINE_WORDS.asked} `}
-            </span>
-            <span
-              className="min-w-min [&>time]:[overflow-wrap:normal]"
-              data-byline-time=""
-              {...marks?.authorText}
-            >
-              <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
-            </span>
-            <span className="relative grid w-max shrink-0" data-byline-badge-room="">
-              <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
-              <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
-                {status !== undefined ? (
-                  <BylineWriteStatus status={status} />
-                ) : rewrite === undefined ? null : (
-                  <RewriteBadge {...rewrite} />
-                )}
-              </span>
             </span>
           </span>
-        </span>
+        )}
       </span>
     </div>
   );
@@ -306,6 +289,7 @@ export interface AskBodyProps {
   /** An approval reading supplies its own question, conversation, document and controls. */
   documents?: ReactNode;
   approvalFoot?: (note: () => string) => ReactNode;
+  changesRefusal?: string | null;
   holdsFoot?: boolean;
   /** A card head already supplies kind and state. */
   framed?: boolean;
@@ -352,6 +336,7 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
+  changesRefusal = null,
   holdsFoot = false,
 
   documentLink,
@@ -678,8 +663,8 @@ export function AskBody({
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={answerRefusal}
-                refusalShownBy={reasonId.answer}
+                refusal={changesRefusal ?? answerRefusal}
+                refusalShownBy={changesRefusal === null ? reasonId.answer : undefined}
                 type="submit"
                 wordsMark={marks?.pageChrome}
               >
@@ -712,12 +697,10 @@ export function AskBody({
               {!(displayedAsk.options ?? []).some((option) =>
                 requiresReason(option.label)
               ) ? null : (
-                <button
-                  aria-disabled={refusing || undefined}
-                  className={refusableLook("card-secondary", tooltips)}
-                  data-ask-request-changes=""
-                  onClick={() => {
-                    if (refusing) return;
+                <RefusableButton
+                  held={refusing}
+                  look="card-secondary"
+                  onPress={() => {
                     const label = (displayedAsk.options ?? []).find((option) =>
                       requiresReason(option.label)
                     )?.label;
@@ -725,11 +708,11 @@ export function AskBody({
                     focusReasonOnShow.current = true;
                     selectRealOption(label);
                   }}
-                  type="button"
-                  {...marks?.pageChrome}
+                  refusal={changesRefusal}
+                  wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
                 >
                   {ASK_APPROVAL_WORDS.request_changes}
-                </button>
+                </RefusableButton>
               )}
             </>
           ) : (

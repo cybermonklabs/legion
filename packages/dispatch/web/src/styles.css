@@ -1607,3 +1607,9 @@ html[data-issue-page-drawn]
   font-size: 0.875rem;
   line-height: 1.25rem;
 }
+
+[data-ask-documents] .proof-typed-block-ask {
+  border-left-width: 1px;
+  border-left-color: var(--color-line);
+  background-color: transparent;
+}
