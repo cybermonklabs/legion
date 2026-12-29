@@ -3387,6 +3387,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "readmissionTaken", payload.Readmission != nil, "error", brought)
 			return nil
 		}
+		if errors.Is(brought, supervise.ErrStartSuperseded) {
+			r.log.Info("outbox start of another agent's work reached a claim that holds its task at a newer start; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
+			return r.owedRowDropped(ctx, issue.Key, payload)
+		}
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)

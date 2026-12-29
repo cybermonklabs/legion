@@ -2111,6 +2111,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 			if err := m.stopHeldStart("retry"); err != nil {
 				return err
 			}
+			if err := m.supersededStart(ctx, "retry", r.Row, start); err != nil {
+				return err
+			}
 		}
 	}
 	if err := m.startHolds(ctx, start); err != nil {

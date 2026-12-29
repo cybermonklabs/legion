@@ -257,6 +257,31 @@ func (m *Machine) stopHeldStart(request string) error {
 	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
 }
 
+var ErrStartSuperseded = fmt.Errorf("%w: the claim holds its task and stands at a start written after this one", ErrStartStopped)
+
+func (m *Machine) supersededStart(ctx context.Context, request string, row int64, start StartWork) error {
+	if row <= 0 || row >= m.claim.LastStartRow || !m.claim.SessionOfAnotherAgent(start.Agent) {
+		return nil
+	}
+	held, err := m.claimHoldsTask(ctx)
+	if err != nil || !held {
+		return err
+	}
+	m.log.Info("supervise: this start was written before the start its claim stands at, and the claim holds its task; it starts nothing",
+		"request", request, "row", row, "lastStartRow", m.claim.LastStartRow, "agent", start.Agent, "sessionAgent", m.claim.SessionAgent)
+	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStartSuperseded)
+}
+
+func (m *Machine) claimHoldsTask(ctx context.Context) (bool, error) {
+	if p := m.claim.Pending; p != nil && p.TaskLaunch != nil {
+		return true, nil
+	}
+	if m.deps.TaskClaim == nil {
+		return false, nil
+	}
+	return m.deps.TaskClaim(ctx, m.claim.Token)
+}
+
 // LiftStop clears a claim's recorded stop.
 func (m *Machine) LiftStop(ctx context.Context) error {
 	return m.liftStopAt(ctx, nil)
