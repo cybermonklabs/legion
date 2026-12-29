@@ -16,6 +16,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { answerRequests } from "../../__tests__/network";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
 import {
@@ -335,7 +336,7 @@ function drawWaiting(client: QueryClient, search = ""): void {
 function focusedTitle(id: string): HTMLAnchorElement {
   const link = document.querySelector<HTMLAnchorElement>(`[data-inbox-row="reply:${id}"] a`);
   if (link === null) throw new Error(`the row of ${id} has no title link`);
-  link.focus();
+  act(() => link.focus());
   expect(document.activeElement).toBe(link);
   return link;
 }
@@ -1093,6 +1094,106 @@ test("a row far from the screen is held as a line of its subject until it comes 
   } finally {
     Element.prototype.getBoundingClientRect = measure;
     control.restore();
+  }
+});
+
+function drawThreadsTab(count: number): void {
+  const threads = Array.from({ length: count }, (_, index) =>
+    commentThread(`far-${index}`, 59 - index)
+  );
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={seededClient({ comments: threads })}>
+        <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+}
+
+function heldRows(): (string | null)[] {
+  return [...document.querySelectorAll("[data-inbox-row-held]")].map((row) =>
+    row.getAttribute("data-inbox-row")
+  );
+}
+
+function threadsRow(id: string): HTMLElement {
+  const row = document.querySelector<HTMLElement>(`[data-inbox-row="reply:${id}"]`);
+  if (row === null) throw new Error(`${id} has no row`);
+  return row;
+}
+
+test("a held row stays in the accessibility tree, a held row that takes the focus is drawn, and a row that holds the focus stays drawn and keeps it when it goes far", async () => {
+  const control = installIntersectionObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    if (!this.hasAttribute("data-inbox-row")) return measure.call(this);
+    return new DOMRect(0, 1_000, 800, 73);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const list = screen.getByRole("list", { name: "Threads" });
+    expect(
+      inside(list)
+        .getAllByRole("listitem")
+        .filter((item) => item.hasAttribute("data-inbox-row")),
+      "the rows in the accessibility tree"
+    ).toHaveLength(30);
+
+    const heldRow = threadsRow("far-25");
+    act(() => heldRow.focus());
+    await waitFor(() => expect(heldRows()).not.toContain("reply:far-25"));
+    expect(document.activeElement).toBe(heldRow);
+
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    const control2 = threadsRow("far-2");
+    const focused = threadsRow("far-1").querySelector<HTMLElement>("a[href], button");
+    if (focused === null) throw new Error("the drawn row has no control");
+    act(() => focused.focus());
+    act(() => {
+      control.away(threadsRow("far-1"), 5, scroller);
+      control.away(control2, 5, scroller);
+    });
+    await waitFor(() => expect(heldRows()).toContain("reply:far-2"));
+    expect(heldRows(), "the row that holds the focus").not.toContain("reply:far-1");
+    expect(document.activeElement).toBe(focused);
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+  }
+});
+
+test("a held row takes the height of the rows drawn at the list's new width once the list's width changes", async () => {
+  const control = installIntersectionObserver();
+  const sizes = installResizeObserver();
+  const measure = Element.prototype.getBoundingClientRect;
+  let tall = 73;
+  Element.prototype.getBoundingClientRect = function (this: Element) {
+    if (this.hasAttribute("data-issue-threads-scroller")) return new DOMRect(0, 0, 800, 600);
+    if (!this.hasAttribute("data-inbox-row")) return measure.call(this);
+    return new DOMRect(0, 1_000, 800, tall);
+  };
+  try {
+    drawThreadsTab(30);
+    await waitFor(() => expect(heldRows()).toHaveLength(10));
+    const scroller = document.querySelector("[data-issue-threads-scroller]");
+    if (scroller === null) throw new Error("the list has no scroller");
+    act(() => control.away(threadsRow("far-1"), 5, scroller));
+    await waitFor(() => expect(heldRows()).toContain("reply:far-1"));
+    expect(threadsRow("far-1").style.height).toBe("73px");
+
+    const list = screen.getByRole("list", { name: "Threads" });
+    Object.defineProperty(list, "clientWidth", { configurable: true, value: 420 });
+    tall = 40;
+    sizes.resize(list);
+    expect(threadsRow("far-1").style.height, "a row drawn at the old width").toBe("40px");
+    expect(threadsRow("far-25").style.height, "a row never drawn").toBe("40px");
+  } finally {
+    Element.prototype.getBoundingClientRect = measure;
+    control.restore();
+    sizes.restore();
   }
 });
 

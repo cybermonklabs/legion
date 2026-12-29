@@ -484,6 +484,110 @@ test("after End lands on rows that were never drawn, a thread that arrives at th
   }
 });
 
+async function seedMirrors(
+  count: number
+): Promise<{ readonly key: string; readonly newest: string[] }> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const ids: string[] = [];
+  for (let index = 1; index <= count; index += 1) {
+    const written = await createComment(issue.key, {
+      body: `Mirror ${index} caught up after the restart.`,
+    });
+    ids.push(written.id);
+  }
+  return { key: issue.key, newest: ids.reverse() };
+}
+
+function nth(ids: readonly string[], index: number): string {
+  const id = ids[index];
+  if (id === undefined) throw new Error(`no thread at ${index}`);
+  return id;
+}
+
+declare global {
+  interface Window {
+    __threadsFocusedRows?: { readonly held: boolean; readonly row: string }[];
+  }
+}
+
+// SLOW(>=2s): it seeds 50 threads and opens the tab three times at two widths.
+test("every Threads row stays in the accessibility tree while it is held, a row opened by its address is drawn, and a row that holds the focus is drawn and keeps it far from the screen and after a phone's Back from a row opened by its address", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(50);
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 600, width: 1440 });
+    await page.goto(threadsAt(key));
+    const rows = list(page).locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(50);
+    await expect
+      .poll(
+        () => list(page).locator("[data-inbox-row-held]").count(),
+        "rows held far from the screen"
+      )
+      .toBeGreaterThan(0);
+    await expect(
+      list(page).getByRole("listitem").and(rows),
+      "the rows in the accessibility tree"
+    ).toHaveCount(50);
+
+    const title = row(page, nth(newest, 1)).locator("a[href]").first();
+    await title.focus();
+    await page.keyboard.press("End");
+    await expect(row(page, nth(newest, 2)), "a row beside it, far from the screen").toHaveAttribute(
+      "data-inbox-row-held",
+      ""
+    );
+    await expect(row(page, nth(newest, 1))).not.toHaveAttribute("data-inbox-row-held");
+    await expect(title, "the focus stays on the row's title").toBeFocused();
+
+    const far = nth(newest, 40);
+    await page.goto(threadsAt(key, far));
+    await expect(
+      pane(page).getByText("Mirror 10 caught up after the restart.").first()
+    ).toBeVisible();
+    const current = list(page).locator('[aria-current="true"]');
+    await expect(current).toHaveAttribute("data-inbox-row", rowKey(far));
+    await expect(current, "the opened row is drawn").not.toHaveAttribute("data-inbox-row-held");
+    await expect(list(page).getByRole("listitem").and(current)).toHaveCount(1);
+
+    await page.setViewportSize({ height: 844, width: 390 });
+    const opened = nth(newest, 45);
+    await page.goto(threadsAt(key, opened));
+    await expect(
+      pane(page).getByText("Mirror 5 caught up after the restart.").first()
+    ).toBeVisible();
+    await page.evaluate(() => {
+      const seen: { held: boolean; row: string }[] = [];
+      window.__threadsFocusedRows = seen;
+      const frame = () => {
+        const focused = document.activeElement?.closest("[data-inbox-row]");
+        if (focused) {
+          seen.push({
+            held: focused.hasAttribute("data-inbox-row-held"),
+            row: focused.getAttribute("data-inbox-row") ?? "",
+          });
+        }
+        if (seen.length < 5) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+    });
+    await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, opened), "the row takes the focus back").toBeFocused();
+    await expect.poll(() => page.evaluate(() => window.__threadsFocusedRows?.length ?? 0)).toBe(5);
+    expect(
+      await page.evaluate(() => window.__threadsFocusedRows?.filter((frame) => frame.held)),
+      "frames whose focused row is held"
+    ).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds 52 threads, more than one page of the list.
 test("on a phone Back returns to the list's place and to the row that was opened, or to the list when that row is not drawn, and a failed Show more says so beside the button", async ({
   browser,

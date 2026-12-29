@@ -56,11 +56,10 @@ export function InboxRowShell({
     // biome-ignore lint/a11y/useKeyWithClickEvents: the keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows); the click is the pointer's way to that same selection.
     <li
       aria-current={selected ? "true" : undefined}
-      aria-hidden={hold === undefined ? undefined : "true"}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
       // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""} ${hold === undefined ? "" : "overflow-hidden [overflow-anchor:none]"}`}
+      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}

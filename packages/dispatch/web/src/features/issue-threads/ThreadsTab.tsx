@@ -1,8 +1,10 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
+  createContext,
   memo,
   type ReactNode,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -126,6 +128,23 @@ function useFocusKeptInList(box: HTMLElement | null, ids: readonly string[]): vo
   });
 }
 
+function useRowInFocus(box: HTMLElement | null): string | undefined {
+  const [id, setId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (box === null) return;
+    const note = (event: FocusEvent) => {
+      const row =
+        event.target instanceof Element && box.contains(event.target)
+          ? event.target.closest<HTMLElement>("[data-inbox-row]")
+          : null;
+      setId(row?.dataset.inboxRow);
+    };
+    document.addEventListener("focusin", note);
+    return () => document.removeEventListener("focusin", note);
+  }, [box]);
+  return id;
+}
+
 function useSingleView(
   box: HTMLDivElement | null,
   phone: boolean,
@@ -236,6 +255,8 @@ function onScreen(list: HTMLElement | null, box: DOMRect): boolean {
   return scroller !== undefined && box.bottom > scroller.top && box.top < scroller.bottom;
 }
 
+const HeldHeightOf = createContext<(id: string) => number>(() => ROW_GUESS);
+
 function heldHeight(heights: ReadonlyMap<string, number>, id: string): number {
   const known = heights.get(id);
   if (known !== undefined) return known;
@@ -314,6 +335,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
     if (drawn instanceof HTMLElement) heights.set(id, drawn.getBoundingClientRect().height);
   });
   const held = !near && !always;
+  const heightOf = held ? use(HeldHeightOf) : undefined;
   useLayoutEffect(() => {
     const drawn = rowElement();
     if (drawn == null) return;
@@ -358,7 +380,7 @@ const ThreadsListRow = memo(function ThreadsListRow({
   return (
     <InboxRowShell
       group="threads"
-      hold={held ? heldHeight(heights, id) : undefined}
+      hold={heightOf?.(id)}
       id={id}
       onRelease={undefined}
       onSelect={onSelect}
@@ -443,6 +465,25 @@ export default function ThreadsTab({
     };
   }, [cards, listElement, scroller]);
   const [heights] = useState(() => new Map<string, number>());
+  const [heightOf, setHeightOf] = useState(() => (id: string) => heldHeight(heights, id));
+  useLayoutEffect(() => {
+    if (listElement === null || typeof ResizeObserver !== "function") return;
+    let width = listElement.clientWidth;
+    const resized = new ResizeObserver(() => {
+      if (listElement.clientWidth === width) return;
+      width = listElement.clientWidth;
+      heights.clear();
+      for (const row of listElement.children) {
+        const id = row.getAttribute("data-inbox-row");
+        if (id !== null && !row.hasAttribute(HELD)) {
+          heights.set(id, row.getBoundingClientRect().height);
+        }
+      }
+      setHeightOf(() => (id: string) => heldHeight(heights, id));
+    });
+    resized.observe(listElement);
+    return () => resized.disconnect();
+  }, [heights, listElement]);
   const columns = width !== undefined && width >= SPLIT_WIDTH;
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const entryOf = new Map(list.rows.map((entry) => [threadsRowId(entry.row), entry]));
@@ -474,6 +515,7 @@ export default function ThreadsTab({
     factsOf
   );
   useFocusKeptInList(box, shown.map(threadsRowId));
+  const inFocus = useRowInFocus(box);
   const shownRecords = shown.flatMap((row) => {
     const shownRecord = recordOf(threadsRowId(row));
     return shownRecord === undefined ? [] : [shownRecord];
@@ -542,28 +584,31 @@ export default function ThreadsTab({
     );
   const rows = (
     <ul aria-label="Threads" className="flex flex-col gap-3" ref={setListElement} tabIndex={-1}>
-      {shown.map((row, index) => {
-        const id = threadsRowId(row);
-        const rowRecord = recordOf(id);
-        return (
-          <ThreadsListRow
-            age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
-            always={index === 0}
-            cards={cards}
-            first={index < FIRST_CARDS}
-            heights={heights}
-            issueKey={issueKey}
-            key={id}
-            list={listElement}
-            onSelect={select}
-            phone={!columns}
-            row={row}
-            section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
-            selected={rowRecord !== undefined && rowRecord === record}
-            viewer={viewer ?? ""}
-          />
-        );
-      })}
+      <HeldHeightOf value={heightOf}>
+        {shown.map((row, index) => {
+          const id = threadsRowId(row);
+          const rowRecord = recordOf(id);
+          const selected = rowRecord !== undefined && rowRecord === record;
+          return (
+            <ThreadsListRow
+              age={row.kind === "handoff" ? undefined : compactInboxRowAge(atOf(row), clock)}
+              always={index === 0 || selected || id === inFocus}
+              cards={cards}
+              first={index < FIRST_CARDS}
+              heights={heights}
+              issueKey={issueKey}
+              key={id}
+              list={listElement}
+              onSelect={select}
+              phone={!columns}
+              row={row}
+              section={row.kind === "ask" ? (sectionOf(row, clock) ?? "human") : "human"}
+              selected={selected}
+              viewer={viewer ?? ""}
+            />
+          );
+        })}
+      </HeldHeightOf>
       {showMore === null ? null : <li className="[overflow-anchor:none]">{showMore}</li>}
     </ul>
   );
