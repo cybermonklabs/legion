@@ -4,7 +4,12 @@ import { labelExperimentId } from "../../../shared/experiment-label";
 import { nanosPerMs } from "../../../shared/experiment-window";
 import { type TimeParts, timePartOf } from "../../../shared/timeline";
 import { HttpError } from "../../http";
-import type { ReadModel } from "../../model";
+import {
+  type HeldReason,
+  heldSessionsDetail,
+  type ReadModel,
+  sessionRowsDetail,
+} from "../../model";
 import { sessionSpans } from "../../model/session-spans";
 import { readWorkNs, type WorkNs, workSumsCurrentSql } from "../../model/work-sums";
 import { ProblemError } from "../../problem";
@@ -244,6 +249,48 @@ function summedStates(sessions: readonly SeamSession[]) {
   return statesOf(states);
 }
 
+/**
+ * The cut note of each session of `sessions`, as the model words it (`readSessionCutCoverage`
+ * gives one session the same text). A note says that the refresh could not establish the session's
+ * rows at the cut, which the work gaps do not say: the hours it published are not the session's
+ * hours, so the item sends no hour count for it and names every part the hours feed.
+ */
+function readCutNotes(
+  db: Database,
+  generation: string,
+  sessions: string,
+  window: { from: number; to: number }
+): Map<string, string> {
+  const notes = new Map<string, string>();
+  if (db.query("SELECT 1 FROM sqlite_schema WHERE name = 'session_cut_notes'").get() === null)
+    return notes;
+  const rows = db
+    .query<
+      {
+        host: string;
+        sessionId: string;
+        state: string;
+        reason: string;
+        dataAt: number | null;
+      },
+      Bindings
+    >(
+      `SELECT host, session_id AS sessionId, state, reason, data_at AS dataAt
+       FROM session_cut_notes
+       WHERE generation_id = $generation
+         AND (host, session_id) IN (SELECT host, session_id FROM ${sessions})`
+    )
+    .all({ generation, from: window.from, to: window.to });
+  for (const { host, sessionId, state, reason, dataAt } of rows)
+    notes.set(
+      sessionKey(host, sessionId),
+      state === "held"
+        ? heldSessionsDetail(host, 1, dataAt ?? 0, reason as HeldReason)
+        : sessionRowsDetail(reason as Parameters<typeof sessionRowsDetail>[0], host, [sessionId])
+    );
+  return notes;
+}
+
 /** The reader's seven parts as the 20 of the answer; a part the reader does not give is null. */
 function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
   const split = { parts: {}, parts_unknown: [], parts_may_include: [] } as unknown as SplitFacts;
@@ -263,6 +310,25 @@ function splitOf(parts: PartsNs | null, reason: string | null): SplitFacts {
       });
   }
   return split;
+}
+
+/**
+ * `split` with each part it gives named in `parts_may_include`, under `reason`: the part holds a
+ * number, and that number may hold hours the reason says are not established. A part that is
+ * already null keeps the reason it has, since the schema admits no known part in `parts_unknown`
+ * and no null part in `parts_may_include`.
+ */
+function mayInclude(split: SplitFacts, reason: string | undefined): SplitFacts {
+  if (reason === undefined) return split;
+  return {
+    ...split,
+    parts_may_include: [
+      ...split.parts_may_include,
+      ...Object.entries(split.parts)
+        .filter(([, ms]) => ms !== null)
+        .map(([part]) => ({ part, reason })),
+    ] as SplitFacts["parts_may_include"],
+  };
 }
 
 const known = (value: number | null, reason: string | null | undefined): Known =>
@@ -393,6 +459,7 @@ function readSessions(
     gaps.add(gap);
     workGaps.set(sessionKey(host, sessionId), gaps);
   }
+  const cutNotes = readCutNotes(db, generation, sessions, read);
 
   const callsReason = item.tools.state === "costed" ? null : item.tools.reason;
   const tools = new Map<string, ToolRow[]>();
@@ -530,6 +597,7 @@ function readSessions(
       callsReason === null
         ? { model_calls: cost?.calls ?? 0, unpriced: cost?.unpriced ?? 0, reason: null }
         : { reason: callsReason };
+    const cut = cutNotes.get(key);
     const facts: SessionFacts = {
       host: first.host,
       session_id: first.sessionId,
@@ -537,11 +605,18 @@ function readSessions(
       issue_key: first.issueKey,
       started_at: iso(first.spanFrom ?? first.fromAt),
       ended_at: first.spanTo === null ? null : iso(first.spanTo),
-      hours: spanned ? { rows: [...hourRows], reason: null } : { rows: null, reason: noSpanReason },
+      hours: !spanned
+        ? { rows: null, reason: noSpanReason }
+        : cut !== undefined
+          ? { rows: null, reason: cut }
+          : { rows: [...hourRows], reason: null },
       open_ms: spanned
         ? { value: exactMs(openNs), reason: null }
         : { value: null, reason: noSpanReason },
-      ...splitOf(parts, partsReason),
+      // A membership count does not depend on the cut, so the session keeps its place in the
+      // counts; its times may hold hours the cut could not establish, which `parts_may_include`
+      // says part by part.
+      ...mayInclude(splitOf(parts, partsReason), cut),
       states: statesOf(statesNs),
       ...toolList(toolRows, callsReason),
       calls,

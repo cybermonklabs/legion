@@ -681,6 +681,30 @@ test("a session's cost and work reasons are the reader's own words", async () =>
   });
 });
 
+test("a session the cut could not establish sends no hour count, in the model's own words, and names the parts its hours feed", async () => {
+  using model = experimentModel();
+  withProject(model);
+  workHour(model, measured, day.from);
+  model.db.run("INSERT INTO session_cut_notes VALUES (?, ?, 'g', 'unknown', 'rowless', NULL)", [
+    ...measured,
+  ]);
+  const served = await get(model, liveItem, { ...window, include: "sessions" });
+  const detail =
+    "On box-1, a batch the cut committed names 1 session, but the store holds no session row of it, so its span at the cut is unknown: measured.";
+  const row = served.body.sessions.find(
+    (session: { session_id: string }) => session.session_id === "measured"
+  );
+  expect([served.status, row.hours, row.hours_unknown]).toEqual([200, null, detail]);
+  // The schema binds a reason to its number exactly, so a part that holds a number is named in
+  // parts_may_include and a part that is null keeps the reason it already has.
+  const known = Object.entries(row.parts).filter(([, ms]) => ms !== null);
+  expect(known.length).toBeGreaterThan(0);
+  expect(row.parts_may_include).toEqual(known.map(([part]) => ({ part, reason: detail })));
+  // A membership count does not depend on the cut.
+  expect([served.body.total.sessions, served.body.total.sessions_unknown]).toEqual([4, null]);
+  expect([served.body.total.hours, served.body.total.hours_unknown]).toEqual([null, detail]);
+});
+
 test("work, states and tool time keep each nanosecond a window bound cuts, in the session, its role and the total", async () => {
   using model = experimentModel();
   withProject(model);
