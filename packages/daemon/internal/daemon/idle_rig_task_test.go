@@ -255,7 +255,7 @@ func (w *idleRigTaskWork) write(rw http.ResponseWriter, req *http.Request, statu
 	rw.Header().Set("Content-Type", "application/json")
 	rw.WriteHeader(status)
 	if _, err := rw.Write(encoded); err != nil && req.Context().Err() == nil &&
-		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+		!errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) && req == nil {
 		w.fail("write the Dispatch answer to %s %s: %v", req.Method, req.URL.Path, err)
 	}
 }
