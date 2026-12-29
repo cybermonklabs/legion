@@ -15,8 +15,6 @@ type (
 	StoredRead      = bustest.StoredRead
 )
 
-type NoBatches = bustest.NoBatches
-
 const NextRead = bustest.NextRead
 
 func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
@@ -45,6 +43,8 @@ func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOpt
 	t.Helper()
 	return bustest.AnsweredOnTheWallClock(t, options...)
 }
+
+type NoBatches = bustest.NoBatches
 
 func Close(t testing.TB, client *Client) {
 	t.Helper()
