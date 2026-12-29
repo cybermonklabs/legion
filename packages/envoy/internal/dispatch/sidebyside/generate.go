@@ -142,6 +142,7 @@ type Declared struct {
 	// Samples holds a value of a query key, by its name, that names something of the seed; NoItem one
 	// that no item of the seed matches.
 	Samples, NoItem map[string]string
+	NoItemReason    string
 	// OddTexts are Markdown texts that a document or an item's body refuses, by what each is.
 	OddTexts map[string]string
 }
@@ -497,8 +498,12 @@ func (g *generator) noItem() {
 		g.cannot(KindNoItem, "", "a write reads no list")
 		return
 	}
+	if g.of.NoItemReason != "" {
+		g.cannot(KindNoItem, "", g.of.NoItemReason)
+		return
+	}
 	for _, key := range g.of.Query {
-		if value, held := g.of.NoItem[key.Name]; held && len(key.Enum) == 0 {
+		if value, held := g.of.NoItem[key.Name]; held && (len(key.Enum) == 0 || slices.Contains(key.Enum, value)) {
 			g.add(KindNoItem, key.Name, setKey(key.Name, value))
 			return
 		}

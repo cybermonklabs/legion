@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -274,6 +277,16 @@ func sideBySideDeclared(mount callerMount, target callerTarget, cut string, vali
 	if strings.HasSuffix(mount.pattern, "/events") {
 		declared.NoItem["ids"] = "999999999"
 	}
+	switch mount.name() {
+	case "GET /api/v1/artifacts/{id}/asks":
+		declared.NoItem["state"] = "answered"
+	case "GET /api/v1/projects/{key}/artifacts":
+		declared.NoItem["unlinked"] = "true"
+	case "GET /api/v2/issues/{key}/tree":
+		declared.NoItem["kind"] = "issue"
+	case taskLaunchReadRow:
+		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
+	}
 	declared.AnswersAsOf = mount.method == http.MethodGet && route.Read.AsOf == asOfAnswers
 	if shape.Params != nil {
 		declared.Query = sidebyside.QueryKeys(reflect.TypeOf(shape.Params))
@@ -331,6 +344,51 @@ func (rec *sideBySideRecording) cannot(mount string, unmade ...sidebyside.Unmade
 	}
 }
 
+func noItemTarget(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, bool) {
+	t.Helper()
+	switch mount.name() {
+	case "GET /api/v1/artifacts/{id}/asks":
+		owner := w.artifactOwner(t, mount, built)
+		named, artifact := besideDocument(t, mount, built, dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+			"name": "narrow-" + uuid.NewString()[:8] + ".md", "content": "# Narrowed asks\n\nA document with an open question.\n",
+		}, "alice"))
+		opened := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/asks", map[string]string{
+			"question": "Which way does this document go?",
+		}, "alice")
+		if opened.Code != http.StatusCreated {
+			t.Fatalf("open the narrowing document's ask: %d %s", opened.Code, opened.Body)
+		}
+		return named, true
+	case "GET /api/v1/projects/{key}/artifacts":
+		project := "NR" + strings.ToUpper(uuid.NewString()[:6])
+		createTestProject(t, w.handler, project)
+		created := dispatchRequest(t, w.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "An issue with a linked document", "force": true,
+		}, "alice")
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the narrowing document's issue: %d %s", created.Code, created.Body)
+		}
+		issue := decodeBody[model.Issue](t, created)
+		uploadDocument(t, w.handler, "/api/v1/issues/"+issue.Key, "linked.md", "# Linked document\n\nThis document belongs to its issue.\n")
+		w.privatize(t)
+		named := renamed(t, mount, built, func(values map[string]string) { values["key"] = project })
+		named.target.project = project
+		named.target.projects = append(slices.Clone(built.target.projects), project)
+		return named, true
+	case "GET /api/v2/issues/{key}/tree":
+		var leaf string
+		if err := w.database.Pool.QueryRow(t.Context(), `
+			select child.key from issues child
+			where child.parent_key = $1
+				and not exists (select 1 from issues grandchild where grandchild.parent_key = child.key)
+			order by child.key limit 1`, mount.pathValues(built.send.target)["key"]).Scan(&leaf); err != nil {
+			t.Fatalf("read a leaf child of the seeded issue: %v", err)
+		}
+		return renamed(t, mount, built, func(values map[string]string) { values["key"] = leaf }), true
+	}
+	return built, false
+}
+
 // generate sends the requests the mount's declaration and its valid request give
 // (sidebyside.Generate), each as the caller whose valid request the mount answered or as the one the
 // request names, then its valid request as each of sideBySideCallers. A write's request is built
@@ -360,9 +418,21 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 		if variant.As != "" {
 			as = sideBySideCaller(t, variant.As)
 		}
-		sending := built.send
+		named, narrowing := built, false
+		if variant.Kind == sidebyside.KindNoItem {
+			rec.setup(as.id)
+			named, narrowing = noItemTarget(t, w, mount, built)
+		}
+		sending := named.send
 		if strings.HasPrefix(as.id, "personal-") || as.id == "shared" {
 			sending = sending.withBearerActor(w.session)
+		}
+		if narrowing {
+			selected, bound := w.forCaller(t, mount, as)
+			rec.kind, rec.detail = sidebyside.KindOptionalKey, variant.Detail+" absent"
+			rec.sends(as.id)
+			selected.send(t, bound, as.present(t, selected, sending, named.target))
+			rec.kind, rec.detail = variant.Kind, variant.Detail
 		}
 		changed := variant.Make(sideBySideTemplate(t, sending))
 		sending.target, sending.header, sending.raw, sending.contentType, sending.body = changed.Target, changed.Header, changed.Body, changed.Type, nil
@@ -371,7 +441,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 			defer func() { rec.pad, rec.short = nil, nil }()
 		}
 		selected, bound := w.forCaller(t, mount, as)
-		presented := as.present(t, selected, sending, built.target)
+		presented := as.present(t, selected, sending, named.target)
 		rec.sends(as.id)
 		reply := selected.send(t, bound, presented)
 		// A request that follows another names the same target, so its refusal leaves a spent one spent.
@@ -644,6 +714,117 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 	for _, line := range lines {
 		if len(line.Body) > 1<<20 {
 			t.Errorf("%s %s is recorded with a body of %d bytes", line.Mount, line.Kind, len(line.Body))
+		}
+	}
+}
+
+func TestTheGeneratorNarrowsOnlyByAnAllowedQueryValue(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, value, want string
+		key               sidebyside.QueryKey
+	}{
+		{name: "state", key: sidebyside.QueryKey{Name: "state", Type: "string"}, value: "answered", want: "/items?state=answered"},
+		{name: "boolean", key: sidebyside.QueryKey{Name: "unlinked", Type: "boolean"}, value: "true", want: "/items?unlinked=true"},
+		{name: "allowed enum", key: sidebyside.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "issue", want: "/items?kind=issue"},
+		{name: "unknown enum", key: sidebyside.QueryKey{Name: "kind", Type: "string", Enum: []string{"issue"}}, value: "missing"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			declared := sidebyside.Declared{Query: []sidebyside.QueryKey{test.key}, NoItem: map[string]string{test.key.Name: test.value}}
+			valid := sidebyside.Template{Method: http.MethodGet, Target: "/items"}
+			variants, unmade := sidebyside.Generate(declared, valid, sidebyside.Answer{Status: http.StatusOK})
+			var targets []string
+			for _, variant := range variants {
+				if variant.Kind == sidebyside.KindNoItem {
+					targets = append(targets, variant.Make(valid).Target)
+				}
+			}
+			if test.want != "" {
+				if !slices.Equal(targets, []string{test.want}) {
+					t.Errorf("no-item targets = %q, want %q", targets, test.want)
+				}
+				return
+			}
+			if len(targets) != 0 {
+				t.Errorf("unknown enum value sent as a no-item read: %q", targets)
+			}
+			if !slices.ContainsFunc(unmade, func(missing sidebyside.Unmade) bool {
+				return missing.Kind == sidebyside.KindNoItem && strings.HasPrefix(missing.Reason, "a gap:")
+			}) {
+				t.Error("an enum with no known narrowing value must remain a gap")
+			}
+		})
+	}
+}
+
+
+func TestTheRecorderFiltersAListToNoItems(t *testing.T) {
+	t.Parallel()
+	const asks = "GET /api/v1/artifacts/{id}/asks"
+	const artifacts = "GET /api/v1/projects/{key}/artifacts"
+	const tree = "GET /api/v2/issues/{key}/tree"
+	w := newCallerReads(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	lines, _ := recordMounts(t, w, []string{asks, artifacts, tree},
+		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			rec.generate(t, w, mount, request, rec.callers(t, w, mount, request))
+		})
+	filters := map[string]string{asks: "state=answered", artifacts: "unlinked=true", tree: "kind=issue"}
+	got := map[string]int{}
+	for i, line := range lines {
+		if !line.Sent() || line.Setup != 0 || line.Kind != sidebyside.KindNoItem {
+			continue
+		}
+		got[line.Mount]++
+		t.Logf("%s: %s %s: %d %s", line.Detail, line.Method, line.Target, line.Answer.Status, line.Answer.Body)
+		target, err := url.Parse(line.Target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target.RawQuery != filters[line.Mount] {
+			t.Errorf("%s: sent query %q, want %q", line.Mount, target.RawQuery, filters[line.Mount])
+		}
+		if line.Answer.Status != http.StatusOK {
+			t.Errorf("%s: the empty read answered %d, want 200", line.Mount, line.Answer.Status)
+			continue
+		}
+		items := func(body []byte) []json.RawMessage {
+			t.Helper()
+			if line.Mount == tree {
+				var page struct {
+					Nodes []json.RawMessage `json:"nodes"`
+				}
+				if err := json.Unmarshal(body, &page); err != nil || page.Nodes == nil {
+					t.Fatalf("%s: read nodes from %s: %v", line.Mount, body, err)
+				}
+				return page.Nodes
+			}
+			var list []json.RawMessage
+			if err := json.Unmarshal(body, &list); err != nil || list == nil {
+				t.Fatalf("%s: read items from %s: %v", line.Mount, body, err)
+			}
+			return list
+		}
+		if len(items(line.Answer.Body)) != 0 {
+			t.Errorf("%s: the filtered read answered %s, want no items", line.Mount, line.Answer.Body)
+		}
+		if i == 0 {
+			t.Errorf("%s: no unfiltered read precedes the filtered read", line.Mount)
+			continue
+		}
+		baseline := lines[i-1]
+		target.RawQuery = ""
+		if !baseline.Sent() || baseline.Setup != 0 || baseline.Mount != line.Mount || baseline.Caller != line.Caller ||
+			baseline.Method != line.Method || baseline.Target != target.String() || baseline.Answer.Status != http.StatusOK {
+			t.Errorf("%s: the preceding read is not the same caller's unfiltered 200 read of %s: %+v", line.Mount, target, baseline)
+			continue
+		}
+		if len(items(baseline.Answer.Body)) == 0 {
+			t.Errorf("%s: the unfiltered read answered %s, want at least one item before filtering", line.Mount, baseline.Answer.Body)
+		}
+	}
+	for _, mount := range []string{asks, artifacts, tree} {
+		if got[mount] != 1 {
+			t.Errorf("%s: sent %d no-item reads, want one", mount, got[mount])
 		}
 	}
 }

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,14 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-// guarding is a write as the recorder makes it ready for a guard.
 type guarding struct {
-	w     *callerWorld
-	mount callerMount
-	as    capturedCaller
-	built callerBuilt
-	// record is what the guard names a state of.
+	w      *callerWorld
+	mount  callerMount
+	as     capturedCaller
+	built  callerBuilt
 	record string
+	tasks  taskWorkflowRig
 	// body takes the place of the valid request's body where it is set.
 	body map[string]any
 	// last is done once the guard has its value, before the write is sent.
@@ -71,10 +72,7 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			t.Helper()
 			return map[string]any{"expected_sequence": readsIssue(t, g).LastSeq}
 		},
-		later: func(t *testing.T, g *guarding) {
-			t.Helper()
-			g.alice(t, http.MethodPatch, "/api/v1/issues/"+g.record, map[string]any{"title": "Renamed since it was read"})
-		},
+		later: retitledSince,
 	}},
 	"expected_edited_at": {{
 		at: guardedAsks,
@@ -189,6 +187,18 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 				seedPrivacyPreparation(t, accessFixture{database: g.w.database}, g.record, "preparing", 2)
 			},
 		},
+		{
+			at: []string{"PUT /issues/{key}/runs/{run}/launches/{number}"}, caller: "daemon", ready: guardedTasks(launchedOnAPull),
+			read: func(t *testing.T, g *guarding) map[string]any {
+				t.Helper()
+				return map[string]any{"revision": boundPull(t, g).Head}
+			},
+			later: func(t *testing.T, g *guarding) {
+				t.Helper()
+				pull := boundPull(t, g)
+				readPullHead(t, g, pull.Repository, pull.Number, lifecycleNextHead)
+			},
+		},
 	},
 	"advances_revision": {{
 		at: []string{"PATCH /issues/{key}"},
@@ -206,38 +216,242 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			g.alice(t, http.MethodPatch, "/api/v1/issues/"+g.record, map[string]any{"advances": []string{g.w.tour.priority(t)}})
 		},
 	}},
-	"version": {{
-		at: []string{"POST /artifacts/{id}/plan-reviews", "POST /artifacts/{id}/reviews"},
-		ready: func(t *testing.T, g *guarding) {
-			t.Helper()
-			g.record = g.mount.pathValues(g.built.send.target)["id"]
+	"version": {
+		{
+			at: []string{"POST /artifacts/{id}/plan-reviews", "POST /artifacts/{id}/reviews"},
+			ready: func(t *testing.T, g *guarding) {
+				t.Helper()
+				g.record = g.mount.pathValues(g.built.send.target)["id"]
+			},
+			read: latestVersionRead("version"), later: lengthenedSince,
 		},
+		{
+			at: []string{"PUT /going-runs/{id}/plan-review"},
+			ready: func(t *testing.T, g *guarding) {
+				t.Helper()
+				g.record = g.mount.pathValues(g.built.send.target)["id"]
+			},
+			read: func(t *testing.T, g *guarding) map[string]any {
+				t.Helper()
+				return map[string]any{"version": readsGoingPlan(t, g).Version}
+			},
+			// A review looks its plan's issues up again before it is decided, and keeps the plan at a new version
+			// where one changed.
+			later: func(t *testing.T, g *guarding) {
+				t.Helper()
+				retitle(t, g, readsGoingPlan(t, g).Rows[0].Arguments.Issue)
+				g.caller(t, g.built.send)
+			},
+		},
+		{
+			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+				t.Helper()
+				document, plan := planDocument(t, g, 1), uuid.NewString()
+				wantStatus(t, "select the plan that a guarded write selects again", g.tasks.call(t, http.MethodPut, "/plans/"+plan, g.tasks.daemon,
+					withFields(ownedPlan(document), map[string]any{"version": 1})), http.StatusOK)
+				revisePlanDocument(t, g, document, 2)
+				return g.selects(t, plan, ownedPlan(document))
+			}),
+			read: func(t *testing.T, g *guarding) map[string]any {
+				t.Helper()
+				return map[string]any{"version": newestVersionOf(t, g, g.member(t, "artifact_id"))}
+			},
+			later: func(t *testing.T, g *guarding) {
+				t.Helper()
+				document := g.member(t, "artifact_id")
+				revisePlanDocument(t, g, document, 3)
+				selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"], withFields(ownedPlan(document), map[string]any{"version": 3}))
+			},
+		},
+	},
+	"previous_version": {{
+		at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon", ready: guardedTasks(importedPlan),
 		read: func(t *testing.T, g *guarding) map[string]any {
 			t.Helper()
-			latest := decodeBody[struct {
-				LatestVersion *int `json:"latest_version"`
-			}](t, g.alice(t, http.MethodGet, "/api/v2/artifacts/"+g.record, nil)).LatestVersion
-			if latest == nil {
-				t.Fatalf("the document %s has no version to review", g.record)
+			selected := readsPlan(t, g).Version
+			if selected == nil {
+				t.Fatalf("the plan selected on %s names no version of its document", g.record)
 			}
-			return map[string]any{"version": *latest}
+			return map[string]any{"previous_version": *selected}
 		},
 		later: func(t *testing.T, g *guarding) {
 			t.Helper()
-			g.alice(t, http.MethodPost, "/api/v1/artifacts/"+g.record+"/edits",
-				map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A line since it was read."}}})
+			selectPlan(t, g, g.mount.pathValues(g.built.send.target)["id"],
+				withFields(editedPlan(g.member(t, "artifact_id")), map[string]any{"version": 2, "previous_version": 1}))
 		},
+	}},
+	"generation": {
+		{
+			at: []string{"PUT /issues/{key}/plans/{id}"}, caller: "daemon",
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+				t.Helper()
+				g.tasks.setPlan(t, buildTask(false))
+				return g.selects(t, uuid.NewString(), map[string]any{"source": "default", "tasks": []map[string]any{buildTask(false)}})
+			}),
+			read: planGenerationRead,
+			later: func(t *testing.T, g *guarding) {
+				t.Helper()
+				selectPlan(t, g, uuid.NewString(), withFields(ownedPlan(planDocument(t, g, 1)),
+					map[string]any{"generation": readsPlan(t, g).Generation + 1, "version": 1}))
+			},
+		},
+		{
+			at: []string{"PUT /issues/{key}/workflow/import/continuation"}, caller: "daemon", ready: guardedIssue, read: planGenerationRead,
+			later: func(t *testing.T, g *guarding) {
+				t.Helper()
+				selectPlan(t, g, uuid.NewString(), map[string]any{"source": "default", "generation": readsPlan(t, g).Generation + 1,
+					"tasks": []map[string]any{buildTask(false), {"id": "default", "role": "tester", "type": "testing", "merges": false}}})
+			},
+		},
+		{
+			at: []string{"POST /issues/{key}/workflow/prepared-pull-check"}, caller: "daemon",
+			ready: func(t *testing.T, g *guarding) {
+				t.Helper()
+				guardedIssue(t, g)
+				selectSteps(t, g, 1)
+			},
+			read:  planGenerationRead,
+			later: func(t *testing.T, g *guarding) { t.Helper(); selectSteps(t, g, 2) },
+		},
+		{
+			at: []string{"POST /deploys"},
+			ready: func(t *testing.T, g *guarding) {
+				t.Helper()
+				g.record = g.member(t, "program")
+				deploysAt(t, g, 1)
+			},
+			read: func(t *testing.T, g *guarding) map[string]any {
+				t.Helper()
+				return map[string]any{"generation": deployedAt(t, g) + 1}
+			},
+			later: func(t *testing.T, g *guarding) { t.Helper(); deploysAt(t, g, deployedAt(t, g)+2) },
+		},
+		{
+			at: []string{"POST /session-moves/assign"}, caller: "service-account-listed", ready: guardedAssignment,
+			// The caller reads the watch's record of the Sandbox, which no route of Dispatch answers.
+			read: func(*testing.T, *guarding) map[string]any {
+				return map[string]any{"generation": "2026-12-21T14:25:00Z"}
+			},
+			later: func(t *testing.T, g *guarding) {
+				t.Helper()
+				sent := g.built.send
+				sent.raw, sent.body = nil, withFields(g.body, map[string]any{"sandbox_uid": uuid.NewString(), "generation": "2026-12-21T14:26:00Z"})
+				g.caller(t, sent)
+			},
+		},
+	},
+	"expected_revision": {{
+		at: []string{"POST /issues/{key}/close"}, ready: guardedIssue, later: retitledSince,
+		read: func(t *testing.T, g *guarding) map[string]any {
+			t.Helper()
+			held := revisionOf(t, g.alice(t, http.MethodGet, "/api/v2/issues/"+g.record+"/close", nil))
+			return map[string]any{"expected_revision": held["revision"]}
+		},
+	}},
+	"readiness_revision": {
+		{
+			at: []string{"PUT /issues/{key}/runs/{run}/launches/{number}"}, caller: "daemon",
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+				t.Helper()
+				g.tasks.setPlan(t, buildTask(false))
+				return g.launches(t, "build")
+			}),
+			read: launchReadinessRead, later: replannedSince,
+		},
+		{
+			at: []string{"POST /issues/{key}/tasks/{task}/take"}, caller: "daemon",
+			ready: guardedTasks(func(t *testing.T, g *guarding) callerSend {
+				t.Helper()
+				g.tasks.setPlan(t, buildTask(false))
+				return callerSend{method: g.mount.method, target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "task": "build"}, nil),
+					body: map[string]any{"team_run": uuid.NewString(), "request_id": uuid.NewString()}}
+			}),
+			read: func(t *testing.T, g *guarding) map[string]any {
+				t.Helper()
+				return map[string]any{"readiness_revision": g.tasks.revision(t, "build")}
+			},
+			later: replannedSince,
+		},
+	},
+	"ask_revision": {{
+		at: []string{"PUT /issues/{key}/workflow/waits/{id}"}, caller: "session-own", ready: guardedIssue,
+		read: func(t *testing.T, g *guarding) map[string]any {
+			t.Helper()
+			ask := g.member(t, "ask_id")
+			listed := decodeBody[struct {
+				Asks []struct {
+					ID       string `json:"id"`
+					Revision int    `json:"revision"`
+				} `json:"asks"`
+			}](t, g.alice(t, http.MethodGet, "/api/v2/issues/"+g.record+"/workflow", nil)).Asks
+			for _, open := range listed {
+				if open.ID == ask {
+					return map[string]any{"ask_revision": open.Revision}
+				}
+			}
+			t.Fatalf("no ask of %d on %s is %s", len(listed), g.record, ask)
+			return nil
+		},
+		later: func(t *testing.T, g *guarding) {
+			t.Helper()
+			g.caller(t, callerSend{method: http.MethodPatch, target: "/api/v2/asks/" + g.member(t, "ask_id"),
+				body: map[string]any{"question": "Which way does the wait go now?"}})
+		},
+	}},
+	"spec_version": {{
+		at: []string{"POST /issues/{key}/parent-approvals"}, caller: "session-own",
+		ready: func(t *testing.T, g *guarding) {
+			t.Helper()
+			guardedIssue(t, g)
+			g.record = readsIssue(t, g).PrimaryArtifactID
+		},
+		read: latestVersionRead("spec_version"), later: lengthenedSince,
+	}},
+	"verification_version": {{
+		at: []string{"POST /issues/{key}/parent-approvals"}, caller: "session-own",
+		ready: func(t *testing.T, g *guarding) {
+			t.Helper()
+			guardedIssue(t, g)
+			g.record = createIssueDocument(t, g.w.handler, g.record, "verification.md", "# Verification\n\nOne.\n").ID
+			awaitSettled(t, g.w.database, g.record)
+			g.body = map[string]any{}
+		},
+		read: latestVersionRead("verification_version"), later: lengthenedSince,
 	}},
 }
 
-// sideBySideUnguarding are the members that sidebyside.GuardsOf takes for a guard by their name and that
-// refuse nothing, by the route without its version, each with what they are.
+// sideBySideUnguarding are the members that sidebyside.GuardsOf takes for a guard by their name and that no
+// write can hold and then find stale, by the route without its version, or with it where the versions differ,
+// each with what the server does with them.
 var sideBySideUnguarding = map[string]string{
 	"PUT /me/documents/{id}/read version":      "no guard: how far the reader has read, which the write stores",
 	"PATCH /me/marks/{kind}/{id} read_version": "no guard: how far the reader has read, which the write stores",
 	"PATCH /me/marks/{kind}/{id} version":      "no guard: the reply that a dismissal reaches, which the write stores",
 	"POST /definitions version":                "no guard: it picks the version whose words are defined",
+
+	"POST /issues/{key}/artifacts precondition.blocks":        uploadedBlocks,
+	"POST /projects/{key}/artifacts precondition.blocks":      uploadedBlocks,
+	"POST /agents/{session_id}/artifacts precondition.blocks": uploadedBlocks,
+
+	"PUT /api/v1/issues/{key}/plans/{id} previous_version": "none is held: this version of the API refuses an edit of a plan's text, 400 PLAN_INPUT, whichever version the edit names",
+
+	"PUT /issues/{key}/steps/{id} generation":            stepGeneration,
+	"PUT /issues/{key}/steps/{id}/rating generation":     stepGeneration,
+	"PUT /issues/{key}/steps/{id}/experiment generation": stepGeneration,
+	"PUT /issues/{key}/steps/{id}/commit-set generation": stepGeneration,
+
+	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place} read_head":                                        attestedHead,
+	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place} source_head":                                      attestedHead,
+	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number} read_head":   attestedHead,
+	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number} source_head": attestedHead,
 }
+
+const (
+	uploadedBlocks = "none is held: an upload whose precondition names blocks is refused, 400 INVALID_PRECONDITION, whichever tokens it names"
+	stepGeneration = "no guard: the step's first write stores it, and a later write that names another is answered 200 and changes nothing by it"
+	attestedHead   = "no guard: a commit the attester read, which the write stores and compares with nothing"
+)
 
 const guardedText, guardedSince = "# A document that a guarded write names\n\nIts one passage.\n", "Its one passage, edited since it was read."
 
@@ -386,6 +600,251 @@ func answerTimeRead(t *testing.T, g *guarding) map[string]any {
 func guardedIssue(t *testing.T, g *guarding) {
 	t.Helper()
 	g.record = g.mount.pathValues(g.built.send.target)["key"]
+}
+
+func retitle(t *testing.T, g *guarding, issue string) {
+	t.Helper()
+	g.alice(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": "Renamed since it was read"})
+}
+
+func retitledSince(t *testing.T, g *guarding) {
+	t.Helper()
+	retitle(t, g, g.record)
+}
+
+func (g *guarding) member(t *testing.T, name string) string {
+	t.Helper()
+	named, _ := g.members(t)[name].(string)
+	if named == "" {
+		t.Fatalf("%s %s names no %s", g.built.send.method, g.built.send.target, name)
+	}
+	return named
+}
+
+func (g *guarding) members(t *testing.T) map[string]any {
+	t.Helper()
+	var body map[string]any
+	if err := json.Unmarshal(sideBySideTemplate(t, g.built.send).Body, &body); err != nil {
+		t.Fatalf("read the body of %s %s: %v", g.built.send.method, g.built.send.target, err)
+	}
+	return body
+}
+
+func newestVersionOf(t *testing.T, g *guarding, document string) int {
+	t.Helper()
+	latest := decodeBody[struct {
+		LatestVersion *int `json:"latest_version"`
+	}](t, g.alice(t, http.MethodGet, "/api/v2/artifacts/"+document, nil)).LatestVersion
+	if latest == nil {
+		t.Fatalf("the document %s has no version", document)
+	}
+	return *latest
+}
+
+func latestVersionRead(name string) func(t *testing.T, g *guarding) map[string]any {
+	return func(t *testing.T, g *guarding) map[string]any {
+		t.Helper()
+		return map[string]any{name: newestVersionOf(t, g, g.record)}
+	}
+}
+
+func lengthenedSince(t *testing.T, g *guarding) {
+	t.Helper()
+	g.alice(t, http.MethodPost, "/api/v1/artifacts/"+g.record+"/edits",
+		map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "A line since it was read."}}})
+	awaitSettled(t, g.w.database, g.record)
+}
+
+type guardedGoingPlan struct {
+	Version string `json:"version"`
+	Rows    []struct {
+		Arguments struct {
+			Issue string `json:"issue"`
+		} `json:"arguments"`
+	} `json:"rows"`
+}
+
+func readsGoingPlan(t *testing.T, g *guarding) guardedGoingPlan {
+	t.Helper()
+	plan := decodeBody[guardedGoingPlan](t, g.caller(t, callerSend{method: http.MethodGet, target: "/api/v2/going-runs/" + g.record + "/plan"}))
+	if plan.Version == "" || len(plan.Rows) == 0 || plan.Rows[0].Arguments.Issue == "" {
+		t.Fatalf("the plan of the run %s names no version or no issue: %+v", g.record, plan)
+	}
+	return plan
+}
+
+// The broker caches a token's answer, so each project daemon needs a distinct issue key.
+func guardedTasks(request func(t *testing.T, g *guarding) callerSend) func(t *testing.T, g *guarding) {
+	return func(t *testing.T, g *guarding) {
+		t.Helper()
+		g.built = g.w.writesBuild(g.mount, func(t *testing.T) callerSend {
+			t.Helper()
+			issue := g.w.tour.issue(t)
+			g.record = issue.Key
+			g.tasks = taskWorkflowRig{routeTour: g.w.tour, issue: issue, daemon: outageByItsDaemon(t, g.w.tour, legionProjectOf(issue.Key), nil).As}
+			return request(t, g)
+		})(t)
+	}
+}
+
+func buildTask(merges bool) map[string]any {
+	return map[string]any{"id": "build", "role": "implementer", "merges": merges}
+}
+
+func (g *guarding) selects(t *testing.T, plan string, body map[string]any) callerSend {
+	t.Helper()
+	return callerSend{method: g.mount.method, target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "id": plan}, nil), body: body}
+}
+
+func selectPlan(t *testing.T, g *guarding, plan string, body map[string]any) {
+	t.Helper()
+	g.caller(t, callerSend{method: http.MethodPut, target: "/api/v2/issues/" + g.record + "/plans/" + plan, body: body})
+}
+
+func selectSteps(t *testing.T, g *guarding, generation int) {
+	t.Helper()
+	selectPlan(t, g, uuid.NewString(), map[string]any{"actor": daemonSessionOf(legionProjectOf(g.record)), "source": "default", "generation": generation,
+		"tasks": []map[string]any{{"id": "d", "steps": []string{"implementer"}}}})
+}
+
+func replannedSince(t *testing.T, g *guarding) {
+	t.Helper()
+	selectPlan(t, g, uuid.NewString(), map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{buildTask(true)}})
+}
+
+// Imported-plan edits may change task text, but not task identities or attributes.
+func planDocument(t *testing.T, g *guarding, versions int) string {
+	t.Helper()
+	document := createIssueDocument(t, g.w.handler, g.record, "plan.md", ":::plan_task{#build steps=\"implementer\"}\nBuild the parser.\n:::\n").ID
+	awaitSettled(t, g.w.database, document)
+	for version := 2; version <= versions; version++ {
+		revisePlanDocument(t, g, document, version)
+	}
+	return document
+}
+
+func revisePlanDocument(t *testing.T, g *guarding, document string, version int) {
+	t.Helper()
+	editToVersion(t, g.w.handler, document, version, map[string]any{"op": "replace", "find": "the parser", "with": "the parser again"})
+	awaitSettled(t, g.w.database, document)
+}
+
+func ownedPlan(document string) map[string]any {
+	return map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "tasks": []map[string]any{buildTask(false)}}
+}
+
+func editedPlan(document string) map[string]any {
+	return withFields(ownedPlan(document), map[string]any{"plan_group": "owner", "tasks": []map[string]any{}})
+}
+
+func importedPlan(t *testing.T, g *guarding) callerSend {
+	t.Helper()
+	document, plan, imported := planDocument(t, g, 3), uuid.NewString(), uuid.NewString()
+	checkImportReceipt(t, g.tasks.call(t, http.MethodPut, "/workflow/import", g.tasks.daemon, map[string]any{
+		"import_id": imported, "attempts": []map[string]any{},
+		"plan": map[string]any{"id": plan, "source": "owner", "plan_group": "owner", "generation": 1, "artifact_id": document, "version": 1,
+			"tasks": []map[string]any{withFields(buildTask(false), map[string]any{"text": "Build the parser."})}},
+	}), imported, plan, 1)
+	return g.selects(t, plan, withFields(editedPlan(document), map[string]any{"version": 3}))
+}
+
+type guardedPlanRead struct {
+	Generation int64 `json:"generation"`
+	Version    *int  `json:"version"`
+}
+
+func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
+	t.Helper()
+	plan := decodeBody[struct {
+		Plan *guardedPlanRead `json:"plan"`
+	}](t, g.alice(t, http.MethodGet, "/api/v2/issues/"+g.record+"/workflow", nil)).Plan
+	if plan == nil || plan.Generation < 1 {
+		t.Fatalf("the issue %s has no plan selected: %+v", g.record, plan)
+	}
+	return *plan
+}
+
+func planGenerationRead(t *testing.T, g *guarding) map[string]any {
+	t.Helper()
+	return map[string]any{"generation": readsPlan(t, g).Generation}
+}
+
+func (g *guarding) launches(t *testing.T, task string) callerSend {
+	t.Helper()
+	team := uuid.NewString()
+	return callerSend{method: g.mount.method,
+		target: callerFilled(t, g.mount.pattern, map[string]string{"key": g.record, "run": g.tasks.take(t, task, team), "number": "1"}, nil),
+		body:   map[string]any{"team_run": team, "binding_id": uuid.NewString()}}
+}
+
+func launchReadinessRead(t *testing.T, g *guarding) map[string]any {
+	t.Helper()
+	return map[string]any{"readiness_revision": g.tasks.launchRevision(t, g.mount.pathValues(g.built.send.target)["run"])}
+}
+
+// launchedOnAPull confirms a launch of a task that a pull request is bound to: the server compares the revision
+// of no other first launch. The launch names what the task is ready at once the revision is read, so that only
+// the revision refuses the stale write. A pull request is bound by the id GitHub gave the repository of the
+// issue's project.
+func launchedOnAPull(t *testing.T, g *guarding) callerSend {
+	t.Helper()
+	const number = 73
+	project := legionProjectOf(g.record)
+	repository := "acme/" + strings.ToLower(project)
+	repositoryID, _ := testPullIDs(repository, number)
+	seedExec(t, g.w.database, "GitHub's id of the project's repository",
+		`insert into project_repository_ids (project, repo, repository_id) values ($1, $2, $3)`, project, repository, repositoryID)
+	setDefaultRepository(t, g.w.handler, project, repository)
+	readPullHead(t, g, repository, number, taskWorkflowHead)
+	g.tasks.setPlan(t, map[string]any{"id": "check", "role": "tester", "repository": repository, "pull_request": number})
+	g.last = func(t *testing.T) {
+		t.Helper()
+		g.body = withFields(g.members(t), launchReadinessRead(t, g))
+	}
+	return g.launches(t, "check")
+}
+
+func readPullHead(t *testing.T, g *guarding, repository string, number int, head string) {
+	t.Helper()
+	writeHead(t, g.w.database, repository, number, head, "open", g.record)
+	verifyFixturePullRepository(t, g.w.database, repository, number)
+}
+
+func boundPull(t *testing.T, g *guarding) originalPullSnapshot {
+	t.Helper()
+	pulls := readOriginalPullWorkflow(t, g.tasks).PullRequests
+	if len(pulls) != 1 || pulls[0].Head == "" {
+		t.Fatalf("the workflow of %s names no head of its one pull request: %+v", g.record, pulls)
+	}
+	return pulls[0]
+}
+
+func deploysAt(t *testing.T, g *guarding, generation int64) {
+	t.Helper()
+	g.alice(t, http.MethodPost, "/api/v1/deploys", withFields(g.members(t), map[string]any{"generation": generation}))
+}
+
+func deployedAt(t *testing.T, g *guarding) int64 {
+	t.Helper()
+	listed := currentGenerationDeploys(t, g.w.handler, "v1")
+	for _, deploy := range listed {
+		if deploy.Program == g.record && deploy.Generation != nil {
+			return *deploy.Generation
+		}
+	}
+	t.Fatalf("no deploy of %d is one of %s at a generation", len(listed), g.record)
+	return 0
+}
+
+// guardedAssignment names a session that the watch moves off the Sandbox it was assigned: the server refuses an
+// assignment of a session that no one ever moved.
+func guardedAssignment(t *testing.T, g *guarding) {
+	t.Helper()
+	g.record = "session-guarded-" + uuid.NewString()
+	seedExec(t, g.w.database, "the assignment that a guarded one follows", `
+		insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
+		values ($1, 'alice', 'box', $2::uuid, $3, $3, $3)`, g.record, uuid.NewString(), time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC))
+	g.body = map[string]any{"session_id": g.record, "person": "alice", "sandbox_uid": uuid.NewString()}
 }
 
 func readsIssue(t *testing.T, g *guarding) model.Issue {
@@ -549,7 +1008,7 @@ func (rec *sideBySideRecording) guarded(t *testing.T, w *callerWorld, mount call
 	}
 	at := mount.unversioned()
 	for _, name := range guards {
-		if why := sideBySideUnguarding[at+" "+name]; why != "" {
+		if why := cmp.Or(sideBySideUnguarding[mount.name()+" "+name], sideBySideUnguarding[at+" "+name]); why != "" {
 			cannot(name, why)
 			continue
 		}
@@ -616,12 +1075,15 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 		answers, asks            = "POST /api/v1/asks/{id}/answer", "PATCH /api/v1/asks/{id}"
 		moves, comments          = "POST /api/v2/issues/{key}/status-writes", "PUT /api/v2/comments/{id}/body"
 		controllers, retracts    = "PUT /api/v2/projects/{key}/controller", "POST /api/v1/results/{id}/retract"
-		deliveries               = "PUT /api/v2/issues/{key}/plans/{id}"
+		deliveries, unread       = "PUT /api/v2/issues/{key}/plans/{id}", "/unread"
 	)
 	w := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
 	lines, unmade := recordMounts(t, w, []string{edits, uploads, rebuilds, answers, asks, moves, comments, controllers, retracts, deliveries},
 		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
 			build := w.builds(request(t, w, mount))
+			if mount.name() == deliveries {
+				mount.pattern += unread
+			}
 			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
 		})
 	got := map[string]string{}
@@ -658,8 +1120,105 @@ func TestTheRecorderGuardsAWriteByWhatItJustRead(t *testing.T) {
 	if why := got[retracts+": "]; why != "it declares no member that names a state its caller read" {
 		t.Errorf("%s: %q, want that it declares no guard", retracts, why)
 	}
-	if why := got[deliveries+": version"]; !strings.HasPrefix(why, "a gap: ") {
-		t.Errorf("%s: its guard with no read says %q, want a gap", deliveries, why)
+	if why := got[deliveries+unread+": version"]; !strings.HasPrefix(why, "a gap: ") {
+		t.Errorf("%s: its guard with no read says %q, want a gap", deliveries+unread, why)
+	}
+}
+
+func TestTheRecorderReadsTheRemainingWriteGuards(t *testing.T) {
+	t.Parallel()
+	const (
+		close, review            = "POST /api/v2/issues/{key}/close", "PUT /api/v2/going-runs/{id}/plan-review"
+		plans, plansV1           = "PUT /api/v2/issues/{key}/plans/{id}", "PUT /api/v1/issues/{key}/plans/{id}"
+		launch, take             = "PUT /api/v2/issues/{key}/runs/{run}/launches/{number}", "POST /api/v2/issues/{key}/tasks/{task}/take"
+		deploys, deploysV1       = "POST /api/v2/deploys", "POST /api/v1/deploys"
+		assignments, waits       = "POST /api/v2/session-moves/assign", "PUT /api/v2/issues/{key}/workflow/waits/{id}"
+		continuations, approvals = "PUT /api/v2/issues/{key}/workflow/import/continuation", "POST /api/v2/issues/{key}/parent-approvals"
+		prepared                 = "POST /api/v2/issues/{key}/workflow/prepared-pull-check"
+	)
+	w := newCallerWrites(t, callerServer{}, newServiceTokenIssuer(t), newCallerIAP(t), callerQuiet)
+	lines, unmade := recordMounts(t, w, []string{close, review, plans, plansV1, launch, take, deploys, deploysV1, assignments, waits, continuations, approvals, prepared},
+		func(t *testing.T, rec *sideBySideRecording, mount callerMount, request callerRequest) {
+			if mount.name() == review {
+				// Each way to sign in to a review is served by a handler of its own (callerWorld.forCaller).
+				for _, name := range []string{sidebyside.SignInCookie, sidebyside.SignInIAP} {
+					signIn, _ := w.forCaller(t, mount, capturedCaller{id: name})
+					signIn.handler = rec.handler(signIn.handler, name)
+				}
+			}
+			build := w.builds(request(t, w, mount))
+			rec.guarded(t, w, mount, sideBySideCaller(t, "cookie"), sideBySideTemplate(t, build(t).send), build)
+		})
+	got := map[string]int{}
+	codes := map[string]string{}
+	answers := map[string]map[string]any{}
+	for _, line := range lines {
+		if line.Sent() && line.Setup == 0 {
+			got[line.Mount+": "+line.Detail] = line.Answer.Status
+			t.Logf("%s: %s %s body=%s: %d %s", line.Detail, line.Method, line.Target, line.Body, line.Answer.Status, line.Answer.Body)
+			if len(line.Answer.Body) > 0 {
+				var body map[string]any
+				if err := json.Unmarshal(line.Answer.Body, &body); err != nil {
+					t.Errorf("%s: read the answer: %v", line.Mount, err)
+				}
+				answers[line.Mount+": "+line.Detail] = body
+			}
+			if strings.HasSuffix(line.Detail, sidebyside.GuardStale) {
+				var answer struct {
+					Code string `json:"code"`
+				}
+				if err := json.Unmarshal(line.Answer.Body, &answer); err != nil {
+					t.Errorf("%s: read the refusal: %v", line.Mount, err)
+				}
+				codes[line.Mount+": "+line.Detail] = answer.Code
+			}
+		}
+	}
+	for _, missing := range unmade {
+		t.Logf("%s %s: %s", missing.Mount, missing.Detail, missing.Reason)
+		if strings.HasPrefix(missing.Reason, "a gap: ") {
+			t.Errorf("%s: its guard %s is %s", missing.Mount, missing.Detail, missing.Reason)
+		}
+	}
+	for at, code := range map[string]string{
+		close + ": expected_revision":   "CLOSE_REVISION_STALE",
+		review + ": version":            "GOING_PLAN_CHANGED",
+		plans + ": previous_version":    "RUN_REPORT_CONFLICT",
+		launch + ": readiness_revision": "RUN_REPORT_CONFLICT",
+		launch + ": revision":           "RUN_REPORT_CONFLICT",
+		take + ": readiness_revision":   "RUN_REPORT_CONFLICT",
+		continuations + ": generation":  "RUN_REPORT_CONFLICT",
+		deploys + ": generation":        "DEPLOY_NOT_NEWEST",
+		deploysV1 + ": generation":      "DEPLOY_NOT_NEWEST",
+		assignments + ": generation":    "ALREADY_ACTIONED",
+		waits + ": ask_revision":        "ASK_EDITED",
+	} {
+		if held := got[at+sidebyside.GuardHeld]; held/100 != 2 {
+			t.Errorf("%s: held answered %d, want 2xx", at, held)
+		}
+		if stale := got[at+sidebyside.GuardStale]; stale != http.StatusConflict {
+			t.Errorf("%s: stale answered %d, want 409 %s", at, stale, code)
+		}
+		if actual := codes[at+sidebyside.GuardStale]; actual != code {
+			t.Errorf("%s: stale code is %q, want %q", at, actual, code)
+		}
+	}
+	for at, stands := range map[string]struct{ member, value string }{
+		plans + ": generation":               {"source", "owner"},
+		plansV1 + ": generation":             {"source", "owner"},
+		plans + ": version":                  {"version", "3"},
+		plansV1 + ": version":                {"version", "3"},
+		approvals + ": spec_version":         {"reviews", "[]"},
+		approvals + ": verification_version": {"reviews", "[]"},
+		prepared + ": generation":            {"reason", "plan_mismatch"},
+	} {
+		held, stale := at+sidebyside.GuardHeld, at+sidebyside.GuardStale
+		if got[held]/100 != 2 || fmt.Sprint(answers[held][stands.member]) == stands.value {
+			t.Errorf("%s: held answered %d with the %s %v, want a 2xx with another than %s", at, got[held], stands.member, answers[held][stands.member], stands.value)
+		}
+		if got[stale] != http.StatusOK || fmt.Sprint(answers[stale][stands.member]) != stands.value {
+			t.Errorf("%s: stale answered %d with the %s %v, want 200 with %s", at, got[stale], stands.member, answers[stale][stands.member], stands.value)
+		}
 	}
 }
 
