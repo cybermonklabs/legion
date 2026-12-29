@@ -1,36 +1,20 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
+import { buttonLook, isStandard, PRESSABLE, type StandardButtonVariant } from "./button-look";
+import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type StandardButtonVariant =
-  | "primary"
-  | "secondary"
-  | "ghost"
-  | "success-outline"
-  | "danger-outline";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
 export type TextVariant = "text" | "text-muted" | "text-inherit";
-
-const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
-  primary: "border-transparent bg-primary text-on-primary",
-  secondary: "border-border-strong bg-surface text-text hover:bg-surface-hover",
-  ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
-  "success-outline":
-    "border-callout-success-line bg-transparent text-success hover:bg-surface-hover",
-  "danger-outline": "border-callout-danger-line bg-transparent text-danger hover:bg-surface-hover",
-};
 
 const COMPACT_SECONDARY =
   "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:text-text-disabled";
 
 const SMALL_SECONDARY =
   "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50";
-
-const PRESSABLE = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60`;
 
 const TEXT_LINK = `${PRESSABLE} not-aria-disabled:hover:underline`;
 
@@ -46,13 +30,7 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "text-inherit": TEXT_NAME,
 };
 
-function isStandard(variant: ButtonVariant | TextVariant): variant is StandardButtonVariant {
-  return variant in VARIANT;
-}
-
-export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
-  return `${PRESSABLE} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} gap-2 rounded-md border ${VARIANT[variant]}`;
-}
+export { buttonLook };
 
 interface ShownReason {
   readonly id: string;
@@ -76,6 +54,7 @@ export function PressButton({
   square,
   type = "button",
   onClick,
+  onKeyDown,
   "aria-describedby": describedBy,
   title,
   children,
@@ -107,6 +86,10 @@ export function PressButton({
             return;
           }
           onClick?.(event);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (event.repeat && event.key === "Enter") event.preventDefault();
         }}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
