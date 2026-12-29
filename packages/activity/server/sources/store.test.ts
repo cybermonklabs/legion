@@ -1,6 +1,9 @@
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { getEventListeners } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { settled } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { createHandler, defineRoute } from "../http";
@@ -47,6 +50,56 @@ test("uses the Activity store URL when both URLs are configured", async () => {
   }
 });
 
+test("pairs store URLs with their own credentials before making a request", async () => {
+  const requests: string[] = [];
+  const serve = (name: string, token: string, value: number) =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        requests.push(name);
+        return request.headers.get("Authorization") === `Bearer ${token}`
+          ? storeAnswer(`${JSON.stringify({ value })}\n`)
+          : new Response(null, { status: 401 });
+      },
+    });
+  using deployment = serve("deployment", "deployment-fixture", 1);
+  using activity = serve("activity", "activity-fixture", 2);
+  const directory = await mkdtemp(join(tmpdir(), "activity-store-pairs-"));
+  try {
+    const deploymentToken = join(directory, "deployment");
+    const activityToken = join(directory, "activity");
+    await Bun.write(deploymentToken, "deployment-fixture\n");
+    await Bun.write(activityToken, "activity-fixture\n");
+    const deploymentEnvironment = {
+      TRANSCRIPT_STORE_URL: deployment.url.href,
+      TRANSCRIPT_STORE_TOKEN_FILE: deploymentToken,
+    };
+    const crossed = { ...deploymentEnvironment, ACTIVITY_TRANSCRIPT_STORE_URL: activity.url.href };
+    const pairedActivity = { ...crossed, ACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE: activityToken };
+    for (const [env, value] of [
+      [deploymentEnvironment, 1],
+      [pairedActivity, 2],
+    ] as const) {
+      const read = createReader(env);
+      const rows = await Array.fromAsync(
+        read(`SELECT ${value} AS value`, {}, decode, new AbortController().signal)
+      );
+      expect(rows).toEqual([{ value }]);
+    }
+    expect(() => createReader(crossed)).toThrow(/\bACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE\b/);
+    expect(() =>
+      createReader({
+        TRANSCRIPT_STORE_URL: deployment.url.href,
+        ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: activity.url.href,
+      })
+    ).toThrow(/\bTRANSCRIPT_STORE_IDENTITY_URL\b/);
+    expect(requests).toEqual(["deployment", "activity"]);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test("a second query uses the original deadline after a slow identity response", async () => {
   let identityCalls = 0;
   let elapsedMs = 0;
@@ -77,7 +130,7 @@ test("a second query uses the original deadline after a slow identity response",
   const clock = spyOn(performance, "now").mockImplementation(() => elapsedMs);
   try {
     const read: StoreReader = createReader({
-      TRANSCRIPT_STORE_URL: store.url.href,
+      ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
       ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: new URL("/identity", store.url).href,
     });
     const fetchHandler = createHandler(
@@ -139,7 +192,7 @@ test.each([9_000, 9_999, 10_001])(
     try {
       const read = createReader({
         TRANSCRIPT_STORE_URL: store.url.href,
-        ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL: new URL("/identity", store.url).href,
+        TRANSCRIPT_STORE_IDENTITY_URL: new URL("/identity", store.url).href,
       });
       const fetchHandler = createHandler(
         [

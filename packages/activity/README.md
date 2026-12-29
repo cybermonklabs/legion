@@ -21,8 +21,12 @@ Run `bun ./dist/server/activity-server.js` with the following environment:
 
 - `ACTIVITY_WEB_DIST`: absolute path to the generated `web/dist` directory.
 - `ACTIVITY_DB_PATH`: path to a SQLite database in a directory private to the service. Put it on a memory-backed path, such as a directory in `/dev/shm`: reads need its pages in memory, and the kernel can evict a disk file's pages. A box restart empties such a path; the service then creates the file again, and its writer fills it on the first refresh. Change effect keeps its Git mirrors in `change-effect-mirrors/` in the same directory; make that a link to a directory on disk, so the mirrors use no memory and are kept, and make the link again before each start, since a box restart removes it too.
-- `ACTIVITY_TRANSCRIPT_STORE_URL`: URL of the read-only store endpoint. The service also accepts the deployment's `TRANSCRIPT_STORE_URL`.
-- `TRANSCRIPT_STORE_TOKEN_FILE`: file that holds the store credential, when the endpoint requires one. A Google metadata deployment can set `ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL` instead.
+- Pair `ACTIVITY_TRANSCRIPT_STORE_URL` with `ACTIVITY_TRANSCRIPT_STORE_TOKEN_FILE` or `ACTIVITY_TRANSCRIPT_STORE_IDENTITY_URL`.
+- Pair the deployment’s `TRANSCRIPT_STORE_URL` with `TRANSCRIPT_STORE_TOKEN_FILE` or `TRANSCRIPT_STORE_IDENTITY_URL`.
+  A token file holds the credential. An identity URL obtains it from Google metadata.
+  Set one credential setting per endpoint that requires authentication.
+  When both URLs are set, the service selects the Activity URL and uses its credential.
+  If only the other endpoint has a credential, startup reports which settings the selected endpoint needs.
 - `ACTIVITY_PORT`: loopback port. The default is 8788. Set it to 0 to use a port the operating system selects.
 - `ACTIVITY_REVISION`: revision of the deployed artifact. The preview route reports `unversioned` if no revision is set.
 - `ACTIVITY_DISPATCH_URL`: Dispatch web origin for issue links, for example `https://dispatch.example.com`. Change effect also uses it to recognize a Dispatch link to a change's record.
