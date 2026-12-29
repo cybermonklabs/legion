@@ -548,50 +548,54 @@ To recreate the stream without this race:
 3. From the system account, send the request `$SYS.REQ.SERVER.PING.JSZ` with the body `{"accounts":true,"streams":true}` and collect every server's reply. Each reply lists the streams its server holds under `data.account_details[].stream_detail[]`, each with its `name` and `created`.
 4. Wait until every server of the cluster has replied and each one that lists `ENVOY_CI_COPIES` shows the new stream's `created`. Then set `ENVOY_GITHUB_CI_COPIES=on` again and restart the webhook listeners.
 
-A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read answered the epoch of a stream that a newer one had replaced before the read was sent. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, clear the open debts that name an earlier epoch than the live stream's:
+A webhook listener logs the WARN line `CI copy stream identity: a read answered the epoch of a replaced stream` and counts `envoy_listener_ci_copy_stale_epoch_answers_total` when a read sent more than 200 ms after a newer stream was created answered the epoch of the stream that the newer one replaced. It sees such an answer only when a read also answers the newer epoch. After a recreation that skipped the steps above, or after that line, clear the open debts that name an earlier epoch than the live stream's. Do not delete or create `ENVOY_CI_COPIES` from step 2 until step 6 ends.
 
-1. Wait until the `ENVOY_CI_COPIES.dispatch-ci` consumer has no pending messages.
+1. Wait until the consumer info of `ENVOY_CI_COPIES.dispatch-ci` shows 0 for both `num_pending` and `num_ack_pending`.
 2. Read the live stream's `created` from every server's `$SYS.REQ.SERVER.PING.JSZ` reply, as in the recreation steps above. Wait until every server that lists `ENVOY_CI_COPIES` shows the same `created`.
-3. In one `psql` session, set that `created` and check that Dispatch's copy reader reads the live stream. A position's `stream_epoch` is the creation time of the stream that it reads, in Unix microseconds. The check drops the digits of `created` past the microsecond, as the epoch does. Continue only when `live` is `t`. When the check returns no row, or `live` is `f` or empty, the copy reader does not read the live stream yet: wait, and do the check again.
+3. In one `psql` session, set that `created` and check that Dispatch's copy reader reads the stream of that `created`. A position's `stream_epoch` is the creation time of the stream that it reads, in Unix microseconds. The check drops the digits of `created` past the microsecond, as the epoch does. Continue only when `live` is `t`. When the check returns no row, or `live` is `f` or empty, the copy reader does not read that stream yet: wait, and do the check again.
 
    ```sql
    \set created '2026-12-29T05:33:19.123456789Z'
    select p.stream_epoch,
-          timestamptz 'epoch' + p.stream_epoch * interval '1 microsecond' as position_created,
-          timestamptz 'epoch' + p.stream_epoch * interval '1 microsecond'
-              = regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz as live
+          extract(epoch from regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as created_epoch,
+          p.stream_epoch = extract(epoch from regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000 as live
    from ci_event_positions p
    where p.durable = 'dispatch-ci-copies' and p.worker = 0;
    ```
 
-4. In the same session, list the open debts that name an earlier epoch than the live stream's:
+4. In the same session, keep the open debts that name an earlier epoch than that stream's in the table `listed`, and list them. `listed` lasts until the session ends.
 
    ```sql
+   create temp table listed as
    select u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.delivery_guid,
           u.stream_epoch, u.raw_seq, u.received_at
    from ci_receipt_uncovered u
    join ci_event_positions p on p.durable = 'dispatch-ci-copies' and p.worker = 0
    where u.raw_stream = 'ENVOY_CI_COPIES'
-     and timestamptz 'epoch' + p.stream_epoch * interval '1 microsecond'
-         = regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz
+     and p.stream_epoch = extract(epoch from regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000
      and u.stream_epoch < p.stream_epoch;
+   select * from listed order by received_at;
    ```
 
-5. No stream holds the copy of a listed delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not restore the copy, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first. Then, in the same session, clear the debts:
+5. The receipt of each listed debt names a stream that no longer exists, and Dispatch has not applied its delivery. Clearing a debt tells Dispatch that nothing is owed for that delivery: it does not apply the delivery, and Dispatch's record of that check can stay behind GitHub until the check's next delivery or a new push. So compare each listed check (`kind`, `object_id`, `context`) with GitHub first. To keep a debt open, delete its row from `listed`.
+6. Read `created` again as in step 2. If it is not the `created` that you set, stop, and start again at step 1 in a new session. Then, in the same session, clear the debts that are still in `listed`. The statement prints each debt that it cleared.
 
    ```sql
    update ci_receipt_debts d set answered_through = d.raw_seq
-   from ci_receipt_uncovered u
+   from listed l
+   join ci_receipt_uncovered u
+     on (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
+      = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
    join ci_event_positions p on p.durable = 'dispatch-ci-copies' and p.worker = 0
-   where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid)
-       = (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+   where (d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid)
+       = (l.repo, l.head_sha, l.kind, l.object_id, l.context, l.attempt, l.stream_epoch, l.delivery_guid)
      and u.raw_stream = 'ENVOY_CI_COPIES'
-     and timestamptz 'epoch' + p.stream_epoch * interval '1 microsecond'
-         = regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz
-     and u.stream_epoch < p.stream_epoch;
+     and p.stream_epoch = extract(epoch from regexp_replace(:'created', '(\.[0-9]{6})[0-9]+', '\1')::timestamptz) * 1000000
+     and u.stream_epoch < p.stream_epoch
+   returning d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.delivery_guid, d.stream_epoch, d.raw_seq;
    ```
 
-Both statements do the check of step 3 again. So they match no row when Dispatch holds no position for `dispatch-ci-copies`, when its `stream_epoch` is null, or when its `stream_epoch` is not the epoch of the `created` that you set, for example after one more recreation. They match only debts of an earlier epoch than the live stream's, never a debt of the live stream. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
+The statements of steps 4 and 6 do the check of step 3 again. So they match no row when Dispatch holds no position for `dispatch-ci-copies`, when its `stream_epoch` is null, or when its `stream_epoch` is not the epoch of the `created` that you set. They compare with the `created` that you set, not with the live stream: steps 2 and 6 read it from every server, and no recreation may run between them. They match only debts of an earlier epoch than that stream's, never a debt of that stream, and the statement of step 6 clears only debts that step 4 listed and that are still open. A stale receipt can also start covered, when an earlier receipt of the same check and epoch has already been answered past its sequence. It leaves no row to list, and that delivery's state reaches Dispatch only through the check's later deliveries.
 
 ### Per-message expiry
 
