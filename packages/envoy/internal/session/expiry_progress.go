@@ -142,22 +142,27 @@ func (p *ExpiryProgress) judge(position bus.SessionPosition, young uint64, old t
 		}
 		p.join()
 	}
+	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
+	if p.through >= position.Consumer {
+		proof.Through = max(proof.Through, position.Stream)
+		proof.CaughtUp = young > 0 && position.Stream >= young
+		if p.last <= position.Stream {
+			proof.StoredAt = p.lastAt
+			proof.CaughtUp = proof.CaughtUp || p.lastAt > old.UnixMilli()
+		}
+	}
+	return p.Limit(proof, old)
+}
+
+// Limit is proof ended before the first message that waits for its answer. The server moves a consumer past a message that
+// was deleted, as if it had been acknowledged.
+func (p *ExpiryProgress) Limit(proof ExpiryProof, old time.Time) ExpiryProof {
 	first := ExpiryCandidate{Sequence: math.MaxUint64}
-	waits := false
 	for sequence, message := range p.unanswered {
 		if sequence < first.Sequence {
 			first = message
 		}
-		waits = waits || message.StoredAt <= old.UnixMilli()
-	}
-	proof := ExpiryProof{From: p.from, Through: position.Floor, At: position.At}
-	if p.through >= position.Consumer {
-		proof.Through = max(proof.Through, position.Stream)
-		proof.CaughtUp = !waits && young > 0 && position.Stream >= young
-		if p.last <= position.Stream {
-			proof.StoredAt = p.lastAt
-			proof.CaughtUp = proof.CaughtUp || !waits && p.lastAt > old.UnixMilli()
-		}
+		proof.CaughtUp = proof.CaughtUp && message.StoredAt > old.UnixMilli()
 	}
 	if first.Sequence <= proof.Through+1 {
 		proof.Through, proof.StoredAt = first.Sequence-1, first.StoredAt

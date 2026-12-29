@@ -128,12 +128,14 @@ func relayRefusalClassesValid(field string) bool {
 
 const (
 	relayReceiptWait          = 3 * time.Second
+	relayReplyReadWait        = 2 * time.Second
 	relayPauseFirst           = 2 * time.Second
 	relayPauseMax             = 30 * time.Second
 	relayNakDelay             = time.Second
 	relayNakDelayMax          = 30 * time.Second
 	relayRetryFirst           = time.Second
 	relayRetryMax             = 30 * time.Second
+	relayMissingBound         = 30 * time.Second
 	relayPruneInterval        = 30 * time.Second
 	relayRequeueRepeats       = 2
 	relayRestartLimit         = 32
@@ -172,6 +174,7 @@ const (
 	// registration, or, at the edge, a role claim.
 	relayEnded relayOutcome = iota
 	relayRetry
+	relayMissing
 	relayReconnected
 	relayPaused
 	relayRewind
@@ -223,6 +226,7 @@ type sessionRelays struct {
 	pauseFirst        time.Duration
 	pauseMax          time.Duration
 	receiptWait       time.Duration
+	replyReadWait     time.Duration
 	doneRangesBound   int
 	floorReadInterval time.Duration
 	clock             clock.Clock
@@ -262,6 +266,7 @@ type sessionRelays struct {
 	beforeGapSettle      func(sessionID string, why relayCancelReason, revision uint64)
 
 	relays            map[string]*relayRun
+	stopped           map[string]*relayRun
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
 	gain              *bindEvidence
@@ -288,6 +293,7 @@ type sessionRelays struct {
 	openReceipts, awaitingReceipts int
 	refusals                       map[string]map[relayRefusal]relayRefused
 	heldAnswers                    map[string]map[session.ExpiryKey]*heldRelayAnswer
+	stops                          map[string][]*stopEvidence
 	judgingAnswers                 map[string]bool
 	lines                          inflight
 	runStarts                      uint64
@@ -295,6 +301,7 @@ type sessionRelays struct {
 	gaps                gapNotices
 	expiry              expiryWalker
 	beforeReconnectWait func(sessionID string)
+	beforeReply         func()
 	beforeProbe         func(sessionID string)
 	afterProbeLost      func(sessionID string, why relayCancelReason)
 }
@@ -535,7 +542,7 @@ const (
 	relayCancelSessionGone
 	relayCancelNewEpoch
 	relayCancelListenerStopping
-	relayCancelBindingLost
+	relayCancelTermEnded
 )
 
 func (r relayCancelReason) String() string {
@@ -548,8 +555,8 @@ func (r relayCancelReason) String() string {
 		return "new_epoch"
 	case relayCancelListenerStopping:
 		return "listener_stopping"
-	case relayCancelBindingLost:
-		return "binding_lost"
+	case relayCancelTermEnded:
+		return "term_ended"
 	default:
 		return "unknown"
 	}
@@ -576,6 +583,8 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 
 type relayRun struct {
 	sessionID         string
+	entry             session.SessionEntry
+	entryRevision     uint64
 	id                string
 	cancel            context.CancelCauseFunc
 	endedFor          atomic.Uint32
@@ -586,6 +595,7 @@ type relayRun struct {
 	sentFrame         bool
 	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
+	attemptedAt       atomic.Uint64
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
@@ -601,8 +611,11 @@ type relayRun struct {
 	outstanding       map[string]*relayFrame
 	unanswered        []*relayFrame
 	lost              *bus.SessionPull
+	requestLeft       time.Time
 	connLost          error
 	connLostOnMain    bool
+	missingUntil      time.Time
+	missingWait       time.Duration
 	sentSeq           uint64
 	startID           uint64
 	receiptBinding    uint64
@@ -668,12 +681,16 @@ func (r *relayRun) exit() (uint64, bool) {
 }
 
 func (r *relayRun) owes(heard uint64) bool {
-	return heard > r.restartedAt.Load()
+	return heard > r.attemptedAt.Load()
 }
 
 func (r *relayRun) restartedBefore(heard uint64) bool {
 	at := r.restartedAt.Load()
 	return at != 0 && at < heard
+}
+
+func registeredAgain(was, now session.SessionEntry) bool {
+	return now.AdmissionToken != was.AdmissionToken || now.RepositoryGap == was.RepositoryGap
 }
 
 func (r *relayRun) dropWake() {
@@ -738,6 +755,7 @@ type relayFrame struct {
 	sentMark       uint64
 	delivered      uint64
 	answered       bool
+	withheld       bool
 	proofReply     string
 	proofEpoch     string
 	summaryHeard   bool
@@ -859,6 +877,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		nakDelay:          relayNakDelay,
 		pauseMax:          relayPauseMax,
 		receiptWait:       listenerRelayReceiptWait,
+		replyReadWait:     relayReplyReadWait,
 		doneRangesBound:   relayDoneRangesBound,
 		floorReadInterval: relayFloorReadInterval,
 		handOverWait:      bus.SessionPullDrainWait,
@@ -866,6 +885,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		events:            map[string]relayNotice{},
 		wake:              make(chan struct{}, 1),
 		relays:            map[string]*relayRun{},
+		stopped:           map[string]*relayRun{},
 		restarts:          make(chan struct{}, relayRestartLimit),
 		frames:            map[string]*relayFrame{},
 		noticeFrames:      map[string]string{},
@@ -912,10 +932,10 @@ func (m *sessionRelays) setOwned(owned bool) {
 		return
 	}
 	if owned {
-		m.sweep.bindingGained()
+		m.sweep.termGained()
 	} else {
 		m.delivery.registrations.clear()
-		m.sweep.bindingLost()
+		m.sweep.termLost()
 	}
 	m.ownershipChanged = true
 	if !owned {
@@ -924,7 +944,7 @@ func (m *sessionRelays) setOwned(owned bool) {
 		m.ownedBind = m.bindings.evidence()
 	}
 	m.eventsMu.Unlock()
-	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
+	m.logger.Info("session relays follow the receive-term election", slog.Bool("relaying", owned))
 	m.signal()
 }
 
@@ -1021,6 +1041,7 @@ func (m *sessionRelays) loop() {
 		case now := <-prune.C:
 			m.sessions.PruneLapsed()
 			m.pruneAdmissions(now)
+			m.pruneStopped()
 			continue
 		case <-m.wake:
 		}
@@ -1045,7 +1066,7 @@ func (m *sessionRelays) loop() {
 		for {
 			if lost {
 				ownershipChanged = true
-				m.stopAll(relayCancelBindingLost)
+				m.stopAll(relayCancelTermEnded)
 			}
 			lost, owned, gain = m.takeOwnershipState()
 			if !lost {
@@ -1054,7 +1075,6 @@ func (m *sessionRelays) loop() {
 		}
 		if ownershipChanged {
 			if !owned {
-				m.stopAll(relayCancelBindingLost)
 				observeLoopPass(false)
 				continue
 			}
@@ -1069,8 +1089,17 @@ func (m *sessionRelays) loop() {
 				}
 			}
 			m.listedAt = m.delivery.mark()
-			m.listed = m.listConsumers()
-			m.sweep.bindingListed(m.listed)
+			var complete bool
+			m.listed, complete = m.listConsumers()
+			m.eventsMu.Lock()
+			if !m.ownershipChanged {
+				if complete {
+					m.sweep.termListed(m.listed)
+				} else {
+					m.sweep.termListFailed()
+				}
+			}
+			m.eventsMu.Unlock()
 			observeGainStart(len(events))
 		}
 		for sessionID, notice := range events {
@@ -1088,13 +1117,12 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.framesMu.Lock()
 		var ended relayCancelReason
 		if run != nil {
-			ended = run.stop(m.ctx, why)
+			ended = m.stopRun(sessionID, run, why)
 		}
 		delete(m.proofs, sessionID)
 		delete(m.heldAnswers, sessionID)
 		m.framesMu.Unlock()
 		if run != nil {
-			delete(m.relays, sessionID)
 			m.endReturnedRefusals(run, ended)
 			m.endRelayOf(run, ended)
 		}
@@ -1109,6 +1137,19 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.gaps.notWanted(sessionID, why, revision)
 		return
 	}
+	entry, revision, err := m.sessions.GetRevision(sessionID)
+	epochChanged := false
+	if run != nil && err == nil {
+		epochChanged = entry.Epoch != run.entry.Epoch
+		if epochChanged {
+			event |= relayRestart
+		}
+		if epochChanged || revision != run.entryRevision && registeredAgain(run.entry, entry) {
+			event |= relayResume
+			notice.woke = max(notice.woke, m.delivery.mark())
+		}
+		run.entry, run.entryRevision = entry, revision
+	}
 	_, registering := m.registering[sessionID]
 	cause := startCauseOf(m.gaining, event, registering)
 	if event&relayRestart != 0 {
@@ -1120,18 +1161,18 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	}
 	switch {
 	case run == nil:
-		m.start(sessionID, nil, cause, "")
+		m.start(sessionID, entry, revision, nil, cause, "")
 	case run.ended():
 		if event&relayResume != 0 && run.owes(notice.woke) {
-			m.start(sessionID, run, cause, runReplacedResumedAfterEnd)
+			m.start(sessionID, entry, revision, run, cause, runReplacedResumedAfterEnd)
 		}
-	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
+	case epochChanged || event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.stop(m.ctx, relayCancelNewEpoch)
-		m.start(sessionID, run, cause, runReplacedNewEpoch)
+		m.start(sessionID, entry, revision, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
 		m.floorOffered(run, notice.floor)
 		if !run.wake(notice.woke) && run.owes(notice.woke) {
-			m.start(sessionID, run, cause, runReplacedReturning)
+			m.start(sessionID, entry, revision, run, cause, runReplacedReturning)
 		}
 	}
 }
@@ -1146,13 +1187,39 @@ func (m *sessionRelays) pruneAdmissions(now time.Time) {
 
 func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	for sessionID, run := range m.relays {
-		ended := run.stop(m.ctx, reason)
-		delete(m.relays, sessionID)
+		ended := m.stopRun(sessionID, run, reason)
 		m.endReturnedRefusals(run, ended)
 		m.consumerCounts().left(sessionID)
 		m.endRelayOf(run, ended)
 	}
+	m.repositoryGapsMu.Lock()
+	clear(m.repositoryGaps)
+	clear(m.givenBack)
+	m.repositoryGapsMu.Unlock()
 	observeStopAll(reason)
+}
+
+func (m *sessionRelays) stopRun(sessionID string, run *relayRun, reason relayCancelReason) relayCancelReason {
+	ended := run.stop(m.ctx, reason)
+	delete(m.relays, sessionID)
+	m.stopped[sessionID] = run
+	return ended
+}
+
+func (m *sessionRelays) pruneStopped() {
+	for sessionID, run := range m.stopped {
+		if run.ended() && !m.mayMeetOwnRequest(run) {
+			delete(m.stopped, sessionID)
+		}
+	}
+}
+
+// mayMeetOwnRequest says whether a pull request that a run of this listener could not take back can
+// still wait on the session's consumer. The run that sent it notes until when (handOver), each later
+// run of the session takes that over (start), and it goes with a restart that worked. It says nothing
+// of another listener's request.
+func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
+	return m.clk().Now().Before(run.requestLeft)
 }
 
 func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
@@ -1165,7 +1232,7 @@ func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEv
 
 func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
-		return false, relayCancelBindingLost, 0
+		return false, relayCancelTermEnded, 0
 	}
 	if m.delivery.configuredNoGrant() {
 		return false, relayCancelNotOurs, 0
@@ -1272,19 +1339,19 @@ func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key re
 	return proof.subject
 }
 
-func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
+func (m *sessionRelays) listConsumers() (map[string]*jetstream.ConsumerInfo, bool) {
 	if m.delivery.configuredNoGrant() {
-		return nil
+		return nil, false
 	}
 	ctx, cancel := clock.WithShownTimeout(m.clk(), m.ctx, sessionConsumerCallTimeout)
 	defer cancel()
-	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
+	listed, complete, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	for bus.Reconnected(ctx, err) {
-		listed, err = m.delivery.consumers.ListSessionConsumers(ctx)
+		listed, complete, err = m.delivery.consumers.ListSessionConsumers(ctx)
 	}
 	switch {
 	case err == nil:
-		return listed
+		return listed, complete
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
 			m.listRefusedLogged = true
@@ -1293,13 +1360,18 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	default:
 		m.logger.Warn("session relays could not list the session consumers; each relay reads its own", slog.String("error", err.Error()))
 	}
-	return nil
+	return nil, false
 }
 
-func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
+func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revision uint64, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
+	before := m.stopped[sessionID]
+	delete(m.stopped, sessionID)
+	if previous != nil {
+		before = previous
+	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1316,8 +1388,9 @@ func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayS
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
 		defer close(run.done)
-		if previous != nil {
-			<-previous.done
+		if before != nil {
+			<-before.done
+			run.requestLeft = before.requestLeft
 		}
 		cause := m.relay(ctx, run)
 		if ended := run.endCause(ctx); ended != relayCancelUnknown {
@@ -1432,6 +1505,15 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 			} else {
 				m.logRewind(run.sessionID, relayRewindReply)
 			}
+		case relayMissing:
+			m.forget(run, relayForgetPullEnd)
+			if run.lost != nil {
+				run.lost.Stop()
+				run.lost = nil
+			}
+			if !run.waitRetry(ctx, m.clk(), run.missingWait) {
+				return relayCancelUnknown
+			}
 		case relayRetry:
 			if !run.waitRetry(ctx, m.clk(), retry) {
 				return relayCancelUnknown
@@ -1453,14 +1535,16 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 
 // restart restarts the session's consumer at its ack floor with its current filter and starts
 // pulling it. A pull of nil comes with the outcome to return: relayEnded when the relay was stopped
-// or pauses (the session has no consumer, which its next registration creates, or the grant does
-// not carry session consumers), relayReconnected when a request of it lost its connection
-// (relayRun.connLost), and relayRetry otherwise. Every one of them returns with the session's
+// or pauses (the session has had no consumer for relayMissingBound, and its next registration
+// creates one, or the grant does not carry session consumers), relayMissing when the session has no
+// consumer and the relay looks again (lookAgain), relayReconnected when a request of it lost its
+// connection (relayRun.connLost), and relayRetry otherwise. Every one of them returns with the session's
 // lock and the restart's turn released, so a restart whose request a disconnect cut off holds
 // neither while the relay waits for the connection to come back (relay), and a registration of
 // the session takes the lock at once.
 //
-// The restart that follows a pull of the run that itself ended (relayRun.lost) keeps the consumer
+// The restart that follows a pull of the run that itself ended (relayRun.lost), or a pull that an
+// earlier run of the session could not take back (mayMeetOwnRequest), keeps the consumer
 // only when the server reports no waiting pull request for it
 // (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
 // floor: a pull lost with its connection can leave the server a request that the old connection's
@@ -1472,8 +1556,10 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
-// restart loses the session's position. Only a consumer missing with no start pending (never
-// created, or removed after its inactive threshold) pauses the relay until the next registration.
+// restart loses the session's position. A consumer missing with no start pending was never created,
+// was removed after its inactive threshold, or was deleted by another listener's restart, which
+// creates it again: the relay looks again (lookAgain) and pauses until the next registration only
+// once the consumer has been missing for relayMissingBound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -1498,7 +1584,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelRea
 // interest row outlived the budget lets the restart reach (fenceFilterWrite leaves that filter
 // unjudged), still pulls, rather than waiting out a retry backoff on a hub that is only slow.
 //
-// The first restart of a run the burst of gaining the durable binding started has the session's
+// The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
@@ -1514,8 +1600,10 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
-	if listed := run.listed; listed != nil {
-		run.listed = nil
+	listed := run.listed
+	run.listed = nil
+	if listed != nil && !m.mayMeetOwnRequest(run) {
+		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
@@ -1527,14 +1615,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			return m.storedFilterFailed(run, read, err)
 		}
 		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		var publish func()
 		if err == nil && kept {
-			run.restartedAt.Store(run.listedAt)
+			publish = m.restarted(run, run.listedAt, start, filter)
 		}
 		unlock()
 		if err == nil && kept {
-			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
-			m.consumerCounts().started(sessionID, start)
-			m.relayStarted(run, start)
+			publish()
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
 				return bus.SessionConsumerStart{}, nil, relayEnded
 			}
@@ -1575,6 +1662,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	}
 	at := m.delivery.mark()
+	run.attemptedAt.Store(at)
 	callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	locked := bus.WithLockHeld(callCtx)
@@ -1587,10 +1675,13 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	switch {
 	case run.unfollowed:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(locked, sessionID, filter)
-	case run.lost != nil:
+	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(locked, sessionID, filter)
 	default:
 		start, err = m.delivery.consumers.RestartAtFloor(locked, sessionID, filter)
+	}
+	if err == nil {
+		run.missingUntil = time.Time{}
 	}
 	if start.Created || err != nil && !consumerCallAnswered(err) {
 		m.delivery.registrations.mark(sessionID)
@@ -1600,8 +1691,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil || !consumerCallAnswered(err) {
 		holds, settleLost = m.settleFilter(locked, sessionID, revision)
 	}
+	var publish func()
 	if err == nil && settleLost == nil && !holds {
-		run.restartedAt.Store(at)
+		publish = m.restarted(run, at, start, filter)
 	}
 	unlock()
 	if err == nil && settleLost != nil {
@@ -1611,9 +1703,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter, run.unfollowed = start.Name, start.CreatedAt, filter, false
-		m.consumerCounts().started(sessionID, start)
-		m.relayStarted(run, start)
+		publish()
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
 			return bus.SessionConsumerStart{}, nil, relayEnded
 		}
@@ -1650,6 +1740,13 @@ func (m *sessionRelays) recordLastFloor(ctx context.Context, sessionID string, s
 
 func relayRestartCallBudget() time.Duration {
 	return storeRequestWaitOr(sessionConsumerCallTimeout)
+}
+
+func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
+	run.restartedAt.Store(at)
+	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	m.consumerCounts().started(run.sessionID, start)
+	return m.relayStarted(run, start)
 }
 
 func (m *sessionRelays) storedFilter(ctx context.Context, sessionID string) ([]string, uint64, rebuildRead, error) {
@@ -1746,8 +1843,8 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
-		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-			m.consumerCounts().foundNone(ctx, sessionID)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) && m.lookAgain(ctx, run) {
+			return bus.SessionConsumerStart{}, nil, relayMissing
 		}
 		m.delivery.registrations.mark(sessionID)
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
@@ -1762,6 +1859,25 @@ func (m *sessionRelays) restartFailed(ctx context.Context, run *relayRun, err er
 		m.logger.Warn("session relay could not restart the session's consumer; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
+}
+
+func (m *sessionRelays) lookAgain(ctx context.Context, run *relayRun) bool {
+	now := m.clk().Now()
+	newLoss := m.consumerCounts().foundNone(ctx, run.sessionID)
+	if ctx.Err() != nil {
+		return false
+	}
+	m.delivery.registrations.mark(run.sessionID)
+	if newLoss || run.missingUntil.IsZero() {
+		run.missingUntil, run.missingWait = now.Add(relayMissingBound), relayRetryFirst
+		m.logger.Info("session relay found no consumer for the session; it looks again before it pauses",
+			slog.String("session_id", run.sessionID), slog.String("bound", relayMissingBound.String()))
+	} else {
+		run.missingWait *= 2
+	}
+	left := run.missingUntil.Sub(now)
+	run.missingWait = min(run.missingWait, left)
+	return left > 0
 }
 
 const (
@@ -1800,7 +1916,7 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 		without: met.NewFixedGauge(sessionsWithoutConsumerMetric,
 			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener"),
 		missing: met.NewFixedCounter(consumerMissingMetric,
-			"Restarts of a session's relay on this listener that found no consumer for the session"),
+			"Restarts of a session's relay on this listener that found no consumer for the session, one for each time it went missing"),
 		restarts: met.NewFixedCounter(consumerRestartsMetric,
 			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
 			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
@@ -1808,19 +1924,22 @@ func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
 	}
 }
 
-func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) {
+func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) bool {
 	if c == nil {
-		return
+		return false
 	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if ctx.Err() != nil {
-		c.mu.Unlock()
-		return
+		return false
+	}
+	if _, lacked := c.lacking[sessionID]; lacked {
+		return false
 	}
 	c.missing.Inc()
 	c.lacking[sessionID] = struct{}{}
 	c.without.Set(float64(len(c.lacking)))
-	c.mu.Unlock()
+	return true
 }
 
 func (c *sessionConsumerCounts) clear(sessionID string) bool {
@@ -2313,7 +2432,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				if m.rememberProbe(run, sent) {
+				m.readReplies(ctx)
+				if deadline, sent, waiting = m.receiptDeadline(run); waiting && !c.Now().Before(deadline) && m.rememberProbe(run, sent) {
 					return relayPaused
 				}
 				continue
@@ -2438,9 +2558,13 @@ func (m *sessionRelays) handOver(run *relayRun, pull *bus.SessionPull, reason re
 		m.handOverBegins(run.sessionID, reason)
 	}
 	_ = pull.Detach(m.handOverCtx)
+	m.readReplies(m.handOverCtx)
 	returned, err := m.release(run)
 	fromPull, pullErr := pull.Release(m.handOverCtx)
 	returned += fromPull
+	if pull.MayLeaveRequest() {
+		run.requestLeft = m.clk().Now().Add(m.delivery.consumers.PullExpires())
+	}
 	whole, failed := relayHandOverLines(reason)
 	if err := errors.Join(err, pullErr); err != nil {
 		m.logger.Warn(failed,
@@ -2747,6 +2871,12 @@ func (f *relayFrame) noticeToken() string {
 	return replyLastToken(f.noticeReply)
 }
 
+func (m *sessionRelays) readReplies(ctx context.Context) {
+	readCtx, cancel := context.WithTimeout(ctx, m.replyReadWait)
+	defer cancel()
+	_ = m.delivery.consumers.ReadDelivered(readCtx)
+}
+
 func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool) {
 	m.framesMu.Lock()
 	defer m.framesMu.Unlock()
@@ -2849,6 +2979,9 @@ func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMes
 }
 
 func (m *sessionRelays) onReply(msg *nats.Msg) {
+	if m.beforeReply != nil {
+		m.beforeReply()
+	}
 	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
 	if !ok {
 		return
@@ -2964,7 +3097,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		completed = session.ExpiryKey{StreamID: receipt.identity.key.streamID, Sequence: receipt.identity.key.seq}
 	}
 	if reply == bus.RelayReplyDone {
-		receipt.relay.expiryAnsweredLocked(completed)
+		m.expiryAnsweredLocked(receipt.relay, completed, withheld)
 	}
 	var write *answerWrite
 	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {
@@ -2978,7 +3111,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	if !withheld && frame.proofReply != "" {
 		m.settleProofLocked(sessionID, replyLastToken(frame.proofReply))
 	}
-	frame.answered = true
+	frame.answered, frame.withheld = true, withheld
 	var (
 		takenLine    bool
 		takenKey     relayRefusal
@@ -3087,7 +3220,8 @@ func (m *sessionRelays) recordFirstHandlingLocked(attempt bus.DirectSendAttempt,
 		defer cancel()
 		if err := m.cfg.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at); err != nil &&
 			!errors.Is(err, bus.ErrCursorMoved) {
-			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID))
+			m.logger.Warn("session relay could not record first handling", slog.String("session_id", attempt.Session), slog.String("event_id", publication.EventID),
+				slog.String("error", err.Error()))
 		}
 	}()
 }
