@@ -1115,7 +1115,7 @@ Send such a target in a request of its own: that run is still red, but it does n
 The only test invocation is `bazel test --config=ci --nocache_test_results --remote_download_minimal '--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$' --jobs=64` on those labels as array arguments; each label is first checked with an exact-label Bazel query.
 With the shared build cache, Bazel fetches only the outputs that an action or a test on the runner reads, and each test's log, report and undeclared outputs.
 The pattern names those because a test that writes no `test.xml` gets one from an action of its own, which the cache can answer although the test itself ran, and retained diagnostics live under `test.outputs` and `test.outputs_manifest`.
-At most 64 actions are in flight at a time, as in `ci.yaml`: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
+At most 64 actions are in flight at a time: most of them wait for the cache, and the runner's CPUs still bound those that run on it.
 Tests execute on the hosted runner, not a remote executor.
 The setup restores no Bazel repository cache: Bazel downloads the external repositories that the labels need.
 
