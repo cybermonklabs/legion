@@ -384,7 +384,11 @@ func TestAFirstHeadTakesItsIssuesOwnerBeforeItsLinkReadRow(t *testing.T) {
 
 func storeHeadTwice(t *testing.T, ctx context.Context, pool *store.Pool, number int, kept, left string) (survivor, dropped string) {
 	t.Helper()
-	spellings := []string{deliveryRepo, "Acme/Widgets"}
+	return storeHeadSpellings(t, ctx, pool, [2]string{deliveryRepo, "Acme/Widgets"}, number, kept, left)
+}
+
+func storeHeadSpellings(t *testing.T, ctx context.Context, pool *store.Pool, spellings [2]string, number int, kept, left string) (survivor, dropped string) {
+	t.Helper()
 	at := formerHeadsAt(0)
 	for _, repo := range spellings {
 		if _, err := pool.Exec(ctx, insertHeadForAttribution, repo, number, formerH0, "legion/work", "main", "open",
@@ -393,7 +397,7 @@ func storeHeadTwice(t *testing.T, ctx context.Context, pool *store.Pool, number 
 		}
 	}
 	if err := pool.QueryRow(ctx, `select repo from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`,
-		deliveryRepo, number).Scan(&survivor); err != nil {
+		spellings[0], number).Scan(&survivor); err != nil {
 		t.Fatalf("read which spelling survives: %v", err)
 	}
 	dropped = spellings[0]
