@@ -262,7 +262,6 @@ func (s *Sweeper) callRoom(w callWindow, kind callKind) int {
 	if kind == lastRequestCall || kind == lastReadBackCall {
 		return room
 	}
-	room -= s.callReserve()
 	for _, other := range [...]callKind{requestCall, listingCall, readBackCall} {
 		if other != kind {
 			room -= unspent(other)
