@@ -486,7 +486,7 @@ test.each<StatementCase>([
 
 test("a read the store refuses keeps the start of the store's own error text in storeText, and none of it in the message", async () => {
   const refusal =
-    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.40 GiB, maximum: 1.40 GiB. (MEMORY_LIMIT_EXCEEDED)";
+    "Code: 241. DB::Exception: Memory limit (for query) exceeded: would use 1.81 GiB, maximum: 1.75 GiB. (MEMORY_LIMIT_EXCEEDED)";
   let body = refusal;
   const store = Bun.serve({
     hostname: "127.0.0.1",

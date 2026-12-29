@@ -6,7 +6,7 @@ const hosts = ["fixture-east", "fixture-west"] as const;
 const issueCount = 169;
 const sessionCount = 25_583;
 const outsiderCount = 8_192;
-const issueKey = (n: number) => `BENCH-${1000 + (n % issueCount)}`;
+const issueKey = (n: number) => `LINUX-${1000 + (n % issueCount)}`;
 const outsiderKey = (n: number) => (n === 0 ? "DEMO-999998" : `DEMO-${n}`);
 const revision = "1";
 // Each session has one certified interval of model work that the current classifier counts as work.
@@ -34,7 +34,7 @@ export function fixtureSources(from: number, to: number): Sources {
       for (let n = 0; n < issueCount; n++) {
         yield {
           key: issueKey(n),
-          project: "BENCH",
+          project: "LINUX",
           title: `Kernel experiment ${n + 1}`,
           status: "in_progress",
           ancestors: [],

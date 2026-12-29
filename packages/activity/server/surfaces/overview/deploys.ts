@@ -173,9 +173,8 @@ export function inFolder(dir: string, folder: string) {
 }
 
 /**
- * The program a repository's folder stands for: the program whose name is the folder's path with
- * `-` for `/`, which is the name the deploy records carry (`monitoring/grants` is
- * `monitoring-grants`). A folder is a program's only when the store has that program.
+ * The deployment record uses the folder path with `/` replaced by `-`. For example, `tools/lantern`
+ * maps to `tools-lantern`. A folder maps to a program only if the store has that program.
  */
 export function folderProgram(folder: string) {
   return folder.replaceAll("/", "-");

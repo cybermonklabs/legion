@@ -914,7 +914,7 @@ export function readExperimentWithCost(
   const totalParts = workTimeParts(work);
   if ((totalParts?.outsideClassifier ?? 0) > 0)
     notes.push(
-      "“Outside its records” is time a session was open before its first or after its last classified entry; it is not work. A Legion session's record ends at the newest entry of its source, which comes 7 minutes after its last message, so most of this time is that tail."
+      "“Outside its records” is time within the session's recorded span before its first classified entry or after its last. The span ends at the latest source entry, which can come after the last message. This time counts separately from work."
     );
   if (toolHoldDetail !== null && toolHoldDetail !== costReason) notes.push(toolHoldDetail);
   if (tools.state === "costed") {

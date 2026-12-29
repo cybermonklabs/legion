@@ -92,7 +92,7 @@ const issueToken = /\b([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)-([1-9]\d*)\b(?![.
 const sessionToken = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 // Any word, a hyphen and a number reads as an issue key ("ENG-12", "eng-12"). One that is not an
 // issue of the snapshot is refused rather than ignored, so the answer never silently covers the
-// selection instead. Version names such as "UTF-8" and words such as "smoke-2" are refused too.
+// selection instead. Version names such as "UTF-8" and words such as "smokecheck-2" are refused too.
 const keyShaped = /\b[A-Za-z][A-Za-z0-9]*-[1-9]\d*\b(?![.-]\d)/g;
 const experimentWord = /[A-Za-z0-9_][A-Za-z0-9_-]*/g;
 // A negation reverses a scope request only when it governs the phrase directly, as in "not
@@ -354,7 +354,7 @@ function periodOf(text: string, now: number): Period | null {
 }
 
 /** `exists` returns the keys the snapshot holds. A key written in lower case counts only when it
- * exists, so "smoke-2" or "zlib-1" in prose is not taken for an issue. */
+ * exists, so "smokecheck-2" or "zipdemo-1" in prose is not taken for an issue. */
 export function parseQuestion(
   question: string,
   projects: ReadonlySet<string>,

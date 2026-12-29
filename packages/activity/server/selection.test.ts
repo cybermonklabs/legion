@@ -614,7 +614,7 @@ test("a project's missing stage marks show only in a selection that can hold its
   // The store's answer to a read past its per-query memory limit.
   const refused = () => new StoreResponseError(500, 241);
   try {
-    // FIXTURE's and DEMO's stage marks reads fail; OPS's works.
+    // FIXTURE's and DEMO's stage marks reads fail; STAGEFIXTURE's works.
     await model.refresh(
       {
         async *issues() {
@@ -627,14 +627,20 @@ test("a project's missing stage marks show only in a selection that can hold its
             ancestors: ["FIXTURE-1"],
           };
           yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
-          yield { key: "OPS-1", project: "OPS", title: null, status: null, ancestors: [] };
+          yield {
+            key: "STAGEFIXTURE-1",
+            project: "STAGEFIXTURE",
+            title: null,
+            status: null,
+            ancestors: [],
+          };
         },
         async *memberships() {},
         async *activity() {},
         async *intervals() {},
         async *markers() {},
         async *stageMarkers(_cut, project) {
-          if (project !== "OPS") throw refused();
+          if (project !== "STAGEFIXTURE") throw refused();
           yield* [];
         },
         async coverage() {
@@ -659,10 +665,12 @@ test("a project's missing stage marks show only in a selection that can hold its
     const fixtureStage = stageMarksMissingDetail("FIXTURE", 100, cause);
     expect(notes({ kind: "project", project: "FIXTURE" })).toEqual([fixtureStage]);
     expect(notes({ kind: "roots", roots: ["FIXTURE-2"] })).toEqual([fixtureStage]);
-    expect(notes({ kind: "roots", roots: ["FIXTURE-1", "OPS-1"] })).toEqual([fixtureStage]);
+    expect(notes({ kind: "roots", roots: ["FIXTURE-1", "STAGEFIXTURE-1"] })).toEqual([
+      fixtureStage,
+    ]);
     expect(notes({ kind: "all" })).toEqual([demo, fixtureStage]);
-    expect(notes({ kind: "project", project: "OPS" })).toEqual([]);
-    expect(notes({ kind: "roots", roots: ["OPS-1"] })).toEqual([]);
+    expect(notes({ kind: "project", project: "STAGEFIXTURE" })).toEqual([]);
+    expect(notes({ kind: "roots", roots: ["STAGEFIXTURE-1"] })).toEqual([]);
     expect(notes(experimentScope)).toEqual([]);
   } finally {
     errors.mockRestore();

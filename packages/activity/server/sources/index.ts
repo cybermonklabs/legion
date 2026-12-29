@@ -350,8 +350,7 @@ export class TranscriptObservationError extends Error {
 
 /**
  * Member sessions in one part of the read of every member's classifier revisions. The part names
- * only its first and last member key, so its size costs no request length: 32,768 sessions take
- * about 6 s on the real store, far below its 30 s limit, where a list of 2,048 took about 3 s.
+ * only its first and last member key, so a larger part adds no keys to the request.
  */
 export const revisionRangeSessions = 32_768;
 /**
@@ -364,12 +363,7 @@ export const revisionRetryDelaysMs: readonly number[] = [2_000, 5_000];
 /**
  * Issue keys in one part of the stage visits read. The store's view builds every visit of an
  * issue, with its checks, before the window filter, so its memory grows with the issues in the
- * part and not with the window. Measured on 25 Dec against the store, on a project of 1,966
- * issues: 32 issues read in 1.2 s with a peak of 499 MB of the store's 1.40 GiB, while 64 of
- * the same issues were refused at 1.48 GiB, as were 128, 200, 256 and the whole project.
- * Reading the project in parts of 32, halving the parts the store stops, takes 120 reads of
- * which 36 are refused; parts of 16 take 171 reads and 31 refusals, parts of 64 take 97 and
- * 40. All three return the same marks.
+ * part even when the requested window is short. The reader halves a part if the store stops it.
  */
 export const stagePartIssues = 32;
 /**

@@ -3,7 +3,7 @@ import { type Timeline, workTimeClassification } from "../shared/timeline";
 import { intervalMs } from "./fixture";
 import type { Fixture } from "./support";
 
-export const largeQuery = "project=BENCH&hours=168";
+export const largeQuery = "project=LINUX&hours=168";
 export const missingQuery = "root=DEMO-999999&hours=24";
 const hosts = ["fixture-east", "fixture-west"];
 const hour = 3_600_000;
@@ -71,8 +71,8 @@ function verifyReceipt(data: Timeline, fixture: Fixture, hours: number, scopeHos
 
 export function verifyLarge(data: Timeline, fixture: Fixture) {
   verifyReceipt(data, fixture, 168, hosts);
-  assert.deepEqual(data.receipt.scope, { kind: "project", project: "BENCH" });
-  assert.equal(data.receipt.label, "BENCH");
+  assert.deepEqual(data.receipt.scope, { kind: "project", project: "LINUX" });
+  assert.equal(data.receipt.label, "LINUX");
   assert.deepEqual(data.totals, {
     issues: 169,
     sessions: 25_583,
@@ -83,15 +83,15 @@ export function verifyLarge(data: Timeline, fixture: Fixture) {
   assert.equal(data.bucketMs, hour);
   assert.deepEqual(data.density, [...Array<number>(47).fill(153), ...Array<number>(121).fill(152)]);
   // Issues come by active effort, then by key. Each session holds one second of model work:
-  // BENCH-1001 holds 153 sessions (session 0 also belongs to it), and BENCH-1000 and the next
+  // LINUX-1001 holds 153 sessions (session 0 also belongs to it), and LINUX-1000 and the next
   // issues hold 152 each, so they follow by key.
   assert.deepEqual(
     data.issues.rows.map(({ key }) => key),
-    ["BENCH-1001", "BENCH-1000", ...Array.from({ length: 48 }, (_, n) => `BENCH-${1002 + n}`)]
+    ["LINUX-1001", "LINUX-1000", ...Array.from({ length: 48 }, (_, n) => `LINUX-${1002 + n}`)]
   );
   for (const [key, sessions] of [
-    ["BENCH-1000", 152],
-    ["BENCH-1001", 153],
+    ["LINUX-1000", 152],
+    ["LINUX-1001", 153],
   ] as const) {
     const row = data.issues.rows.find((issue) => issue.key === key);
     assert.ok(row, `${key} is not on the first page`);

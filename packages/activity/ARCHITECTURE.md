@@ -34,9 +34,9 @@ Until it publishes, a read worker answers a data request 503 `model_building`, a
 If a refresh fails before the first generation, the read worker answers 503 `model_unavailable`, and `/healthz` answers 503 `unavailable` and data requests 503 `model_unavailable`, each with the failure's reason and when the next try runs, or that it runs now, so nothing waits on a build that failed.
 The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands. Once it sees a generation it stops reading.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
-After each publish the writer truncates the WAL, which otherwise keeps the whole generation's pages (about 1.2 GB) in memory.
-Measured on the eight-day production model with two read workers: 2.8 GiB at rest, 3.1 GiB after a publish, and a peak of 6.0 GiB during one (the WAL, the writer's temporary files and its own memory).
-For the publish transaction only, the writer raises its SQLite page cache to `publishCacheKiB` (1 GiB, `server/model/index.ts`) and sets it back to its resting size after the commit or rollback, so the peak during a publish can be up to 1 GiB above these figures, and the memory at rest does not change.
+After each publish the writer truncates the write-ahead log to release its pages.
+Peak memory during a publish includes the log, the writer's temporary files and its own memory.
+For the publish transaction only, the writer raises its SQLite page cache to `publishCacheKiB` (1 GiB, `server/model/index.ts`) and restores the resting size after commit or rollback.
 A worker handler keeps no in-memory state that another request needs, because each worker has its own memory.
 It may write to a database that its surface owns, not to the read model, with a busy timeout, because other workers can hold the write lock.
 A deadline kill rolls back the worker's open write transaction.
@@ -124,7 +124,8 @@ When a part reports unavailable sources, the publisher records them as unknown a
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
 Stage marks are the one exception, because they are marks, not measures: the writer reads stage visits one project at a time, in parts of 32 of that project's issues, and a project whose read fails publishes without its stage marks.
-The store's view reaches its stored rows through the project and the issue, and it builds every visit of an issue with its checks before the window filter, so its memory grows with the issues in the part: one read of a project of 1,966 issues was refused at the store's 1.40 GiB limit, and so was a read of 64 of them.
+The store's view finds rows by project and issue.
+It builds every visit and its checks before filtering by time, so memory use grows with the number of issues in the batch.
 A part the store stops at its time or memory limit is halved, down to one issue, because each half is disjoint and a part yields nothing before it is whole.
 One issue the store still refuses for memory is too big for that limit, so the read leaves it unread and names it; one it stopped at its time limit is tried twice more.
 A read that names the issues it has no marks for publishes the marks of every other issue of the project, because those are whole; any other failure stops after an unknown part of the project, so none of its marks are published.

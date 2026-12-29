@@ -53,12 +53,8 @@ The store keeps only the newest row of each workflow attempt and job, so before 
 That time starts at the creation of attempt 1, the run start of a later attempt, or the creation, else the start, of a job.
 An attempt's run link names the pull requests its kept row lists.
 When the row lists none and the attempt's event is `pull_request`, the link names the one pull request of the repository whose opened, synchronize or reopened delivery recorded the attempt's commit as its head at or before the run's creation, by GitHub's update time (`runs` in `source.ts`).
-Tested on the attempts whose kept row lists one pull request, over the 192 hours to 2026-12-25 09:00Z, this head rule names the listed pull request for 134,759 of the 134,777 it links (99.99 %).
-In the other 18, GitHub created the run for the pull request the rule names, which closed before a successor opened on the same branch.
 With two or more such pull requests, or none, the attempt and its jobs count for no pull request, so a count can be lower than the real number.
-Over the same 192 hours, 7,434 of the store's 143,135 `pull_request` attempts kept a row that lists no pull request.
-The head rule links 7,337 of them, and 97 stay unlinked: 34 with two or more pull requests at the commit, 63 with none.
-An attempt of another event whose kept row lists none counts for none, as 2,071 of 68,885 `pull_request_target` attempts did.
+An attempt for another event with no listed pull request also counts for none.
 
 ## Counts
 
@@ -165,7 +161,7 @@ The change read looks for changed jobs using all check links eligible in the win
 Each receipt query first selects the raw repository names whose lowercase form it needs.
 So the primary key, which starts with the raw name, still applies, and a name stored in mixed case still matches.
 The read of changed pull requests selects those names only among the deliveries it reads, not among every delivery the store holds.
-The read of recorded heads filters by the lowercase name instead: a first select of names reads the deliveries a second time, which doubled the memory of the attempts query (594-729 MB against 268-356 MB per partition of four).
+The read of recorded heads filters by the lowercase name to avoid a second delivery read that increases memory use.
 The workflow tables store the repository in lowercase.
 A failed store read keeps the store reader's own error, so the surface's reason says why in plain words.
 The writer's log prints that error with the Pulls read that failed (`read`) and the start of the store's own text (`storeText`).
