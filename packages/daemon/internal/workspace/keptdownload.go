@@ -175,16 +175,22 @@ func fillFromKeptDownload(ctx context.Context, run Runner, request FetchRequest,
 	argv = slices.Concat(isolatedGit, []string{"--git-dir=" + staging, "rev-list", "--objects", "--quiet", id})
 	result, err = runCommandTimeout(ctx, run, argv, isolatedGitConfig, staging, CacheIndexTimeout)
 	if _, failed := checkedResult(argv, result, err); failed != nil {
-		if err == nil && result.TimedOut {
+		cut := err == nil && result.TimedOut
+		if cut || ctx.Err() != nil {
 			for _, suffix := range []string{".idx", ".rev"} {
 				if err := os.Remove(filepath.Join(packDir, "pack-"+name+suffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 					return "", err
 				}
 			}
-			return "", cutByBound{fmt.Errorf("check the history of the download kept at %s: %w", kept, failed)}
+			failed = fmt.Errorf("check the history of the download kept at %s: %w", kept, failed)
+			if cut {
+				return "", cutByBound{failed}
+			}
+			return "", failed
 		}
-		if ctx.Err() != nil {
-			return "", fmt.Errorf("check the history of the download kept at %s: %w", kept, failed)
+		if err == nil && result.ExitCode < 0 {
+			request.Log(fmt.Sprintf("dropped the download kept at %s: a signal stopped git before it checked the whole history of %s's tip %s, and the fill downloads the branch in place of indexing the pack again: %s", kept, ref, id, flatLine(failed)))
+			return "", removePackFiles(packDir, name)
 		}
 		request.Log(fmt.Sprintf("dropped the download kept at %s: it does not hold the whole history of %s's tip %s: %s", kept, ref, id, flatLine(failed)))
 		return "", removePackFiles(packDir, name)
