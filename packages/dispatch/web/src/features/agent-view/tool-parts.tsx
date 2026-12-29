@@ -177,13 +177,19 @@ function DiffBody({ diff }: { diff: AgentStreamDiff }): ReactNode {
   );
 }
 
+function changesNoLine(diff: AgentStreamDiff): boolean {
+  return diff.files.every((file) =>
+    file.hunks.every((hunk) => hunk.lines.every((line) => line.kind === "context"))
+  );
+}
+
 function EditPart({ part, tool }: SlotProps): ReactNode {
   const call = tool.call?.kind === "edit" ? tool.call : undefined;
   const diff = (tool.result?.kind === "edit" ? tool.result.diff : undefined) ?? call?.diff;
   return (
     <ToolRow part={part} title={part.title ?? call?.path ?? part.toolName} tool={tool}>
       {diff === undefined ? null : <DiffBody diff={diff} />}
-      {diff === undefined || diff.files.length === 0 || tool.status !== "completed" ? (
+      {diff === undefined || changesNoLine(diff) || tool.status !== "completed" ? (
         <PlainOutput text={outputOf(part)} />
       ) : null}
     </ToolRow>
