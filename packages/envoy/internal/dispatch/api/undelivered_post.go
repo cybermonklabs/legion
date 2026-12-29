@@ -11,13 +11,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const undeliveredCommentQuery = `
+var undeliveredCommentQuery = `
 	select c.issue_key, c.artifact_id::text, coalesce(ar.project_key, ''), coalesce(ar.slug, ''), now(),
 	       c.deleted_at is null
 	       and exists (select 1 from comment_mentions m where m.comment_id = c.id and m.target = $2)
 	       and not exists (
 	           select 1 from comment_deliveries d
 	           where d.comment_id = c.id and d.target = $2 and d.attempt <> all($3::int[]) and d.state <> 'failed'
+	             and not (d.state = 'pending' and ` + model.MentionAbandonedSQL("d") + `)
 	       )
 	from comments c left join artifacts ar on ar.id = c.artifact_id
 	where c.id = $1`
