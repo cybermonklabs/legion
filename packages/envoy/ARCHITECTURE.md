@@ -308,7 +308,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
 
 - A route's declaration lists in `OwnerRules` the rules under which a request of it may read or write past row security on such a pool (`store.AsOwner`, `store.AsOwnerIn`, `store.QueueAsOwner`), and any rule that it does not list is refused at run time.
-  No route lists one.
+  Complete pull-request attribution reads use `OwnerAttributesPullRequests`; storing a head and its dependent events requires the separate `OwnerStoresPullRequestHeads`.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   Historical candidate bounds apply the item's owner rule before limiting rows; a stored keyword version's project label does not establish ownership of a conversation file.
@@ -428,6 +428,7 @@ The three share one module, which pins their dependency versions, and one image;
   A transaction that locks head rows and their item takes the heads first, in the order of their names, even where it holds the item's own key.
   A write under another spelling locks no head but its own; the writer under the item's own name locks every spelling before the item's commits.
   Head writes, observed-word writes, stored-attribution passes and task-plan bindings predict finalized-event and eligibility-notice owners before locking their rows and values, then check that set again before appending events.
+  An observed-word write locks its rows before it stores the head, so it decides its owners again once it holds them and takes none that it did not prepare.
   An enlarged set restarts a server write in a fresh transaction, for at most three attempts, then leaves the head unwritten (`ErrHeadNotStored`); a plan save rolls back with its stale-plan answer so its caller can save again.
   A settled terminal head needs no prediction or owner lock when stored again.
   While something is hidden from somebody, the request that left the mark settles it after its commit, for at most 2 seconds.

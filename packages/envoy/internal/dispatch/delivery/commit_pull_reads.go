@@ -19,15 +19,9 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 
 const CommitPullSettledFor = time.Hour
 
-// CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
-// commit: each hold ends between half of it and all of it after its claim, spread by the commit
-// and the claim (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results
-// sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
-// 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
-// installation (INFRA-3663). A head stored at the commit ends the hold at once
-// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
-// pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
-// change at every push to the repository.
+// CommitPullHeldMost bounds an answer that names no pull request at its commit, spread between
+// half and all of the interval. A stored head ends the hold. GitHub embeds repository pushed_at
+// in every answer, so an ETag changes at every push and cannot replace this bound.
 const CommitPullHeldMost = 72 * time.Hour
 
 const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
