@@ -177,6 +177,12 @@ FAULTS = {
         "path",
         "listing_is_noted",
     ),
+    "a listing counts as an import's once one import listed the directory": (
+        "    if (!listening() || !path || !*path || left_out(what, dir, from)) return;",
+        "    if (!listening() || !path || !*path) return;\n"
+        "    if (left_out(what, dir, from)) return (void)seen_before(hash_of(1469598103934665603u ^ (unsigned char)kind, path, strlen(path)));",
+        "counts_beside_an_import or started_python",
+    ),
 }
 
 

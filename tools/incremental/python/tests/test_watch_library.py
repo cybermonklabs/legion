@@ -944,6 +944,55 @@ def test_a_started_python_lists_the_project_only_where_its_code_does(
     assert read is None or str(root / read) in stage.kinds("r")
 
 
+STAGE_WITH_A_PYTHON = """
+import os, subprocess, sys
+import incremental_watch as watch
+root, scratch, order, code = sys.argv[1:]
+watch.install(own=[])
+watch.begin(root, scratch)
+if order == "list-first":
+    os.listdir(root)
+subprocess.run([sys.executable, "-c", code], check=True)
+if order == "start-first":
+    os.listdir(root)
+record = watch.finish_stage()
+print(record["dirs"], "helper.py" in record["files"])
+"""
+
+# case: (when the stage lists the project, the code of the Python that it starts). That Python starts outside the project:
+# as a Python starts, its imports list the directory that it starts in.
+IMPORT = "import os, sys\nsys.path.insert(0, {root!r})\nimport helper\n"
+LISTED_BESIDE_AN_IMPORT = {
+    "stage-lists-first": ("list-first", IMPORT),
+    "stage-starts-first": ("start-first", IMPORT),
+    "python-imports-then-lists": ("", IMPORT + "os.listdir({root!r})\n"),
+    "python-lists-then-imports": ("", "import os\nos.listdir({root!r})\n" + IMPORT),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LISTED_BESIDE_AN_IMPORT))
+@uses("opendir")
+def test_a_listing_of_the_project_counts_beside_an_import_from_it(
+    case: str, library: str, tmp_path: pathlib.Path
+):
+    root, scratch = tmp_path / "project", tmp_path / "scratch"
+    root.mkdir()
+    scratch.mkdir()
+    (root / "helper.py").write_text("def same(x):\n    return x\n")
+    order, code = LISTED_BESIDE_AN_IMPORT[case]
+    given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
+    found = subprocess.run(
+        [sys.executable, "-c", STAGE_WITH_A_PYTHON, root, scratch, order, code.format(root=str(root))],
+        env=given | {"LD_PRELOAD": library, "INCREMENTAL_WATCH": "", "PYTHONPATH": str(CRATE)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert found.returncode == 0, found.stderr
+    assert found.stdout == "['.'] True\n"
+
+
 def standalone_python() -> str | None:
     """A Python whose C modules, sqlite among them, are compiled into the interpreter (python-build-standalone)."""
     given = os.environ.get("WATCH_STANDALONE_PYTHON")
