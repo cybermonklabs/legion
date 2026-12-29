@@ -584,6 +584,10 @@ static long read_names(int fd, char *into) {
     }
 }
 
+// Memory that one thread gives back and another gets. The kernel puts the two in order, but ThreadSanitizer does not see
+// these calls: without this it reports a race.
+static _Atomic unsigned given_back;
+
 // Notes the names of a directory, where they are those from the stage's begin. /tmp and the like, where everybody may write,
 // are left aside.
 static void note_names(const char *folder, size_t size) {
@@ -597,10 +601,12 @@ static void note_names(const char *folder, size_t size) {
     int fd = (int)K3(SYS_openat, AT_FDCWD, folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
     char *all = (char *)K6(SYS_mmap, 0, NAMES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    atomic_load(&given_back);
     if ((unsigned long)all <= -4096ul) {
         long names = read_names(fd, all);
         if (names >= 0 && !K2(SYS_fstat, fd, &after) && nanoseconds(after.st_mtim) == nanoseconds(s.st_mtim))
             put('n', (struct part[]){{folder, size}, {"", 1}, {all, (size_t)names}}, 3);
+        atomic_fetch_add(&given_back, 1);
         K2(SYS_munmap, all, NAMES);
     }
     K1(SYS_close, fd);
