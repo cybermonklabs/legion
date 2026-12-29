@@ -248,17 +248,20 @@ func TestEveryRouteThatCreatesACommentOnAnIssueChecksWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	s := &server{}
 	walked := 0
-	for _, route := range s.routes() {
-		if route.Method != http.MethodPost || !strings.Contains(route.Pattern, "/issues/{key}/") {
-			continue
-		}
-		if _, comment := route.Shape.Response.(commentWriteResponse); !comment {
+	createsIssueComment := func(route apiRoute) bool {
+		_, comment := route.Shape.Response.(commentWriteResponse)
+		return route.Method == http.MethodPost && strings.Contains(route.Pattern, "/issues/{key}/") && comment
+	}
+	visits := visitsOf(t, false, createsIssueComment)
+	for _, route := range composedTable(false) {
+		if !createsIssueComment(route) {
 			continue
 		}
 		walked++
 		if !s.heldByTheHiddenTargetCheck(route) {
 			t.Errorf("%s %s creates an issue comment without the hidden-target check", route.Method, route.Pattern)
 		}
+		visits.add(route)
 	}
 	if walked < 3 {
 		t.Fatalf("walked %d issue comment create routes, want at least the three existing routes", walked)

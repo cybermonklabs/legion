@@ -50,13 +50,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(["legion_release_modules.BUILD"])
+
 _GO_NAME_LISTS_PARTS = [
     "query-graph",
     "coverage",
     "wrappers",
     "names",
-    "duplicate-runs",
-    "builds-and-resources",
 ]
 
 # keep

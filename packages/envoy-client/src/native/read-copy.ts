@@ -1,5 +1,6 @@
-import { decodeEnvelope, UnsupportedEnvelopeFormatError } from "@legion/contracts";
+import { decodeEnvelope, type Envelope, UnsupportedEnvelopeFormatError } from "@legion/contracts";
 import {
+  frameDeliveryMode,
   type RoleMailCopy,
   readNativeOrigin,
   roleMailboxSubject,
@@ -22,5 +23,14 @@ export function readRoleCopy({ role, project }: RoleName, mail: RoleMailCopy): C
   } catch (error) {
     if (error instanceof UnsupportedEnvelopeFormatError) return { newer: error.format };
     return { never: { kind: "unreadable" } };
+  }
+}
+
+export function showsDelivery({ payload }: Envelope, capabilities: readonly string[]): boolean {
+  try {
+    const mode = frameDeliveryMode(payload);
+    return mode === "" || capabilities.includes(mode);
+  } catch {
+    return false;
   }
 }
