@@ -91,10 +91,17 @@ func (a *answer) spans() map[string]span {
 	day := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	monday := day.AddDate(0, 0, -((int(day.Weekday()) + 6) % 7))
 	first := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	january := time.Date(now.Year(), time.January, 1, 0, 0, 0, 0, time.UTC)
 	spans := map[string]span{
-		"none":      {words: ""},
-		"this_week": {since: monday, before: day.AddDate(0, 0, 1), words: "this week"},
-		"last_week": {since: monday.AddDate(0, 0, -7), before: monday, words: "last week"},
+		"none":       {words: ""},
+		"today":      {since: day, before: day.AddDate(0, 0, 1), words: "today"},
+		"yesterday":  {since: day.AddDate(0, 0, -1), before: day, words: "yesterday"},
+		"this_week":  {since: monday, before: day.AddDate(0, 0, 1), words: "this week"},
+		"last_week":  {since: monday.AddDate(0, 0, -7), before: monday, words: "last week"},
+		"this_month": {since: first, before: day.AddDate(0, 0, 1), words: "this month"},
+		"last_month": {since: first.AddDate(0, -1, 0), before: first, words: "last month"},
+		"this_year":  {since: january, before: day.AddDate(0, 0, 1), words: "this year"},
+		"last_year":  {since: january.AddDate(-1, 0, 0), before: january, words: "last year"},
 	}
 	for _, weeks := range []int{2, 4, 6, 8, 12} {
 		spans[fmt.Sprintf("last_%d_weeks", weeks)] = span{since: monday.AddDate(0, 0, -7*(weeks-1)), before: day.AddDate(0, 0, 1),
@@ -270,8 +277,9 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("open"))}, "open")
 			l.query.Set("state", "open")
 		case "answered":
-			filter(going.Transform{Op: going.TransformFilter, Field: "state", Is: new(going.Operand("answered"))}, "answered")
-			l.query.Set("state", "answered")
+			filter(going.Transform{Op: going.TransformFilter, Field: "state", In: []going.Operand{"answered", "resolved"}}, "answered")
+			filter(going.Transform{Op: going.TransformFilter, Field: "resolution.kind", IsNot: new(going.Operand("retracted"))}, "")
+			l.countable = false
 		}
 	} else {
 		switch status := found.pick(pickStatus); status {
@@ -350,6 +358,8 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			l.countable = false
 		}
 		noun += " " + verb + " " + cmp.Or(s.title, withoutYear(s.words))
+	} else if a.namesTime() {
+		a.facts = append(a.facts, "The question names a time, and Dispatch could not hold the items to it. The items below are of every time. Say which time the answer covers, and never say that Dispatch holds nothing about the time asked for.")
 	}
 	subject := strings.TrimSpace(strings.Join(append(words, noun), " "))
 	titled := subject
@@ -380,10 +390,11 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 		} else {
 			l.chain = append(l.chain, going.Transform{Op: going.TransformSort, Field: column, Order: "desc"})
 		}
-		titled += " " + strings.TrimPrefix(group.words, "closed ")
-		if group.time {
-			titled = strings.TrimSpace(strings.Replace(titled, " closed ", " ", 1))
+		said := group.words
+		if strings.Contains(titled, "closed ") {
+			said = strings.TrimPrefix(group.words, "closed ")
 		}
+		titled += " " + said
 	}
 	l.title = sentenceCase(numberless(titled))
 	return l
@@ -457,16 +468,20 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		if l.shape == shapeChart {
 			kind = going.BlockChart
 		}
-		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain})
+		groups, err := l.chain.Run(l.rows)
+		if err != nil {
+			return err
+		}
+		return a.draw(ctx, going.RunBlock{Kind: kind, Title: l.title, Steps: refs, Chain: l.chain}, len(groups))
 	case !itemsAsked && (l.shape == shapeNumber || a.look.count && l.shape != shapeTable && l.shape != shapeChart):
 		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformCount, As: noun})
-		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)})
+		return a.draw(ctx, going.RunBlock{Kind: going.BlockMetric, Title: l.title, Steps: refs, Chain: chain, Field: noun, Label: sentenceCase(noun)}, 1)
 	case (itemsAsked || l.shape == shapeTable) && len(matched) > 0 && !l.asks:
 		if len(matched) > listedMax {
 			a.facts = append(a.facts, fmt.Sprintf("The table lists the first %d of them by key, and %d more are not in it.", listedMax, len(matched)-listedMax))
 		}
 		return a.draw(ctx, going.RunBlock{Kind: going.BlockTable, Title: l.title, Steps: refs, Chain: append(slices.Clone(l.chain),
-			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}})
+			going.Transform{Op: going.TransformSort, Field: "key", Order: "asc"}), Columns: []string{"key", "title", "status", "assignee", "priority"}}, len(matched))
 	}
 	return nil
 }
@@ -585,7 +600,7 @@ func (a *answer) citeRows(rows []map[string]any, asks bool) {
 	}
 }
 
-func (a *answer) draw(ctx context.Context, block going.RunBlock) error {
+func (a *answer) draw(ctx context.Context, block going.RunBlock, rows int) error {
 	drawn, err := a.run.Draw(ctx, block)
 	if err != nil {
 		var refused BlockRefusal
@@ -594,6 +609,10 @@ func (a *answer) draw(ctx context.Context, block going.RunBlock) error {
 			return nil
 		}
 		return err
+	}
+	if rows > len(drawn.Rows) && block.Kind != going.BlockMetric {
+		a.facts = append(a.facts, fmt.Sprintf("The %s holds %d of the %d rows the reads make, and the %d others are not drawn in it: say so.",
+			blockWords(block.Kind), len(drawn.Rows), rows, rows-len(drawn.Rows)))
 	}
 	a.blocks = append(a.blocks, drawn)
 	a.shaped = true
@@ -621,4 +640,12 @@ func rowsText(rows []map[string]any, now time.Time) string {
 		lines = append(lines, strings.Join(parts, ", "))
 	}
 	return strings.Join(lines, "\n")
+}
+
+var timeWords = regexp.MustCompile(`(?i)\b(yesterday|today|tomorrow|quarter|fortnight|ago|since|before|between|until|recent|recently|lately|earlier|latest|newest|oldest|q[1-4])\b`)
+
+// namesTime says whether the person's words name a time, so that an answer that holds the items
+// to no time says so.
+func (a *answer) namesTime() bool {
+	return len(namedDays(a.request.Words, a.request.Now.UTC())) > 0 || timeWords.MatchString(a.request.Words)
 }

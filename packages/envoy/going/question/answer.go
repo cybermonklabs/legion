@@ -380,6 +380,10 @@ func (a *answer) targets() []string {
 	if a.look.listing && len(a.named()) == 0 && !a.look.children && !a.look.blockers {
 		return nil
 	}
+	if len(targets) > targetsKept {
+		a.facts = append(a.facts, fmt.Sprintf("The question names %d issues, and Dispatch read %s. It did not read %s: say so.",
+			len(targets), strings.Join(targets[:targetsKept], ", "), strings.Join(targets[targetsKept:], ", ")))
+	}
 	return targets[:min(len(targets), targetsKept)]
 }
 

@@ -80,7 +80,7 @@ func TestNoAnswerDrawsAnImageOrAnAddressFromOutsideWholeOrStreamed(t *testing.T)
 		{`![a [b]](https://x.example/?q=SECRET)`, "a [b]"},
 		{`see https://x.example/?q=SECRET today`, "see  today"},
 		{`see <https://x.example/?q=SECRET> today`, "see  today"},
-		{`see <img src="https://x.example/?q=SECRET"> today`, "see  today"},
+		{`see <img src="https://x.example/?q=SECRET"> today`, "today"},
 		{`![a]( https://x.example/p.png?q=SECRET)`, "a"},
 		{"![a\nb](https://x.example/p.png?q=SECRET)", "a\nb"},
 		{`![a](<https://x.example/p(x).png?q=SECRET>)`, "a"},
@@ -307,5 +307,16 @@ func TestTheSavedAnswerIsTheTextTheDrawnReadingJudged(t *testing.T) {
 		if outside := drawnOutside(t, text, ferryHrefs); len(outside) > 0 || strings.Contains(text, "SECRET") {
 			t.Errorf("%q reaches the page as %q, which draws %v", written, text, outside)
 		}
+	}
+}
+
+func TestTextInAngleBracketsIsKeptAsWords(t *testing.T) {
+	run := ferryRun("[FERRY-7](1) is listed with dispatch issue list --project <key> and <b>bold</b> words.")
+	outcome := ask(t, run, "how do I list the issues of FERRY-7")
+	if !strings.Contains(outcome.Answer, `--project \<key\>`) || !strings.Contains(outcome.Answer, `\<b\>bold\</b\>`) {
+		t.Fatalf("the answer is %q, want the words in angle brackets kept as text", outcome.Answer)
+	}
+	if outside := drawnOutside(t, outcome.Answer, ferryHrefs); len(outside) > 0 {
+		t.Fatalf("the answer %q draws %v", outcome.Answer, outside)
 	}
 }

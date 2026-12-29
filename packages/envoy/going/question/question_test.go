@@ -321,7 +321,7 @@ func TestABlocksTitleHoldsNoNumberWhileItsFactKeepsTheDaysAndTheParent(t *testin
 	}{
 		{name: "a span of named days", scope: "OPS", found: decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: "closed_week"},
 			pickSpan: {Choice: "from_2025-10-26_to_2025-11-22"}, pickStatus: {Choice: "done"}, pickWhen: {Choice: "closed"}},
-			described: "issues closed from 26 October 2025 to 22 November 2025 of OPS", title: "Issues from October to November of OPS per week"},
+			described: "issues closed from 26 October 2025 to 22 November 2025 of OPS", title: "Issues closed from October to November of OPS per week"},
 		{name: "the sub-issues of an issue", parent: "DEMO-1", found: decisions{pickShape: {Choice: shapeTable}, pickGroup: {Choice: "status"}, pickStatus: {Choice: "any"}},
 			described: "issues under DEMO-1", title: "Sub-issues by status"},
 	} {
