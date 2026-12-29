@@ -17,7 +17,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A mapped package need not exist yet.
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
-  The separate `Full CI` workflow runs the changed packages' larger tests without these omissions.
+
+- The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
   It does not block merging.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   Explicit timeouts already in the budget ledger still apply.
