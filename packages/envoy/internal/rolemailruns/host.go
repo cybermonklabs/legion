@@ -107,7 +107,8 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 			gap.bound = max(gap.bound, x.place/2)
 		}
 	}
-	if gap.came = true; known {
+	gap.came = true
+	if known {
 		w.of[l].gapsKnown[at] = gap
 	}
 	return w.host(o, l, &hostCall{what: key, gap: at, place: place, number: number, answer: answer, mood: mood{takes: 1, off: 1}, decide: func() Answer {

@@ -550,8 +550,8 @@ func (r *role) readsFromTheFront() {
 }
 
 func (r *role) readsOn(c call, page native.RoleCatchupAnswer) {
-	if c.reread == r.reread && (c.after == 0 || r.reading.begun) {
-		r.reading = reading{begun: true, reached: max(r.reading.reached, page.Next), over: r.reading.over || !page.More}
+	if c.reread == r.reread && (c.after == 0 || r.reading.fromStart) {
+		r.reading = reading{fromStart: true, reached: max(r.reading.reached, page.Next), over: r.reading.over || !page.More}
 	}
 }
 
@@ -568,9 +568,9 @@ func (w *world) movesAll() {
 
 func (w *world) conn0() string { return w.rights + w.rightsAt.String() }
 
-func (w *world) adopts(c call, under string) bool {
+func (w *world) adopts(c call) bool {
 	r := w.of[c.l]
-	return c.epoch == r.heard && under == w.conn0() && !r.noLease && c.period == r.period
+	return c.epoch == r.heard && !r.noLease && c.period == r.period
 }
 
 func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
@@ -607,7 +607,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	counts := stands
 	switch c.verb {
 	case native.RoleCallVerbCatchup:
-		counts = stands && c.epoch == r.heard && !r.noLease && !r.gaveUp.After(w.lastSent[c.key()])
+		counts = newest && w.adopts(c)
 	case native.RoleCallVerbReceipt, native.RoleCallVerbRefuse:
 		m := w.copyIn(c)
 		counts = stands && m != nil && w.owes(m.name)
@@ -673,7 +673,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		if counts {
 			w.owesPage(l, c.after, a.page.Copies)
 		}
-		if w.adopts(c, under) {
+		if w.adopts(c) {
 			w.firstPage(l, a.page)
 			if _, known := r.gapsKnown[a.page.GapAt]; a.page.GapAt != 0 && !known {
 				r.gapsKnown[a.page.GapAt] = namedGap{after: c.after, bound: c.after}

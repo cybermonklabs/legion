@@ -161,6 +161,10 @@ func tellsTheOlderGap(c *scripted) {
 	c.w.Gap(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, c.older, offs, c.counts)
 }
 
+func saysHeld(c *scripted) {
+	c.w.Tell(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, rolemailruns.ToldHeld)
+}
+
 func ends(c *scripted) { c.w.Heartbeat(true, func(rolemailruns.Beat, time.Duration) {}) }
 
 func confirms(c *scripted) {
@@ -455,11 +459,24 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 		{
 			"the rights change three times in one moment, and a page of the first change brings a message",
 			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}]}`, nil,
-			[]act{soft, {time.Second, func(c *scripted) {
-				c.w.Tell(rolemailruns.Role{Project: "OPS", Name: "reviewer"}, rolemailruns.ToldHeld)
-			}}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, gives}},
+			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, gives}},
 			[]string{"rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "host gets b1"},
 			"which no page brought in the present hold, connection and rights", true,
+		},
+		{
+			"the rights change three times in one moment, and a page of the first change names a gap that a newer one replaces",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "gap", "role": "b"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.25, "do": "rights", "rights": "narrow"}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.4, "do": "gap", "role": "b"}]}`, nil,
+			[]act{soft, {time.Second, saysHeld}, {2 * time.Second, func(c *scripted) { c.changed = readsAnew }}, {2600 * time.Millisecond, readsAnew}, {3 * time.Second, tellsTheGap}},
+			[]string{"rights  other", "catchup b epoch", "rights  narrow", "rights  other", "catchup b: page", "catchup b: page", "host gets a gap of b"},
+			"and not an older one that this session knows", false,
+		},
+		{
+			"a late answer says that the role is held, and the first read of that hold brings a message",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain"]}]}`,
+			[]rolemailruns.At{fault("claim b 1", "answer_late"), fault("claim b 2", "request_lost")},
+			[]act{soft, {2 * time.Second, soft.do}, {4500 * time.Millisecond, saysHeld}, {5 * time.Second, readsMail}, {5300 * time.Millisecond, gives}},
+			[]string{"claim b: held", "host is told: b held", "catchup b: page", "host gets b1"},
+			"which no page brought in the present hold, connection and rights", false,
 		},
 		{
 			"a message was given, and only a later try to give it again fails",

@@ -178,9 +178,9 @@ type role struct {
 }
 
 type reading struct {
-	begun   bool
-	reached uint64
-	over    bool
+	fromStart bool
+	reached   uint64
+	over      bool
 }
 
 type namedGap struct {
@@ -411,11 +411,12 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		}
 		return
 	}
-	c.at, c.period, c.reread = time.Now(), w.of[c.l].period, w.of[c.l].reread
+	c.at = time.Now()
 	w.say("%s", c)
 	f := w.fault(verb, c.l)
 	w.judgeCall(c, rights)
 	r, k, sentAt := w.of[c.l], c.key(), time.Now()
+	c.period, c.reread = r.period, r.reread
 	for _, open := range []map[string]time.Time{r.unanswered, r.owed} {
 		if _, ok := open[k]; !ok {
 			open[k] = sentAt
