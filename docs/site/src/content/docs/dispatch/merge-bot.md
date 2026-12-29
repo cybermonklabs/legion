@@ -790,6 +790,19 @@ The newest read with entries is the repository's current queue.
 One row of `merge_bot_groups` or `merge_bot_queue_reads` lists up to a hundred pull requests, so the two tables store no row-security keys, and no request has a right on them.
 [mergebotstore.NewReader](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/batch_rows.go) reads them for a caller as the owner of the tables, and leaves out each row that lists a pull request the caller may not read.
 Database compatibility writes keep the earlier judgement, claim and current-queue tables synchronized while an earlier build can serve; those tables remain until a later release proves the copies equal and no deployed build needs them.
+
+Report reads omit a group, journal entry, staging or tree-check intent whole when it names a pull request the caller cannot read.
+Their counts describe only the retained rows.
+A readable staging keeps its place with an empty `group_id` or null `half_of` when that referenced group or parent staging is hidden or missing.
+In a readable shadow outcome, `group_id` is null when the group is hidden or missing, and `group_sha` and `run` are null when no readable queue read names that commit.
+The outcome's kind, time and test remain.
+
+For a reader who does not see every project, the shadow report includes only staging runs whose repository and ref match a readable stored push, and merge-group runs whose head a readable queue read names.
+It derives failures and diagnostics after those omissions.
+The decisions report gives complete `latest_committed_input` and `pass_history` proof objects only to readers who see every project; omitted proof establishes neither a zero count nor absence from a pass.
+The repository-tail report plans from the newest complete queue, but answers as though the queue was never read if any entry is hidden.
+It does not substitute an older readable queue.
+
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
 prunes that repository's reads older than **30 days** when recording a new read. The window's
 `pull_request_window_facts` stores mergeability pairs and read times.

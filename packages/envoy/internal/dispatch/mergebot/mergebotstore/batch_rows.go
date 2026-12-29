@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,4 +77,39 @@ func (s *Store) LastQueueRead(ctx context.Context, repo string, entries any) (at
 			return err
 		})
 	return at, found, err
+}
+
+// ReadBatchReferences returns the requested group identities admitted by the existing batch reader, without a day bound.
+func ReadBatchReferences(ctx context.Context, q store.Queryer, repo string, ids []uuid.UUID, heads []string) (map[string]bool, map[string]bool, error) {
+	reader := NewReader(q).(*Store)
+	groups, queues := make(map[string]bool), make(map[string]bool)
+	if len(ids) != 0 {
+		err := reader.readBatches(ctx, repo, `select id::text from merge_bot_groups
+			where repo=$1 and id=any($2::uuid[])`+admitted, groupPullRequests, []any{repo, ids}, func(rows pgx.Rows) error {
+			values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			for _, value := range values {
+				groups[value] = true
+			}
+			return err
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if len(heads) != 0 {
+		err := reader.readBatches(ctx, repo, `select distinct named.value->>'group_sha' from merge_bot_queue_reads
+			cross join lateral jsonb_array_elements(groups) named(value)
+			where repo=$1 and named.value->>'group_sha'=any($2::text[])`+admitted,
+			queueReadPullRequests, []any{repo, heads}, func(rows pgx.Rows) error {
+				values, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				for _, value := range values {
+					queues[value] = true
+				}
+				return err
+			})
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return groups, queues, nil
 }

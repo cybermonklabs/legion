@@ -46,6 +46,15 @@ func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	open, err := s.readMergeBotRepositoryVisible(ctx, tx, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !open {
+		WriteJSON(w, http.StatusOK, mergeBotTreeChecksV2{TreeChecks: []mergeBotTreeCheckV2{}})
+		return
+	}
 	answer, err := mergeBotTreeCheckDay(ctx, mergebotstore.NewReader(tx), repo, day)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -63,11 +72,27 @@ func (s *server) getMergeBotTreeChecks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	answer.TreeChecks = slices.DeleteFunc(answer.TreeChecks, func(check mergeBotTreeCheckV2) bool {
+		return visible.hidden(mergeBotBranchNumber(check.HeadRef)) ||
+			slices.ContainsFunc(check.Members, func(member mergeBotQueueEntryV2) bool { return !visible.sees(member.Number) })
+	})
 	if !visible.all {
+		var ids []string
+		for _, check := range answer.TreeChecks {
+			if check.Staging != nil {
+				ids = append(ids, *check.Staging)
+			}
+		}
+		stagings, err := readableMergeBotStagings(ctx, tx, repo, ids)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		for i := range answer.TreeChecks {
-			row := &answer.TreeChecks[i]
-			row.Members = slices.DeleteFunc(row.Members, func(m mergeBotQueueEntryV2) bool { return !visible.sees(m.Number) })
-			row.HeadRef = visible.branch(row.HeadRef)
+			answer.TreeChecks[i].HeadRef = visible.branch(answer.TreeChecks[i].HeadRef)
+			if staging := answer.TreeChecks[i].Staging; staging != nil && !stagings[*staging] {
+				answer.TreeChecks[i].Staging = nil
+			}
 		}
 	}
 	WriteJSON(w, http.StatusOK, answer)

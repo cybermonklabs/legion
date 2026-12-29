@@ -25,7 +25,7 @@ func windowEvidenceRequest(t *testing.T, pool *store.Pool) (*store.Pool, context
 		t.Fatal(err)
 	}
 	request := storetest.Request(t, &store.Store{Pool: pool}).Pool
-	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), t.Name(), []store.OwnerRule{
+	ctx := store.WithOwnerRules(store.WithViewer(t.Context(), store.Viewer{Open: true}), "GET /api/v1/merge-window/repos/{owner}/{name}/tail", []store.OwnerRule{
 		store.OwnerReadsRepositoryReferences, store.OwnerReadsMergeBatches, store.OwnerReadsMergeReports,
 	})
 	return request, ctx

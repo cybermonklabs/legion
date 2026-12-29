@@ -1584,6 +1584,9 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 		// mounted (controller_rule.go).
 		panic("api.Register: the route table names the controller rule where it may not stand: " + strings.Join(misplaced, "; "))
 	}
+	if misplaced := mergeReportOwnerRuleFaults(routes); len(misplaced) > 0 {
+		panic("api.Register: the route table declares the merge-report owner read where it may not stand: " + strings.Join(misplaced, "; "))
+	}
 	if refused := readClassRefusals(routes); len(refused) > 0 {
 		// A GET route with no class is one nobody has read for what it writes, a GET route stating
 		// no as_of kind is one nobody has decided an as_of for, a route that is not a GET stating

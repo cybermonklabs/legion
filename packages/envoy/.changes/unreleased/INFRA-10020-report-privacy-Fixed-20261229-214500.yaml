@@ -1,0 +1,5 @@
+kind: Fixed
+body: Merge reports omit inaccessible batches with their counts, clear hidden batch pointers on readable rows, and derive shadow diagnostics from readable runs alone. Complete decision-pass proofs remain server-only and are returned only to readers who see every project; a tail with a hidden queue entry answers as though its queue was never read.
+time: 2026-12-29T21:45:00Z
+custom:
+  Issue: INFRA-10020

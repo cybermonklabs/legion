@@ -42,6 +42,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"A completed UTC day stands when it has a recorded group with members, a merge-group run with fully known nonempty membership, no CI run on the bot's staging branches, and no recorded stage or land group (stage_day). " +
 			"Only lands, leaves, splits or runs_again counts as a compared outcome. Unknown facts and a recorded day never imply agreement. " +
 			"A recorded group or queue read that lists a pull request the caller cannot read counts as not recorded, and an outcome of such a pull request is omitted. " +
+			"For a caller who does not see every project, bot_runs includes only runs whose repository and ref name a readable stored push and staging; runs includes only merge groups whose head a readable queue read names. Other runs are omitted before their other stored facts are read. " +
+			"Failures and diagnostics describe only the retained rows. In a readable outcome, group_id is null where its group is hidden or missing; group_sha and run are null where no readable queue read names that commit. The outcome, kind, time and test remain. " +
 			"A malformed repo or day returns 400 INVALID_REPOSITORY or INVALID_QUERY. " +
 			"Missing merge bot records return 404 FEATURE_OFF. Otherwise a repository outside the configured merge window returns 404 NOT_FOUND. " +
 			"Missing App configuration returns 503 GITHUB_APP_UNCONFIGURED. A failed or incomplete GitHub listing returns 502 GITHUB_UNREADABLE. " +

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -271,5 +272,67 @@ func TestARowThatIsLeftOutChangesNoAnswer(t *testing.T) {
 	}
 	if without := answers(storedrowstest.MemberOfHidden); without == member {
 		t.Error("the member of HUSH, who reads them, gets the same answers without them, so this case shows nothing")
+	}
+}
+
+func TestBatchReferencesKeepHistoricalReadableIdentitiesAndOmitHiddenOnes(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	world, err := storedrowstest.Seed(t.Context(), database.Pool, storedrowstest.Shares...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const repo = storedrowstest.SharedRepo
+	var readable, hidden int
+	for _, subject := range world.Subjects {
+		if subject.Repo != repo || !subject.PullRequest {
+			continue
+		}
+		if subject.Kind == storedrowstest.ClaimsOpen {
+			readable = subject.Number
+		}
+		if subject.Kind == storedrowstest.ClaimsHidden {
+			hidden = subject.Number
+		}
+	}
+	if readable == 0 || hidden == 0 {
+		t.Fatal("the world lacks the visible and hidden pull requests")
+	}
+	openID, hiddenID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
+	for _, row := range []struct {
+		id     uuid.UUID
+		number int
+		head   string
+	}{
+		{openID, readable, "historical-readable"},
+		{hiddenID, hidden, "historical-hidden"},
+	} {
+		members := fmt.Sprintf(`[{"number":%d,"head":"head","position":1}]`, row.number)
+		at := storedDay.Add(-48 * time.Hour)
+		if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_groups
+			(repo,id,pass_at,judgement,base_sha,members,size,left_out,mode)
+			values($1,$2,$3,1,'base',$4::jsonb,2,'[]','print')`, repo, row.id, at, members); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := database.Pool.Exec(t.Context(), `insert into merge_bot_queue_reads(repo,read_at,groups)
+			values($1,$2,jsonb_build_array(jsonb_build_object('group_sha',$3::text,'entries',$4::jsonb)))`,
+			repo, at.Add(time.Duration(row.number)*time.Microsecond), row.head, members); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, reader := range []storedrowstest.Reader{storedrowstest.Outsider, storedrowstest.MemberOfHidden} {
+		asStoredReader(t, storetest.Request(t, database), reader, false, func(ctx context.Context, tx pgx.Tx) {
+			groups, queues, err := ReadBatchReferences(ctx, tx, repo, []uuid.UUID{openID, hiddenID}, []string{"historical-readable", "historical-hidden"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !groups[openID.String()] || !queues["historical-readable"] {
+				t.Fatalf("the older readable references were lost: %v / %v", groups, queues)
+			}
+			all := reader == storedrowstest.MemberOfHidden
+			if groups[hiddenID.String()] != all || queues["historical-hidden"] != all {
+				t.Fatalf("%s's hidden references = %v / %v, want visible=%t", reader, groups, queues, all)
+			}
+		})
 	}
 }

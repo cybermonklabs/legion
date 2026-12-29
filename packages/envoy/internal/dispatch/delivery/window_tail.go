@@ -2,8 +2,11 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,21 +33,33 @@ type TailEntry struct {
 	AgainstHeld bool   `json:"against_held"`
 }
 
-// WindowQueue is a recorded read of a repository's merge queue, front first. ReadAt is when that read began, nil where
-// none is recorded.
+// WindowQueue is a recorded read of a repository's merge queue, front first. ReadAt is nil before its first read.
 type WindowQueue struct {
 	ReadAt  *time.Time
 	Entries []mergewindow.QueueEntry
 }
 
-// ReadWindowQueue answers the last recorded read of repo's merge queue whole, also the entries of pull requests that a
-// request's viewer may not see. A caller that answers a viewer judges the entries before it makes a tail of them.
+// ReadWindowQueue reads the newest complete queue for an already-admitted repository in q's snapshot.
 func ReadWindowQueue(ctx context.Context, q store.Queryer, repo string) (WindowQueue, error) {
 	var queue WindowQueue
 	err := store.AsOwnerIn(ctx, q, store.OwnerReadsMergeReports, func(q store.Queryer) error {
-		var err error
-		queue, err = lastWindowQueue(ctx, q, repo)
-		return err
+		var at time.Time
+		var entries []windowQueueEntry
+		err := q.QueryRow(ctx, `select read_at,entries from merge_bot_queue_reads
+			where repo=$1 and entries is not null order by read_at desc limit 1`, repo).Scan(&at, &entries)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		queue.ReadAt = &at
+		queue.Entries = make([]mergewindow.QueueEntry, len(entries))
+		for i, entry := range entries {
+			queue.Entries[i] = mergewindow.QueueEntry{Number: entry.Number, Position: entry.Position, Head: entry.Head,
+				Group: entry.Group, State: entry.State, AgainstHeld: entry.AgainstHeld}
+		}
+		return nil
 	})
 	if err != nil {
 		return WindowQueue{}, fmt.Errorf("read the merge queue of %s: %w", repo, err)
@@ -61,8 +76,7 @@ func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps merge
 	return ReadWindowTailIn(ctx, tx, repo, caps, now)
 }
 
-// ReadWindowTailIn is ReadWindowTail through q, which holds the one snapshot its reads need, so a
-// caller can read more of that snapshot beside the tail.
+// ReadWindowTailIn reads the tail in the snapshot held by q.
 func ReadWindowTailIn(ctx context.Context, q store.Queryer, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
 	queue, err := ReadWindowQueue(ctx, q, repo)
 	if err != nil {
@@ -71,10 +85,14 @@ func ReadWindowTailIn(ctx context.Context, q store.Queryer, repo string, caps me
 	return ReadWindowTailOf(ctx, q, repo, queue, caps, now)
 }
 
-// ReadWindowTailOf is ReadWindowTailIn for a queue that the caller read, in the same snapshot, with ReadWindowQueue. The
-// zero WindowQueue makes the tail of a queue that was never read. It reads the window's other facts as q's own role.
+// ReadWindowTailOf plans from queue and the other window facts in q's snapshot. A zero WindowQueue is a never-read queue.
 func ReadWindowTailOf(ctx context.Context, q store.Queryer, repo string, queue WindowQueue, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
-	read, err := readWindowBesideQueue(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
+	var read WindowRead
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsMergeReports, func(q store.Queryer) error {
+		var err error
+		read, err = readWindowBesideQueue(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
+		return err
+	})
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("read the window of %s: %w", repo, err)
 	}

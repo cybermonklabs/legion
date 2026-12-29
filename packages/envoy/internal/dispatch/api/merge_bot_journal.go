@@ -67,12 +67,21 @@ func (s *server) getMergeBotJournal(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx, tx, _, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
+	ctx, tx, viewer, err := s.beginItemRead(withRequestViewer(r.Context(), caller))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
+	open, err := s.readMergeBotRepositoryVisible(ctx, tx, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !open {
+		WriteJSON(w, http.StatusOK, mergeBotJournalV2{Entries: []mergeBotJournalEntryV2{}})
+		return
+	}
 	merges, err := mergebotstore.NewReader(tx).DayMergeJournal(ctx, repo, day)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

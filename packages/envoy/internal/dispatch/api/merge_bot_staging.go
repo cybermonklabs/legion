@@ -21,8 +21,8 @@ type mergeBotStagingsV2 struct {
 
 type mergeBotStagingV2 struct {
 	ID        string                    `json:"id"`
-	GroupID   string                    `json:"group_id"`
-	HalfOf    *string                   `json:"half_of"`
+	GroupID   string                    `json:"group_id" description:"The recorded group id; empty when the group is hidden or missing for a reader who does not see every project."`
+	HalfOf    *string                   `json:"half_of" description:"The parent staging id, or null when absent, hidden or missing for a reader who does not see every project."`
 	BaseSHA   string                    `json:"base_sha"`
 	SHA       string                    `json:"sha"`
 	Tree      string                    `json:"tree"`
@@ -134,6 +134,15 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	open, err := s.readMergeBotRepositoryVisible(ctx, tx, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !open {
+		WriteJSON(w, http.StatusOK, mergeBotStagingsV2{Stagings: []mergeBotStagingV2{}})
+		return
+	}
 	answer, named, err := mergeBotStagingDay(ctx, mergebotstore.NewReader(tx), viewer, repo, day, query.By == "ended")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -157,6 +166,10 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visible.staging(&answer, named)
+	if err := projectMergeBotStagingPointers(ctx, tx, viewer, repo, &answer); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer, named)...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

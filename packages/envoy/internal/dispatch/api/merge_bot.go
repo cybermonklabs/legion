@@ -112,9 +112,9 @@ type mergeBotOutcomeV2 struct {
 	Head     string    `json:"head"`
 	Kind     string    `json:"kind" enum:"landed,left_own_failure,left_other"`
 	EndedAt  time.Time `json:"ended_at"`
-	GroupSHA *string   `json:"group_sha"`
-	GroupID  *string   `json:"group_id"`
-	Run      *int64    `json:"run"`
+	GroupSHA *string   `json:"group_sha" description:"The queue group's commit, or null when absent or no readable queue read names it for a reader who does not see every project."`
+	GroupID  *string   `json:"group_id" description:"The recorded group id, or null when absent, hidden or missing for a reader who does not see every project."`
+	Run      *int64    `json:"run" description:"The recorded run id, or null when absent or no readable queue read names the outcome's group commit for a reader who does not see every project."`
 	Test     *string   `json:"test"`
 }
 

@@ -26,6 +26,15 @@ func (s *server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	open, err := s.readMergeBotRepositoryVisible(ctx, tx, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !open {
+		WriteJSON(w, http.StatusOK, mergeBotGroupsV2{Groups: []mergeBotGroupV2{}})
+		return
+	}
 	groups, err := mergebotstore.NewReader(tx).DayGroups(ctx, repo, day)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

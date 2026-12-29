@@ -164,6 +164,9 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on github_repository_identity_cursor to dispatch_app;
 		grant select on github_repository_observations to dispatch_app;
 		grant select on key_fill_control to dispatch_app;
+		grant select on merge_window_decision_passes to dispatch_app;
+		grant select on sequence merge_window_decision_passes_pass_id_seq to dispatch_app;
+		grant select on merge_window_pass_decisions to dispatch_app;
 		grant insert on question_document_removals to dispatch_app;
 		grant select on pull_request_item_claim_marks to dispatch_app;
 		grant select on pull_request_item_heads to dispatch_app;
@@ -173,7 +176,7 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 		grant select on session_tuple_marks to dispatch_app`); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := mismatches(), []string{"backlink_marks_id_seq/SELECT", "github_repository_identity_cursor/SELECT", "github_repository_observations/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "pull_request_item_claim_marks/SELECT", "pull_request_item_heads/SELECT", "pull_request_items/SELECT", "question_document_removals/INSERT", "search_builtin_ranking/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
+	if got, want := mismatches(), []string{"backlink_marks_id_seq/SELECT", "github_repository_identity_cursor/SELECT", "github_repository_observations/SELECT", "key_fill_control/SELECT", "later_probe/INSERT", "merge_window_decision_passes/SELECT", "merge_window_decision_passes_pass_id_seq/SELECT", "merge_window_pass_decisions/SELECT", "pull_request_item_claim_marks/SELECT", "pull_request_item_heads/SELECT", "pull_request_items/SELECT", "question_document_removals/INSERT", "search_builtin_ranking/SELECT", "session_history_complete/SELECT", "session_tuple_marks/SELECT"}; !slices.Equal(got, want) {
 		t.Errorf("missing and excessive privilege controls = %q, want %q", got, want)
 	}
 	var creates bool

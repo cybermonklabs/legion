@@ -31,6 +31,15 @@ func (s *server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer pool.Rollback(ctx)
+	open, err := s.readMergeBotRepositoryVisible(ctx, pool, viewer, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !open {
+		WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: []mergeWindowLabelWriteV2{}})
+		return
+	}
 	rows, err := pool.Query(ctx, `select number, head, action, written_at, outcome from merge_window_label_writes
 		where repo = $1 and written_at >= $2 and written_at < $3 order by written_at, id`, repo, day, day.AddDate(0, 0, 1))
 	if err != nil {

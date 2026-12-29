@@ -408,8 +408,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
   Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
-  Aggregate readers retain their existing caller restrictions and omit inaccessible pull request identities.
-  Repository count residuals require a separately approved reader population.
+  Aggregate readers retain their existing caller restrictions and omit a batch whole when any pull request in it is inaccessible, including its counts.
+  A readable row blanks pointers to inaccessible or missing batches without losing its own outcome.
+  Shadow-run admission uses readable stored staging refs and queue heads before reading per-run facts or deriving failures and diagnostics.
+  Complete decision-pass proofs are server-only and leave the server only for a viewer who sees every project.
+  The tail planner reads the newest complete queue in its admitted snapshot and answers as though the queue was never read when any entry is inaccessible, never from an older filtered queue.
+  The owner operation for complete report inputs is limited to the decisions and tail routes, through their read-only snapshot queryer; the other reports retain their existing row readers.
   Both session-group tables are server-only; a declared owner read inspects complete membership and lists a group only when every member session is visible.
   Unset viewer settings admit no session group.
   Deploy reads and writes and delivery-settings reads retain their full-member admission.

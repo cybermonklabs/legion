@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
@@ -21,16 +22,28 @@ func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer pool.Rollback(ctx)
-	tail, err := delivery.ReadWindowTailIn(ctx, pool, repo, s.deps.MergeWindowQueueCaps, s.clock().Now())
+	open, err := s.readMergeBotRepositoryVisible(ctx, pool, viewer, repo)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	var numbers []int
-	for _, entry := range tail.Building {
-		numbers = append(numbers, entry.Number)
+	if !open {
+		writeError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
+		return
 	}
-	for _, entry := range tail.Remove {
+	queue, err := delivery.ReadWindowQueue(ctx, pool, repo)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	now := s.clock().Now()
+	tail, err := delivery.ReadWindowTailOf(ctx, pool, repo, queue, s.deps.MergeWindowQueueCaps, now)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	numbers := make([]int, 0, len(queue.Entries))
+	for _, entry := range queue.Entries {
 		numbers = append(numbers, entry.Number)
 	}
 	visible, err := s.readMergeBotVisibility(ctx, pool, viewer, repo, numbers)
@@ -38,6 +51,12 @@ func (s *server) getMergeWindowTail(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	visible.tail(&tail)
+	if slices.ContainsFunc(queue.Entries, func(entry mergewindow.QueueEntry) bool { return visible.hidden(entry.Number) }) {
+		tail, err = delivery.ReadWindowTailOf(ctx, pool, repo, delivery.WindowQueue{}, s.deps.MergeWindowQueueCaps, now)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	WriteJSON(w, http.StatusOK, tail)
 }

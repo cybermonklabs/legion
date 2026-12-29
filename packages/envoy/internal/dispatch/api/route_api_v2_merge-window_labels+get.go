@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"The window writes the label of a repository of DISPATCH_MERGE_WINDOW_CI_GATE after each decision, to match the verdict, " +
 			"sending again at the next pass each label a failed write, or one of unknown outcome, left unmatched, " +
 			"and removes its own adds, those of unknown outcome included, from the open pull requests of a repository that left that setting. " +
-			"A day with no write returns an empty list. " +
+			"A write for a pull request the caller cannot read is omitted. A repository hidden from the caller answers as an unknown repository, with an empty list. A day with no write returns an empty list. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"This route reads stored writes and makes no GitHub request.",
 		Handler:  s.getMergeWindowLabels,

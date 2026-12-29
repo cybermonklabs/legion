@@ -163,7 +163,7 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
 	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
 	for _, rule := range rules {
-		if err := checkOwnerRule(ctx, rule); err != nil {
+		if err := checkOwnerRuleOutsideTransactionQueryer(ctx, rule); err != nil {
 			return err
 		}
 	}

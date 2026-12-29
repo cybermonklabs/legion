@@ -108,3 +108,102 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestMergeReportOwnerReadDeclarationsStayOnTheirTwoRoutes(t *testing.T) {
+	t.Parallel()
+	served := &server{deps: Deps{TestHooksEnabled: true}}
+	routes := served.routes()
+	if faults := mergeReportOwnerRuleFaults(routes); len(faults) != 0 {
+		t.Fatalf("the mounted route table has invalid merge-report declarations: %q", faults)
+	}
+	var declared []string
+	for _, route := range routes {
+		if slices.Contains(route.OwnerRules, store.OwnerReadsMergeReports) {
+			declared = append(declared, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(declared)
+	if !slices.Equal(declared, []string{
+		"GET /api/v1/merge-window/repos/{owner}/{name}/tail",
+		"GET /api/v2/merge-window/decisions",
+	}) {
+		t.Errorf("merge-report owner reads=%q, want the decisions and tail GET routes only", declared)
+	}
+	for _, row := range []struct {
+		name    string
+		refused bool
+	}{
+		{"GET /api/v2/merge-window/decisions", false},
+		{"GET /api/v1/merge-window/repos/{owner}/{name}/tail", false},
+		{"GET /api/v2/merge-bot/shadow", true},
+		{"GET /api/v2/merge-bot/journal", true},
+		{"GET /api/v2/issues", true},
+		{"POST /api/v2/issues", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			index := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == row.name })
+			if index < 0 {
+				t.Fatalf("the mounted route table has no %s", row.name)
+			}
+			made := routes[index]
+			made.OwnerRules = append(slices.Clone(made.OwnerRules), store.OwnerReadsMergeReports)
+			faults := mergeReportOwnerRuleFaults([]apiRoute{made})
+			if !row.refused {
+				if len(faults) != 0 {
+					t.Fatalf("an approved merge-report declaration was refused: %q", faults)
+				}
+				return
+			}
+			want := row.name + ": declares the merge-report owner read, which only GET /api/v2/merge-window/decisions and GET /api/v1/merge-window/repos/{owner}/{name}/tail may declare"
+			if !slices.Equal(faults, []string{want}) {
+				t.Fatalf("declaration faults=%q, want %q", faults, []string{want})
+			}
+			func() {
+				defer func() {
+					got := recover()
+					want := "api.Register: the route table declares the merge-report owner read where it may not stand: " + want
+					if got != want {
+						t.Errorf("mounting the unused third declaration panicked with %v, want %q", got, want)
+					}
+				}()
+				(&server{}).mountRouteTable(http.NewServeMux(), []apiRoute{made})
+			}()
+			made.OwnerRules = slices.DeleteFunc(made.OwnerRules, func(rule store.OwnerRule) bool { return rule == store.OwnerReadsMergeReports })
+			if faults := mergeReportOwnerRuleFaults([]apiRoute{made}); len(faults) != 0 {
+				t.Fatalf("removing the merge-report rule still refused an existing route: %q", faults)
+			}
+		})
+	}
+	t.Run("refusals notify the existing observer once", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			route string
+			rules []store.OwnerRule
+			write bool
+		}{
+			{"GET /api/v2/merge-window/decisions", nil, false},
+			{"GET /api/v2/merge-bot/shadow", []store.OwnerRule{store.OwnerReadsMergeReports}, false},
+			{"GET /api/v1/merge-window/repos/{owner}/{name}/tail", []store.OwnerRule{store.OwnerReadsMergeReports}, true},
+		} {
+			expected := &expectedRefusal{rule: store.OwnerReadsMergeReports}
+			ctx := context.WithValue(context.Background(), expectsUndeclaredRules{}, expected)
+			ctx = store.WithOwnerRules(ctx, row.route, row.rules)
+			var err error
+			if row.write {
+				err = store.AsOwner(ctx, nil, store.OwnerReadsMergeReports, func(pgx.Tx) error {
+					t.Error("refused write-capable callback ran")
+					return nil
+				})
+			} else {
+				err = store.AsOwnerIn(ctx, nil, store.OwnerReadsMergeReports, func(store.Queryer) error {
+					t.Error("refused owner-read callback ran")
+					return nil
+				})
+			}
+			if !errors.Is(err, store.ErrOwnerRuleNotDeclared) || expected.heard.Load() != 1 {
+				t.Errorf("%s: refusal=%v, observer calls=%d; want ErrOwnerRuleNotDeclared and one call", row.route, err, expected.heard.Load())
+			}
+		}
+	})
+}
