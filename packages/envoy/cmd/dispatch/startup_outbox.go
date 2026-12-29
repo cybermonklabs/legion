@@ -69,7 +69,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
-		deps.QueueSystemComment = startup.background.QueueSystemComment
+		deps.QueueUndelivered = startup.background.QueueUndelivered
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
