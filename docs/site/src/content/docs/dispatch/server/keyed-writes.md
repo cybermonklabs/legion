@@ -46,6 +46,7 @@ A repeat of an upload answers from what the upload made where the first answer w
 `POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
 A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.
 A repeat that takes the key of a call that stopped runs only the steps that the point does not hold.
+A repeat of a `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that still stand, and never answers `409 KEY_COMMITTED`.
 
 Where a first answer was a comment or an issue message, these routes of `/api/v1` answer its repeat with that post read afresh, under the first answer's status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's reply to a comment or a message.
 `/api/v2` has such routes too.
