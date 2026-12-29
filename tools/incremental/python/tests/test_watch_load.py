@@ -394,6 +394,58 @@ def test_what_a_library_asks_that_the_host_imports_counts(root: pathlib.Path) ->
     assert in_a_process(root, program) == "True True\n['pipeline_of_all.py']\n"
 
 
+RUNS_EACH_MODULE = """
+import importlib, importlib.machinery, sys
+
+
+class Loader(importlib.machinery.SourceFileLoader):
+    def exec_module(self, module):
+        super().exec_module(module)
+
+
+class Finder:
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        spec = importlib.machinery.PathFinder.find_spec(name, path)
+        if spec is not None and isinstance(spec.loader, importlib.machinery.SourceFileLoader):
+            spec.loader = Loader(spec.loader.name, spec.loader.path)
+        return spec
+
+
+def load(name):
+    sys.meta_path.insert(0, Finder)
+    return importlib.import_module(name)
+"""
+
+
+@pytest.mark.parametrize("until", ["runs.py", "small.py"])
+@pytest.mark.parametrize("name", ["pipeline", "pipeline_of_all"])
+def test_a_host_that_runs_each_module_itself_asks_for_none_of_them(
+    name: str, until: str, root: pathlib.Path
+) -> None:
+    """Its loader stands between a library and who imported it, as Python's own does elsewhere."""
+    host = root.parent / "host"
+    host.mkdir()
+    (host / "runs.py").write_text(RUNS_EACH_MODULE)
+    (host / "small.py").write_text("import runs\ndef load(name): return runs.load(name)\n")
+    (root / "kept.txt").write_text("")
+    (root / "site-packages/keeper.py").write_text("HELD = open('kept.txt').read()\n")
+    (root / "site-packages/pipeline_of_all.py").write_text("import keeper\n")
+    (root / "pipeline.py").write_text("import keeper\n")
+    program = f"""
+        import os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.getcwd() + "/site-packages", {str(host)!r}]
+        import small
+        watch.load_begins(os.getcwd(), until={str(host / until)!r}, own=[{str(host)!r}])
+        small.load({name!r})
+        watch.load_is_over()
+        print({{"file": "kept.txt"}} in watch.questions()[0])
+        print(*[os.path.basename(by) for _, path, by in watch.asked_by_libraries() if path == "kept.txt"])
+    """
+    said, by = in_a_process(root, program).splitlines()
+    assert (said, "keeper.py" in by.split()) == ("True", True)
+
+
 def test_a_project_that_is_named_by_a_link_asks_for_itself(root: pathlib.Path) -> None:
     (root / "words.txt").write_text("")
     (root / "project.py").write_text("open('words.txt').close()\n")

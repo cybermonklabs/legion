@@ -84,22 +84,34 @@ class _Load:
 
     def _asked_by(self) -> tuple[str, ...] | None:
         """The source files of the libraries whose code asks now, below the import of the project.
-        None where the host asks for itself, or a library that it calls does."""
-        found, is_for_project = set[str](), False
+        None where the host asks for itself, or a library that it calls does. Where the host only
+        runs a module for an import, as Python's own loader does, or imports one, it asks nothing."""
+        found, is_for_project, is_import, is_over = set[str](), False, False, False
         frame = sys._getframe(2)
-        while frame is not None and (name := frame.f_code.co_filename) != self._until:
-            if name.startswith(self._own):
-                found.clear()
-            elif name not in self._libraries:
+        while frame is not None and not is_over:
+            name = frame.f_code.co_filename
+            if name == self._until or name.startswith(self._own):
+                while name == self._until or name.startswith(self._own):
+                    is_over |= name == self._until
+                    frame = None if frame is None else frame.f_back
+                    name = "" if frame is None else frame.f_code.co_filename
+                if name.startswith(_hooks.IMPORTS):
+                    is_over = False
+                elif not is_import:
+                    found.clear()
+                continue
+            if name not in self._libraries:
                 keeps_nothing = name.startswith(("<", _HERE, *STANDARD_LIBRARY))
                 is_project = name.startswith((self.under, self._real)) and _INSTALLED not in name
                 self._libraries[name] = None if keeps_nothing else not is_project
-            if (is_library := self._libraries.get(name)) is not None:
+            if (is_library := self._libraries[name]) is not None:
                 found.update([name] if is_library else [])
                 is_for_project |= not is_library
+                is_import = False
+            is_import |= name.startswith(_hooks.IMPORTS)
             frame = frame.f_back
         # Of another thread nobody can tell who started it.
-        return tuple(sorted(found)) if is_for_project or found or frame is None else None
+        return tuple(sorted(found)) if is_for_project or found or not is_over else None
 
     def read(self, path: str) -> None:
         self.note("file", path)
