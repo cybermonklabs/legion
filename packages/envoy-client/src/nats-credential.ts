@@ -676,7 +676,7 @@ export function keepNatsCredential(
 			const counted = credential.refused(status.error);
 			if (counted === undefined) continue;
 			if (counted.asksAgain === true) {
-				refusal.warn(
+				log(
 					`the NATS server refused the connection's broker token (${natsRefusal(status.error)}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`,
 				);
 				continue;

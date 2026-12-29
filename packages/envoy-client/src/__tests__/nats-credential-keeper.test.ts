@@ -9,18 +9,23 @@ import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import {
 	type BrokerNatsCredential,
 	brokerNatsCredential,
+	brokerTokenRefusals,
 	followNatsCredential,
 	keepNatsCredential,
 } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
-import { quiet, fakeConnection } from "./keeper-stand-ins";
 import {
+	EXPIRED,
+	VIOLATION,
 	askedOf,
-	fakeConnection as fakeConnectionNew,
+	ending,
+	fakeConnection,
+	readerAtRest,
 	standIn,
 	tokenFunctionsOf,
-	VIOLATION,
 } from "./nats-keeper-stand-ins";
+
+const quiet = () => {};
 
 const { podEnvironment, stubBroker } = natsBrokerStandIns(
 	"nats-credential-keeper",
@@ -1091,6 +1096,77 @@ describe("keepNatsCredential with a refused live token", () => {
 			stop();
 		}
 	});
+
+	test("a temporary mail-path refusal is logged but not warned, and recovery after reconnect is logged", async () => {
+		let asksAgainValue = false;
+		let generation = 0;
+		const expiresAt = Date.now() + 10 * 3_600_000;
+		const token = {
+			expiresAt: () => new Date(expiresAt),
+			needsReconnect: () => false,
+			drop: () => {},
+			tokenGeneration: () => generation,
+			tokenSession: () => "ses_mail_path",
+			asksAgain: () => asksAgainValue,
+		};
+		const count = brokerTokenRefusals(token);
+		const credential: BrokerNatsCredential = {
+			ready: async () => {},
+			renew: async () => {
+				generation += 1;
+			},
+			authenticator: () => undefined as never,
+			expiresAt: () => new Date(expiresAt),
+			needsReconnect: () => false,
+			tokenGeneration: () => generation,
+			tokenSession: () => "ses_mail_path",
+			asksAgain: () => asksAgainValue,
+			awaitsAdmission: () => false,
+			refused: count.refused,
+			admitted: () => {
+				count.reset();
+			},
+			admissions: () => ({ count: 0, dialedAt: undefined }),
+		};
+		const fake = fakeConnection(() => {});
+		const warnings: string[] = [];
+		const logged: string[] = [];
+		const stop = keepNatsCredential(
+			fake.connection,
+			credential,
+			(text) => warnings.push(text),
+			(text) => logged.push(text),
+		);
+		try {
+			// Simulate mail-path unknown: asksAgain is true
+			asksAgainValue = true;
+			fake.push("error", VIOLATION);
+			await readerAtRest(fake);
+			expect(warnings).toEqual([]);
+			expect(logged).toHaveLength(1);
+			expect(logged[0]).toContain("cannot tell the session's mail path now");
+
+			fake.push("error", VIOLATION);
+			await readerAtRest(fake);
+			expect(warnings).toEqual([]);
+			expect(logged).toHaveLength(2);
+
+			// Mail path resolves, reconnect recovers
+			asksAgainValue = false;
+			fake.push("reconnect");
+			await readerAtRest(fake);
+			// No permanent refusal warning should have appeared
+			expect(warnings).toEqual([]);
+
+			// A real violation after recovery should log, not warn for the first refusal
+			fake.push("error", VIOLATION);
+			await readerAtRest(fake);
+			expect(warnings).toEqual([]);
+			expect(logged.length).toBeGreaterThanOrEqual(3);
+		} finally {
+			stop();
+		}
+	});
 });
 
 describe("followNatsCredential within a bound", () => {
@@ -1101,20 +1177,6 @@ describe("followNatsCredential within a bound", () => {
 		jest.useRealTimers();
 	});
 
-	function ending(following: Promise<void>): {
-		readonly outcome: () => unknown;
-	} {
-		let outcome: unknown;
-		following.then(
-			() => {
-				outcome = "followed";
-			},
-			(error: unknown) => {
-				outcome = error;
-			},
-		);
-		return { outcome: () => outcome };
-	}
 
 	// If this test fails because it is brittle, delete it.
 	test("a new session's token that never comes fails at the trade's share of the bound", async () => {
