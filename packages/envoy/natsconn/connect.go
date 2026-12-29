@@ -23,13 +23,60 @@ func (d DialFunc) Dial(network, address string) (net.Conn, error) {
 // end. A wss:// server is dialled with a dialer of this package, which shares the timeout between
 // the addresses of a host name, or with the caller's own, which must leave the handshake to
 // nats.go. Any other server is dialled as nats.Connect does.
+//
+// The client holds one connection to a wss:// server at most, and none once Connect has returned
+// an error. An option may copy the Opts of another client: each client dials for itself.
 func Connect(urls string, options ...nats.Option) (*nats.Conn, error) {
-	return nats.Connect(urls, append(slices.Clip(options), endHandshakes)...)
+	client := &ClientDialer{}
+	conn, err := nats.Connect(urls, append(slices.Clip(options), client.serve)...)
+	if err != nil {
+		client.CloseLast()
+	}
+	return conn, err
 }
+
+// ClientDialer is the dialer of one client. nats.go leaves a connection open when its TLS
+// handshake, its WebSocket upgrade or, on a reconnect, its login failed, and dials the next one
+// beside it. It dials only when the client has no connection in use, so each dial here first
+// closes what the last one left. Two clients that shared one would close each other's connection.
+type ClientDialer struct {
+	dial DialFunc
+	last net.Conn
+}
+
+// NewClientDialer returns a dialer that dials with dial for one client.
+func NewClientDialer(dial DialFunc) *ClientDialer { return &ClientDialer{dial: dial} }
+
+// Dial closes the connection of the last dial, and dials.
+func (d *ClientDialer) Dial(network, address string) (net.Conn, error) {
+	d.CloseLast()
+	conn, err := d.dial.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	d.last = conn
+	return conn, nil
+}
+
+// CloseLast closes the connection of the last dial. It is for a client whose connect returned an
+// error, which nats.go forgets with its connection open.
+func (d *ClientDialer) CloseLast() {
+	if d.last != nil {
+		_ = d.last.Close()
+		d.last = nil
+	}
+}
+
+// ForAnotherClient returns the dial of d for a second client, which leaves the connection of the
+// first alone. Connect asks an option's CustomDialer for it.
+func (d *ClientDialer) ForAnotherClient() nats.CustomDialer { return d.dial }
 
 var errOwnHandshake = errors.New("natsconn: a dialer that makes the TLS handshake itself cannot reach a wss:// server, since nats.go then never reads from the connection")
 
-func endHandshakes(o *nats.Options) error {
+func (d *ClientDialer) serve(o *nats.Options) error {
+	if one, ok := o.CustomDialer.(interface{ ForAnotherClient() nats.CustomDialer }); ok {
+		o.CustomDialer = one.ForAnotherClient()
+	}
 	if !overTLSWebSocket(o.Url) && !slices.ContainsFunc(o.Servers, overTLSWebSocket) {
 		return nil
 	}
@@ -38,14 +85,15 @@ func endHandshakes(o *nats.Options) error {
 		if own, ok := custom.(interface{ SkipTLSHandshake() bool }); ok && own.SkipTLSHandshake() {
 			return errOwnHandshake
 		}
-		o.CustomDialer = WithHandshakeDeadline(func(_ context.Context, network, address string) (net.Conn, error) {
+		d.dial = WithHandshakeDeadline(func(_ context.Context, network, address string) (net.Conn, error) {
 			return custom.Dial(network, address)
 		}, timeout)
-		return nil
+	} else {
+		dialer := cmp.Or(o.Dialer, &net.Dialer{Timeout: timeout})
+		d.dial = WithHandshakeDeadline(dialer.DialContext, timeout)
+		o.SkipHostLookup = true
 	}
-	dialer := cmp.Or(o.Dialer, &net.Dialer{Timeout: timeout})
-	o.CustomDialer = WithHandshakeDeadline(dialer.DialContext, timeout)
-	o.SkipHostLookup = true
+	o.CustomDialer = d
 	return nil
 }
 
@@ -56,12 +104,6 @@ func overTLSWebSocket(server string) bool {
 // WithHandshakeDeadline is dial with a deadline of timeout on each connection it makes. nats.go
 // sets its own once the TLS handshake of a wss:// connection has ended, and clears it once the
 // client is connected.
-//
-// nats.go never closes a wss:// connection whose TLS handshake or WebSocket upgrade failed, and
-// dials the next one beside it. So until nats.go calls SetDeadline, which it does once both have
-// come through, a read that fails closes the connection. A refused certificate or upgrade fails no
-// read. Each of the two steps has timeout at most, so a connection that still waits three times as
-// long after its dial has failed, and closes then.
 func WithHandshakeDeadline(dial DialFunc, timeout time.Duration) DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		conn, err := dial(ctx, network, address)
@@ -72,24 +114,6 @@ func WithHandshakeDeadline(dial DialFunc, timeout time.Duration) DialFunc {
 			_ = conn.Close()
 			return nil, err
 		}
-		return &handshakeConn{Conn: conn, failed: time.AfterFunc(3*timeout, func() { _ = conn.Close() })}, nil
+		return conn, nil
 	}
-}
-
-type handshakeConn struct {
-	net.Conn
-	failed *time.Timer
-}
-
-func (c *handshakeConn) Read(b []byte) (int, error) {
-	n, err := c.Conn.Read(b)
-	if err != nil && c.failed.Stop() {
-		_ = c.Conn.Close()
-	}
-	return n, err
-}
-
-func (c *handshakeConn) SetDeadline(at time.Time) error {
-	c.failed.Stop()
-	return c.Conn.SetDeadline(at)
 }
