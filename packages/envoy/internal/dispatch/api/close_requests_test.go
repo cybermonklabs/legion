@@ -329,6 +329,50 @@ func TestACloseRequestAsksForACommitsPullRequestsOnceAcrossSpellingsOfItsReposit
 	}
 }
 
+// A group close whose results spell one repository two ways closes on a server that has read
+// neither spelling before: the member that reads first asks GitHub for the repository's default
+// branch in its own spelling, the other takes that answer for its spelling, and each confirmation
+// finds the answer the process holds for the repository, whichever member read first.
+func TestAColdGroupCloseWhoseResultsSpellOneRepositoryTwoWaysCloses(t *testing.T) {
+	t.Parallel()
+	const shared = "4c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c"
+	for _, row := range []struct {
+		name          string
+		parent, child string
+	}{
+		{"the parent's result capitalizes it", "Acme/Tools", "acme/tools"},
+		{"the child's result capitalizes it", "acme/tools", "Acme/Tools"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database, _, _ := readThroughGitHub(t, closeCheckRepo, row.parent, row.child)
+			parent := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A cold group close whose results spell one repository two ways").Key
+			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": "CLOSE", "title": "The child the group close closes with its parent", "parent": parent}, "alice")
+			requireTaken(t, "create the child", created, http.StatusCreated)
+			child := decodeBody[model.Issue](t, created).Key
+			members, checks, spellings := []string{parent, child}, []string{"k1", "k2"}, []string{row.parent, row.child}
+			for index, issue := range members {
+				number := 12 + index
+				writePullRequestHeads(t, database, pullRequestHead{repo: closeCheckRepo, number: number, state: "merged", issue: issue, mergedAt: &mergedHeadsAt})
+				closeCheckDocument(t, handler, issue, ciCheckBlock(checks[index], ciCheckOrdinary+` ci_repo="`+closeCheckRepo+`"`))
+				closeCheckResult(t, handler, issue, checks[index], "pass", fmt.Sprintf("%040d", number))
+				closeCheckResult(t, handler, issue, checks[index], "pass", shared)
+				seedExec(t, database, "the result at the shared commit names the repository in its own spelling", `
+					update check_results set commit_repo = $1 where issue_key = $2 and commit_sha = $3
+				`, spellings[index], issue, shared)
+			}
+
+			answer := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(parent),
+				map[string]any{"status": "done", "include_children": true}, "alice")
+			requireTaken(t, "the group close", answer, http.StatusOK)
+			for _, issue := range members {
+				closeCheckStatus(t, database, issue, "done", true)
+			}
+		})
+	}
+}
+
 // A read a close request takes again refreshes from GitHub no merged pull request the request
 // already refreshed: it reads the pull request from storage as it stands.
 func TestARereadOfACloseRefreshesNoMergedPullRequestTheRequestRefreshed(t *testing.T) {
@@ -444,6 +488,57 @@ func TestACloseStoresTheWholeReadRequestOfAHeadOnlyItsStoredViewNames(t *testing
 	}
 	if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != headY {
 		t.Errorf("after the close %s#13 asks a whole read at %q, want %s, the head only the stored view names", closeCheckRepo, asked, headY)
+	}
+}
+
+// A close asks again for the whole read of a head whose request the CI reconcile cleared after the
+// close stored it: #13 is open at H, where GitHub lists a suite #13's record holds no run of, so
+// the close's first read stores the request at H; the reconcile clears it while the close confirms
+// a read that went stale, and the close's next read, whose record at H still lacks that suite,
+// stores the request again.
+func TestACloseAsksAgainForAWholeReadTheReconcileClearedBetweenItsReads(t *testing.T) {
+	t.Parallel()
+	const head = "4b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b"
+	for _, path := range closeRequestPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			runs := newCheckRunsFake()
+			runs.record = newListenerCIRig(t)
+			handler, database, served := closeCheckRunsServed(t, runs.serve, runs.record)
+			issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "An open head whose record lacks a suite GitHub lists").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckKept))
+			merged := closeCheckStoredMerge(t, database, issue)
+			writeHead(t, database, closeCheckRepo, 13, head, "open", issue)
+			runs.set(merged, completedRun(20, ciCheckRun, "success"))
+			runs.deliver(t, 12, merged)
+			runs.set(head, completedRun(21, ciCheckRun, "success"), completedRun(22, ciCheckRun, "success"))
+			deliverListenerCIRuns(t, runs.record, closeCheckRepo, 13, head, []map[string]any{completedRun(21, ciCheckRun, "success")})
+			confirmations := closeRequestStaleOnce(t, served, database, issue, 12)
+			stale := served.closeConfirming
+			var storedFirst string
+			served.closeConfirming = func(ctx context.Context, key string) func() {
+				if confirmations.Load() == 0 {
+					storedFirst = ciReadWholeSHA(t, database, closeCheckRepo, 13)
+					if err := delivery.ClearCIWholeRead(t.Context(), database.Pool, closeCheckRepo, 13, head); err != nil {
+						t.Fatalf("the reconcile clears #13's request for a whole read: %v", err)
+					}
+				}
+				return stale(ctx, key)
+			}
+			reads := closeRequestLiveReads(served)
+
+			answer := closeRequestClose(t, handler, issue, path.statusChange)
+			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
+				t.Fatalf("the close read %d times and confirmed %d times (answer %d %s), want a read again after the stale confirmation",
+					got, confirmations.Load(), answer.Code, answer.Body.String())
+			}
+			if storedFirst != head {
+				t.Fatalf("when the close first confirmed, %s#13 asked a whole read at %q, want %s, which the close's first read stored", closeCheckRepo, storedFirst, head)
+			}
+			if asked := ciReadWholeSHA(t, database, closeCheckRepo, 13); asked != head {
+				t.Errorf("after the close %s#13 asks a whole read at %q, want %s, which the close's read after the reconcile's clear asked for again", closeCheckRepo, asked, head)
+			}
+		})
 	}
 }
 

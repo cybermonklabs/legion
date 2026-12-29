@@ -379,7 +379,7 @@ func (f *liveFacts) DefaultBranch(ctx context.Context, repo string) (string, del
 		return answer.branch, answer.read
 	}
 	branch, read := s.branches.DefaultBranchOf(ctx, s.deps.resultsGitHub(), repo, s.resultsNow())
-	keepAnswer(&request.defaults, key, defaultBranchAnswer{spelled: repo, branch: branch, read: read})
+	keepAnswer(&request.defaults, key, defaultBranchAnswer{branch: branch, read: read})
 	return branch, read
 }
 

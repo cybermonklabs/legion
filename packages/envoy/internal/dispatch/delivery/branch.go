@@ -51,7 +51,8 @@ type BranchCommit struct {
 
 const BranchCommitStaleAfter = 5 * time.Minute
 
-// Branches caches each repository's default branch and the result of the metadata read.
+// Branches caches each repository's default branch and the result of the metadata read, one
+// entry for each repository whatever the case its name is spelled in, as GitHub matches it.
 // The server shares one cache across requests; its zero value is ready to use. Membership
 // answers are stored separately in branch_commits. Read-only callers can read the cache,
 // but keep new metadata in their own BranchCarry instead of changing it.
@@ -271,7 +272,8 @@ func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBr
 	return held, true
 }
 
-// CachedDefaultBranch reads the current process's last answer without refreshing it.
+// CachedDefaultBranch reads the current process's last answer for repo, named in any case,
+// without refreshing it.
 func (c *Branches) CachedDefaultBranch(repo string) (string, RepositoryRead) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -282,7 +284,8 @@ func (c *Branches) CachedDefaultBranch(repo string) (string, RepositoryRead) {
 func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.RepositoryAnswer, read RepositoryRead, now time.Time) string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	held, _ := c.heldLocked(carry, repo)
+	key := strings.ToLower(repo)
+	held, _ := c.heldLocked(carry, key)
 	held.readAt = now
 	held.read = read
 	if answer.DefaultBranch != "" {
@@ -294,23 +297,24 @@ func (c *Branches) put(carry *BranchCarry, repo string, answer githubapp.Reposit
 		if carry.known == nil {
 			carry.known = map[string]cachedBranch{}
 		}
-		carry.known[repo] = held
+		carry.known[key] = held
 		return held.branch
 	}
 	if c.known == nil {
 		c.known = map[string]cachedBranch{}
 	}
-	c.known[repo] = held
+	c.known[key] = held
 	return held.branch
 }
 
 func (c *Branches) heldLocked(carry *BranchCarry, repo string) (cachedBranch, bool) {
+	key := strings.ToLower(repo)
 	if carry != nil {
-		if held, found := carry.known[repo]; found {
+		if held, found := carry.known[key]; found {
 			return held, true
 		}
 	}
-	held, found := c.known[repo]
+	held, found := c.known[key]
 	return held, found
 }
 

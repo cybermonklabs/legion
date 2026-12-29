@@ -108,7 +108,7 @@ func (r *closeRequest) ciAnswers() int {
 }
 
 func (r *closeRequest) wantWholeRead(read delivery.CIWholeRead) {
-	if slices.ContainsFunc(r.wholeReads, func(held delivery.CIWholeRead) bool {
+	if slices.ContainsFunc(r.pendingWholeReads(), func(held delivery.CIWholeRead) bool {
 		return held.Number == read.Number && held.SHA == read.SHA && strings.EqualFold(held.Repo, read.Repo)
 	}) {
 		return

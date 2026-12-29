@@ -110,9 +110,8 @@ type repositoryAnswer struct {
 }
 
 type defaultBranchAnswer struct {
-	spelled string
-	branch  string
-	read    delivery.RepositoryRead
+	branch string
+	read   delivery.RepositoryRead
 }
 
 func newComparisonReader(s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
@@ -718,7 +717,7 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 		return answer.branch, answer.read
 	}
 	branch, read := c.facts.DefaultBranch(ctx, repo)
-	c.defaults[key] = defaultBranchAnswer{spelled: repo, branch: branch, read: read}
+	c.defaults[key] = defaultBranchAnswer{branch: branch, read: read}
 	return branch, read
 }
 
