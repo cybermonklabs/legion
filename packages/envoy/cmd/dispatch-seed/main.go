@@ -64,6 +64,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -228,7 +229,10 @@ func withBlockHistory(ctx context.Context, database *store.Store, fill func() er
 	if err != nil {
 		return err
 	}
-	if _, err := database.Pool.Exec(ctx, view); err != nil {
+	if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, view)
+		return err
+	}); err != nil {
 		return fmt.Errorf("make the view document_block_history for the seed: %w", err)
 	}
 	defer func() {

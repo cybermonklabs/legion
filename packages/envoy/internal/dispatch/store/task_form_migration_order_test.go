@@ -52,9 +52,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 			db := openMigratedTestStore(t, 20261225031718)
 			apply := func(name, sql string) {
 				t.Helper()
-				if _, err := db.Pool.Exec(ctx, sql); err != nil {
-					t.Fatalf("apply %s: %v", name, err)
-				}
+				execScript(t, ctx, db, "apply "+name, sql)
 			}
 			value := func(kind, id, key, want string) {
 				t.Helper()
@@ -144,7 +142,7 @@ func TestTaskFormGraphMigrationOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := tupleCount()
-			_, err = db.Pool.Exec(ctx, string(readDown))
+			err = runScript(ctx, db, string(readDown))
 			var refused *pgconn.PgError
 			if !errors.As(err, &refused) || refused.Code != pgerrcode.ObjectNotInPrerequisiteState || tupleCount() != before {
 				t.Fatalf("reader rollback before writer rollback: %v, want refusal with no graph writes", err)

@@ -483,7 +483,7 @@ A new connection was never lent, so a begin always finds one, even where the who
 A text setting can be wrong on new connections too, in a pool that was opened without the store's session settings, so there the pool gives up with `TextSettingError` once it has closed one connection more than it may hold.
 The pool and a transaction refuse a SQL `PREPARE` under a name that `pgx` gives its own statements; under any other name it stays allowed.
 They refuse every `DO` block: the store cannot read what the block runs, and a statement that it prepares outlives even the rollback of its transaction.
-A test that needs one sends it on a raw loan (`storetest.RunScript`).
+A command or a test that needs one, such as to send the file of a migration, sends it on a raw loan (`storetest.RunScript` in a test); no request takes that way.
 
 A one-trip batch at a cut keeps no prepared statement (`SendTxBatchUnnamed`), so Postgres parses it text by text.
 It goes only in a transaction that began read-only, where Postgres refuses a write that a text hides, and such a transaction refuses a `SET` of its modes, which could make it writable before its first read.

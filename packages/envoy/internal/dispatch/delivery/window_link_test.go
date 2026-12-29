@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -786,12 +785,11 @@ func TestALinksMarkBesideAnOpenHeadWriteLeavesItsRowUnread(t *testing.T) {
 			storeLinks(t, ctx, pool, "LINK-2", []string{url})
 			marker := storetest.SingleConnection(t, &store.Store{Pool: pool}).Pool
 			pids := make(chan uint32, 1)
-			if err := marker.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
-				pids <- conn.Conn().PgConn().PID()
-				return nil
-			}); err != nil {
+			var pid uint32
+			if err := marker.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 				t.Fatal(err)
 			}
+			pids <- pid
 			marked := make(chan error, 1)
 			go func() { marked <- NewAttributor().LeaveLinkedHeadsUnread(ctx, marker, []string{url}) }()
 			early := awaitParkingRace(t, pool, pids, marked)
