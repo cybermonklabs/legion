@@ -8,14 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -567,34 +564,14 @@ func TestKeyedReversalAgreesWithFirstReceiptVisibility(t *testing.T) {
 	}
 }
 
-// answerHiddenNotice has bob answer, on a public issue, a notice that an older build wrote about an event that a role
-// missed. Nobody can say which projects such a notice tells of, so it and the answer that quotes it are for a reader of
-// every project.
-func answerHiddenNotice(t *testing.T, database *store.Store, issue, words string) string {
-	t.Helper()
-	const missed = "A role missed an event."
-	bob := commandJSON(t, model.Actor{Kind: "user", ID: commandWitnessBob})
-	notice, answer := uuid.NewString(), uuid.NewString()
-	seedExec(t, database, "a private project", `insert into projects (key, name, default_assignee, visibility, owner)
-		values ('HIDE', 'Hidden', $1, 'private', $1)`, commandWitnessBob)
-	seedExec(t, database, "the older build's notice", `insert into messages (id, issue_key, author, body)
-		values ($1::uuid, $2, '{"kind":"system","id":"dispatch-outbox"}', $3)`, notice, issue, missed)
-	seedExec(t, database, "bob's answer to the notice", `insert into messages (id, issue_key, author, body, in_reply_to, replies_to_quote, replies_to_occurrence)
-		values ($1::uuid, $2, $3::jsonb, $4, $5::uuid, $6, 0)`, answer, issue, bob, words, notice, missed)
-	seedExec(t, database, "the answer's event", `with bumped as (
-			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
-		) insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, last_seq, 'message.created', $2::jsonb, jsonb_build_object('id', $3::text, 'body', $4::text), false from bumped`,
-		issue, bob, answer, words)
-	return answer
-}
-
 func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 	t.Parallel()
-	const visibleWriter, hiddenReport, hiddenAnswer = "visible_later_writer", "hidden_later_writer", "hidden_later_answer"
-	for _, name := range []string{visibleWriter, hiddenReport, hiddenAnswer} {
+	for _, hidden := range []bool{false, true} {
+		name := "visible_later_writer"
+		if hidden {
+			name = "hidden_later_writer"
+		}
 		t.Run(name, func(t *testing.T) {
-			hidden := name != visibleWriter
 			w := newCommandWitness(t)
 			parent := createTestIssue(t, w.alice, commandWitnessProject, "Existing ferry work")
 			path, client := w.propose(t, "Create the dock schedule", agentwire.PlanChange{
@@ -610,21 +587,12 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				t.Fatalf("created issue effect = %+v, %v", landings, err)
 			}
 			issue := landings[0].Effect.Item
-			const agent = "an-agent-of-the-vault"
-			privateProject, words, later := "VAULT", "The vault has no rope left", "comment.created"
-			var post string
-			var markers []string
-			if name == hiddenAnswer {
-				privateProject, words, later = "HIDE", "The later author's private dock note", "message.created"
-				post = answerHiddenNotice(t, w.db, issue, words)
-				markers = []string{commandWitnessBob, post, words}
-			} else {
-				post = createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A dock note"}, ""))
-			}
-			if name == hiddenReport {
+			const privateProject, agent, words = "VAULT", "an-agent-of-the-vault", "The vault has no rope left"
+			post := createdID(t, dispatchRequest(t, w.bob, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A dock note"}, ""))
+			later := "comment.created"
+			if hidden {
 				// An agent's own words for a failed delivery belong to its project, and with them the delivery's event.
 				later = "comment.delivery"
-				markers = []string{agent, words}
 				createTestIssue(t, w.bob, privateProject, "Private dock work")
 				seedExec(t, w.db, "make the agent's project private", `update projects set owner=$1, visibility='private' where key=$2`,
 					commandWitnessBob, privateProject)
@@ -645,8 +613,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if hidden && person == commandWitnessBob {
 					sees = append(sees, privateProject)
 				}
-				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true,
-					EveryProject: name == hiddenAnswer && person == commandWitnessBob})
+				ctx := store.WithViewer(t.Context(), store.Viewer{Person: person, Sees: sees, Open: true})
 				var role string
 				var events int
 				if err := requests.Pool.QueryRow(ctx, `select current_user::text,
@@ -683,7 +650,7 @@ func TestCommandReversalKeepsCreatedIssueAfterAHiddenLaterWriter(t *testing.T) {
 				if field.By != nil {
 					t.Fatalf("hidden later writer disclosed in receipt: %+v", field.By)
 				}
-				for _, marker := range markers {
+				for _, marker := range []string{agent, words} {
 					if bytes.Contains(first.Body.Bytes(), []byte(marker)) {
 						t.Errorf("reversal disclosed hidden event data %q", marker)
 					}

@@ -349,7 +349,7 @@ func TestAMistypedLinkFailsNoAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			frames := []goingrun.Frame{{Name: goingReplyFrame, Data: data}}
-			if err := served.goingKeepLinkWords(store.WithSystemWork(t.Context()), database.Pool, run, model.BrowserActor("alice"), frames); err != nil {
+			if err := served.goingKeepLinkWords(store.WithSystemWork(t.Context()), database.Pool, run, model.BrowserActor("alice"), frames, false); err != nil {
 				t.Errorf("keep an answer that links the %s by %s: %v", item.kind, link.name, err)
 				continue
 			}
