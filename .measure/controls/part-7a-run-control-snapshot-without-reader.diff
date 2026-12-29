@@ -1,0 +1,20 @@
+--- a/packages/envoy/internal/dispatch/api/pull_request_item_reads.go
++++ b/packages/envoy/internal/dispatch/api/pull_request_item_reads.go
+@@ -6,7 +6,6 @@
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+-	"github.com/sjawhar/envoy/internal/dispatch/store"
+ )
+ 
+ func (s *server) beginItemRead(ctx context.Context) (context.Context, pgx.Tx, model.Viewer, error) {
+@@ -19,9 +18,6 @@
+ 		return ctx, nil, model.Viewer{}, err
+ 	}
+ 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+-	if err == nil && store.TransactionContext(tx) == nil {
+-		err = store.SetViewer(ctx, tx, store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})
+-	}
+ 	if err != nil {
+ 		tx.Rollback(ctx)
+ 		return ctx, nil, model.Viewer{}, err

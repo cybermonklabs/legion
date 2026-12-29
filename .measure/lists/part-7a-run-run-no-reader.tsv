@@ -1,0 +1,2 @@
+./internal/dispatch/delivery/githubfacts	TestAStoredRenameHidesUnderTheOldNameWhatTheNewOneHides	4m
+./internal/dispatch/delivery/githubfacts	TestTheProxysSnapshotReadsItsReadersGrantsItself	4m

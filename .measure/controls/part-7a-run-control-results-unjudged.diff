@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/github_item_question.go
++++ b/packages/envoy/internal/dispatch/api/github_item_question.go
+@@ -19,7 +19,7 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	if access.SeesEveryRow(viewer) || viewer.EveryProject {
++	if access.SeesEveryRow(viewer) || viewer.EveryProject || item.Kind != RepositoryItemBranch {
+ 		return ask(item.ID), nil
+ 	}
+ 	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {

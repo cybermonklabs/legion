@@ -1,0 +1,2 @@
+./internal/dispatch/api	TestTreeCursorKeepsThePrecursorsReaderText	6m
+./internal/dispatch/api	TestEachCallerReadsOnByTheCursorsOfAChildPage	6m

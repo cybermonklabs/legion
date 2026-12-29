@@ -1,0 +1,27 @@
+--- a/packages/envoy/internal/dispatch/api/repository_admission.go
++++ b/packages/envoy/internal/dispatch/api/repository_admission.go
+@@ -49,13 +49,10 @@
+ 		return refs.RepositoryUse{}, err
+ 	}
+ 	var use refs.RepositoryUse
+-	if viewer.EveryProject {
+-		return use, nil
+-	}
+ 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
+ 		var err error
+ 		use, err = refs.ReadRepositoryUse(ctx, q, repository, viewer.Sees)
+-		if err != nil || use.Hidden() {
++		if err != nil || viewer.EveryProject || use.Hidden() {
+ 			return err
+ 		}
+ 		now, renamed, err := store.RenamedRepository(ctx, q, refs.RepoKey(repository))
+@@ -121,9 +118,6 @@
+ 	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+ 	if err != nil {
+ 		return RepositoryItemUse{}, err
+-	}
+-	if viewer.EveryProject && viewer.Open {
+-		return RepositoryItemUse{EveryProject: true}, nil
+ 	}
+ 	var use RepositoryItemUse
+ 	err = store.AsOwnerIn(ctx, tx, store.OwnerReadsRepositoryReferences, func(q store.Queryer) error {
