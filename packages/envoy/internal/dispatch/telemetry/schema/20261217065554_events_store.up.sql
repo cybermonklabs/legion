@@ -164,7 +164,7 @@ CREATE TABLE IF NOT EXISTS events.legion_state_events (
     project_key String,
     written_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
-ORDER BY (project, issue_key, deployment, state_id, run, seq)
+ORDER BY (project, issue_key, deployment, state_id, run, seq, written_at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.legion_state_events_mv TO events.legion_state_events
