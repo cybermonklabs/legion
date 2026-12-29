@@ -28,6 +28,13 @@ ALONE = [
 # with those files, so an edit there runs this test again, not outbox_test.
 EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 
+# These intervals measure server-wide WAL, so each part has a serial PostgreSQL service.
+# keep
+DELIVERY_COST = [
+    "TestDeliveryWriteCostAcrossStorageModesAtCurrentHistory",
+    "TestDeliveryWriteCostAcrossStorageModesAtTenTimesHistory",
+]
+
 go_library(
     name = "outbox",
     srcs = [
@@ -131,6 +138,8 @@ go_test(
         "delivery_intents_side_by_side_test.go",
         "delivery_intents_unpublished_order_test.go",
         "delivery_point_facts_test.go",
+        "delivery_write_adapter_test.go",
+        "delivery_write_cost_test.go",
         "dispatch_form_test.go",
         "dispatch_subjects_test.go",
         "edit_failed_mention_test.go",
@@ -210,11 +219,10 @@ go_test(
         "window_test.go",
         "write_recipients_test.go",
     ],
-    # Every test but the rows that run alone (ALONE), which outbox_alone_test runs, and the reader
-    # of the contracts (EXPECTS_REPLY), which outbox_expects_reply_test runs.
+    # Each excluded root has a part with its own required runtime inputs.
     args = [
         "-test.skip",
-        anchored(ALONE + EXPECTS_REPLY),
+        anchored(ALONE + DELIVERY_COST + EXPECTS_REPLY),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/outbox/outbox_test.tsv",
     data = [
@@ -313,6 +321,34 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
+)
+
+# keep
+go_test_part(
+    name = "outbox_delivery_cost_current_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestDeliveryWriteCostAcrossStorageModesAtCurrentHistory"]),
+        "-test.parallel=1",
+    ],
+    deadline = 60,
+    tags = ["exclusive-if-local"],
+)
+
+# keep
+go_test_part(
+    name = "outbox_delivery_cost_ten_times_test",
+    size = "small",
+    of = "outbox_test",
+    args = [
+        "-test.run",
+        anchored(["TestDeliveryWriteCostAcrossStorageModesAtTenTimesHistory"]),
+        "-test.parallel=1",
+    ],
+    deadline = 60,
+    tags = ["exclusive-if-local"],
 )
 
 # The reader of the contracts, EXPECTS_REPLY, on outbox_test's binary (shared), with the files only
