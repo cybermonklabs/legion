@@ -89,7 +89,7 @@ GitHub's queue capacity, concurrent builds and the merge-window queue cap are se
 
 `mergeBotStaging` selects Actions evidence for groups and historical runs.
 Its `workflow` is a filename under `.github/workflows`.
-Set `verdictJob` for a split workflow, `singleJob` for the single job of a one-job run (other jobs may run beside it), or both when the deployment still reads both layouts.
+Set `verdictJob` for a split workflow, `singleJob` for the one job that decides a run (other jobs, such as a report job, may run beside it), or both when the deployment still reads both layouts.
 `exemptJob` names an optional job whose conclusion is covered by the workflow's conclusion.
 `failedTargetsStep` and `buildStep` identify the exact steps whose failures the split and one-job artifacts can explain.
 `setupSteps` and `singleSetupSteps` are arrays of step names that count as setup for each layout.
