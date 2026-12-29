@@ -83,8 +83,7 @@ func ReadOwnWriteFence(ctx context.Context, read func(context.Context, string, i
 	if err := json.Unmarshal(page.Events[0], &event); err != nil {
 		return false, err
 	}
-	if event.ID <= 0 || event.IssueKey != asker.Issue || event.Seq != after+1 || event.Type != "comment.created" ||
-		!event.daemonActor() || !event.Actor.Proven {
+	if event.ID <= 0 || event.IssueKey != asker.Issue || event.Seq != after+1 || event.Type != "comment.created" {
 		return false, nil
 	}
 	var comment struct {
