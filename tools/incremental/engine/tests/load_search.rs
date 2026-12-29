@@ -551,6 +551,8 @@ struct Counts {
     /// Units kept, or that `status` says hold, that are otherwise from nothing and as running them now gives: they read an
     /// old output of a unit that they do not need ([`State::reads_unneeded`]).
     as_now: usize,
+    /// Builds from nothing that never end well, so that running each unit now was the judge.
+    judged_now: usize,
     /// Units that ran in a pass and that a later pass restored, on an older record.
     restored_after_run: usize,
     /// Starts of the plug-in; of them, those after the first in a run, and those that kept a worker.
@@ -572,6 +574,7 @@ impl Counts {
         self.statuses += other.statuses;
         self.checks += other.checks;
         self.fresh_runs += other.fresh_runs;
+        self.judged_now += other.judged_now;
         self.kept_on_the_answer += other.kept_on_the_answer;
         self.kept_on_a_layer += other.kept_on_a_layer;
         self.kept_free_asked += other.kept_free_asked;
@@ -605,7 +608,7 @@ impl Counts {
         };
         let kinds = KINDS.iter().zip(self.steps).map(|((kind, _), count)| format!("{kind} {count} ({})", share(count)));
         format!(
-            "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing in {} runs; units kept on the \
+            "{} sequences, {steps} steps, {} runs, {} statuses, {} builds from nothing in {} runs, {} of them without an end; units kept on the \
              load's answer {}, of them through another answer {}; kept on a layer that does not rest on the load {}, kept \
              free and asked {}; held in status {}; ran {}, of them compared with a run now {}, read an output that changed \
              in the run {}, ran on an early read {}, kept free on an early read {} (the next run ran {} again, kept {} with \
@@ -619,6 +622,7 @@ impl Counts {
             self.statuses,
             self.checks,
             self.fresh_runs,
+            self.judged_now,
             self.kept_on_the_answer,
             self.kept_via,
             self.kept_on_a_layer,
@@ -946,7 +950,7 @@ impl Search {
         // The first run there starts the plug-in before any output is there, and a unit may run on what it read then (its
         // early read of an output that a unit of the run writes), and a unit beside it on that output: the runs go on
         // until each output is as after the run before, from the second run on, as in `Case`.
-        let (mut printed, mut last) = (String::new(), None);
+        let (mut printed, mut last, mut has_no_end) = (String::new(), None, false);
         for number in 1..=6 {
             self.counts.fresh_runs += 1;
             let (code, out, errors) = finish(spawn(self.state.command(&root, &store, "run", &[], 2)));
@@ -958,6 +962,7 @@ impl Search {
                 return Err(format!("from nothing the engine did not end well ({code:?}):\n{errors}"));
             }
             printed = out;
+            has_no_end = is_early;
             let outputs: BTreeMap<String, String> = ends(&printed)
                 .into_keys()
                 .map(|unit| {
@@ -971,11 +976,18 @@ impl Search {
             last = Some(outputs);
         }
         let fresh = ends(&printed);
+        // Where the load reads what a unit writes otherwise each time, no build from nothing ends well, and it names no unit.
+        // Then what running a unit now gives is the judge.
+        let runs_now = if has_no_end { Some(self.state.expect(&self.root())?) } else { None };
+        self.counts.judged_now += usize::from(has_no_end);
         let mut differ = Vec::new();
         for (unit, word) in compared {
             let now = self.outputs(&self.root(), unit);
             let new = fresh.get(*unit).filter(|word| ["ran", "kept", "restored"].contains(&word.as_str()));
-            let judge = new.map(|_| self.outputs(&root, unit));
+            let judge = match &runs_now {
+                Some(all) => all.get(*unit).cloned(),
+                None => new.map(|_| self.outputs(&root, unit)),
+            };
             // A unit that ran may have run on what the plug-in read at its start, before a unit of the run wrote it, and a
             // free unit may be kept on an answer that read an output before its unit wrote it anew: the next run runs it
             // again, or keeps it with another output ([`Search::early_reads`]).
