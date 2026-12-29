@@ -668,6 +668,37 @@ func TestAMarkIsAnsweredOnceTheSliceHasPassedTheEndOfTheLog(t *testing.T) {
 	})
 }
 
+func TestAMarkThatWaitsWhileTheLogIsLostWaitsForTheEndOfTheNewOne(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.slice.passed = 9
+		r.set(first)
+		r.works()
+		r.slice.stores.Log, r.slice.list.Log = "log-2", "log-2"
+		r.slice.end, r.slice.passed = marks.Position{Log: "log-2", Number: 3}, 3
+		r.marks.Started()
+		r.works()
+		require.Equal(r, r.none(first, 7), r.answer())
+	})
+}
+
+func TestAMarkThatFailsAfterItsWaitIsNotTriedWithEachMessageOfTheLog(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.slice.passed = 9
+		r.set(first)
+		r.works()
+		r.slice.fail("record", errNoLeader)
+		r.slice.passed = 10
+		for range 20 {
+			r.marks.Progressed()
+			time.Sleep(10 * time.Millisecond)
+		}
+		r.failsWith(errNoLeader)
+		require.LessOrEqual(r, r.slice.count("record"), 2)
+	})
+}
+
 func TestAListIsJudgedOnceTheSliceHasPassedTheEndOfTheLog(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
@@ -925,6 +956,23 @@ func TestWhileTheStoreOfMarksIsSilentTheSlicesOwnAnswersWake(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestTheEndOfAListWaitsForASilentStoreOfMarks(t *testing.T) {
+	t.Parallel()
+	bubble(t, func(r *rig) {
+		r.frozen()
+		r.silent()
+		r.slice.list = marks.List{IsEnded: true, Owner: owner, Log: "log-1"}
+		r.slice.last = r.slice.list
+		r.marks.ListChanged(session)
+		r.works()
+		require.Equal(r, r.none(first, 7), r.answer(), "the session has ended, and no mail waits for it")
+		r.speaks()
+		r.works()
+		require.Equal(r, native.MarkEndSession, r.standing().Reason)
+		require.Nil(r, r.answer())
+	})
 }
 
 func TestTheFirstMarkOfASilentStoreWakesOnceItsReadingFails(t *testing.T) {
