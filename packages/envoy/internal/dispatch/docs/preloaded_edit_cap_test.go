@@ -18,15 +18,19 @@ func TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory(t *testing.T) {
 	loaded := loadBeforeTheLock(t, service, loads, artifactID)
 	appendUpdates(t, loads.VersionedStore.(*PgVersioned), artifactID, oversizedHistory(t)...)
 	history := historyCountOf(t, service, artifactID)
-	_, _, err := applyLoadedEdit(service, loaded, artifactID, []model.EditOp{{Op: "replace", Find: "Bravo", With: "Baker"}}, nil, func() {})
+	_, ledger, err := applyLoadedEdit(service, loaded, artifactID, []model.EditOp{{Op: "replace", Find: "Bravo", With: "Baker"}}, nil, func() {})
 	if !errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrServiceUnavailable) {
 		t.Fatalf("the edit after an over-cap catch-up returned %v, want ErrDocumentUnloadable (409 DOCUMENT_UNLOADABLE)", err)
 	}
 	if now := historyCountOf(t, service, artifactID); now != history {
 		t.Fatalf("the refused edit changed the stored history from %+v to %+v", history, now)
 	}
-	if failure := service.roomFailure(artifactID); failure == nil {
-		t.Fatal("the unloadable cold fallback left the room healthy")
+	failed := ledger.liveWriteFor(artifactID)
+	if failed == nil {
+		t.Fatal("the refused edit retained no write to inspect")
+	}
+	if failure := failed.state.failure(); !errors.Is(failure, ErrDocumentUnloadable) {
+		t.Fatalf("the unloadable cold fallback recorded room failure %v, want ErrDocumentUnloadable", failure)
 	}
 }
 
@@ -199,18 +203,20 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 	writer := base.Doc
 	before := writer.StateVector()
 	items := writer.GetArray("unmergeable")
-	fill := maxUpdateItems - writer.StructCount() - 1
+	fill := maxUpdateItems - writer.StructCount() - 2
 	writer.Transact(func(txn *crdt.Transaction) {
 		for range fill {
 			items.Insert(txn, 0, []any{1})
 		}
 	})
 	appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(writer, before))
-	loaded := loadBeforeTheLock(t, service, loads, artifactID)
 	peer := crdt.New()
 	peer.Transact(func(txn *crdt.Transaction) { txn.GetArray("gap").Insert(txn, 0, []any{1}) })
-	missing := peer.StateVector()
+	appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(peer, nil))
+	loaded := loadBeforeTheLock(t, service, loads, artifactID)
 	peer.Transact(func(txn *crdt.Transaction) { txn.GetArray("gap").Insert(txn, 1, []any{2}) })
+	missing := peer.StateVector()
+	peer.Transact(func(txn *crdt.Transaction) { txn.GetArray("gap").Insert(txn, 2, []any{3}) })
 	parked := crdt.EncodeStateAsUpdateV1(peer, missing)
 	history := historyCountOf(t, service, artifactID)
 	err = joinedWriteContext(loaded, service, func(joined context.Context) error {
@@ -220,6 +226,9 @@ func TestTheColdCapFallbackKeepsARefusalWithParkedItems(t *testing.T) {
 		}
 		if err := crdt.ApplyUpdateV1(op.fork, parked, nil); err != nil {
 			return err
+		}
+		if count := op.fork.StructCount(); count != maxUpdateItems-1 {
+			t.Fatalf("the cap fixture holds %d structs, want %d before its parked item and internal skip", count, maxUpdateItems-1)
 		}
 		if stats := op.fork.PendingStats(); stats.Items != 1 {
 			t.Fatalf("the cap fixture parks %d items, want one", stats.Items)
