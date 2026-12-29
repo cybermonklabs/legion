@@ -305,6 +305,20 @@ func (write *runReportWrite) reportPullIdentity(pull *report.ResultPullRequest, 
 	placement := launch.Placement
 	if pull == nil && placement != nil && placement.Repository != "" && placement.PullRequest > 0 {
 		pull = &report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest}
+		if !requireIdentity {
+			err := write.tx.QueryRow(write.request.Context(), `
+				select replacement.number from pull_request_heads original
+				join pull_request_heads replacement on replacement.repo = original.repo
+				  and replacement.head_ref = original.head_ref and replacement.issue_key = original.issue_key
+				where original.repo = $1 and original.number = $2 and original.issue_key = $3
+				  and original.state = 'closed' and replacement.state = 'open'
+				  and replacement.attribution_complete
+				order by replacement.event_at desc, replacement.number desc limit 1`,
+				pull.Repository, pull.Number, write.issue).Scan(&pull.Number)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return workflowstore.ReportPullIdentity{}, err
+			}
+		}
 	}
 	if pull == nil {
 		return workflowstore.ReportPullIdentity{}, nil
