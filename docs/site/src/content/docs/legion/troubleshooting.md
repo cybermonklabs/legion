@@ -2408,7 +2408,7 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   reconcile holds those roots. When it does not answer, the reconcile waits for the last message of
   the whole stream, which can hold the roots longer (WARN line `where the Dispatch consumer's stored
   messages end is not known`). A subject that holds no message is no fault, but NATS answers its read
-  with an error code, so each reconcile's read writes one error line `envoy.jetstream_api_error` with
+  with an error code, so each reconcile's read writes one line `envoy.jetstream_api_error` with
   `family=STREAM.MSG.GET` and `code=10037` for each such subject.
 
 ## A message the intake gave up
@@ -2422,8 +2422,14 @@ minutes. When a retry calls for a longer wait, the daemon waits that long. Each 
 writes one warning, which carries the failure's `error`, the wait (`retry_in`), JetStream's count
 of the message's deliveries (`delivered`), and the message's `subject` and `stream_seq`. Search for
 `retry_in` and `delivered` together to find every one of them, because the warning's message is
-the step that failed. A Dispatch event takes these four steps
-before every other step, for its read-back
+the step that failed.
+
+An event of an issue goes to the daemon's issue worker. When the worker fails, the warning is
+`intake: the issue worker could not settle the notification`, with `issue`, `revision`, `event` and
+`error`. It carries no `retry_in`: the event comes again after the same short delay each time.
+
+A Dispatch event that the issue worker does not take, such as one of a project, takes these four
+steps before every other step, for its read-back
 ([A Dispatch event that Dispatch does not store](#a-dispatch-event-that-dispatch-does-not-store)):
 
 - `read whether the Dispatch fact is applied`: the daemon's database did not answer whether the
@@ -2437,10 +2443,7 @@ before every other step, for its read-back
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
 
-The daemon then settles the events of the same issue that it gave up before, and logs
-`settle the issue's given-up earlier events` when that fails. After it comes the preparation that
-failed, `prepare the issue's repository` or `prepare the review's issue`, or `retryable intake
-processing failure` for a failure in the transaction.
+A failure in the transaction that applies a message logs `retryable intake processing failure`.
 
 A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
 own:

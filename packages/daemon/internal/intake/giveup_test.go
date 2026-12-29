@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -152,6 +153,56 @@ func TestAMessageThatNeverFailedIsAcknowledgedUnappliedWithoutTheStore(t *testin
 	}
 	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
 		t.Fatalf("the message asked %d acks, %d terms and naks %v, want one ack", acks, terms, naks)
+	}
+}
+
+// lostBeginPool loses its first transaction once lose is closed, as a dead connection does, and
+// passes every later one on.
+type lostBeginPool struct {
+	store.TxPool
+	begins        atomic.Int32
+	reached, lose chan struct{}
+}
+
+func (p *lostBeginPool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if p.begins.Add(1) > 1 {
+		return p.TxPool.BeginTx(ctx, options)
+	}
+	close(p.reached)
+	<-p.lose
+	return nil, errors.New("the connection is dead")
+}
+
+func TestADeleteLostAfterAnotherDeliverySettledTheMessageLeavesNoOpenFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(time.Now()))
+	consumer := dispatchConsumerName(run.spec.Project)
+	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 1, time.Now())
+	consumeDelivery(ctx, first, run, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails }))
+	if _, found := intakeRecordOf(t, pool, consumer, 1); !found {
+		t.Fatal("UNKNOWN: the event left no open failure, so this case tests nothing")
+	}
+
+	slow := run
+	lost := &lostBeginPool{TxPool: run.pool, reached: make(chan struct{}), lose: make(chan struct{})}
+	slow.pool = lost
+	earlier, later := first.deliveredAgain(2), first.deliveredAgain(3)
+	left := make(chan bool, 1)
+	go func() {
+		left <- slow.acknowledgeUnapplied(ctx, earlier, &earlier.metadata, decodedMessage{Source: "dispatch"})
+	}()
+	testwait.Receive(t, "the earlier delivery to reach its delete", lost.reached)
+	if !run.acknowledgeUnapplied(ctx, later, &later.metadata, decodedMessage{Source: "dispatch"}) {
+		t.Fatal("the later delivery was not acknowledged")
+	}
+	close(lost.lose)
+	if testwait.Receive(t, "the earlier delivery to end", left) {
+		t.Error("the earlier delivery left its consumer though its delete was lost")
+	}
+	if failure, found := intakeRecordOf(t, pool, consumer, 1); found {
+		t.Errorf("the settled event has an open failure again, which the sweep gives up: %+v", failure)
 	}
 }
 
