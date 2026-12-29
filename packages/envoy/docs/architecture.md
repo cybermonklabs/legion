@@ -502,7 +502,7 @@ holder (`writeGrantGuardRefusal`, `store.ErrRoleClaimRevisionMismatch`, `store.E
 agent subject carries the envelope's `holder_epoch` from the claim its resolution read
 (`envelopeHolderEpoch`, which leaves an epoch past the `int64` range off rather than wrap it): the
 role lane's forward (`roleForward.forwarded`, `cmd/listener/role_lane.go`), the publish route's
-(`roleSend.forwarded` and `sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
+(`sendToRole`, `cmd/listener/confirmed.go`), the delivery path's
 (`resolveRoleForward`, `cmd/listener/delivery.go`), the kept lane walk's
 (`cmd/listener/role_keep.go`), and a role-marked send to the target that holds the role
 (`sendHandler` and `resolveMarkedKeepSend`, `cmd/listener/send_role.go`). The relay's notice in
@@ -754,13 +754,15 @@ A role-holder read that did not answer, within its cap or the 3.5 s budget, is t
 `GET /v1/roles/<role>` alike, and a key NATS refuses keeps its 413 or 400. Where the read that did
 not answer is the one of the holder's session, the 503 of both routes, of a soft
 `POST /v1/roles/set` and of a send Dispatch marks with the role names the role alone, with no
-session id and no `holder_epoch`, and the listener's log line names the holder (`unresolvedHolder`).
+session id and no `holder_epoch`, to every caller, since that read is also the one that would tell
+whether the caller may see the holder; the listener's log line names the holder (`unresolvedHolder`).
 Once `GET /v1/roles/<role>`, `POST /v1/roles/set` or `POST /v1/roles/set-if-holder` has read the
 claim, each answer of a failure names at most the role, whatever its status, for the same reason,
 and the listener's log line has the session and the cause: where the listener cannot check whether
-the caller may see the holder (`writeHolderUnchecked`), and, with `hideClaimant`, where the claim stands and the claimant's
-credential or scope was not recorded, and where the role's topic was not written on the claimant's
-interest record or not taken back (`store.ClaimantRowError`). The 404 for a lapsed holder and a
+the caller may see the holder, which the answer says of the role (`writeHolderUnchecked`), and, with
+`hideClaimant`, where the claim stands and the claimant's credential or scope was not recorded, both
+of which the answer says, and where the role's topic was not written on the claimant's interest
+record or not taken back (`store.ClaimantRowError`). The 404 for a lapsed holder and a
 claim's 409 are no such failure: each names the holder, with the claim's `holder_epoch` where it has
 one, to a caller that may see that holder.
 On the publish route and on `GET /v1/roles/<role>` a
