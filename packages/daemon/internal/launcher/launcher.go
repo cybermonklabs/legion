@@ -429,6 +429,10 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 			answer = m.stop(command)
 		case shimwire.LauncherRefreshGitHub:
 			answer = m.refreshGitHub(command)
+		case shimwire.AgentSecretsEnrollment:
+			answer = m.agentSecretsEnrollment(command)
+		case shimwire.AgentSecretsToken:
+			answer = m.agentSecretsToken(command)
 		case shimwire.LauncherLeakCheck:
 			answer = m.check.receive(ctx, command, m.logf)
 		case shimwire.WorkspaceWork:
@@ -851,12 +855,17 @@ func (m *manager) sendVolumeReport(report shimwire.LauncherVolumeReport) error {
 func (m *manager) state() error {
 	m.mu.Lock()
 	state := shimwire.LauncherState{LastExit: m.lastExit}
+	var login *AgentLogin
 	if m.child != nil {
 		state.Child = &shimwire.LauncherChild{Generation: m.child.generation, PID: m.child.pid,
 			Agent: m.child.agentRun, AgentSecrets: m.child.agentSecrets}
+		login = m.child.login
 	}
 	writer := m.writer
 	m.mu.Unlock()
+	if login != nil {
+		state.Child.AgentSecrets = login.Identity()
+	}
 	if writer == nil {
 		return nil
 	}
@@ -929,7 +938,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
+	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
+		login.Close()
 		keeper.close()
 		endSession(proxy, dir)
 		return refuse(cause)
@@ -993,7 +1004,9 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)
 	if command.Agent != nil {
+		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, dir: dir, proxy: proxy, keeper: keeper, taskScope: command.TaskScope,
+			login:    login,
 			unproven: make(chan struct{}), done: make(chan struct{}), agentStarted: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()
@@ -1301,6 +1314,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.sweepUntilEnded(active)
 	}
 	active.release()
+	active.login.Close()
 	m.endRoleCommands(active.generation)
 	m.mu.Lock()
 	if m.child == active {

@@ -597,14 +597,6 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if command.Agent.Program != shimwire.AgentProgramClaudeCode {
 		return fmt.Errorf("this launcher runs no agent program %q; it runs %q", command.Agent.Program, agentPrograms)
 	}
-	settings, claude, err := m.agentSettings(command, env, dir)
-	if err != nil {
-		return err
-	}
-	program, err := claudecode.Prepare(claude)
-	if err != nil {
-		return err
-	}
 	life, endRun := context.WithCancel(ctx)
 	m.mu.Lock()
 	active.endRun = endRun
@@ -613,14 +605,38 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 		select {
 		case <-mark.stopped:
 			endRun()
-		case <-active.runEnded:
+		case <-life.Done():
 		}
 	}()
+	running := false
+	defer func() {
+		if !running {
+			endRun()
+			active.login.Close()
+			close(active.runEnded)
+		}
+	}()
+	var err error
+	if env, err = active.login.Open(life, env); err != nil {
+		return fmt.Errorf("open the agent's login: %w", err)
+	}
+	active.agentSecrets = active.login.Identity()
+	settings, claude, err := m.agentSettings(command, env, dir)
+	if err != nil {
+		return err
+	}
+	program, err := claudecode.Prepare(claude)
+	if err != nil {
+		return err
+	}
 	host := &agentHost{m: m, generation: command.Generation, active: active}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	started := make(chan error, 1)
+	running = true
 	go func() {
 		err := m.agentRunner()(life, settings, program, host, daemon)
+		endRun()
+		active.login.Close()
 		m.mu.Lock()
 		if errors.Is(err, agentrun.ErrConversationGone) {
 			code := shimwire.LauncherExitConversationUnknown
