@@ -64,6 +64,9 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
 		return caller{}, false
 	}
+	if s.refuseEndedCaller(w, r, verified) {
+		return caller{}, false
+	}
 	return caller{path: who}, true
 }
 
@@ -99,7 +102,7 @@ type pathAnswer struct {
 	// the database's clock. A caller does not compare it with its own clock: it sends the same request
 	// again until from_path_ended is true.
 	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over.
+	// Whether that time is over, or, where the broker cuts connections, whether those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
@@ -118,7 +121,8 @@ type pathRefusal struct {
 	Change *pathChange `json:"change,omitempty"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends,omitempty"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended,omitempty"`
 }
 
@@ -127,7 +131,8 @@ type recordedPathChange struct {
 	pathChange
 	// From when on no login that was judged by from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded bool `json:"from_path_ended"`
 }
 
@@ -159,7 +164,8 @@ type changedSession struct {
 	Change *pathChange `json:"change"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC.
 	FromPathEnds string `json:"from_path_ends"`
-	// Whether that time is over, by the database's clock.
+	// Whether that time is over by the database's clock, or, where the broker cuts connections, whether
+	// those logins are gone.
 	FromPathEnded *bool `json:"from_path_ended"`
 }
 

@@ -90,6 +90,10 @@ type Decision struct {
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""
 	// for the account BROKER_NATS_ACCOUNT names (admit).
 	Account string
+	// EndUnread is whether the user is let in though nobody could read if its pod or account has ended.
+	// It then lasts unreadEndLife at most, so that the next sign-in asks again: the row that ended the
+	// pod's connections can be finished by now, and no look would find this one.
+	EndUnread bool
 }
 
 const (
@@ -319,8 +323,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
 // names the token's issuer (decideService), unless its pod or its account has ended (Deps.Ended). While
-// that cannot be read every service is refused but the operator's; the connection-cut login is never asked
-// about, since an unread end would then keep ended connections. The operator entry's grant is the writer hold's phase's
+// that cannot be read every other service is refused but the operator's; the connection-cut login gets in too
+// then, since an unread end would else keep ended connections. Both last a minute at most then (loginEnd). The operator entry's grant is the writer hold's phase's
 // (decideOperator), and every other client it would admit is refused while the hold row cannot be read
 // (outsideTheHold), but for the connection-cut login, which is refused while that row reads held and
 // admitted while it cannot be read (decideConnectionCut); each reads the row once, after the
@@ -579,6 +583,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		if err != nil {
 			return Decision{}, err
 		}
+		decision.EndUnread = unread != nil
 		decision.Labels, _ = deps.labelsWhereRead(records...)
 		return decision, nil
 	}
@@ -587,7 +592,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		return Decision{}, err
 	}
 	if entry.Kind == config.NATSConnectionCut {
-		return decideConnectionCut(ctx, deps, *entry, caller, labels)
+		decision, err := decideConnectionCut(ctx, deps, *entry, caller, labels)
+		decision.EndUnread = unread != nil
+		return decision, err
 	}
 	if unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)

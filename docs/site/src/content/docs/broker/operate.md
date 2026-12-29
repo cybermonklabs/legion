@@ -393,6 +393,8 @@ their connections, within 10 seconds of the end. Such an end is a change of a se
 new link of it, or the operator's end of a pod or an account (below). A token, a credential or a sign-in
 that ends leaves its connections until their logins end. The cut is in force once every broker process of the
 stack runs with both settings. An end that was stored before that is not lost: the first look finds it.
+A new link that an older broker gave is not among them, so the answer to a move within 12 minutes of it
+can say too early that the old path has ended.
 
 - **A server that gives no answer** keeps each end open, however long that is, since nobody knows which
   connections it holds. The connections there end within 10 seconds once it goes on. Until then a server
@@ -422,11 +424,15 @@ stack runs with both settings. An end that was stored before that is not lost: t
 | `{"account": "google:<email>", "reason": "<why>"}` | Each token of the account that was made up to now. A token that is made later is let in, so take the leaked key away first |
 
 The answer has the time from which the end counts (`ended_at`) and the number that the log names under
-`ends` (`cut`). The hub refuses such a token as `service_ended` in `broker_nats_callout_decisions_total`.
+`ends` (`cut`). The hub refuses such a token as `service_ended` in `broker_nats_callout_decisions_total`, and the routes
+of the operator and of the move tool answer it 403 `service_ended`. Before you end the last good pod of
+the broker, start another one: an ended one cuts nothing.
 A Kubernetes account is refused with `kubernetes_account`: its good pods would stay out with the bad one
 until each has a new token, which takes most of an hour, so end the one pod. While the ends cannot be
 read, every service is refused as `login_database_unread`, but not the operator and not the broker's own
-login that cuts connections. To let an ended pod in
+login that cuts connections. Each login of those two then lasts one minute at most, and the next one asks
+again, so a long command of the operator can lose its connection. The two groups of routes answer 503 until
+the ends can be read. To let an ended pod in
 again there is no request: delete the pod, and the one that replaces it has another uid.
 
 **What stays, and what a restore must keep.** The ends of pods and accounts stay for ever, in the

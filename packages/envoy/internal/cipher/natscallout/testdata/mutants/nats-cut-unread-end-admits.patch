@@ -3,9 +3,9 @@
 # must fail: TestAnEndedServiceIsRefusedAndAnUnreadEndRefusesAllButTheOperatorAndTheCut/a_service_while_nothing_answers
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -589,7 +589,7 @@
- 	if entry.Kind == config.NATSConnectionCut {
- 		return decideConnectionCut(ctx, deps, *entry, caller, labels)
+@@ -596,7 +596,7 @@
+ 		decision.EndUnread = unread != nil
+ 		return decision, err
  	}
 -	if unread != nil {
 +	if false && unread != nil {

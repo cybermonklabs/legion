@@ -481,10 +481,15 @@ const userLife = natsgrant.CalloutUserLife
 
 const unnamedTimeReserve = 2 * time.Minute
 
-func loginEnd(issued, now, expires time.Time) (time.Time, bool) {
-	left := min(userLife, expires.Sub(now))
+const unreadEndLife = time.Minute
+
+func loginEnd(issued, now time.Time, decision Decision) (time.Time, bool) {
+	left := min(userLife, decision.Expires.Sub(now))
 	if issued.IsZero() {
 		issued, left = now.Truncate(time.Second), left-unnamedTimeReserve
+	}
+	if decision.EndUnread {
+		left = min(left, unreadEndLife)
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 }
@@ -504,7 +509,7 @@ func admit(account string, protected *natsgrant.ProtectedConsumers, req Request,
 	if refused := guard(account, decision); refused != nil {
 		return nil, refused
 	}
-	expires, live := loginEnd(req.IssuedAt, now, decision.Expires)
+	expires, live := loginEnd(req.IssuedAt, now, decision)
 	if !live {
 		return nil, refuse(labelTokenNotLive, "the login has no time left")
 	}
