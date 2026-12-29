@@ -272,20 +272,26 @@ test("a link to a skill whose front matter names claude-envoy is refused, leavin
 
 test("the build refuses a link or a staged copy of a skill whose front matter names its plugin, naming the skill", async () => {
   const repoSkills = join(repoRoot, "skills")
-  for (const plugin of ["claude-envoy", "codex-envoy"] as const) {
+  const claudeEnvoyLinked = skillNames
+  const codexEnvoyLinked: string[] = []
+  const dispatchFronted = [
+    "asking-well",
+    "dispatch-decision-support",
+    "dispatch-first",
+    "dispatch-writing-specs",
+    "spec-statement-review",
+    "using-dispatch",
+  ]
+  const cases: { plugin: "claude-envoy" | "codex-envoy"; linkedNames: string[]; fronted: string[] }[] = [
+    { plugin: "claude-envoy", linkedNames: claudeEnvoyLinked, fronted: dispatchFronted },
+    { plugin: "codex-envoy", linkedNames: codexEnvoyLinked, fronted: [...skillNames, ...dispatchFronted].sort() },
+  ]
+  for (const { plugin, linkedNames, fronted } of cases) {
     const linked = join(scratch, `build-links-${plugin}`, "skills")
     await mkdir(linked, { recursive: true })
-    for (const skill of skillNames) await symlink(join(repoSkills, skill), join(linked, skill))
-    const fronted = [
-      "asking-well",
-      "dispatch-decision-support",
-      "dispatch-first",
-      "dispatch-writing-specs",
-      "spec-statement-review",
-      "using-dispatch",
-    ]
+    for (const skill of linkedNames) await symlink(join(repoSkills, skill), join(linked, skill))
     expect(shippedSkills(plugin, linked, repoSkills).map(([name]) => name)).toEqual(
-      [...skillNames, ...fronted].sort(),
+      [...linkedNames, ...fronted].sort(),
     )
     const [linkedName, copiedName] = fronted as [string, string]
     await cp(join(repoSkills, copiedName), join(linked, copiedName), { recursive: true })
