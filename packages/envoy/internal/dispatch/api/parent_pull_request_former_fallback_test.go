@@ -396,12 +396,14 @@ func TestAnUnscopedFallbackAtAFormerHeadIsVerifiedInTheParentsRetainedListenerRe
 // The read holds one answer for each repository of a commit, so the two rows at eachHeadH1 share
 // one: the fork's own number decides which head the derive loop writes last, and only the number
 // below the parent's puts the fork's answer there. Both numbers are read, so the case does not rest
-// on that order.
+// on that order. What that one subject answers, which is where this branch differs from main's two
+// subjects, is TestOneSubjectAnswersForBothRowsAtAFormerParentHeadTheForkNowHolds, this branch's
+// own.
 //
 // Control: po's recorded pass, which names the fork, stands nowhere.
 //
-// Mutants: the record selection takes a current row of another repository at the commit in place of
-// the admitted former row (M-FormerRowMaskedByCurrent), the bridged former row is dropped as a
+// Mutants: the bridge-admitted former row loses its own record to a current row of another
+// repository at the commit (M-FormerRowMaskedByCurrent), the bridged former row is dropped as a
 // duplicate of the current row at the same commit (M-FormerHeadDedupedByCommitRepo), or the answer
 // of the row whose record verified the fallback is written before the current row's and lost
 // (M-FallbackRowAnswerOverwritten).
