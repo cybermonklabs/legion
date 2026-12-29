@@ -826,9 +826,6 @@
 ["TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut"]	300
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
-["TestAPriorityListAnswersAsTheMergeBaseAnswers"]	300
-["TestAPriorityPageAnswersAsTheGeneralListing"]	300
-["TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex"]	300
 ["TestAPriorityPageRefusesAnAfterItCannotAnswer"]	300
 ["TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsToken"]	300
 ["TestAPrivateProjectsDaemonOpensItsOutageByItsList"]	300
@@ -3235,8 +3232,6 @@
 ["TestNoJobTokenReachesARowThatNeedsAPerson"]	300
 ["TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount"]	300
 ["TestNoLinkNamesAMissingIssue"]	300
-["TestNoListingRequestReadsMoreOnTheGenericPlan"]	300
-["TestNoListingShapeReadsMoreThanMainsText"]	300
 ["TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner"]	300
 ["TestNoMintHoldsLegionStatus"]	300
 ["TestNoProjectReadOrEventCarriesARankOrder"]	300
