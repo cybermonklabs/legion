@@ -4,5 +4,6 @@
   "repo": "acme/widgets",
   "number": 7,
   "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "state": "merged"
+  "state": "merged",
+  "whole": true
 }

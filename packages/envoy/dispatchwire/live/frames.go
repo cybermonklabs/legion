@@ -121,7 +121,7 @@ type DeliveryLiveDelta struct {
 // id the subscription starts after: the page's resume, or the feed's head when the page sent none
 // or its replay cannot cover the gap. ReplayComplete is true when the page resumed from zero or
 // an event still in the log and the replay fits the event and byte bounds. The subscription
-// replays every event after that cursor before it goes live, so the page owes no refresh.
+// replays every event after that cursor before it goes live. GitHub head notices cannot be replayed.
 // No resume, a missing resume event, or a replay past either bound says false.
 type LiveEventsStart struct {
 	Type           string `json:"type"`

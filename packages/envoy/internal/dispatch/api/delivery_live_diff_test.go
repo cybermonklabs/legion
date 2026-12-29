@@ -934,7 +934,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		"event.json":        event,
 		"github_head_changed.json": LiveGitHubHeadChanged{
 			Type: "github_head_changed", Sub: "events-1", Repo: "acme/widgets", Number: 7,
-			Head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", State: "merged",
+			Head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", State: "merged", Whole: true,
 		},
 		"ended.json": liveEnded("events-1", liveEndedBehind),
 		"agent.json": liveAgentFrame("agent-1", agentEventResponder, responderEvent(true)),

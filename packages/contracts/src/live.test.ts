@@ -81,7 +81,7 @@ const SERVER_FRAME_KEYS = {
   events_start: allOf<keyof LiveEventsStart>()(["type", "sub", "since", "replay_complete"]),
   event: allOf<keyof LiveEventFrame>()(["type", "sub", "id", "event"]),
   github_head_changed: allOf<keyof LiveGitHubHeadChanged>()([
-    "type", "sub", "repo", "number", "head", "state",
+    "type", "sub", "repo", "number", "head", "state", "whole",
   ]),
   agent: allOf<keyof LiveAgentFrame>()(["type", "sub", "event", "data"]),
   ended: allOf<keyof LiveEnded>()(["type", "sub", "reason"]),
@@ -323,6 +323,7 @@ test("a GitHub head notice identifies a pull on the live subscription", () => {
     number: 7,
     head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     state: "merged",
+    whole: true,
   } satisfies LiveGitHubHeadChanged);
 });
 
