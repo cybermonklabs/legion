@@ -354,6 +354,35 @@ func TestNewMessagesDoNotKeepTheReadsFromARemovalBehindThem(t *testing.T) {
 	}
 }
 
+// Every cycle breaks off at a read that gets no answer, and a new message arrives before each: the
+// sweep under way still ends where it was to end when it began, since its end moves with the reads
+// that were made and not with those that a cycle had only selected. So the removed low message (1)
+// has its turn once the sweep's own messages are read. Control: an end that moves with the
+// selection takes in each new message, and the reads never come back to it.
+func TestCyclesThatBreakOffDoNotMoveTheEndOfTheirSweep(t *testing.T) {
+	t.Parallel()
+	rig := newPresenceRig(t, bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: 1})
+	const sessionID = "ses_presence_breaks_off"
+	rig.owe(sessionID, presenceStream, 1, 2, 3)
+	for i, want := range []struct {
+		silent  uint64
+		reads   []uint64
+		removed float64
+	}{
+		{2, []uint64{1, 2}, 0},
+		{3, []uint64{3}, 0},
+		{4, []uint64{1}, 1},
+	} {
+		rig.stream.set(bus.StreamPresence{StreamID: presenceStream, FirstSeq: 1, NumDeleted: uint64(i + 1)})
+		rig.stream.failRead(want.silent, natsgo.ErrTimeout)
+		rig.cycle(t)
+		rig.requireReads(t, fmt.Sprintf("cycle %d", i+1), want.reads...)
+		rig.requireRemoved(t, want.removed)
+		rig.stream.remove(1, true)
+		rig.owe(sessionID, presenceStream, uint64(4+i))
+	}
+}
+
 // Over the bus's own reads of a real stream, a batch whose last read gets no answer asks for no
 // final proof, so nothing it found missing counts. Two owed messages (4 and 6) whose reads are never
 // answered stand before two removed ones (5 and 7), and a new hole before each cycle makes every

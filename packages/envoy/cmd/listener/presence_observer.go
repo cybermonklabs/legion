@@ -113,7 +113,7 @@ func (o *presenceObserver) cycle(ctx context.Context) {
 		return
 	}
 	results := o.reads.ReadSequencePresence(ctx, bus.SequenceBinding{StreamID: state.StreamID}, o.nextReads(queue))
-	o.readsEnded(results)
+	o.readsEnded(results, queue[len(queue)-1])
 	waiting := len(queue)
 	var unresolved *bus.SequenceResult
 	for i := range results {
@@ -143,13 +143,10 @@ func (o *presenceObserver) nextReads(queue []uint64) []bus.SequenceTarget {
 	to, _ := slices.BinarySearch(queue, o.sweepTo+1)
 	to = max(from, to)
 	targets := make([]bus.SequenceTarget, 0, min(len(queue), presenceReadLimit))
-	for part, seqs := range [][]uint64{queue[from:to], queue[:from], queue[to:]} {
+	for _, seqs := range [][]uint64{queue[from:to], queue[:from], queue[to:]} {
 		for _, seq := range seqs {
 			if _, silent := o.silent[seq]; len(targets) == cap(targets) || silent && len(targets) > 0 {
 				return targets
-			}
-			if part > 0 {
-				o.sweepTo = queue[len(queue)-1]
 			}
 			targets = append(targets, bus.SequenceTarget{Sequence: seq})
 		}
@@ -157,8 +154,11 @@ func (o *presenceObserver) nextReads(queue []uint64) []bus.SequenceTarget {
 	return targets
 }
 
-func (o *presenceObserver) readsEnded(results []bus.SequenceResult) {
+func (o *presenceObserver) readsEnded(results []bus.SequenceResult, highest uint64) {
 	for _, result := range results {
+		if result.Sequence <= o.readTo || result.Sequence > o.sweepTo {
+			o.sweepTo = highest
+		}
 		o.readTo = result.Sequence
 		if !result.Answered {
 			o.silent[result.Sequence] = struct{}{}
