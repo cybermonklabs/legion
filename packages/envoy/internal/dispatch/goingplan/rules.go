@@ -74,6 +74,8 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		if _, named := args["comment"]; named {
 			return refusal("argument %q has no registered thread operation", "comment")
 		}
+	case projectCreate, projectUpdate, projectAccess, projectMember, memberKind:
+		return settingArgumentProblem(tool.Spec.Name, args)
 	}
 	return nil
 }

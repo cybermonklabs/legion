@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  A command-bar plan row can be of class `setting`: a change to a project, to who owns it and who sees it, or to whether a person is a full member. The bar plans a project's create, its default assignee, default repository and proven-sessions setting, a transfer of the project or a change of its visibility, naming a person on its list or taking them off, and a person's member kind. Each row reads its target through the person's own visibility, calls the route the person's own click takes, and waits for the person's approval whatever the run's mode.
+time: 2026-12-29T12:05:57Z
+custom:
+  Issue: INFRA-1588

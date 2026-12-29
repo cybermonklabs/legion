@@ -150,6 +150,9 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				return goingPlanPermission(err)
 			}
 		}
+	case "dispatch_project", "dispatch_project_update", "dispatch_project_access",
+		"dispatch_project_member", "dispatch_member_kind":
+		return b.settingPermitted(ctx, change)
 	default:
 		return goingplan.Refusal{Reason: "the operation has no plan authority check"}
 	}
@@ -421,13 +424,9 @@ func (b *planBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 		}
 		return json.Marshal(issue)
 	case "project":
-		key, err := b.project(ctx, ref)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(struct {
-			Key string `json:"key"`
-		}{key})
+		return b.projectSettings(ctx, ref)
+	case "person":
+		return b.personMembership(ctx, ref)
 	case "ask", "ask_followers":
 		ask, err := b.ask(ctx, ref)
 		if err != nil {

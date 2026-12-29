@@ -41,6 +41,9 @@ type Tool struct {
 
 // Lookup returns a bound tool. A write awaiting a v2 route has a nil route slice.
 func Lookup(name string) (Tool, bool) {
+	if tool, bound := settingTool(name); bound {
+		return tool, true
+	}
 	index, found := specIndex[name]
 	if !found {
 		return Tool{}, false

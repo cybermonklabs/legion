@@ -142,12 +142,6 @@ var goingPersonRoutesNotBuiltYet = map[string]string{
 
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": "agree with a decision",
 
-	"PUT /api/v2/members/{email}":                                       "projects and their members",
-	"PUT /api/v2/projects/{key}/access":                                 "projects and their members",
-	"PUT /api/v2/projects/{key}/access/persons/{email}":                 "projects and their members",
-	"DELETE /api/v2/projects/{key}/access/persons/{email}":              "projects and their members",
-	"POST /api/v2/projects":                                             "projects and their members",
-	"PATCH /api/v2/projects/{key}":                                      "projects and their members",
 	"PUT /api/v2/settings/new-issue":                                    "projects and their settings",
 	"DELETE /api/v2/settings/new-issue":                                 "projects and their settings",
 	"PUT /api/v2/settings/delivery":                                     "projects and their settings",

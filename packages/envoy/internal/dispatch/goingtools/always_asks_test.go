@@ -7,15 +7,10 @@ import (
 
 // TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead: an operation marked alwaysAsks carries
 // AlwaysAsks through both ways a reader gets a bound operation, Writes and Lookup, so the
-// approval modes decide by that field and never by the operation's name. The same walk over the
-// unmarked table is the control: it must find the field false everywhere.
+// approval modes decide by that field and never by the operation's name. Every operation of
+// the setting class says so, and no other operation does; marking one that does not is the
+// control that both readers answer from the table and not from a list of their own.
 func TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead(t *testing.T) {
-	const marked = "dispatch_claim"
-	held, bound := fieldWrites[marked]
-	if !bound {
-		t.Fatalf("%s is no entry of fieldWrites, so the test marks nothing", marked)
-	}
-
 	asksInWrites := func() []string {
 		var names []string
 		for _, tool := range Writes() {
@@ -25,21 +20,34 @@ func TestAnOperationThatAlwaysAsksSaysSoWhereverItIsRead(t *testing.T) {
 		}
 		return names
 	}
+	var settings []string
+	for _, tool := range Writes() {
+		if tool.Class == Setting {
+			settings = append(settings, tool.Spec.Name)
+		}
+	}
+	if len(settings) == 0 {
+		t.Fatal("no operation is of the setting class, so the walk below asserts nothing")
+	}
+	if names := asksInWrites(); !slices.Equal(names, settings) {
+		t.Fatalf("Writes reports %v as always asking, want the setting operations %v", names, settings)
+	}
 
-	if names := asksInWrites(); len(names) != 0 {
-		t.Fatalf("Writes reports %v as always asking before the test marks anything", names)
+	const marked = "dispatch_claim"
+	held, bound := fieldWrites[marked]
+	if !bound {
+		t.Fatalf("%s is no entry of fieldWrites, so the test marks nothing", marked)
 	}
 	if tool, found := Lookup(marked); !found || tool.AlwaysAsks {
 		t.Fatalf("Lookup(%s) = %+v (found %v), want it bound and not always asking before the test marks it", marked, tool, found)
 	}
-
 	asks := held
 	asks.alwaysAsks = true
 	fieldWrites[marked] = asks
 	t.Cleanup(func() { fieldWrites[marked] = held })
 
-	if names := asksInWrites(); !slices.Equal(names, []string{marked}) {
-		t.Errorf("Writes reports %v as always asking, want %s alone", names, marked)
+	if names := asksInWrites(); !slices.Contains(names, marked) {
+		t.Errorf("Writes reports %v as always asking, want %s among them", names, marked)
 	}
 	if tool, found := Lookup(marked); !found || !tool.AlwaysAsks {
 		t.Errorf("Lookup(%s) = %+v (found %v), want it to say that it always asks", marked, tool, found)

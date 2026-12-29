@@ -87,6 +87,10 @@ func Translate(ctx context.Context, lookups Lookups, row Row) ([]Call, error) {
 			value = change.issue.Key
 		case "ask":
 			value = change.ask.ID
+		case "project":
+			value = change.project
+		case "person":
+			value = change.person
 		case goingtools.CallerSession:
 			value = lookups.SessionID
 		}
@@ -150,9 +154,12 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 		if err != nil {
 			return err
 		}
-		if tool.Class == goingtools.CreatePlain {
+		switch tool.Class {
+		case goingtools.CreatePlain:
 			item = change.project
-		} else {
+		case goingtools.Setting:
+			item = settingItem(change)
+		default:
 			item, issue = change.issue.Key, change.issue.Key
 		}
 	}
@@ -207,11 +214,14 @@ func readPlanIssue(ctx context.Context, lookups Lookups, reference string) (issu
 }
 
 type fieldChange struct {
-	route   goingtools.Route
-	body    map[string]any
-	issue   issueSnapshot
-	ask     askTarget
-	project string
+	route    goingtools.Route
+	body     map[string]any
+	issue    issueSnapshot
+	ask      askTarget
+	project  string
+	person   string
+	settings projectSnapshot
+	member   personSnapshot
 }
 
 func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args map[string]any, preview bool) (fieldChange, error) {
@@ -259,6 +269,10 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 			for from, to := range change.route.BodyArguments {
 				change.body[to] = args[from]
 			}
+		}
+	case goingtools.Setting:
+		if err := readSettingTarget(ctx, lookups, tool, args, &change); err != nil {
+			return change, err
 		}
 	default:
 		return change, refusal("%q has no field translation", row.Tool)
