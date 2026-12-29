@@ -65,6 +65,9 @@ type readsOneIssue struct {
 	refreshed time.Duration
 	// fill is the rows the fill's refreshes read.
 	fill int
+	// f is the fixture refreshesAfterTheFill sent TL-1's event with. refreshesFollowTheViews sends
+	// TL-2's visit with it, so that send carries TL-1's event again, as one case did.
+	f *timelineFixture
 }
 
 // readsOneIssueParts are the case's parts, in their order, by test name.
@@ -272,19 +275,28 @@ func (v *readsOneIssue) refreshesAfterTheFill() {
 	if one*100 >= fill {
 		t.Errorf("a refresh after one new event read %d rows, the fill %d: want under a hundredth", one, fill)
 	}
+	// refreshesFollowTheViews sends TL-2's visit with this same fixture, which keeps TL-1's event:
+	// its send gives the refresh an event it has already stored beside the new one, as the one
+	// case did.
+	v.f = f
 }
 
 // refreshesFollowTheViews checks TL's stored rows against the live views after the fill, and that
 // a new visit no refresh stored makes them differ.
 func (v *readsOneIssue) refreshesFollowTheViews() {
 	t, store := v.t, v.store
-	// The event numbers go on from those the part before it sent.
-	f := newTimelineFixture(t)
-	f.event = 95001
+	// The fixture of the part before it, which still holds TL-1's event: send publishes every
+	// event the fixture has made, so this send gives the refresh TL-1's event again beside TL-2's
+	// new one. A fresh fixture here would send TL-2's event alone and lose that shape.
+	f := v.f
+	f.t = t
 	if stored, live := storedAndLive(t, store); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views':\nstored %s\n  live %s", stored, live)
 	}
 	f.comment("TL-2", "2026-12-11T09:20:00Z", farm, "Stage started: writer tl-2-writer\nSession: ses_w2\nModel: model-a")
+	if len(f.publish) != 2 {
+		t.Errorf("the send publishes %d events, want TL-1's event again and TL-2's new one", len(f.publish))
+	}
 	f.send(store)
 	if stored, live := storedAndLive(t, store); stored == live {
 		t.Errorf("control: TL's stored visits and segments equal the live views' after a new visit of TL-2 no refresh stored")
