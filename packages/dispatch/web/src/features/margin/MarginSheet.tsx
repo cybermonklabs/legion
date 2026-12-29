@@ -355,8 +355,8 @@ export function MarginSheet({
           {covered ? null : (
             <>
               <div className={`flex items-center justify-between border-b ${borderDefault}`}>
-                <Tabs onValueChange={(name: MarginTab) => tab.set(name)} value={tab.value}>
-                  <TabList activateOnFocus={false} className="border-b-0">
+                <Tabs onValueChange={tab.set} value={tab.value}>
+                  <TabList lineBelow={false}>
                     {(owner?.kind === "document"
                       ? (["comments"] as MarginTab[])
                       : owner?.kind === "issue"
