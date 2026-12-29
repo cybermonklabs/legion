@@ -50,7 +50,7 @@ func TestRunSelfHealthMonitor_ResetsTheRestartCountWhenARepairLeavesOnlyAMissing
 			}
 
 			missing := &missingBuckets{}
-			caches := listenerCaches(registry, nil, nil, missing)[:2]
+			caches := listenerCaches(oneConnection(client), registry, nil, nil, missing)[:2]
 			var logs logtest.Buffer
 			logger := logging.NewWithWriter("test", &logs)
 			var lastProbe, lastRebuild atomic.Pointer[error]
