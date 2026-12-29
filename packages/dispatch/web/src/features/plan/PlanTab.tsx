@@ -13,7 +13,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { blockPointers } from "../doc/block-pointers";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
-import { addAskedReference } from "../issue-page/row-references";
+import { addAskedReference } from "../refs/asked-references";
 import { withBlock } from "../refs/block-reference";
 import { postDeletion } from "../refs/post-marks";
 import { BlockReferences } from "../refs/ReferencedBy";

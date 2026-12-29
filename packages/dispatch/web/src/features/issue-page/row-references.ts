@@ -9,7 +9,6 @@ import { citedPostName, citesPost } from "../refs/post-citation";
 import { editedName } from "../refs/post-marks";
 import type { KnownReferences } from "../refs/reference-names";
 import {
-  buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
   parseNodeReference,
@@ -121,16 +120,6 @@ export function citedReferences(text: string, extent: TextExtent = {}): string[]
   }
   for (const key of needs.keys) cited.add(`dispatch://${key}`);
   return [...cited];
-}
-
-export function addAskedReference(asked: Set<string>, reference: string): void {
-  const route = parseNodeReference(reference);
-  // The server refuses a whole lookup for one address it holds no node for, such as a default task.
-  if (route === undefined) return;
-  asked.add(reference);
-  if (route.kind === "spec" && route.block === undefined) {
-    asked.add(buildDispatchReference({ key: route.key, kind: "issue" }));
-  }
 }
 
 const ISSUE_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[1-9][0-9]*)$/u;
