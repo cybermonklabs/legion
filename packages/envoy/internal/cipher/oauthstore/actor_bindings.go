@@ -36,7 +36,11 @@ func readActorBinding(row pgx.Row) (ActorBinding, error) {
 }
 
 // RegisterActorBinding stores the registrar's grant and takes the session name for holder in
-// the same transaction, including on an exact retry. It returns any displaced live holder.
+// the same transaction, including on an exact retry. Every call, a retry whose insert wrote nothing
+// among them, then reads the session's live binding and compares it with b: when there is none, or
+// it differs in actor, generation, registrar, owner, thumbprint, person, project scope or projects,
+// the call is refused ErrActorBindingUnavailable and takes no name. It returns the stored binding
+// and any displaced live holder.
 func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder string) (ActorBinding, string, error) {
 	ctx, err := s.BeginTX(ctx)
 	if err != nil {
@@ -53,7 +57,6 @@ func (s *Store) RegisterActorBinding(ctx context.Context, b ActorBinding, holder
 	if err != nil {
 		return ActorBinding{}, "", fmt.Errorf("register actor binding: %w", err)
 	}
-	// Read and compare the row even on a retry. A conflicting write never changes its key or grant.
 	stored, err := s.ActorBindingForSession(ctx, b.Session)
 	if err != nil {
 		return ActorBinding{}, "", err
