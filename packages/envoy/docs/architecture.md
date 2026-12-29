@@ -1282,7 +1282,12 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   Each judges by its own copy whether an answer has anything to write, and it brings that copy up to date with each notice that it tells (`session.KnownSessions.UpdateExpiry`).
 
 - **Mail that names a session:** a message on a per-session form is owed to the session that it names and to no other, whatever a follow covers, and one under a form's prefix that names no session is owed to nobody, as in delivery (`expiryReach.takes`).
-- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), a message whose sender gave it a shorter `Nats-TTL`, and the reference of a CI copy, whose body lives in a stream of its own; a whole CI message counts.
+- **What the walk leaves out:** the listener's own lanes, a message on the wake or notice lane that delivery refuses (`bus.LaneMessageRefusal`), and a message whose sender gave it a shorter `Nats-TTL`.
+- **CI copies:** the reference of a CI copy is owed like any other message, except to a session whose follows also take the receipt stored behind it.
+  The receipt names the same delivery, so it alone is owed to that session, by the walk (`expiryReach.owes`) and by the relay's memory of unanswered mail (`sessionRelays.takeExpiry`).
+  A follow of the receipt counts there only where it was made before the reference was stored.
+  The relay asks the same once the copy's body is gone (`sessionRelays.resolveCICopy`): behind a receipt it drops the reference in silence, and any other session gets the message without its body (`contracts.GitHubCICopyWithoutBody`).
+  That message has the copy's own source, event id and dedupe key, so a host that has handled the copy whole shows nothing.
 
 ### Gap notices
 
