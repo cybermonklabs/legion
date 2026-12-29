@@ -4,7 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -431,6 +435,100 @@ func TestAClientsCloseDuringARoomsLoadFailsNoRoom(t *testing.T) {
 			requireText(t, service, artifactID, "Charlie paragraph.\n")
 		})
 	}
+
+	t.Run("a joined write setting its load wait", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		logs, logger := testLogger(slog.LevelInfo)
+		service, artifactID := newTestServiceTo(t, logger)
+		service.settle = stagedAhead
+		seedServiceText(t, service, artifactID, "Alpha paragraph.\n")
+		closeDocumentRoom(t, service, artifactID)
+		if _, err := service.store.Pool.Exec(ctx, `
+			create schema load_wait;
+			create function load_wait.current_setting(text) returns text language plpgsql as $$
+			begin
+				perform 1 from public.doc_guarded_ranges limit 0;
+				return pg_catalog.current_setting($1);
+			end $$`); err != nil {
+			t.Fatalf("hold the load-wait setting on doc_guarded_ranges: %v", err)
+		}
+		holder, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer holder.Rollback(ctx)
+		if _, err := holder.Exec(ctx, `lock table doc_guarded_ranges in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		client, endClient := context.WithCancel(ctx)
+		defer endClient()
+		answered, served := make(chan error, 1), make(chan struct{})
+		handler := accesslog.HandlerOn("/load", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			run := func() error {
+				tx, err := service.store.Pool.Begin(r.Context())
+				if err != nil {
+					return err
+				}
+				defer tx.Rollback(context.Background())
+				if _, err := tx.Exec(r.Context(), `set local search_path = load_wait, pg_catalog, public`); err != nil {
+					return err
+				}
+				joined, ledger := service.Join(r.Context(), tx)
+				defer ledger.Discard()
+				_, err = service.ApplyOps(joined, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, alice, nil)
+				return err
+			}
+			err := run()
+			if !accesslog.ClosedByClient(w, err) {
+				t.Errorf("the canceled joined load was not read as the client's close: %v", err)
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+			answered <- err
+		}), nil, logger, nil)
+		go func() {
+			defer close(served)
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(client, http.MethodPost, "/load", nil))
+		}()
+		if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+			t.Fatalf("%d statements wait on the load-wait setting, want one", waiting)
+		}
+		var statement string
+		if err := holder.QueryRow(ctx, `
+			select query from pg_stat_activity
+			where pg_backend_pid() = any(pg_blocking_pids(pid)) and datname = current_database()`).Scan(&statement); err != nil {
+			t.Fatalf("read the blocked load-wait statement: %v", err)
+		}
+		if !strings.Contains(statement, "set_config('idle_in_transaction_session_timeout'") {
+			t.Fatalf("the blocked statement is %q, want the first AllowIdleDuring statement", statement)
+		}
+		endClient()
+		err = testwait.Receive(t, "the canceled joined load", answered)
+		testwait.Receive(t, "the joined load's access line", served)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, errWaitingTransaction) {
+			t.Errorf("the canceled load-wait statement answered %v, want cancellation and the waiting transaction's error", err)
+		}
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.Code != "57014" {
+			t.Errorf("the canceled load-wait statement answered %v, want its PostgreSQL 57014", err)
+		}
+		if failure := service.roomFailure(artifactID); failure != nil {
+			t.Errorf("the canceled waiting transaction failed its document room: %v", failure)
+		}
+		if failures := logs.Lines("dispatch: a document room failed"); failures != "" {
+			t.Errorf("the canceled waiting transaction logged a room failure:\n%s", failures)
+		}
+		line := logs.Lines(accesslog.Message)
+		if !strings.Contains(line, fmt.Sprintf("status=%d", accesslog.StatusClientClosed)) {
+			t.Errorf("the canceled joined load's access line is %q, want 499", line)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Charlie"}}, alice, nil); err != nil {
+			t.Fatalf("the write after the canceled waiting transaction: %v", err)
+		}
+		requireText(t, service, artifactID, "Charlie paragraph.\n")
+	})
 }
 
 func TestAClientsCloseWhileOnLoadDocumentReadsIsLoggedAsCanceled(t *testing.T) {
