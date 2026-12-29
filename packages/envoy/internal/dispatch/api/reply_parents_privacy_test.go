@@ -267,7 +267,7 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 
 	event := model.Event{Type: "message.edited", Payload: json.RawMessage(
 		`{"id":"` + questions["v1"] + `","in_reply_to":null,"deliveries":[{"attempt":1,"reply_id":"` + answers["v1"] + `"},{"attempt":2,"reply_id":"` + shownComment + `"}]}`)}
-	reader, err := rig.served.newEventReader(t.Context(), viewer, 1, func(int) model.Event { return event })
+	reader, err := rig.served.newEventReader(t.Context(), model.Actor{}, viewer, 1, func(int) model.Event { return event })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func TestADeliveryIsReadWithoutItsHiddenAnswer(t *testing.T) {
 			if reader.sees {
 				want = encode(answers["v1"])
 			}
-			projection, err := rig.served.newEventReader(t.Context(), reader.viewer, 1, func(int) model.Event { return event })
+			projection, err := rig.served.newEventReader(t.Context(), model.Actor{}, reader.viewer, 1, func(int) model.Event { return event })
 			if err != nil {
 				t.Fatal(err)
 			}

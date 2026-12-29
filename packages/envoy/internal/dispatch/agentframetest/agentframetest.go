@@ -245,7 +245,7 @@ const notForLimited = "settings.project_default_assignee.updated"
 // uncovered are the event types that no Place holds, and the reason.
 var uncovered = map[string]string{
 	"user_agent_state.updated":  ownMark,
-	"user_state.updated":        ownMark,
+	"user_state.updated":        "its pins name items, no agent, and TestAnotherPersonReadsOnlyThePinsWhoseItemTheyFind keeps each to its readers",
 	"user_thread_state.updated": ownMark,
 }
 

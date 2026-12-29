@@ -245,7 +245,8 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 // eventReader counts the references of each ask again for its subscriber: the feed reads an event
 // once for all of them, and that count holds the references of every project.
 func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
-	reader, err := d.server.newEventReader(d.ctx, viewer, count, eventAt)
+	who, _ := model.SocketReader(d.ctx)
+	reader, err := d.server.newEventReader(d.ctx, who, viewer, count, eventAt)
 	if err != nil || reader.everyRow {
 		return reader, err
 	}
@@ -265,7 +266,6 @@ func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventA
 		return reader, nil
 	}
 	slices.Sort(asks)
-	who, _ := model.SocketReader(d.ctx)
 	batch := &pgx.Batch{}
 	reader.askCounts = map[string]int{}
 	if err := refs.QueueAskBacklinkCounts(d.ctx, batch, who, slices.Compact(asks), reader.askCounts); err != nil {
@@ -279,7 +279,7 @@ func (d *socketEventDelivery) eventReader(viewer model.Viewer, count int, eventA
 }
 
 func liveEventNeedsProjection(event model.Event) bool {
-	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() || event.Type == model.CheckStateChangedEventType ||
+	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() || event.Type == model.CheckStateChangedEventType || event.Type == issueMarkEvent ||
 		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
