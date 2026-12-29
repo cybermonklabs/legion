@@ -5,6 +5,8 @@ body: |-
   Refused mailbox writes retain same-stay and same-log coverage across waiting copies and gaps.
   Reject private-list values outside Dispatch's stored form, and add independent fault controls
   for routing, marker identities, refusal floors, pull budgets and stored row fields.
+  Preserve the slice's first place in began, and route Dispatch's direct lane along the
+  replacement chain under the final session's rights.
 time: 2026-12-29T21:00:00Z
 custom:
   Issue: INFRA-8633

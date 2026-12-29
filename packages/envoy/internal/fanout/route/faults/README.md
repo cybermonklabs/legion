@@ -40,5 +40,12 @@ Each row with such a hash fails, `a gap` among them, since its id is not 64 lowe
 `dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest.
 `TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
 
+`dispatch-lane-no-chain.patch` sends Dispatch's direct mail only to the named session instead of following its replacement chain.
+`TestDispatchLaneFollowsTheChainAtTheLogPlace` must fail after the handover while the earlier mail still reaches the original session.
+
+`dispatch-lane-no-project-dropped.patch` drops the form with no project, and `dispatch-lane-ignores-scope.patch` bypasses the scope judgement for the project form.
+`TestDispatchLaneUsesEachRegisteredMailboxScope` applies both forms to two registered contexts using the same scope judge as an ordinary project copy.
+The project form reaches only its permitted context; the form with no project reaches both.
+
 `unsafe-too-large-summary.patch` keeps a summary when another project's absence cannot be established.
 `TestTooLargeWordKeepsOnlyASafeSummary` must fail.

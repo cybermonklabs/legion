@@ -22,7 +22,7 @@ func copyRow() native.FanoutRow {
 }
 
 func placeAt(logSeq uint64) native.FanoutPlace {
-	return native.FanoutPlace{LogID: "log", LogSeq: logSeq, LogAt: 1798000000000000000, MailboxID: "mailbox"}
+	return native.FanoutPlace{LogID: "log", LogSeq: logSeq, LogAt: 1798000000000000000, Began: native.FanoutBegan{LogID: "log", LogSeq: logSeq}, MailboxID: "mailbox"}
 }
 
 func clusterState(t *testing.T) (*State, bus.KeyValue, nats.JetStreamContext) {
@@ -131,6 +131,34 @@ func TestPlaceConditionFencesFormerOwner(t *testing.T) {
 	}
 	if storedMsg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) != "$KV.envoy_fanout.owner.0" {
 		t.Fatalf("place uses wrong condition: %v", storedMsg.Header)
+	}
+}
+
+func TestLaterPlaceKeepsTheFirstBegan(t *testing.T) {
+	s, kv, _ := clusterState(t)
+	ctx := context.Background()
+	owner, answer, err := s.TakeOwner(ctx, 0, "first", 0)
+	if err != nil || answer.Outcome != Stored {
+		t.Fatalf("first owner: %+v, %v", answer, err)
+	}
+	first := placeAt(10)
+	if answer, err := s.WritePlace(ctx, 0, first, owner); err != nil || answer.Outcome != Stored {
+		t.Fatalf("first place: %+v, %v", answer, err)
+	}
+	s = New(kv)
+	owner, answer, err = s.TakeOwner(ctx, 0, "second", owner.Revision)
+	if err != nil || answer.Outcome != Stored {
+		t.Fatalf("second owner: %+v, %v", answer, err)
+	}
+	second := placeAt(20)
+	second.LogID = "another-log"
+	second.Began = native.FanoutBegan{LogID: second.LogID, LogSeq: second.LogSeq}
+	if answer, err := s.WritePlace(ctx, 0, second, owner); err != nil || answer.Outcome != Stored {
+		t.Fatalf("second place: %+v, %v", answer, err)
+	}
+	got, _, err := s.ReadPlace(ctx, 0)
+	if err != nil || got.LogID != second.LogID || got.LogSeq != 20 || got.Began != first.Began {
+		t.Fatalf("later place changed began: place=%+v want=%+v err=%v", got, first.Began, err)
 	}
 }
 

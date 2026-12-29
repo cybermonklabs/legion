@@ -73,6 +73,9 @@ _CONTROLS = [(
     ("size-before-cut", "TestRecipientCutPrecedesTheSizeDecision", "recipient cut became too_large:"),
     ("dispatch-lane-not-copied", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [], want [ses_a]"),
     ("dispatch-lane-by-interest", "TestDispatchLaneNamesOnlyItsDirectRecipient", "Dispatch lane direct copies = [ses_b], want [ses_a]"),
+    ("dispatch-lane-no-chain", "TestDispatchLaneFollowsTheChainAtTheLogPlace", "Dispatch lane did not follow handover:"),
+    ("dispatch-lane-no-project-dropped", "TestDispatchLaneUsesEachRegisteredMailboxScope", "Dispatch lane mailbox scope for no-project: got [], want [ctx-with-project ctx-without-project]"),
+    ("dispatch-lane-ignores-scope", "TestDispatchLaneUsesEachRegisteredMailboxScope", "Dispatch lane mailbox scope for project: got [ctx-with-project ctx-without-project], want [ctx-with-project]"),
     ("unsafe-too-large-summary", "TestTooLargeWordKeepsOnlyASafeSummary", "too_large summary = \"a summary\", want \"\""),
 ]
 

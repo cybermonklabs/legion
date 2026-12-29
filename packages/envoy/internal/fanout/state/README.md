@@ -7,6 +7,10 @@ The bucket must allow per-message TTL; places and owner claims carry none.
 `WritePlace` conditions on the answered owner's revision with the owner key's full KV subject, not the place key's revision.
 A new owner therefore fences a former owner's late place write at the server.
 Place and owner writes within one handle share the owner key's turn.
+Before writing, `WritePlace` reads the stored place under that same turn.
+It sets `began` to the first place's log identity and number, then preserves the stored value across later places and owner changes.
+`TestLaterPlaceKeepsTheFirstBegan` changes both the owner and the current log identity before the second write.
+`faults/began-from-current-place.patch` resets `began` to that second place and must fail the test.
 
 `ReadRow`, `ReadPlace` and `ReadOwner` read the bucket's stream leader, never a direct-get replica.
 A missing key is returned as `nats.ErrKeyNotFound`.

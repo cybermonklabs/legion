@@ -792,54 +792,12 @@ func TestAListWhoseChainBrokeGivesAGap(t *testing.T) {
 	})
 }
 
-func TestABucketLostSessionGetsAGapBeforeItsFirstCopy(t *testing.T) {
+func TestASessionNewToFanoutComparesNoEarlierEntry(t *testing.T) {
 	t.Parallel()
-	t.Run("with an entry loaded at the start", func(t *testing.T) {
-		t.Parallel()
-		w := newWorld(t)
-		listedAt := start.Add(-time.Hour).UnixNano()
-		w.s.Load([]ListEntry{{Session: "ses_a", Kind: EntryList, Rights: rights("ctx-a"), Change: 2, Seq: 3, StoredAt: listedAt, WriteID: "write-3"}})
-		w.s.BucketLost("ses_a")
-		w.seq = 4
-		v := w.send(dispatchA)
-		if got := copied(v); !slices.Equal(got, []string{"ses_a", "ses_a"}) || v.Copies[1].Kind != KindMessage {
-			t.Fatalf("copies %+v, want a gap and then the copy for ses_a", v.Copies)
-		}
-		if gap, want := gapOf(t, v.Copies[0]), map[string]any{"reason": "bucket_lost", "since": float64(listedAt / 1e6)}; fmt.Sprint(gap) != fmt.Sprint(want) {
-			t.Errorf("gap %v, want %v", gap, want)
-		}
-		if c, want := v.Copies[0], gapID("ses_a", native.FanoutGap{Reason: native.FanoutGapBucketLost, Since: uint64(listedAt / 1e6)}, "log-a", 2); c.Change != 2 || c.MessageID != want {
-			t.Errorf("gap %+v, want change 2 and the marker id %s", c, want)
-		}
-		if v := w.send(dispatchA); len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
-			t.Errorf("copies %+v, want the next copy alone: the gap comes once", v.Copies)
-		}
-		if v := w.entry(entryText{Session: "ses_a", Kind: EntryList, WriteBefore: "write-lost"}); len(v.Copies) != 0 {
-			t.Errorf("copies %+v, want no second gap for the renewal that names the lost entry", v.Copies)
-		}
-	})
-	t.Run("with no entry, at its first entry", func(t *testing.T) {
-		t.Parallel()
-		w := newWorld(t)
-		w.s.BucketLost("ses_a")
-		v := w.entry(entryText{Session: "ses_a", Kind: EntryList, WriteBefore: "write-lost"})
-		if got := copied(v); !slices.Equal(got, []string{"ses_a"}) {
-			t.Fatalf("copies %+v, want one gap for ses_a", v.Copies)
-		}
-		if gap, want := gapOf(t, v.Copies[0]), map[string]any{"reason": "bucket_lost", "since": float64(w.at / 1e6)}; fmt.Sprint(gap) != fmt.Sprint(want) {
-			t.Errorf("gap %v, want %v", gap, want)
-		}
-		if v := w.send(dispatchA); len(v.Copies) != 1 || v.Copies[0].Kind != KindMessage {
-			t.Errorf("copies %+v, want the copy alone", v.Copies)
-		}
-	})
-	t.Run("a session new to fan-out compares nothing", func(t *testing.T) {
-		t.Parallel()
-		w := newWorld(t)
-		if v := w.entry(entryText{Session: "ses_a", Kind: EntryList, WriteBefore: "write-before-fan-out"}); len(v.Copies) != 0 {
-			t.Errorf("copies %+v, want none", v.Copies)
-		}
-	})
+	w := newWorld(t)
+	if v := w.entry(entryText{Session: "ses_a", Kind: EntryList, WriteBefore: "write-before-fan-out"}); len(v.Copies) != 0 {
+		t.Errorf("copies %+v, want none", v.Copies)
+	}
 }
 
 func TestAListEntryRouteCannotReadIsAnError(t *testing.T) {

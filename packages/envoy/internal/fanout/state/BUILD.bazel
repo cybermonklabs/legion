@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_inventory_test", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
@@ -26,7 +27,7 @@ go_test(
     ],
     deadline = 60,  # keep
     embed = [":state"],
-    tagged = "natslive",
+    gotags = ["natslive"],  # keep
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -35,4 +36,39 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_began_from_current_place",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestLaterPlaceKeepsTheFirstBegan",
+    library = ":state",
+    message = "later place changed began:",
+    patch = "faults/began-from-current-place.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":state_test",
+)
+
+# keep
+control_inventory_test(
+    name = "control_inventory_test",
+    size = "small",
+    timeout = "short",
+    controls = [":control_began_from_current_place"],
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/state/faults/"],
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/state/faults/"],
+    runs = [":control_began_from_current_place"],
 )

@@ -128,8 +128,8 @@ func TestAStagedDayLoadsAtItsStoredSizesAndEverySliceOfTheReplicaPassesIt(t *tes
 	}
 	var copies int64
 	for _, s := range run.Slices {
-		if !s.Done || s.Err != "" || s.Read != 14 || s.CopyErrors != 0 {
-			t.Fatalf("slice %d: %+v, want all 14 numbers read and passed with no error", s.Slice, s)
+		if !s.Done || s.Err != "" || s.Read != 14 || s.CopyErrors != 0 || s.Places == 0 {
+			t.Fatalf("slice %d: %+v, want all 14 numbers read and passed with no error and a stored place", s.Slice, s)
 		}
 		copies += s.Copies
 		for _, m := range s.Marks {

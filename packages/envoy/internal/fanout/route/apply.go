@@ -1,7 +1,6 @@
 package route
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -36,7 +35,7 @@ func (s *State) route(m Message) (Verdict, error) {
 	for _, id := range s.order {
 		delete(s.recipients, id)
 	}
-	s.order, s.told, s.held = s.order[:0], s.told[:0], Counts{}
+	s.order, s.held = s.order[:0], Counts{}
 	if !s.addDirect(m, &verdict) {
 		s.addTopics(m)
 	}
@@ -63,21 +62,10 @@ func (s *State) route(m Message) (Verdict, error) {
 				verdict.Dropped = append(verdict.Dropped, Drop{id, DropUnreadable})
 				continue
 			}
-			if ss := s.sessions[id]; ss != nil && ss.bucketLost {
-				gap, err := gapCopy(id, r.judge, native.FanoutGapBucketLost, cmp.Or(r.judge.StoredAt, m.StoredAt), m.LogID)
-				if err != nil {
-					return Verdict{}, err
-				}
-				verdict.Copies = append(verdict.Copies, gap)
-				s.told = append(s.told, id)
-			}
 			verdict.Copies = append(verdict.Copies, c)
 		default:
 			return Verdict{}, fmt.Errorf("route: visible answered %d for %s at %d", answer, m.Subject, m.Seq)
 		}
-	}
-	for _, id := range s.told {
-		s.sessions[id].bucketLost = false
 	}
 	s.counts.SubagentUndecoded += s.held.SubagentUndecoded
 	s.counts.BeforeBorder += s.held.BeforeBorder
