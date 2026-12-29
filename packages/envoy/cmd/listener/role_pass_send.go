@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -178,6 +180,42 @@ func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 		return keptRoleCopy{}, err
 	}
 	return keepRoleMessageUnder(*s.d.delivery, s.role, s.item, bus.KeptAttemptMsgID(s.item.DedupeKey, s.role, s.vouched.attempt), retention)
+}
+
+func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
+	cfg := *s.d.delivery
+	ctx, cancel := clock.WithShownTimeout(cfg.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
+	defer cancel()
+	subjects, err := cfg.client.KeptRoleForLaneSubjects(ctx, s.role)
+	if err != nil {
+		return nil, fmt.Errorf("list role %s's kept lanes: %w", s.role, err)
+	}
+	for _, lane := range keptLanesOf(s.role, subjects) {
+		head, err := readKeptLaneHead(ctx, cfg.client, lane)
+		if err != nil {
+			return nil, err
+		}
+		var searched bus.KeptSearch
+		for after := head.cursor.Kept; after < head.last; {
+			var stored bus.StoredMessage
+			stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, after, searched)
+			if errors.Is(err, nats.ErrMsgNotFound) {
+				break
+			}
+			if err != nil {
+				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
+			}
+			after = stored.Sequence
+			frame, err := roleframe.Read(stored.Data)
+			if err != nil || keptCopyExpired(cfg.now(), stored) {
+				continue
+			}
+			if held := frame.Envelope(); held.DedupeKey == s.item.DedupeKey && s.sender.repeats(held) {
+				return &keptRoleCopy{item: held, until: keptCopyDeadline(stored).UnixMilli(), sequence: stored.Sequence, repeat: true}, nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 type olderKept struct {

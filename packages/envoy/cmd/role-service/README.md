@@ -37,6 +37,9 @@ Each states its scope in `authority`, with `on_behalf_of` as the last member: `<
   NATS refuses the publish of any other daemon: its NATS client reports `Permissions Violation for Publish`, the send gets no answer, and this service logs nothing.
   The same entry lets a daemon ask who holds a role, but this release of the service answers no such question.
   A daemon's message is never kept: where nobody holds the role live, the answer is `refused` and nothing is stored.
+  One that the listener keeps already, from a try by its own route, is answered `stored` with that copy's event id.
+  The listener knows it by its key and its words, where the copy names the daemon's own session or none.
+  While the listener cannot read the role's kept messages, the answer is `unavailable`, and the daemon tries again.
   It also gets no receipt when the holder has taken the message, unlike a message that the daemon sends by the listener's own route.
 
 - **An operator** needs a row too, but no entry of the auth service lets an operator publish a send.
@@ -98,6 +101,7 @@ Go back in the other order:
 4. The auth service, first its entries and then its release.
    Take `role-service/-/*=…` out of `BROKER_NATS_SERVICES` **before** the auth service goes back.
    A release from before the role service refuses to start on that entry, and while the auth service is down, no program that signs in through it can connect to NATS.
+   Where `BROKER_NATS_LOGIN_DATABASE_URL` is set, never take the auth service below the release that knows this setting ([The login's own database](../../infra/docs/nats-hub.md#the-logins-own-database)): an older one reads its own database, and so knows neither the newest hold nor a session's stored path.
 
 ## Connection
 
@@ -172,11 +176,11 @@ No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the 
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
 A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
+A session's message to a project's controller has such a time: the listener keeps it for 3 hours where that session is proven and named as its source.
+So a later message of Dispatch can reach a controller that comes back before it.
 A stack whose Legion daemon says that it answers for its stopped agents is an exception, and no daemon says so today.
 There the daemon takes a comment or a message for a stopped agent at once, so the agent can have it before an older event.
 Everywhere else it is kept behind the older one, and the listener reports a wake for the role.
-A session's message to a project's controller has such a time: the listener keeps it for 3 hours where that session is proven and named as its source.
-So a later message of Dispatch can reach a controller that comes back before it.
 Where an older message still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.

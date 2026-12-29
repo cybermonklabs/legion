@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -268,6 +267,18 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.missUnread != nil && !keeps {
 		s.refuse(nil, func() { s.unresolved(s.missUnread) })
 		return
+	}
+	if s.record.handedOver() && s.sender.daemon {
+		kept, err := s.keptByAnEarlierTry()
+		if err != nil {
+			s.refuse(nil, func() { s.unresolved(err) })
+			return
+		}
+		if kept != nil {
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, true)
+			s.kept(result, *kept)
+			return
+		}
 	}
 	if keeps {
 		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
@@ -555,7 +566,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings, vouched: vouched}
 	if vouched == nil {
 		named := item.SourceSession
-		if record.handedOver() && strings.HasPrefix(sender.tokenSession, ciphertoken.LegionDaemonSessionPrefix) {
+		if record.handedOver() && sender.daemon {
 			named = sender.tokenSession
 		}
 		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named)
