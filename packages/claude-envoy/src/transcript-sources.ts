@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs"
-import { appendFile, mkdir, readFile } from "node:fs/promises"
+import { mkdir, open, readFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { type TranscriptSources, transcriptSources } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -86,7 +86,13 @@ export async function keepTranscriptSources(start: TranscriptStart): Promise<voi
   if (!told || (kept.complete && !complete)) {
     const file = keptFile(transcript)
     await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-    await appendFile(file, `${JSON.stringify({ session, complete, sources })}\n`, { mode: 0o600 })
+    const handle = await open(file, "a", 0o600)
+    try {
+      await handle.writeFile(`${JSON.stringify({ session, complete, sources })}\n`)
+      await handle.datasync()
+    } finally {
+      await handle.close()
+    }
   }
   if (failure !== undefined) throw failure
 }
