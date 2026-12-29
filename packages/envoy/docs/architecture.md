@@ -2934,8 +2934,8 @@ A report that NATS refused, that found no room, or that was left at the end logs
 The line is ERROR `listener exception publish failed` for an exception and ERROR `legion wake report not published` for a wake, or WARN for a wake that was left at the end.
 The stop waits for that line within its 10 s, also where NATS refused the report just then.
 A report made after that is tried once, and the listener waits for its end after the drain.
-There it first waits for each role handover and each delivery that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report and a drain without a connection waits for no delivery.
-It begins no other then.
+There it first waits for each role handover, each delivery and each publish or send that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report, the 10 s end no request, and a drain without a connection waits for no delivery.
+It begins no other then: a publish or a send that passes its checks after that is answered `503` before it stores, hands over or reports anything.
 The drain and all of these waits share 13 s (`stopClientDrain`), however long the steps before them took.
 A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
 An exception that is kept leaves that record.

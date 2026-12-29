@@ -21,6 +21,8 @@ body: |-
   and asks `/livez` from then on, so ECS no longer replaces the task for a stop of NATS. A target
   group that you give it should ask `/livez` too, and take its status `204`. At its stop the
   listener sends what it still keeps before it closes its NATS connection, inside the time it had.
+  A publish or a send that reaches a listener at the end of its stop is answered 503, and nothing of
+  it is stored.
 time: 2026-12-29T06:30:00Z
 custom:
   Issue: INFRA-9626

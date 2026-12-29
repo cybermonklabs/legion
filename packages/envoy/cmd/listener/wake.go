@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -408,6 +409,20 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 		project = func(context.Context, clock.Clock) wakeProject { return made }
 	}
 	d.wakes.report(logger, wakeReport{Kind: wakeKindAgent, Session: sessionID}, agentWakeID(sessionID, key), project, d.wakesWithoutProject)
+}
+
+var errListenerStopping = errors.New("the listener is stopping, so nothing was stored; send the message again")
+
+func admitReports(w http.ResponseWriter, d *listenerDeps, record *requestRecord) (ended func(), admitted bool) {
+	if d.delivery == nil || d.delivery.reports == nil {
+		return func() {}, true
+	}
+	raising := &d.delivery.reports.raising
+	if !raising.TryAdd() {
+		record.refuseBusUnavailable(w, errListenerStopping)
+		return nil, false
+	}
+	return raising.Done, true
 }
 
 func startListenerReadyReports(ctx context.Context, wakes *wakeReporter, logger *logging.Logger, interval time.Duration) {

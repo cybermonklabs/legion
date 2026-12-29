@@ -1895,7 +1895,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	handedOver := parts.handovers.await(clientCtx)
 	if !parts.reports.await(clientCtx, parts.lane.forwards) || !handedOver {
-		logger.Warn("a delivery or a report of one still running at shutdown")
+		logger.Warn("a delivery, a request or a report of one still running at shutdown")
 	}
 
 	logger.Info("envoy-listener shutdown complete")

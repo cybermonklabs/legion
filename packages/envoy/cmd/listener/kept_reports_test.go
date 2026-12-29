@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"slices"
 	"strconv"
@@ -111,6 +113,7 @@ type keptRig struct {
 	cfg    listenerDeliveryHandlerConfig
 	deps   *listenerDeps
 	logs   *lockedBuffer
+	server *http.Server
 }
 
 func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
@@ -706,7 +709,7 @@ func (r *keptRig) stopListener(forwards *roleForwarder, handovers *roleKeepGuard
 	go func() {
 		defer close(ended)
 		stopListener(r.cfg.logger, listenerParts{
-			server: &http.Server{}, client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
+			server: cmp.Or(r.server, &http.Server{}), client: r.client, lane: roleLane{forwards: forwards}, reports: r.keeper,
 			handovers: handovers, caches: []listenerCache{{cache: reportsAtTheLastDrain{stop: atTheLastDrain}}},
 			clock: r.clock,
 		}, listenerLoops{})
@@ -807,7 +810,7 @@ func TestTheListenersStopWaitsForADeliveryItsDrainDidNot(t *testing.T) {
 				rig.clock.AwaitArmedAt(t, "the end of the drain's 13 s", httpEnds.Add(stopClientDrain))
 				rig.clock.Set(httpEnds.Add(stopClientDrain))
 				testwait.Receive(t, "the listener's stop", stopped)
-				if lines := linesIn(rig.logs.String(), "a delivery or a report of one still running at shutdown", nil); len(lines) != 1 {
+				if lines := linesIn(rig.logs.String(), "a delivery, a request or a report of one still running at shutdown", nil); len(lines) != 1 {
 					t.Errorf("%d lines say that the stop left a delivery running, want 1", len(lines))
 				}
 			}
@@ -931,6 +934,89 @@ func TestTheListenersStopWaitsForTheReportsARoleHandoverStillOwes(t *testing.T) 
 	close(second)
 	testwait.Receive(t, "the listener's stop", stopped)
 	rig.requireNamedAtTheStop(t, a, b)
+}
+
+func asDispatch(d *listenerDeps, route http.HandlerFunc) http.Handler {
+	useDispatchPrincipal(d, rigDispatchPrincipal)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route(w, r.WithContext(withVerifiedPrincipal(r.Context(), rigDispatchPrincipal)))
+	})
+}
+
+func TestTheListenersStopWaitsForARequestThatOwesAReport(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		route func(*listenerDeps, *logging.Logger) http.HandlerFunc
+		body  func(role string) string
+	}{
+		{"publish", publishHandler, func(role string) string {
+			return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","source_session":"ses_sender","message":"late"}`
+		}},
+		{"send", sendHandler, func(role string) string {
+			return `{"target_session":"ses_gone","role":"` + role + `","source":"agent","source_session":"ses_sender","message":"late"}`
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			start := func() (*keptRig, *listenerDeps) {
+				deps, client := keptRoleDeps(t)
+				rig := newKeptRig(t, client)
+				deps.wakes, deps.delivery.reports, deps.delivery.logger = rig.deps.wakes, rig.keeper, rig.cfg.logger
+				return rig, deps
+			}
+			role := "owes-a-wake-" + row.name
+			rig, deps := start()
+			stored, release := make(chan struct{}), make(chan struct{})
+			keep := deps.delivery.keepPublish
+			deps.delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, kept bus.Keep) (bus.StoredAck, error) {
+				ack, err := keep(ctx, subject, item, msgID, kept)
+				close(stored)
+				<-release
+				return ack, err
+			}
+			server := httptest.NewServer(asDispatch(deps, row.route(deps, rig.cfg.logger)))
+			t.Cleanup(server.Close)
+			rig.server = server.Config
+			ended := make(chan string, 1)
+			go func() {
+				response, err := server.Client().Post(server.URL, "application/json", strings.NewReader(row.body(role)))
+				if err != nil {
+					ended <- err.Error()
+					return
+				}
+				defer func() { _ = response.Body.Close() }()
+				body, err := io.ReadAll(response.Body)
+				ended <- fmt.Sprintf("%s %s %v", response.Status, body, err)
+			}()
+			select {
+			case <-stored:
+			case answer := <-ended:
+				t.Fatalf("the request ended before it had stored its message: %s", answer)
+			case <-testwait.Context(t).Done():
+				t.Fatal("the request neither stored its message nor ended")
+			}
+			httpEnds := rig.clock.Now().Add(stopHTTPGrace)
+			stopped := rig.stopListener(newRoleForwarder(rig.cfg), deps.delivery.roleKeepDrains, func() {})
+			rig.clock.AwaitArmedAt(t, "the end of the stop's first 10 s", httpEnds)
+			rig.clock.Set(httpEnds)
+			rig.requireStopWaits(t, stopped, "a request had stored its message and not yet raised its wake")
+			close(release)
+			testwait.Receive(t, "the listener's stop", stopped)
+			if lines := linesIn(rig.logs.String(), wakeReportLostLine, map[string]any{"role": role, "cause": reportDroppedStopped}); len(lines) != 1 {
+				t.Errorf("%d lines name the wake that the request owed, want 1", len(lines))
+			}
+
+			late, deps := start()
+			late.keeper.raising.CloseAdmission()
+			answer := httptest.NewRecorder()
+			asDispatch(deps, row.route(deps, late.cfg.logger)).ServeHTTP(answer, postJSON("/v1/messages/"+row.name, row.body(role+"-late")))
+			if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), "nothing was stored") {
+				t.Errorf("a request after the stop's last wait began: status %d, body %s; want 503 saying that nothing was stored", answer.Code, answer.Body.String())
+			}
+			assertNothingKept(t, late.client, role+"-late")
+		})
+	}
 }
 
 func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
