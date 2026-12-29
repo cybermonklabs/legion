@@ -255,7 +255,7 @@ class PackContentIdentityTest(unittest.TestCase):
                                  f"{family} should be unchanged when content is identical")
 
 
-class _MutationTestBase(unittest.TestCase):
+class _MutationTestBase:
     """Base class for mutation tests.  Each subclass sets MUTATION_INDEX."""
 
     MUTATION_INDEX = None  # Set by each subclass.
@@ -306,27 +306,27 @@ class _MutationTestBase(unittest.TestCase):
             f"(sha256 {checkout_hash[:16]}.. -> {after_hash[:16]}..)")
 
 
-class PackContentMutationDispatchTest(_MutationTestBase):
+class PackContentMutationDispatchTest(_MutationTestBase, unittest.TestCase):
     """dispatch-http.ts: changes all npm-shipped families that import envoy-client."""
     MUTATION_INDEX = 0
 
 
-class PackContentMutationCardTest(_MutationTestBase):
+class PackContentMutationCardTest(_MutationTestBase, unittest.TestCase):
     """card-age.ts: changes only pi-envoy."""
     MUTATION_INDEX = 1
 
 
-class PackContentMutationPhaseTest(_MutationTestBase):
+class PackContentMutationPhaseTest(_MutationTestBase, unittest.TestCase):
     """legion-phase-ops.ts: changes pi-legion, claude-envoy and codex-envoy."""
     MUTATION_INDEX = 2
 
 
-class PackContentMutationTestFileTest(_MutationTestBase):
+class PackContentMutationTestFileTest(_MutationTestBase, unittest.TestCase):
     """Test file beside module: changes no packed output (negative control)."""
     MUTATION_INDEX = 3
 
 
-class PackContentMutationSkillTest(_MutationTestBase):
+class PackContentMutationSkillTest(_MutationTestBase, unittest.TestCase):
     """agent-secrets SKILL.md: changes all cipher and envoy families."""
     MUTATION_INDEX = 4
 
