@@ -180,7 +180,7 @@ func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.
 				if _, detail := decodeNotice(t, frame.data(t)); detail.StreamSeq != ack.Sequence || detail.Size >= len(data) {
 					t.Fatalf("the replacement sent %+v, want the notice of %d with a size below the %d stored bytes", detail, ack.Sequence, len(data))
 				}
-				answer(client, frame)
+				client.pub(frame.Reply, bus.RelayReplyDone)
 			}
 			requireFenceNext(t, relay, client, session, ack.Sequence)
 		})
