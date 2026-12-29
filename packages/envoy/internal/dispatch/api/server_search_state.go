@@ -34,11 +34,7 @@ type serverSearchState struct {
 	cutStatementBound      time.Duration
 	termStats              singleflight.Group
 	relatedRecordRetrying  atomic.Int32
-	// searchReadSettled is how a search of the present finds its keyword candidates, once a search
-	// has read that no index of the database's ranking is missing (searchRead): nothing drops one
-	// at run time, and a process that ranks with BM25 or that will never rank with it changes no
-	// ranker, so no later search reads the catalog again.
-	searchReadSettled atomic.Pointer[store.SearchRead]
+	searchReadSettled      atomic.Pointer[store.SearchRead]
 }
 
 func registerSearchState(s *server, deps Deps) {
