@@ -36,7 +36,7 @@ export function psNow(field: string, pid: number, psTimeoutMs = PS_TIMEOUT_MS): 
   const gone = noProcEntry(pid)
   if (gone !== undefined) return gone
   if (psTimeoutMs <= 0) return { failure: "no time was left to run ps" }
-  const ps = psReads.spawnSync(psReads.ps, ["-o", `${field}=`, "-p", String(pid)], {
+  const ps = psReads.spawnSync(psReads.ps, ["-o", `${field}=`, "-p", String(pid), "-ww"], {
     encoding: "utf8",
     env: PS_ENV,
     timeout: psTimeoutMs,
@@ -49,7 +49,7 @@ export async function psLater(field: string, pid: number): Promise<PsOutcome> {
   const gone = noProcEntry(pid)
   if (gone !== undefined) return gone
   try {
-    const ps = psReads.spawn([psReads.ps, "-o", `${field}=`, "-p", String(pid)])
+    const ps = psReads.spawn([psReads.ps, "-o", `${field}=`, "-p", String(pid), "-ww"])
     runningPs.add(ps)
     try {
       const [stdout, status] = await Promise.all([new Response(ps.stdout).text(), ps.exited])
