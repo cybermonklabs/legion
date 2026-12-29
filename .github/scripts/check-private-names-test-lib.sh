@@ -553,6 +553,31 @@ receipt_is() {
 # is told from one that printed one.
 receipts() { grep -c '^PR_TEXT_RECEIPT ' <<< "$1" || true; }
 
+run_pr_parts() {
+  local -a parts
+  local part
+  read -ra parts <<< "$1"
+  shift
+  if (( $# == 0 )); then
+    for part in "${parts[@]}"; do "$part"; done
+    return
+  fi
+  if (( $# == 1 )); then
+    if [[ $1 == --parts ]]; then
+      printf '%s\n' "${parts[@]}"
+      exit 0
+    fi
+    for part in "${parts[@]}"; do
+      if [[ $1 == "$part" ]]; then
+        "$part"
+        return
+      fi
+    done
+  fi
+  echo 'Expected --parts or one listed part.' >&2
+  exit 2
+}
+
 finish_self_log() {
   local suite_status=0
   echo "case: the suite's own output never names a private thing"

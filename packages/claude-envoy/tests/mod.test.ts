@@ -1902,7 +1902,11 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
     stderr: () => undefined,
   })
   const open = { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined }
-  const publisher = new AgentStreamPublisher({ now: Date.now, publish: () => undefined })
+  const publisher = new AgentStreamPublisher({
+    now: Date.now,
+    publish: () => undefined,
+    transcriptSources: () => ({ kind: "none" }),
+  })
   publisher.noteViewer()
   const stream = createClaudeAgentStream({
     appendedRow: (row) => claude.appendedRow(row),
