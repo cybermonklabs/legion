@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/docs/websocket.go
++++ b/packages/envoy/internal/dispatch/docs/websocket.go
+@@ -309,7 +309,6 @@
+ }
+ 
+ func decodeStoredState(doc *crdt.Doc, state []byte) error {
+-	countStoredWork(StoredDecode, len(state))
+ 	return crdt.ApplyUpdateV1(doc, state, nil)
+ }
+ 

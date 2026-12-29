@@ -1,0 +1,5 @@
+head-docs	-	pass	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$	-timeout 60s
+docs-cap	docs-cap.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$	-timeout 60s
+docs-head	docs-head.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$	-timeout 60s
+docs-decode	docs-decode.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$	-timeout 60s
+docs-render	docs-render.patch	fail	./internal/dispatch/docs	^TestCountStoredWorkReportsEachDecode$	-timeout 60s
