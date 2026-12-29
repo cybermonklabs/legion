@@ -256,11 +256,7 @@ func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, no
 				and (result.commit_repo is null or lower(result.commit_repo) = lower(held.repo))
 		) from commit_pull_reads held
 		where held.answered and held.not_before > $1 and held.sha = any($2)
-			and not (held.not_before = $3 and held.answered_at is not null and exists (
-				select from check_results result
-				where result.commit_sha = held.sha and result.created_at >= held.answered_at + interval '24 hours'
-					and (result.commit_repo is null or lower(result.commit_repo) = lower(held.repo))
-			))
+			and $3::timestamptz is not null
 	`, now, shas, CommitPullHeldForGood, int64(CommitPullRereadHorizon/time.Second))
 	earliest := map[[2]string]time.Time{}
 	var repo, sha string
