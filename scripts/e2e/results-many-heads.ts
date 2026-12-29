@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { withDatabase } from "@legion/dispatch-e2e/pg-url";
+import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
@@ -402,6 +403,69 @@ async function awaitFact(what: string, ms: number, read: () => Promise<string>):
     if (Date.now() >= deadline) throw new Error(`${what} within ${ms / 1000} s: ${reason}`);
     await Bun.sleep(250);
   }
+}
+
+async function assertAnnouncedPullIdentities(
+  nats: NatsConnection,
+  manifest: Manifest
+): Promise<string> {
+  const announced = pullsOf(manifest.issue, manifest.merged_only_issue).filter(
+    (pull) => pull.announced
+  );
+  const pairs = expectedPullIdentities.map(([repo, number]) => `('${repo}', ${number})`).join(", ");
+  await psql(
+    databaseUrl,
+    `update pull_request_heads set pull_repository_id = null, pull_request_id = null
+     where (repo, number) in (${pairs})
+       and (pull_repository_id is not null or pull_request_id is not null)`
+  );
+
+  const prefix = "results-many-heads-head-pr";
+  const deliveries: string[] = [];
+  for (const [repo, number] of expectedPullIdentities) {
+    const pull = announced.find((each) => each.repo === repo && each.number === number);
+    if (pull === undefined) throw new Error(`no announced pull ${repo}#${number}`);
+    const delivery = `${prefix}-${number}`;
+    await publishPullRequestEnvelope(nats, repo, envelopeOf(pull), prefix, delivery);
+    deliveries.push(delivery);
+  }
+  const deliveryIDs = deliveries.map((id) => `'${id}'`).join(", ");
+  await awaitFact(
+    "Dispatch's normalized pull_request intake to apply the deliveries",
+    60_000,
+    async () => {
+      const applied = await psql(
+        databaseUrl,
+        `select count(*) from applied_deliveries
+         where effect = 'pull_request_head' and delivery_id in (${deliveryIDs})`
+      );
+      return applied === String(deliveries.length)
+        ? ""
+        : `${applied} of ${deliveries.length} applied`;
+    }
+  );
+
+  const rows = (
+    await psql(
+      databaseUrl,
+      `select repo, number, coalesce(pull_repository_id::text, 'NULL'),
+              coalesce(pull_request_id::text, 'NULL')
+       from pull_request_heads where (repo, number) in (${pairs})`
+    )
+  ).split("\n");
+  const identities: string[] = [];
+  for (const [repo, number, repositoryID, pullID] of expectedPullIdentities) {
+    const key = `${repo}|${number}|`;
+    const stored = rows.find((row) => row.startsWith(key))?.slice(key.length);
+    const want = `${repositoryID}|${pullID}`;
+    if (stored !== want) {
+      throw new Error(
+        `normalized pull_request ${repo}#${number} stored repository ID|pull ID ${stored ?? "no row"}, want ${want}`
+      );
+    }
+    identities.push(`${repo}#${number}=${stored}`);
+  }
+  return `normalized pull_request intake stored ${identities.join(", ")} before REST discovery`;
 }
 
 const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
@@ -1659,14 +1723,18 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   const manifest = readOwn<Manifest>(join(workDir, "manifest.json"));
   const provenance = readOwn<Provenance>(join(workDir, "provenance.json"));
   mkdirSync(stack.cell_dir, { recursive: true });
+  const notes: string[] = [];
   const nats = await connect({ name: `results-many-heads-${id}`, servers: stack.nats_url });
-  await awaitDeliveryIntake(nats, 60_000, 250);
-  await nats.close();
+  try {
+    await awaitDeliveryIntake(nats, 60_000, 250);
+    if (id === "c2-full") notes.push(await assertAnnouncedPullIdentities(nats, manifest));
+  } finally {
+    await nats.close();
+  }
   await Bun.sleep(1_000);
-  const fed =
-    cell.server === "head" && cell.credentials !== true
-      ? await feedCIRecord(stack, manifest)
-      : undefined;
+  if (cell.server === "head" && cell.credentials !== true) {
+    notes.push(await feedCIRecord(stack, manifest));
+  }
   const faults = faultsOf(cell.fault, manifest);
   await fixture(
     stack,
@@ -1681,7 +1749,6 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}`
   );
   const reads: ReadRecord[] = [];
-  const notes: string[] = fed === undefined ? [] : [fed];
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
     rows = await credentialRows(stack, manifest);

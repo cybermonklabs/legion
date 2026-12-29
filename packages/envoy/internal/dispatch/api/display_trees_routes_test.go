@@ -647,7 +647,7 @@ func (w *driveWorld) requireWorkflowQuestionTrees(t *testing.T) {
 		"type": "doc",
 		"content": [{"type": "paragraph", "content": [
 			{"type": "text", "text": "Which "},
-			{"type": "text", "text": "branch", "marks": [{"type": "strong"}]},
+			{"type": "text", "text": "branch", "marks": [{"type": "strong", "attrs": {"marker": "*"}}]},
 			{"type": "text", "text": " should ship?"}
 		]}]
 	}`))
