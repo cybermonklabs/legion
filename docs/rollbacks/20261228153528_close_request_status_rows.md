@@ -8,7 +8,7 @@ The release before takes an issue out of the workflow when it queues its own don
 It keeps an issue in the workflow when Dispatch's done came from the daemon's own write while its record still had the issue in the workflow (`closeRootWriteAhead` in `packages/daemon/internal/workflow/close_root.go` of that release).
 So a close request still in flight at the rollback can leave an issue in the workflow of the release before while Dispatch shows it done.
 
-Run each read below in a read-only transaction:
+Run each read below as [Reaching the daemon's database by hand](../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand) says, in a read-only transaction:
 
 ```sh
 PGPASSFILE=<pgpass file> PGOPTIONS='-c default_transaction_read_only=on' psql '<postgres_url>' -X -v ON_ERROR_STOP=1
