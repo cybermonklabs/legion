@@ -102,7 +102,9 @@ func blockEditsHeld(change agentwire.PlanChange, shown Observation) error {
 // Rewrite is the write of a direct edit of a run of blocks: the document's name and the issue
 // or project that holds it, the whole text after the edit, and the token of the text it was read
 // on. Before and After are the run's Markdown, and Previous and Next the blocks beside it, empty
-// at either end of the document; Undo finds the run again by them.
+// at either end of the document. First is the index of the run's first top-level block and Kept
+// the number of top-level blocks outside it, by which the write finds the ids of the blocks it
+// wrote, and Undo finds the run again by those ids.
 type Rewrite struct {
 	Name     string
 	Issue    string
@@ -113,6 +115,8 @@ type Rewrite struct {
 	After    string
 	Previous string
 	Next     string
+	First    int
+	Kept     int
 }
 
 func rewriteCall(ctx context.Context, lookups Lookups, tool goingtools.Tool, artifact string, args map[string]any) (Call, error) {

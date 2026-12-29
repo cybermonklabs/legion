@@ -823,7 +823,7 @@ func (s *server) storeArtifact(
 		documentSummary = &input.summary
 	}
 	var documentMarkdown string
-	var documentReadBack *pmdoc.Node
+	var documentReadBack, documentTree *pmdoc.Node
 	var documentChanges model.ReferenceChanges
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
@@ -839,6 +839,7 @@ func (s *server) storeArtifact(
 			return
 		}
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		documentTree = written.Tree
 		repaired = written.Repaired
 	} else {
 		if err := fileBaseRefusal(kind, input.name, input.precondition, destination.standing()); err != nil {
@@ -942,7 +943,7 @@ func (s *server) storeArtifact(
 		if responsePayload, err = answer(ctx, tx, artifact, version); err != nil || made == nil {
 			return err
 		}
-		return made(ctx, tx, artifact, documentMarkdown)
+		return made(ctx, tx, artifact, documentMarkdown, documentTree)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,15 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const goingEditChanged = "kept; someone changed the edited text after the run"
 
 type goingEditRun struct {
-	Before   string `json:"before"`
-	After    string `json:"after"`
-	Previous string `json:"previous"`
-	Next     string `json:"next"`
+	Before        string   `json:"before"`
+	After         string   `json:"after"`
+	Previous      string   `json:"previous"`
+	Next          string   `json:"next"`
+	Blocks        []string `json:"blocks"`
+	PreviousBlock string   `json:"previous_block"`
+	NextBlock     string   `json:"next_block"`
 }
 
 func (b *planBackend) observeRewrite(ctx context.Context, issue model.Issue, artifact model.Artifact, base goingDocumentBase,
@@ -82,7 +87,7 @@ func (b *planBackend) rewrite(ctx context.Context, artifact string, edits []goin
 		return goingplan.Rewrite{}, err
 	}
 	rewrite := goingplan.Rewrite{Name: held.Name, Project: held.Project, Markdown: found.Markdown, Token: found.Token,
-		Before: found.Before, After: found.After, Previous: found.Previous, Next: found.Next}
+		Before: found.Before, After: found.After, Previous: found.Previous, Next: found.Next, First: found.First, Kept: found.Kept}
 	if held.IssueKey != nil {
 		rewrite.Issue, rewrite.Project = *held.IssueKey, ""
 	}
@@ -91,7 +96,7 @@ func (b *planBackend) rewrite(ctx context.Context, artifact string, edits []goin
 
 func goingRewroteDocument(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, created bool, kind string, existing model.Artifact,
 	precondition *model.EditPrecondition,
-) (func(context.Context, pgx.Tx, model.Artifact, string) error, error) {
+) (goingDocumentMade, error) {
 	if created || kind != "doc" || existing.ID != m.item || artifactIssueKey(existing) != m.documentIssue || m.document == nil ||
 		precondition == nil || precondition.Document != m.document.Token {
 		return nil, errGoingMutation
@@ -104,9 +109,14 @@ func goingRewroteDocument(ctx context.Context, tx pgx.Tx, m *goingRouteMutation,
 		return nil, errorf(apicode.PreconditionFailed, "the document's approval changed after the plan was shown")
 	}
 	rewrite := m.rewrite
-	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, _ string) error {
-		after := map[string]json.RawMessage{"before": goingValue(rewrite.Before), "after": goingValue(rewrite.After),
-			"previous": goingValue(rewrite.Previous), "next": goingValue(rewrite.Next)}
+	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, _ string, tree *pmdoc.Node) error {
+		run, err := writtenRun(tree, *rewrite)
+		if err != nil {
+			return err
+		}
+		after := map[string]json.RawMessage{"before": goingValue(run.Before), "after": goingValue(run.After),
+			"previous": goingValue(run.Previous), "next": goingValue(run.Next), "blocks": goingValue(run.Blocks),
+			"previous_block": goingValue(run.PreviousBlock), "next_block": goingValue(run.NextBlock)}
 		effect := &goingplan.Effect{Kind: "document_edit", Item: rewrite.Issue, Artifact: artifact.ID, Fields: []string{"document"}, After: after}
 		if effect.Item == "" {
 			effect.Item, effect.Owner = rewrite.Project, goingplan.OwnerProject
@@ -115,15 +125,36 @@ func goingRewroteDocument(ctx context.Context, tx pgx.Tx, m *goingRouteMutation,
 	}, nil
 }
 
+func writtenRun(tree *pmdoc.Node, rewrite goingplan.Rewrite) (goingEditRun, error) {
+	run := goingEditRun{Before: rewrite.Before, After: rewrite.After, Previous: rewrite.Previous, Next: rewrite.Next, Blocks: []string{}}
+	if tree == nil {
+		return run, errors.New("the direct edit stored no document tree")
+	}
+	end := len(tree.Children) - rewrite.Kept + rewrite.First
+	if rewrite.First < 0 || end < rewrite.First || end > len(tree.Children) {
+		return run, fmt.Errorf("the direct edit left %d blocks, not the %d it kept and its run", len(tree.Children), rewrite.Kept)
+	}
+	for _, block := range tree.Children[rewrite.First:end] {
+		run.Blocks = append(run.Blocks, block.ID())
+	}
+	if rewrite.First > 0 {
+		run.PreviousBlock = tree.Children[rewrite.First-1].ID()
+	}
+	if end < len(tree.Children) {
+		run.NextBlock = tree.Children[end].ID()
+	}
+	return run, nil
+}
+
 func sameApproval(a, b *goingplan.VoidedApproval) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
-func goingRestoredDocument(m *goingRouteMutation, created bool, kind string, existing model.Artifact) (func(context.Context, pgx.Tx, model.Artifact, string) error, error) {
+func goingRestoredDocument(m *goingRouteMutation, created bool, kind string, existing model.Artifact) (goingDocumentMade, error) {
 	if created || kind != "doc" || existing.ID != m.restores.Artifact {
 		return nil, errGoingMutation
 	}
-	return func(ctx context.Context, tx pgx.Tx, _ model.Artifact, _ string) error {
+	return func(ctx context.Context, tx pgx.Tx, _ model.Artifact, _ string, _ *pmdoc.Node) error {
 		return m.keep(ctx, tx, nil, http.StatusCreated)
 	}, nil
 }
@@ -162,11 +193,10 @@ func (s *server) prepareGoingEditUndo(ctx context.Context, reader *planBackend, 
 		}
 		path = "/api/v2/issues/" + url.PathEscape(issue.Key) + "/artifacts"
 	}
-	markdown, token, err := s.deps.Docs.TextWithToken(ctx, artifact.ID)
+	restored, token, found, err := s.restoredEdit(ctx, artifact.ID, run)
 	if err != nil {
 		return goingplan.Call{}, nil, err
 	}
-	restored, found := restoredText(markdown, run)
 	if !found {
 		return kept(goingEditChanged)
 	}
@@ -177,67 +207,46 @@ func (s *server) prepareGoingEditUndo(ctx context.Context, reader *planBackend, 
 	})}, m, nil
 }
 
-func restoredText(current string, run goingEditRun) (string, bool) {
-	if run.After == "" {
-		junction := run.Previous + "\n\n" + run.Next
-		switch {
-		case run.Previous == "" && run.Next == "":
-			return run.Before + "\n", strings.TrimSpace(current) == ""
-		case run.Previous == "":
-			if !strings.HasPrefix(current, run.Next) {
-				return "", false
+func (s *server) restoredEdit(ctx context.Context, artifactID string, run goingEditRun) (markdown, token string, found bool, err error) {
+	if len(run.Blocks) == 0 && run.PreviousBlock == "" && run.NextBlock == "" {
+		markdown, token, err := s.deps.Docs.TextWithToken(ctx, artifactID)
+		if err != nil || strings.TrimSpace(markdown) != "" {
+			return "", "", false, err
+		}
+		return run.Before + "\n", token, true, nil
+	}
+	edits, stood := make([]docs.BlockEdit, 0, len(run.Blocks)), run.After
+	switch {
+	case len(run.Blocks) != 0:
+		for at, block := range run.Blocks {
+			edit := docs.BlockEdit{Block: block}
+			if at == 0 {
+				edit.After = run.Before
 			}
-			return run.Before + "\n\n" + current, true
-		case run.Next == "":
-			if !strings.HasSuffix(strings.TrimRight(current, "\n"), "\n\n"+run.Previous) && strings.TrimRight(current, "\n") != run.Previous {
-				return "", false
-			}
-			return strings.TrimRight(current, "\n") + "\n\n" + run.Before + "\n", true
+			edits = append(edits, edit)
 		}
-		at := blockMatches(current, junction)
-		if len(at) != 1 {
-			return "", false
-		}
-		cut := at[0] + len(run.Previous) + 2
-		return current[:cut] + run.Before + "\n\n" + current[cut:], true
+	case run.PreviousBlock != "":
+		edits, stood = append(edits, docs.BlockEdit{Block: run.PreviousBlock, After: run.Previous + "\n\n" + run.Before}), run.Previous
+	default:
+		edits, stood = append(edits, docs.BlockEdit{Block: run.NextBlock, After: run.Before + "\n\n" + run.Next}), run.Next
 	}
-	at := blockMatches(current, run.After)
-	if len(at) > 1 {
-		at = slicesFilter(at, func(start int) bool {
-			before, after := current[:start], current[start+len(run.After):]
-			fits := run.Previous == "" && before == "" || run.Previous != "" && strings.HasSuffix(before, run.Previous+"\n\n")
-			return fits && (run.Next == "" && strings.TrimRight(after, "\n") == "" || run.Next != "" && strings.HasPrefix(after, "\n\n"+run.Next))
-		})
+	rewrite, err := s.deps.Docs.RewriteBlocks(ctx, artifactID, edits)
+	switch {
+	case docs.IsProposalRefusal(err):
+		return "", "", false, nil
+	case err != nil:
+		return "", "", false, err
 	}
-	if len(at) != 1 {
-		return "", false
+	stands := strings.Join(rewrite.Now, "\n\n") == stood
+	switch {
+	case len(run.Blocks) != 0:
+	case run.PreviousBlock != "":
+		stands = stands && rewrite.NextID == run.NextBlock
+	default:
+		stands = stands && rewrite.First == 0
 	}
-	return current[:at[0]] + run.Before + current[at[0]+len(run.After):], true
-}
-
-func blockMatches(text, run string) []int {
-	var found []int
-	for from := 0; from <= len(text); {
-		at := strings.Index(text[from:], run)
-		if at < 0 {
-			break
-		}
-		start := from + at
-		end := start + len(run)
-		if (start == 0 || strings.HasSuffix(text[:start], "\n\n")) && (end == len(text) || strings.HasPrefix(text[end:], "\n")) {
-			found = append(found, start)
-		}
-		from = start + 1
+	if !stands {
+		return "", "", false, nil
 	}
-	return found
-}
-
-func slicesFilter(values []int, keep func(int) bool) []int {
-	var kept []int
-	for _, value := range values {
-		if keep(value) {
-			kept = append(kept, value)
-		}
-	}
-	return kept
+	return rewrite.Markdown, rewrite.Token, true, nil
 }

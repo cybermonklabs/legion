@@ -225,32 +225,61 @@ func TestCommandBarStopsAnEditWhenTheDocumentIsApprovedWhileItsUploadWaits(t *te
 	requireEditRow(t, again.Rows[0], "Edit the spec", &goingplan.VoidedApproval{By: commandWitnessBob, Version: approved.Version})
 }
 
-func TestRestoredTextFindsTheEditedRunOnlyWhereItStands(t *testing.T) {
+func TestCommandBarKeepsAListItEditedThatSomeoneChangedToOtherItems(t *testing.T) {
 	t.Parallel()
-	run := goingEditRun{Before: "B old.", After: "B new.", Previous: "A.", Next: "C."}
+	f := seedBlocks(t)
+	const listed = "# Export service\n\n- Keep exports 7 days.\n- Keep one file.\n"
+	f.upload(t, listed)
+	f.blocks = topLevelBlockIDs(t, f.alice, f.artifact)
+	path, client := f.propose(t, "edit the spec directly", f.edit(t, 1, "- Keep exports 7 days.\n- Keep one file.", "- Keep exports 30 days."))
+	plan := f.readPlan(t, path)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	f.upload(t, "# Export service\n\n- Keep exports 60 days.\n")
+	later := f.text(t)
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	requireOneUndoField(t, res.Body.Bytes(), false, goingEditChanged)
+	if got := f.text(t); got != later {
+		t.Fatalf("Undo wrote over the list someone else changed: %q, want %q", got, later)
+	}
+}
+
+func TestCommandBarUndoesTheBlocksItEditedAndNoOthers(t *testing.T) {
+	t.Parallel()
+	edited := strings.Replace(blocksDocument, blocksBefore, blocksAfter, 1)
+	removed := strings.Replace(blocksDocument, blocksBefore+"\n\n", "", 1)
 	for name, tc := range map[string]struct {
-		current, want string
-		run           goingEditRun
-		found         bool
+		after, later, want string
+		ok                 bool
 	}{
-		"the run as it was written":       {current: "A.\n\nB new.\n\nC.\n", want: "A.\n\nB old.\n\nC.\n", run: run, found: true},
-		"another block changed":           {current: "A2.\n\nB new.\n\nC.\n", want: "A2.\n\nB old.\n\nC.\n", run: run, found: true},
-		"the run changed":                 {current: "A.\n\nB newer.\n\nC.\n", run: run},
-		"the run is inside a block":       {current: "A.\n\nSay B new. here.\n\nC.\n", run: run},
-		"twice, told apart by neighbours": {current: "B new.\n\nA.\n\nB new.\n\nC.\n", want: "B new.\n\nA.\n\nB old.\n\nC.\n", run: run, found: true},
-		"twice, with the same neighbours": {current: "A.\n\nB new.\n\nC.\n\nA.\n\nB new.\n\nC.\n", run: run},
-		"a removed block comes back": {current: "A.\n\nC.\n", want: "A.\n\nB old.\n\nC.\n",
-			run: goingEditRun{Before: "B old.", Previous: "A.", Next: "C."}, found: true},
-		"a removed first block comes back": {current: "C.\n", want: "B old.\n\nC.\n",
-			run: goingEditRun{Before: "B old.", Next: "C."}, found: true},
-		"a removed last block comes back": {current: "A.\n", want: "A.\n\nB old.\n",
-			run: goingEditRun{Before: "B old.", Previous: "A."}, found: true},
+		"someone added a line to the edited block": {after: blocksAfter,
+			later: strings.Replace(blocksDocument, blocksBefore, blocksAfter+"\nBob adds a condition.", 1)},
+		"the edited block changed and another block says what it said": {after: blocksAfter,
+			later: strings.Replace(blocksDocument, blocksBefore, "Exports keep 60 days.", 1) + "\n## Another service\n\n" + blocksAfter + "\n"},
+		"another block says the same and the edited block stands": {after: blocksAfter, later: edited + "\n" + blocksAfter + "\n",
+			want: blocksDocument + "\n" + blocksAfter + "\n", ok: true},
+		"a removed block comes back":                  {later: removed, want: blocksDocument, ok: true},
+		"someone wrote where the removed block stood": {later: strings.Replace(removed, "## Limits", "Exports keep 14 days.\n\n## Limits", 1)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got, found := restoredText(tc.current, tc.run)
-			if found != tc.found || found && got != tc.want {
-				t.Fatalf("restoredText(%q) = %q, %t; want %q, %t", tc.current, got, found, tc.want, tc.found)
+			f := seedBlocks(t)
+			path, client := f.propose(t, "edit the spec directly", f.edit(t, 1, blocksBefore, tc.after))
+			plan := f.readPlan(t, path)
+			requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+			applyCommandRows(t, client, plan.Run, []int{0})
+			f.upload(t, tc.later)
+			later := f.text(t)
+			res := reverseCommand(f.alice, path)
+			requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+			requireOneUndoField(t, res.Body.Bytes(), tc.ok, goingEditChanged)
+			want := later
+			if tc.ok {
+				want = tc.want
+			}
+			if got := f.text(t); got != want {
+				t.Fatalf("after Undo the document reads %q, want %q", got, want)
 			}
 		})
 	}

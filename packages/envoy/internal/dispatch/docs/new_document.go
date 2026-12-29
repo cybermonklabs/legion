@@ -213,6 +213,8 @@ func stringOf(value *string) string {
 // to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
 // (Ledger.wroteWholeText). The upload route counts a repair apart from a replacement that names no
 // token. A seed repairs nothing.
+//
+// Tree is the tree the write stored, with the ids of its blocks.
 type WrittenText struct {
 	Markdown       string
 	Version        model.Version
@@ -222,6 +224,7 @@ type WrittenText struct {
 	Node           graphstore.Uncaused
 	OwesSettlement bool
 	Repaired       bool
+	Tree           *pmdoc.Node
 }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
@@ -276,7 +279,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	return WrittenText{
 		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
 		Changes: changes, Blocks: blocks, OwesSettlement: owes,
-		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
+		Repaired: ledger.repairedOf(artifactID, stored.Markdown), Tree: stored.Tree,
 	}, nil
 }
 

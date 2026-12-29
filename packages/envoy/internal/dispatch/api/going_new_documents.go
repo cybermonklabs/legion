@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -116,9 +117,11 @@ func (b *planBackend) newDocumentPermitted(ctx context.Context, words goingplan.
 	return nil
 }
 
+type goingDocumentMade func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, markdown string, tree *pmdoc.Node) error
+
 func goingMadeDocument(ctx context.Context, tx pgx.Tx, created bool, kind string, target artifactTarget, existing model.Artifact,
 	precondition *model.EditPrecondition,
-) (func(context.Context, pgx.Tx, model.Artifact, string) error, error) {
+) (goingDocumentMade, error) {
 	m := goingMutation(ctx)
 	switch {
 	case m == nil:
@@ -135,7 +138,7 @@ func goingMadeDocument(ctx context.Context, tx pgx.Tx, created bool, kind string
 	if m.post != "dispatch_artifact" || !created || kind != "doc" || target.Session != "" || owner == "" || m.item != owner {
 		return nil, errGoingMutation
 	}
-	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, markdown string) error {
+	return func(ctx context.Context, tx pgx.Tx, artifact model.Artifact, markdown string, _ *pmdoc.Node) error {
 		effect := &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact.ID, Fields: []string{"document"},
 			After: map[string]json.RawMessage{"name": goingValue(artifact.Name)}}
 		if project {

@@ -96,7 +96,9 @@ func (s *Service) SuggestBlocks(ctx context.Context, artifactID string, edits []
 
 // BlockRewrite is the text that makes a run of block edits in the document itself: the whole
 // document after them, the token of the document they were read on, the Markdown of the edited
-// run before and after, and the Markdown of the blocks beside the run, empty at either end.
+// run before and after, and the Markdown of the blocks beside the run, empty at either end. First
+// is the index of the run's first top-level block, Kept the number of top-level blocks outside
+// the run, and NextID the id of the block after the run, empty at the end.
 type BlockRewrite struct {
 	Markdown string
 	Token    string
@@ -105,6 +107,9 @@ type BlockRewrite struct {
 	Previous string
 	Next     string
 	Now      []string
+	First    int
+	Kept     int
+	NextID   string
 }
 
 // RewriteBlocks reads the live document and returns the text that makes edits of adjacent
@@ -119,12 +124,14 @@ func (s *Service) RewriteBlocks(ctx context.Context, artifactID string, edits []
 	rewrite := BlockRewrite{
 		Markdown: read.expected, Token: read.token, Now: read.now,
 		Before: read.markdown[read.from:read.to], After: read.expected[len(read.head) : len(read.expected)-len(read.tail)],
+		First: read.first, Kept: len(read.tree.Children) - (read.last - read.first + 1),
 	}
 	if read.first > 0 {
 		rewrite.Previous = read.blockMarkdown(read.first - 1)
 	}
 	if read.last < len(read.tree.Children)-1 {
 		rewrite.Next = read.blockMarkdown(read.last + 1)
+		rewrite.NextID = read.tree.Children[read.last+1].ID()
 	}
 	return rewrite, nil
 }
