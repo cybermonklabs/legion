@@ -243,7 +243,8 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 		return attributionFacts{}, "", 1, false, err
 	}
 	facts, headRepo = payloadFacts(repoFull, payload), headRepositoryOf(payload, repoFull)
-	if readBefore && (payload.Merged || payload.MergedAt != nil) {
+	merged := payload.Merged || payload.MergedAt != nil
+	if readBefore && merged {
 		keys, err := storedCommitKeys(ctx, pool, repoFull, number, payload.Head.SHA, payload.Base.Ref, true)
 		if err != nil {
 			return attributionFacts{}, "", 1, false, err
@@ -258,8 +259,10 @@ func (a *Attributor) fetchAttributionFacts(ctx context.Context, waits pageClock,
 	if err != nil {
 		return attributionFacts{}, "", 1 + read, false, err
 	}
-	if err := a.storeWholeHistory(ctx, pool, broker, repoFull, payload, messages); err != nil {
-		return attributionFacts{}, "", 1 + read, false, err
+	if merged {
+		if err := a.storeWholeHistory(ctx, pool, broker, repoFull, payload, messages); err != nil {
+			return attributionFacts{}, "", 1 + read, false, err
+		}
 	}
 	facts.CommitMessages = messages
 	return facts, headRepo, 1 + read, false, nil

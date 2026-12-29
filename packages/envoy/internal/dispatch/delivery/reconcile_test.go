@@ -562,7 +562,7 @@ func TestReconcileReadsAMergedHeadItReJudgedOnlyOnce(t *testing.T) {
 		})
 	})
 	fake.handle("GET /repos/acme/gadgets/pulls/61/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Tidy the walk"}}})
 	})
 
 	stamped := time.Now().Add(-24 * time.Hour)

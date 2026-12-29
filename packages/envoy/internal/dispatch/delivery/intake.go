@@ -873,13 +873,13 @@ type commitHead struct {
 var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
 
 // proves reports whether list, GitHub's list of a pull request's commits (PullRequestCommits), is
-// the list of the commits at: a merged pull request's list is its final head's, since GitHub moves
-// no merged head, and any other list is at's only when all its commits came from the first page
-// and its last commit is at's commit. Nonempty later pages may join commits GitHub answered at
-// different heads; empty continuation probes cannot. A list that names no last commit, one of
-// no commits included, names no head: GitHub answers the commits of the head the pull request
-// stands at when it reads them, which a head or base move can change under the read. Where the
-// list proves nothing, the head's own commits are read through GitHub's comparison of the base
+// the list of the commits at, a head of a pull request that has not merged: it is at's only when
+// all its commits came from the first page and its last commit is at's commit. A merged pull
+// request's list goes through readMerged instead. Nonempty later pages may join commits GitHub
+// answered at different heads; empty continuation probes cannot. A list that names no last commit,
+// one of no commits included, names no head: GitHub answers the commits of the head the pull
+// request stands at when it reads them, which a head or base move can change under the read. Where
+// the list proves nothing, the head's own commits are read through GitHub's comparison of the base
 // and the head (readAt), which names both.
 //
 // The list names no base either. The reconcile's refresh and the results read-through take the
@@ -896,19 +896,20 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 // credits such a pull request from its whole history instead. A pull request that has not merged
 // is credited from the commits its write reads, a comparison cut at readAt's page bound included.
 func (at commitHead) proves(list githubapp.CommitList) bool {
-	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
+	return at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
 }
 
 // CommitMessageReads is a memo of the commit-message reads attributions make (attributeHead):
-// what each read of a pull request's commit list answered, its commits or its error, by the
-// repository, lowercased, and the pull request's number. Two commits of one results read
-// whose pull requests GitHub names as the same pull request attribute it twice, and the second
-// attribution takes the first's answer, whether it read the list or failed, rather than paging
-// the pull request's commits again: one read fetches each key from GitHub once. A results read
-// attributes side by side in its speculative reads (api/results_comparison.go,
-// comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
-// that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
+// what each read of a pull request's commit list answered, its commits or its error, and the head
+// it was read for (its commit, base branch and state), by the repository, lowercased, and the pull
+// request's number. Two commits of one results read whose pull requests GitHub names as the same
+// pull request attribute it twice, and the second attribution takes the first's answer, whether
+// it read the list or failed, rather than paging the pull request's commits again: one read
+// fetches each key from GitHub once. A results read attributes side by side in its speculative
+// reads (api/results_comparison.go, comparisonReader.prefetchCommitPulls), so a caller of a key
+// whose read is under way waits for that read's answer, and its merge-time refresh reads through
+// the same memo (api/results_merge.go,
 // refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
@@ -920,7 +921,12 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // Each attribution files the messages only under the head the list proves (commitHead.proves);
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's
 // comparison of its base and its commit (CompareCommits), which the memo holds under that pair, so
-// two pull requests of one read whose commits are of one head and base compare once.
+// two pull requests of one read whose commits are of one head and base compare once. A merged pull
+// request's attribution takes the list only where it was read for that merged head and base and,
+// under 250 commits, ends at the head (readMerged): GitHub may have answered an earlier read of
+// the request while the pull request was open, at another head or before its base took some of its
+// commits, so such a list is no merged history, and the attribution files nothing from it and
+// leaves the row unread.
 type CommitMessageReads struct {
 	mu       sync.Mutex
 	reads    map[pullRequestKey]*commitMessageRead
@@ -934,13 +940,15 @@ type comparedCommits struct {
 
 type commitMessageRead struct {
 	done chan struct{}
+	at   commitHead
 	list githubapp.CommitList
 	err  error
 }
 
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
+func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (githubapp.CommitList, commitHead, error) {
 	if m == nil {
-		return fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
+		return list, at, err
 	}
 	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
 	m.mu.Lock()
@@ -949,7 +957,7 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 		if m.reads == nil {
 			m.reads = map[pullRequestKey]*commitMessageRead{}
 		}
-		held = &commitMessageRead{done: make(chan struct{})}
+		held = &commitMessageRead{done: make(chan struct{}), at: at}
 		m.reads[key] = held
 	}
 	m.mu.Unlock()
@@ -957,7 +965,7 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 		select {
 		case <-held.done:
 		case <-ctx.Done():
-			return githubapp.CommitList{}, ctx.Err()
+			return githubapp.CommitList{}, held.at, ctx.Err()
 		}
 	} else {
 		held.list, held.err = fetchCommitList(ctx, waits, client, token, owner, repo, number)
@@ -965,11 +973,28 @@ func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *
 	}
 	list := held.list
 	list.Messages = slices.Clip(list.Messages)
-	return list, held.err
+	return list, held.at, held.err
+}
+
+func (m *CommitMessageReads) readMerged(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) (githubapp.CommitList, error) {
+	list, listedAt, err := m.read(ctx, waits, client, token, owner, repo, number, at)
+	if err != nil {
+		return githubapp.CommitList{}, err
+	}
+	unproven := func(reason string) error {
+		return &commitListIncompleteError{Number: number, Want: -1, Got: len(list.Messages), Base: at.baseSHA, Head: at.sha, Reason: reason}
+	}
+	if !listedAt.merged || listedAt.sha != at.sha || listedAt.base != at.base {
+		return githubapp.CommitList{}, unproven("the commit list was read while the pull request stood at another state, head or base")
+	}
+	if !mergedListMayBeCut(len(list.Messages)) && list.Last != at.sha {
+		return githubapp.CommitList{}, unproven("the commit list does not end at the head")
+	}
+	return list, nil
 }
 
 func (m *CommitMessageReads) readAt(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int, at commitHead) ([]string, error) {
-	list, err := m.read(ctx, waits, client, token, owner, repo, number)
+	list, _, err := m.read(ctx, waits, client, token, owner, repo, number, at)
 	if err != nil {
 		return nil, err
 	}

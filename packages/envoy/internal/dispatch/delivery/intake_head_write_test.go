@@ -63,7 +63,10 @@ func TestAnEnvelopeWhoseHeadRowCouldNotBeStoredIsHandedBack(t *testing.T) {
 	}
 }
 
-const headWriteHoldNumber = 9104
+const (
+	headWriteHoldNumber = 9104
+	headWriteHoldHead   = "5555555555555555555555555555555555555555"
+)
 
 type headWriteProcess struct {
 	intake  *Intake
@@ -98,7 +101,7 @@ func startHeadWriteProcess(t *testing.T, pool *store.Pool, natsURL string, hold 
 			case <-r.Context().Done():
 			}
 		}
-		mustEncode(t, w, []any{})
+		mustEncode(t, w, []any{map[string]any{"sha": headWriteHoldHead, "commit": map[string]any{"message": "Hold the head write"}}})
 	})
 	github := fake.newHoldingClient()
 	process.release = sync.OnceFunc(func() { close(held) })
@@ -178,7 +181,7 @@ func TestAHolderWhoseHoldLapsedPublishesNoHandBackAndTheKeeperIsHandedTheEnvelop
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": strconv.Itoa(headWriteHoldNumber), "author": "octocat",
 		"base_ref": "integration/x", "head_ref": "topic/none", "head_repo": "acme/widgets",
-		"head_sha":         "5555555555555555555555555555555555555555",
+		"head_sha":         headWriteHoldHead,
 		"merge_commit_sha": "6666666666666666666666666666666666666666",
 	})
 	waitFor(t, func() bool { return holder.reads.Load() == 1 }, func() string {

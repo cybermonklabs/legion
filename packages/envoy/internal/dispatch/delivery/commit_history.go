@@ -152,6 +152,10 @@ func readHeadHistory(ctx context.Context, waits pageClock, logger *slog.Logger, 
 			return nil, &commitListIncompleteError{Number: number, Want: -1, Got: len(list.Messages), Base: pull.base, Head: at.sha, Final: !pull.open,
 				Reason: "the pull request's head is " + pull.head}
 		}
+		if !payload.Merged && payload.MergedAt == nil || pull.baseRef != at.base {
+			return nil, &commitListIncompleteError{Number: number, Want: -1, Got: len(list.Messages), Base: pull.base, Head: at.sha,
+				Reason: "GitHub's answer for the pull request is not its merge into " + at.base}
+		}
 	}
 	messages, compared, err := historyBeyondList(ctx, waits, client, token, owner, repo, number, pull, list, nil)
 	historyCalls += compared
