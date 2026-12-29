@@ -801,6 +801,9 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *bus.Client) la
 		laterExec(t, db, "the carried role post's message", `
 			insert into messages (id, issue_key, author, body, target) select id, issue_key, author, body, $2 from comments where id = $1
 		`, post, "role:"+laterRole)
+		laterExec(t, db, "the carried role post's mention", `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'aside')
+		`, post, "role:"+laterRole)
 		kept := keepDelivery(t, rig, laterRole, listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post})
 		envelope := envelopeOf(t, kept).EventID
 		for _, side := range keptDeliveryKinds {

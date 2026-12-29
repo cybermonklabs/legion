@@ -192,6 +192,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 	for _, row := range []struct {
 		name     string
 		mentions []mention
+		arrange  string
 		want     sendState
 		keys     map[string]string
 		settled  map[string]string
@@ -202,6 +203,15 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			want: unsent, keys: map[string]string{session: sessionsKey[session] + ":2"}},
 		{name: "the role's own mention was taken beside one on its way", mentions: []mention{{roleTarget, "", "kept"}, {"session:" + session, session, "pending"}},
 			want: skipped},
+		{name: "a later release sends the mention of a session", mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
+			arrange: `
+				insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+				select 'message', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1`},
+		{name: "the first attempt is of the edit that added the mention", mentions: []mention{{"session:" + session, session, "pending"}}, want: unsent,
+			arrange: `update delivery_intents set event_id = event_id + 1 where post_id = $1`},
+		{name: "a later attempt, abandoned, overtook the one on its way", want: unsent,
+			mentions: []mention{{"session:" + session, session, "pending"}, {"session:" + session, session, "pending"}},
+			arrange:  `update comment_deliveries set created_at = now() - interval '80 hours', claimed_at = null where comment_id = $1 and attempt = 2`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -224,6 +234,11 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 				targets = append(targets, mentioned.target)
 			}
 			seedIntents(t, database, event, comment)
+			if row.arrange != "" {
+				if _, err := database.Pool.Exec(t.Context(), row.arrange, comment); err != nil {
+					t.Fatalf("arrange that %s: %v", row.name, err)
+				}
+			}
 			decide := func() (sendState, *chainSend) {
 				t.Helper()
 				send := &chainSend{dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,

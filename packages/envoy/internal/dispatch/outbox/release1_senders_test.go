@@ -917,6 +917,12 @@ func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries late
 	if !maps.Equal(ends, expiries.ends) {
 		t.Errorf("the recorded ends of kept deliveries are %+v, want the end of each copy whose notice the pass read, %+v", ends, expiries.ends)
 	}
+	if told := laterString(t, db, "the carried role posts that a comment calls undelivered", `
+		select coalesce(string_agg(id, ', '), 'none') from unnest($1::text[]) id
+		where exists (select 1 from comments where author ->> 'kind' = 'system' and body like '%' || id || '%')
+	`, expiries.carried); told != "none" {
+		t.Errorf("a comment calls the carried posts %s undelivered, want none: the later release settles them", told)
+	}
 	for _, behind := range expiries.behind {
 		if got := roleAttempts(t, db, behind.post); !slices.Equal(got, []roleAttempt{expiredAttempt(behind.queued)}) {
 			t.Errorf("the %s %s behind a carried post has the attempts %+v, want its queued one settled", behind.post.Kind, behind.post.ID, got)
