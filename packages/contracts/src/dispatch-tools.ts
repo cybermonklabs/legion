@@ -1404,13 +1404,13 @@ const CHECK_SUBJECTS = ["code", "production", "graph"] as const;
 
 const CHECK_PROCEDURES = ["program", "query", "agent"] as const;
 
-function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>, alsoNeeded = ""): E {
   return z
     .string({ min: 1 })
     .describe(
       "With --node: the node's revision, as `dispatch read --issue KEY --view conversation` or the last write of the node printed it. " +
         "Dispatch refuses the write with 409 NODE_CHANGED when the node changed since. " +
-        "Give it when you change the words or a field a person wrote: without it Dispatch refuses that change. It may be left out otherwise."
+        `Give it when you change the words or a field a person wrote${alsoNeeded}: without it the change is refused. It may be left out otherwise.`
     )
     .optional();
 }
@@ -3992,8 +3992,8 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       `--under names that source on this issue: ${CONVERSATION_SOURCES}. ` +
       "Dispatch refuses any other parent with 400 NODE_NEEDS_SOURCE: ask the person first with dispatch ask, then write the requirement under the answer. " +
       "Name with --informed-by each other ask, comment, message or constraint of the issue that also informed the requirement; it never replaces --under. " +
-      "With --node dispatch://requirement/<uuid>, change its --text, its --informed-by list, move it --under another source, or --delete it. " +
-      "A change of --informed-by alone leaves an accepted requirement accepted. " +
+      "With --node dispatch://requirement/<uuid>, change its --text, replace its --informed-by list or empty it with --clear-informed-by, move it --under another source, or --delete it. " +
+      "A change of the informed-by list needs --revision, and alone leaves an accepted requirement accepted. " +
       "With --check-text and the other --check-<flag> flags, each a flag of dispatch check, propose its first check in the same write; a refused check writes no requirement. " +
       CONVERSATION_NODE_ANSWER,
     arguments: (z) => ({
@@ -4003,9 +4003,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .describe("The source address the requirement stands under. Required to create.")
         .optional(),
       informed_by: z
-        .array(z.string({ min: 1 }), { min: 1 })
+        .array(z.string({ min: 1 }))
         .describe(
-          "An ask, comment, message or constraint of this issue, other than the source, that informed the requirement. Repeat it for each one; with --node it replaces the list."
+          "An ask, comment, message or constraint of this issue, other than the source, that informed the requirement. Repeat it for each one. " +
+            "With --node it replaces the whole list and needs --revision: read the present list and the revision with `dispatch read --issue KEY --view conversation`, and name again each address to keep."
         )
         .optional(),
       text: z
@@ -4016,7 +4017,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         .string({ min: 1 })
         .describe("The dispatch://requirement/<uuid> to change or delete.")
         .optional(),
-      revision: conversationNodeRevision(z),
+      revision: conversationNodeRevision(z, ", or the informed-by list"),
       delete: z
         .boolean()
         .describe(

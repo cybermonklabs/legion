@@ -201,6 +201,10 @@ function nodeProblems(args: ToolArguments, kind: Kind, naming: Naming): string[]
     }
   } else if (edits.length === 0) {
     problems.push("--node needs an edit (--text, --under, --informed-by or a field) or --delete");
+  } else if (args["informed_by"] !== undefined && !optionalString(args, "revision")?.trim()) {
+    problems.push(
+      `--informed-by with --node replaces the whole list, so it needs --revision: \`dispatch read --issue ${optionalString(args, "issue") ?? "KEY"} --view conversation\` prints the node's revision beside its present list`
+    );
   }
   return problems;
 }
