@@ -268,6 +268,10 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 func (s *Service) holdAnswerLocked(room string, instance *roomInstance, admission *schemaAdmission) <-chan struct{} {
 	delivery := &instance.delivery
 	verdict := s.hooks.offerAnswer(room, admission)
+	if fault("an-edit-is-acknowledged-before-it-is-stored") {
+		verdict.release()
+		return nil
+	}
 	if _, refused := delivery.refusedSenders[admission]; refused || delivery.failure != nil {
 		return heldForGood
 	}
