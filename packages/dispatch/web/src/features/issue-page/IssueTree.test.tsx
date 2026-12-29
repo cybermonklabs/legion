@@ -48,6 +48,7 @@ import {
   issueAsksQuery,
   issueCoverageQuery,
   issueResultsQuery,
+  issueStepsQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
 import type {
@@ -81,6 +82,12 @@ import { useKeymapScope } from "../shell/keymap";
 import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
+import {
+  DetailsDrawerPane,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "./details-drawer-fixture";
+import { DetailsHistory } from "./details-more";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
@@ -8488,10 +8495,12 @@ test("an outline drawn after the reader acted since following its address opens 
 });
 
 function AddressedBody({
+  details = false,
   held,
   issue,
   Slot,
 }: {
+  details?: boolean;
   held: { navigate?: NavigateFunction };
   issue: IssueDetails;
   Slot: (props: SlotProps) => ReactNode;
@@ -8504,6 +8513,11 @@ function AddressedBody({
       <ProvidersSlot issue={issue} route={route}>
         <IssueScope />
         <Slot issue={issue} route={route} />
+        {details ? (
+          <DetailsDrawerPane>
+            <DetailsHistory issue={issue} state={undefined} />
+          </DetailsDrawerPane>
+        ) : null}
       </ProvidersSlot>
     </FollowingReaderActsProvider>
   );
@@ -8718,10 +8732,20 @@ function ShellMain({
   );
 }
 
-function renderBodyUnderFallback(path: string, comments: readonly Comment[] | undefined) {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+function renderBodyUnderFallback(
+  path: string,
+  comments: readonly Comment[] | undefined,
+  { details = false } = {}
+) {
+  const client = details
+    ? detailsDrawerClient()
+    : new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+      });
+  if (details) {
+    if (comments === undefined) client.removeQueries({ exact: true, queryKey: ["comments", KEY] });
+    client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+  }
   seedBodyReads(client, { comments });
   answerRequests(
     http.get("/api/v1/issues/:key/steps", ({ params }) =>
@@ -8733,18 +8757,19 @@ function renderBodyUnderFallback(path: string, comments: readonly Comment[] | un
   const landing: { land?: () => void } = {};
   let release: (() => void) | undefined;
   const issue = { ...issueDetails(), artifacts: [] };
+  const MarginShell = details ? DetailsDrawerShell : MarginProvider;
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <MarginProvider>
+          <MarginShell>
             <ShellMain landing={landing}>
               <Suspense fallback={<p data-testid="fallback">Loading</p>}>
-                <AddressedBody held={held} issue={issue} Slot={BodySlot} />
+                <AddressedBody details={details} held={held} issue={issue} Slot={BodySlot} />
                 <Suspending hold={hold} />
               </Suspense>
             </ShellMain>
-          </MarginProvider>
+          </MarginShell>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -9358,6 +9383,79 @@ test.each([
     page.unmount();
     frames.restore();
     names.mockRestore();
+  }
+});
+
+test.each([
+  ["lands on main", false],
+  ["leaves focus outside", true],
+] as const)("late phone Details after a shell landing that %s", async (_name, outside) => {
+  setViewport(390);
+  const id = "agents-1";
+  const answer = Promise.withResolvers<Comment[]>();
+  const reads = [
+    spyOn(api, "listComments").mockReturnValue(answer.promise),
+    spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+  ];
+  const { control } = controlOutside();
+  const page = renderBodyUnderFallback(
+    buildIssuePath({ id, key: KEY, kind: "comment" }),
+    undefined,
+    { details: true }
+  );
+  try {
+    await waitFor(() =>
+      expect(page.client.isFetching({ exact: true, queryKey: ["comments", KEY] })).toBe(1)
+    );
+    const drawer = page.view.getByTestId("desktop-margin-shell");
+    const markedTurn = `[data-history-item="${id}"][aria-current="true"]`;
+    const tree = page.view.getByRole("tree");
+    expect(drawer).toHaveAttribute("hidden");
+    expect(drawer.querySelector(markedTurn)).toBeNull();
+    await page.hide();
+    expect(page.view.getByTestId("fallback")).toBeVisible();
+    act(() => control.focus());
+    const focus = outside ? spyOn(page.main, "focus").mockImplementation(() => {}) : undefined;
+    try {
+      await page.reveal({ arrival: true });
+      expect(document.activeElement, "the shell landing missed its fixture precondition").toBe(
+        outside ? control : page.main
+      );
+    } finally {
+      focus?.mockRestore();
+    }
+    expect(page.view.getByRole("tree")).toBe(tree);
+    expect(drawer).toHaveAttribute("hidden");
+    expect(drawer.querySelector(markedTurn)).toBeNull();
+
+    const agent = { id: "session-1", kind: "session" } as const;
+    await act(async () => answer.resolve([...TWO_THREADS, readComment(id, 5, null, agent)]));
+    await waitFor(() => {
+      expect(
+        drawer.querySelector(markedTurn),
+        "the read did not resolve to a turn in History"
+      ).not.toBeNull();
+    });
+    await framesPass();
+    if (outside) {
+      expect(
+        drawer,
+        "the late History turn opened a phone modal over the outside control"
+      ).toHaveAttribute("hidden");
+      expect(drawer).not.toHaveAttribute("aria-modal");
+      expect(document.activeElement).toBe(control);
+      await userEvent.keyboard("tv");
+      expect(await page.view.findByRole("dialog", { name: "Details" })).toBeVisible();
+    } else {
+      expect(page.view.getByRole("dialog", { name: "Details" })).toBeVisible();
+      expect(drawer).toHaveAttribute("aria-modal", "true");
+    }
+  } finally {
+    page.view.unmount();
+    page.client.clear();
+    for (const read of reads) read.mockRestore();
   }
 });
 
