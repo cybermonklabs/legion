@@ -297,8 +297,8 @@ impl Watched {
     /// client that answers for those gives them to [`seen`](Self::seen) as `parts`.
     ///
     /// The program says that its start is over by a look at `<mark>/ready/<unit>` ([`Settings::mark`]) right before the unit's
-    /// own code. That counts from the process that made the begin mark or from one below it, once in the life of a process, and
-    /// only where no other unit is open there. A file that is used again after the look is none of these, whoever uses it and
+    /// own code. That counts from the process that made the begin mark or from one below it, once in the life of a process.
+    /// Where several units are open there it has to come for each of them, and the start was over at the first. A file that is used again after the look is none of these, whoever uses it and
     /// by which path, and so is one that was open at the look. Without the look there are none.
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.at_start(unit, files)

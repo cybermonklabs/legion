@@ -12,8 +12,8 @@
 //! A unit `start:` runs `prog`, a copy of this program in the project, and names that file in a part of the start. `prog` looks
 //! at `$INCREMENTAL_MARK/ready/<unit>` and then does what follows: `nothing`, `read:<path>`, `child` (it starts itself again,
 //! and the child marks nothing) or `again` (it becomes itself again in the same process). With `never` it does not look, and with
-//! `late` it reads its file before the look and again after it. For a unit `warm:` this very process reads `prog`, looks, and
-//! does nothing more.
+//! `late` it reads its file before the look and again after it. With `looks` it asks before the look where its file is, and with
+//! `looks-late` it asks after it too what lies there. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -130,12 +130,17 @@ fn started(unit: &str, what: &str) {
     if what == "late" {
         drop(std::fs::read(&itself));
     }
+    // As some runtimes do before the program's own code, to know its name.
+    if ["looks", "looks-late"].contains(&what) {
+        drop(std::fs::read_link("/proc/self/exe").expect("its own path"));
+    }
     if what != "never" {
         mark("ready", unit);
     }
     match what.split_once(':') {
         Some(("read", path)) => drop(std::fs::read(path).expect("the file")),
         _ if what == "late" => drop(std::fs::read(&itself)),
+        _ if what == "looks-late" => drop(std::fs::symlink_metadata(&itself).expect("its own file")),
         _ if what == "child" => {
             let child = std::process::Command::new(&itself).arg("quiet").status().expect("a child");
             assert!(child.success());
@@ -144,7 +149,7 @@ fn started(unit: &str, what: &str) {
             let error = std::os::unix::process::CommandExt::exec(std::process::Command::new(&itself).arg("quiet"));
             panic!("it did not start again: {error}");
         }
-        _ => assert!(["nothing", "never"].contains(&what), "no program of a unit works like {what}"),
+        _ => assert!(["nothing", "never", "looks"].contains(&what), "no program of a unit works like {what}"),
     }
     print!("{what}");
 }

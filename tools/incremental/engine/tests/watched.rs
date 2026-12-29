@@ -514,6 +514,20 @@ fn a_part_of_the_start_hides_nothing_where_the_program_never_looks() {
     assert_eq!(project.ran(), ["never"]);
 }
 
+/// Some runtimes ask where their program is before its own code begins. What lies there is of the start then, as the file is: it
+/// can be a link the next time.
+#[test]
+fn what_lies_at_a_file_of_the_start_counts_only_where_the_program_looked_after_its_code_began() {
+    let project = with_program(&["early=start:looks", "late=start:looks-late"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    let names_it = |unit| project.records(unit)[0].to_string().contains(r#"{"link":"prog"}"#);
+    assert_eq!([names_it("early"), names_it("late")], [false, true]);
+    fs::rename(project.scratch.path("prog"), project.scratch.path("far")).unwrap();
+    symlink("far", project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["late"]);
+}
+
 /// Where one process does several units, the code of the first has run before the second one's look.
 #[test]
 fn a_part_of_the_start_hides_its_file_only_for_the_first_unit_of_a_process() {

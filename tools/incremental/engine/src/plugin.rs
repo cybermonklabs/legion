@@ -531,7 +531,7 @@ pub fn watched(
     // Of a part of the start only those files go out that its program used for nothing else.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
-        (part.files, part.start) = (process.at_start(&ran.unit, &files), false);
+        part.files = process.at_start(&ran.unit, &files);
     }
     // A unit for which no process did anything, such as one that only says which units there are. Its record says that
     // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.

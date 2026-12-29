@@ -13,7 +13,7 @@ use crate::stays::Stays;
 use crate::{Error, On, Result};
 use sha2::{Digest, Sha256};
 use std::cell::{Cell, OnceCell, Ref, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File, FileType, Metadata, TryLockError};
@@ -704,8 +704,13 @@ impl World {
             Question::Host(_) => walk.see(Since::Changed),
             Question::Link(path) => {
                 let at = walk.follow(self.root().to_owned(), Path::new(path), false);
-                // What is no link now can have been one.
-                if at.is_some_and(|at| self.there(&at, false).is_ok_and(|at| !at.is_symlink() && walk.changed(&at))) {
+                // What is no link now can have been one: another name, and so a new time for the directory above too. A
+                // directory was judged on the way.
+                let is_new = |at: &Path| {
+                    self.there(at, false).is_ok_and(|at| !at.is_symlink() && !at.is_dir() && walk.changed(&at))
+                        && at.parent().is_none_or(|above| !self.there(above, false).is_ok_and(|it| !walk.changed(&it)))
+                };
+                if at.is_some_and(|at| is_new(&at)) {
                     walk.see(Since::CannotTell);
                 }
             }
@@ -870,19 +875,51 @@ pub fn files_read() -> Vec<PathBuf> {
 /// Why nobody can tell whether a file is written to, where that was found first.
 static CANNOT_TELL: OnceLock<String> = OnceLock::new();
 
+/// The files that somebody still had open for writing after all pauses, so that each costs them once: by device and inode, and
+/// by when it was made, since a new file can get the inode of one that is gone.
+static HELD: Mutex<BTreeSet<(u64, u64, Option<SystemTime>)>> = Mutex::new(BTreeSet::new());
+/// So many files get all pauses. A server can really have many files open, and the others get only the short ones then.
+const HELD_AT_LENGTH: usize = 4;
+
 /// Opens a file to read it, and says whether somebody has it open for writing: what is read of it can be another thing than
 /// what it holds later, and its time does not show that. A read of a file of somebody else, about which the kernel answers
 /// nobody else, is as one of a file that nobody writes to. So is one on a file system that can't tell, which is said once.
+///
+/// A program that another thread starts has all that this process has open until it runs its own code, also a file that was
+/// just written and closed here. That lasts some milliseconds, on a busy machine up to about 150, and writes nothing. So a
+/// writer is looked for again before it counts. Nothing is read before the last look, so what is read is all that was there
+/// then.
 fn open(path: &Path) -> io::Result<(File, bool)> {
     let file = File::open(path)?;
-    let is_written_to = is_open_for_writing(&file).unwrap_or_else(|error| {
-        if error != libc::EACCES {
-            let error = io::Error::from_raw_os_error(error);
-            CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+    let is_written_to = || {
+        is_open_for_writing(&file).unwrap_or_else(|error| {
+            if error != libc::EACCES {
+                let error = io::Error::from_raw_os_error(error);
+                CANNOT_TELL.get_or_init(|| format!("{}: {error}", path.display()));
+            }
+            false
+        })
+    };
+    if !is_written_to() {
+        return Ok((file, false));
+    }
+    let of = file.metadata().map(|of| (of.dev(), of.ino(), of.created().ok()))?;
+    let held = || HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = held();
+    let pauses: &[u64] = match known.len() {
+        _ if known.contains(&of) => &[],
+        HELD_AT_LENGTH.. => &[1, 2, 4, 8],
+        _ => &[1, 2, 4, 8, 16, 32, 64, 128],
+    };
+    drop(known);
+    for pause in pauses {
+        std::thread::sleep(Duration::from_millis(*pause));
+        if !is_written_to() {
+            return Ok((file, false));
         }
-        false
-    });
-    Ok((file, is_written_to))
+    }
+    held().insert(of);
+    Ok((file, true))
 }
 
 /// Runs `read`, which opens the file and closes it again, as [`apart`] does. Fails for a file that this process may not open
@@ -1128,6 +1165,30 @@ mod tests {
         let ahead = SystemTime::now() + Duration::from_secs(3600);
         let back = Moment { time: ahead, system: ahead, clock: Instant::now() }.back_to(then, system_then);
         assert!(back.time < system_then, "an edit after then has an earlier time than the moment taken back");
+    }
+
+    /// Whether something is there and what it is stays the same where only its content changed. Where it was put there, by
+    /// another name for what is there now, nobody knows what was there before.
+    #[test]
+    fn what_a_place_holds_is_another_thing_only_where_something_was_put_there() {
+        let root = std::env::temp_dir().join(format!("incremental-world-link-{}", std::process::id()));
+        fs::create_dir_all(root.join("d/sub")).unwrap();
+        fs::write(root.join("d/file"), "a").unwrap();
+        std::thread::sleep(TICK * 3);
+        let moment = Moment::now(SystemTime::now());
+        std::thread::sleep(TICK * 3);
+        let since = |path: &str| World::new(&root).since(&Question::Link(path.to_owned()), moment, false);
+        fs::write(root.join("d/sub/new"), "").unwrap();
+        fs::write(root.join("d/file"), "b").unwrap();
+        assert_eq!([since("d/sub"), since("d/file")], [Since::Same, Since::Same]);
+        fs::write(root.join("other"), "c").unwrap();
+        fs::rename(root.join("other"), root.join("d/file")).unwrap();
+        assert_eq!(since("d/file"), Since::CannotTell);
+        fs::create_dir(root.join("another")).unwrap();
+        fs::rename(root.join("d/sub"), root.join("gone")).unwrap();
+        fs::rename(root.join("another"), root.join("d/sub")).unwrap();
+        assert_ne!(since("d/sub"), Since::Same);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

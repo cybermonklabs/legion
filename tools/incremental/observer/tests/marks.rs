@@ -97,6 +97,62 @@ fn two_units_at_once_in_one_process_share_everything_and_guess_nothing() {
     worker.end();
 }
 
+/// Does these orders, with the client's answer for what one program hands to another or without, and gives the files that count
+/// for each of these units.
+fn counted(name: &str, is_accepted: bool, orders: &[&str], units: &[&str]) -> Vec<Vec<String>> {
+    let (scratch, mut settings) = ready(&format!("{name}-{is_accepted}"));
+    settings.accepted.extend(is_accepted.then(|| observer::PLUG_IN.to_owned()));
+    let mut worker = start(&settings, &scratch.at);
+    for order in orders {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let all = units.iter().map(|unit| files(&lists.all(&worker.watched.seen(unit, &[], &[])))).collect();
+    worker.end();
+    all
+}
+
+#[test]
+fn what_units_used_together_counts_for_no_other_where_the_client_answers_for_what_is_handed_on() {
+    let together = ["begin one", "begin two", "read a.txt", "end one", "end two"];
+    let orders = [&together[..], &["begin three", "read b.txt", "end three"]].concat();
+    for is_accepted in [false, true] {
+        let all = counted("together", is_accepted, &orders, &["one", "two", "three"]);
+        let has = |path: &str| all.iter().map(|files| files.contains(&path.to_owned())).collect::<Vec<_>>();
+        assert_eq!(has("a.txt"), [true, true, !is_accepted], "{all:?}");
+        assert_eq!(has("b.txt"), [false, false, true], "{all:?}");
+    }
+}
+
+#[test]
+fn a_server_that_units_started_together_or_that_was_there_before_them_is_theirs() {
+    let (scratch, mut settings) = ready("together-server");
+    settings.accepted.push(observer::PLUG_IN.to_owned());
+    let mut worker = start(&settings, &scratch.at);
+    let together = ["serve before", "begin one", "begin two", "call before", "serve ours", "call ours", "end two"];
+    for order in [&together[..], &["call ours", "end one", "begin three", "call ours", "end three"]].concat() {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    for unit in ["one", "two"] {
+        let seen = worker.watched.seen(unit, &[], &[]);
+        assert_eq!(seen.gaps, Vec::<String>::new(), "{unit}");
+        assert!(!seen.accepted.iter().any(|what| what.contains("the plug-in started")), "{unit}: {:?}", seen.accepted);
+    }
+    let three = worker.watched.seen("three", &[], &[]);
+    assert!(three.gaps.iter().any(|gap| gap.contains("another unit of this process started it")), "{:?}", three.gaps);
+    worker.end();
+}
+
+#[test]
+fn what_a_helper_read_for_units_that_were_open_together_counts_for_the_next() {
+    let together = ["begin one", "begin two", "helper", "ask a.txt", "end one", "end two"];
+    let orders = [&together[..], &["begin three", "ask b.txt", "end three"]].concat();
+    for is_accepted in [false, true] {
+        let all = counted("together-helper", is_accepted, &orders, &["three"]);
+        assert!(all[0].contains(&"a.txt".to_owned()), "{is_accepted}: {all:?}");
+    }
+}
+
 #[test]
 fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     let (scratch, settings) = ready("child-over");
@@ -694,21 +750,48 @@ fn a_program_that_reads_its_own_file_or_starts_itself_again_used_it_after_the_st
 }
 
 #[test]
-fn a_file_is_of_the_start_for_no_unit_but_the_first_of_a_process_and_only_where_that_is_alone() {
+fn a_file_is_of_the_start_for_no_unit_that_came_after_the_first_look_of_its_process() {
     let first = ["begin one", "read a.txt", "ready one", "end one"];
     let second = [&first[..], &["begin two", "read a.txt", "ready two", "end two"]].concat();
     let none = Vec::<String>::new();
     for is_accepted in [false, true] {
         assert_eq!(started(is_accepted, &second, "one", &["a.txt"]).0, ["a.txt"]);
         assert_eq!(started(is_accepted, &second, "two", &["a.txt"]).0, none, "the first unit's code ran before");
-        let together = ["begin one", "begin two", "read a.txt", "ready one", "ready two", "end one", "end two"];
-        for unit in ["one", "two"] {
-            assert_eq!(started(is_accepted, &together, unit, &["a.txt"]).0, none, "{unit}");
-        }
     }
     // A process that did something for the first unit is still there, and can hand it on.
     let left = ["helper", "begin one", "ask a.txt", "end one", "begin two", "read b.txt", "ready two", "end two"];
     assert_eq!(started(true, &left, "two", &["a.txt", "b.txt"]).0, none);
+}
+
+#[test]
+fn units_that_are_open_together_have_one_start_once_each_of_them_said_that_it_is_over() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("each said it", &["read a.txt", "ready one", "ready two"], &["a.txt"]),
+        ("one did not", &["read a.txt", "ready one"], &[]),
+        (
+            "one used it after the first look",
+            &["read a.txt", "read b.txt", "ready one", "read a.txt", "ready two"],
+            &["b.txt"],
+        ),
+        (
+            "one began after the first look",
+            &["read a.txt", "ready one", "begin three", "ready two", "end three"],
+            &["a.txt"],
+        ),
+        (
+            "one had ended",
+            &["begin three", "read a.txt", "end three", "read b.txt", "ready one", "ready two"],
+            &["b.txt"],
+        ),
+    ];
+    for (name, orders, wants) in cases {
+        let orders = [&["begin one", "begin two"][..], orders, &["end one", "end two"]].concat();
+        for unit in ["one", "two"] {
+            assert_eq!(started(true, &orders, unit, &["a.txt", "b.txt"]).0, *wants, "{name}, {unit}");
+            // Else what they used is shared by all.
+            assert_eq!(started(false, &orders, unit, &["a.txt", "b.txt"]).0, Vec::<String>::new(), "{name}, {unit}");
+        }
+    }
 }
 
 #[test]

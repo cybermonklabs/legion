@@ -419,9 +419,15 @@ impl Store {
         self.replace(&self.dir.join("stamps"), &file::write_stamps(stamps))
     }
 
-    /// Keeps these layers in place of those before.
+    /// Keeps these layers in place of those before. Somebody can have removed their directory during the run, since they only
+    /// save time, and that ends no run.
     pub fn keep_layers(&self, maker: &Maker, askers: &[Rc<String>], layers: &Map<Key, Layer>) -> Result<()> {
-        self.replace(&self.dir.join(layers_of(maker)), &file::write_layers(&self.facts, maker, askers, layers))
+        let (dir, path) = (self.dir.join("layers"), self.dir.join(layers_of(maker)));
+        let bytes = file::write_layers(&self.facts, maker, askers, layers);
+        self.replace(&path, &bytes).or_else(|_| {
+            fs::create_dir_all(&dir).on(dir.display())?;
+            self.replace(&path, &bytes)
+        })
     }
 
     fn scratch(&self) -> Result<PathBuf> {
@@ -516,6 +522,22 @@ impl Store {
             self.checked.borrow_mut().insert(digest.to_owned());
         }
         Some(object)
+    }
+
+    /// The output with this name of each good run that has a record here, with its unit and the file of the store that has its
+    /// content. A host whose outputs name things that the store does not know, in a cache of its own say, keeps them by this.
+    /// Fails where a file of records was refused, because nobody knows what it names. An output whose content is lost is left
+    /// out: no run can be given back with it.
+    pub fn outputs_named(&self, name: &str) -> Result<BTreeSet<(String, PathBuf)>> {
+        if let Some(refused) = self.refused.first() {
+            return Err(Error::new(format!("a file cannot be read and may name what is in use: {refused}")));
+        }
+        let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+        let of = |record: &Rc<Record>| match record.outputs.get(name)? {
+            Kept::Path(_, content) => Some((record.unit.clone(), self.file(content)?)),
+            Kept::Text(_) => None,
+        };
+        Ok(good.filter_map(of).collect())
     }
 
     /// The record with this name, or one that states it anew.

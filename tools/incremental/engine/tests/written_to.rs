@@ -120,7 +120,8 @@ fn an_output_that_is_written_to_through_a_map_after_its_unit_ended_is_not_kept()
     assert!(ran_without(&ends["u"], "open for writing"), "{:?}", ends["u"]);
 }
 
-/// One `write` of a large block goes on while the file is read. What is taken for its content afterwards is what it holds.
+/// A large block is written while the file is read. What is taken for its content afterwards is what it holds. The first two
+/// writes end while the look waits for them, the others go on for longer than that.
 #[test]
 fn a_large_write_that_goes_on_during_the_look_leaves_no_wrong_digest() {
     const SIZE: usize = 1 << 26;
@@ -135,7 +136,15 @@ fn a_large_write_that_goes_on_during_the_look_leaves_no_wrong_digest() {
         let before = time(&path);
         let writer = spawn({
             let file = File::options().write(true).open(&path).unwrap();
-            move || file.write_all_at(&vec![letter.to_ascii_uppercase(); SIZE], 0).unwrap()
+            let (old, new) = (vec![letter; SIZE], vec![letter.to_ascii_uppercase(); SIZE]);
+            move || {
+                let began = std::time::Instant::now();
+                file.write_all_at(&new, 0).unwrap();
+                while number > 1 && began.elapsed() < Duration::from_millis(700) {
+                    file.write_all_at(&old, 0).unwrap();
+                    file.write_all_at(&new, 0).unwrap();
+                }
+            }
         });
         while time(&path) == before {
             std::thread::yield_now();

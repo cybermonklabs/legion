@@ -15,7 +15,7 @@ import os
 import pathlib
 import struct
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping
 
 NOTES = "INCREMENTAL_WATCH"
 LOST = "{} uses of C code or programs found no place in the notes"
@@ -40,6 +40,8 @@ class Library:
         self._note.argtypes, self._note.restype = [ctypes.c_char, ctypes.c_char_p], None
         self._tables = held.watch_tables
         self._tables.argtypes, self._tables.restype = [], ctypes.c_int
+        self._own_listing = held.watch_own_listing
+        self._own_listing.argtypes, self._own_listing.restype = [ctypes.c_int], None
         self._keep = held.watch_keep
         self._keep.argtypes, self._keep.restype = [ctypes.c_char_p], ctypes.c_int
 
@@ -62,6 +64,16 @@ class Library:
 
     def note(self, kind: bytes, path: str) -> None:
         self._note(kind, os.fsencode(path))
+
+    @contextlib.contextmanager
+    def own_listing(self) -> Generator[None]:
+        """While this thread lists a directory for the watch. The library takes a look at a path in
+        a directory that `os.scandir` listed for one at its size and time."""
+        self._own_listing(1)
+        try:
+            yield
+        finally:
+            self._own_listing(0)
 
     def tables(self) -> None:
         """For a process that was not started with the library: puts its functions into the tables
