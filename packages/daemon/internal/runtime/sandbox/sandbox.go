@@ -900,6 +900,25 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
 }
 
+func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
+		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
+	}
+	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return false, err
+	}
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		return false, runtime.ErrPodGone
+	}
+	status := containerStatus(pod, loc.Sandbox.Container)
+	return (terminal(pod) && status != nil && status.State.Terminated != nil) ||
+		r.launchers.nativeScopeEnded(loc.Claim, loc.Sandbox.PodUID, generation), nil
+}
+
 func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
 	ended, err := r.TaskScopeEnd(ctx, loc, generation)
 	if err != nil {

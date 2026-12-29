@@ -550,6 +550,10 @@ type TaskScopeEndReader interface {
 	TaskScopeEnd(context.Context, Locator, uint64) (bool, error)
 }
 
+type NativeTaskScopeEndReader interface {
+	NativeTaskScopeEnd(context.Context, Locator, uint64) (bool, error)
+}
+
 type TaskScopeStopper interface {
 	// StopTaskScope returns nil only with proof that the exact generation's process scope has ended.
 	// Sending a stop signal or losing contact with the process is not proof.

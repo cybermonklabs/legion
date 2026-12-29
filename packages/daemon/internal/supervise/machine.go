@@ -1344,18 +1344,31 @@ func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locat
 		return runtime.Observation{}, err
 	}
 	observed, err := m.deps.Runtime.Probe(ctx, loc)
-	if err != nil {
-		return runtime.Observation{}, err
+	if err == nil && confirmsTaskProcessEnd(loc, observed) {
+		m.claim.UncertainStreak = 0
+		return observed, nil
 	}
-	if !confirmsTaskProcessEnd(loc, observed) {
-		return runtime.Observation{}, errors.New("the runtime has not observed the task process end")
+	running := err == nil && observed.Kind == runtime.Alive && observesProcess(loc, observed)
+	if err == nil {
+		err = errors.New("the runtime has not observed the task process end")
 	}
-	return observed, nil
+	streak := 0
+	if !running {
+		streak = m.claim.UncertainStreak + 1
+	}
+	if streak != m.claim.UncertainStreak {
+		m.claim.UncertainStreak = streak
+		err = errors.Join(err, m.persist(ctx))
+	}
+	return runtime.Observation{}, err
 }
 
 func confirmsTaskProcessEnd(loc runtime.Locator, observed runtime.Observation) bool {
-	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess) &&
-		observed.Locator.Claim == loc.Claim && observed.Locator.Incarnation == loc.Incarnation
+	return (observed.Kind == runtime.Gone || observed.Kind == runtime.NotRecordedProcess) && observesProcess(loc, observed)
+}
+
+func observesProcess(loc runtime.Locator, observed runtime.Observation) bool {
+	return loc.Incarnation != "" && observed.Locator.Claim == loc.Claim && observed.Locator.Incarnation == loc.Incarnation
 }
 
 func (m *Machine) taskProcessHeld(ctx context.Context) (bool, error) {
@@ -3891,7 +3904,14 @@ func (m *Machine) probe(ctx context.Context, alive func(context.Context) error, 
 			"incarnation", m.claim.Locator.Incarnation, "due", m.wake.due())
 		return nil
 	}
-	observation, err := m.deps.Runtime.Probe(ctx, *m.claim.Locator)
+	return m.probeProcess(ctx, *m.claim.Locator, alive, again, after)
+}
+
+func (m *Machine) probeProcess(ctx context.Context, loc runtime.Locator, alive func(context.Context) error, again TimerKind, after time.Duration) error {
+	observation, err := m.deps.Runtime.Probe(ctx, loc)
+	if err == nil && observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 && !observesProcess(loc, observation) {
+		err = errors.New("the runtime answered for a different process")
+	}
 	if err != nil {
 		m.log.Warn("supervise: the runtime could not probe the process; probing again", "error", err)
 		m.arm(again, after, "")

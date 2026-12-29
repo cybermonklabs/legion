@@ -430,6 +430,15 @@ func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
 }
 
+// NativeIssueTaskScopes includes ended launches. A stopped process can still
+// have descendants in its issue's Sandbox.
+func (s *Store) NativeIssueTaskScopes(ctx context.Context, project, issue string) ([]SavedTaskLaunch, error) {
+	return taskLaunchList(ctx, s.pool, `join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
+		join claims c on c.token = l.claim_token and c.issue = l.issue and c.generation = l.process_generation
+		where c.project = $1 and l.issue = $2 and l.process_locator->>'runtime' = 'sandbox'
+		order by l.claim_token, l.launch`, project, issue)
+}
+
 const releasedTaskGrant = `exists (select 1 from task_outside_grants g where g.team_run = l.team_run and g.issue = l.issue
 	and g.task_key = l.task_key and g.attempt = l.attempt and g.release_id is not null)`
 
