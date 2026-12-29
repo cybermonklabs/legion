@@ -471,6 +471,7 @@ export interface PackageDialogOptions {
 }
 
 export interface PackageDialogHandle {
+  element: HTMLElement | null;
   popup: {
     initialFocus?: RefObject<HTMLElement | null>;
     pageKeymap: true;
@@ -529,6 +530,7 @@ export function usePackageDialog({
   }, [container]);
 
   return {
+    element: container,
     popup: { initialFocus: initialFocusRef, pageKeymap: true, ref: setPopup },
     root: {
       onOpenChange: (next, details) => {
