@@ -23,4 +23,5 @@ An Oh My Pi release that does not confirm its writes can answer before the save,
 After the restart the message must be settled and have one row, and a copy of each after one more restart must change nothing.
 
 `watchForRow` starts the watcher for any file and process.
+The watcher is ended when the row does not come within two minutes, and it ends by itself after two and a half.
 `kill-at-the-row.jsonl` says for each message whether it had a record and an answer at the kill.

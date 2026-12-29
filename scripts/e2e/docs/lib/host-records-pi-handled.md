@@ -12,12 +12,14 @@ It lets the busy reply end only once the plugin has looked for each of them, and
 `twoRoutes` requires one event delivered through topic and direct routes to show once in either order, including while handling is pending.
 
 `manyRecords` adds 20,001 synthetic completion records as load to a stopped journal; the oldest and subsequent messages under test are real.
+It hides the event ids, the key and the marks of the oldest card, so that only the record can hold its copy back.
+Then it takes that record out too, and the next copy must show, which proves that nothing else held it back.
 `laterAttempts` ages the message's journal lines and its records by 71 and then 73 hours without moving the process clock.
-`modelWaitsForLine` locks the isolated SQL session row and requires no saved message or provider exposure while progress continues.
-It refuses a release that cannot confirm a saved line, which answers before the save.
-`databaseAnswersAgain` holds the same row for 20 seconds while a session's message and a person's message come, and requires that PostgreSQL saved neither in that time.
-Once the row is free, each message must have one row and one record, also after a restart and after each time that Envoy brings it again.
-A release that cannot confirm a saved line answers before the save, so the last count comes only once a later message is saved, which stands behind every earlier line.
-It holds no step of the plugin, so it runs on the plugin as it ships, and with a release that cannot confirm a saved line.
+`databaseAnswersAgain` holds the save of a session's message that the agent has read already, and keeps it for 35 seconds, which is longer than the plugin itself waits for one save.
+A second message and a person's message come in that time.
+Until the store answers, none of the three may be answered or saved, and the agent may not get the two that came later.
+Then each message must have one row and one record, also after a restart and after each time that Envoy brings it again.
+It holds no step of the plugin, so it runs on the plugin as it ships.
+**Control:** a build that answers before the store has the message fails in the first seconds.
 `streamRestored` uses JetStream's own snapshot/restore and requires suppression to survive reused stream sequences.
-The enclosing runner checks provider-before-save violations and owns cleanup.
+The enclosing runner owns cleanup.

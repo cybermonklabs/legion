@@ -20,7 +20,8 @@ Each session gets four messages:
   A repeat before and after a restart changes nothing.
 
 - For the second, the host is killed while Dispatch has the answer and has said nothing.
-  The message then goes on as after any crash: it runs no second time, the agent hears nothing of the answer, and for a command Dispatch gets a word.
+  The message then goes on as after any crash: it runs no second time, and the agent hears nothing of the answer.
+  Of a command whose answer was refused, Dispatch gets one word that the result is not known, and nothing else.
 
 - For the third, the process that writes the conversation is killed as soon as Envoy has the message's end, so right after the record.
   After the restart the agent must have been told once.
@@ -29,6 +30,9 @@ Each session gets four messages:
 - For the fourth, the host is held right before the message's record.
   The conversation holds the notice by then, and there is no record.
   The host is killed there and the message comes again, and the notice must not show a second time.
+
+After each kill, Dispatch holds an answer that it stored alone.
+Of a refused one it holds nothing, except that one word on a command that nobody recorded.
 
 Codex queues a notice, so there its row can come after the record.
 The third message then shows that the queue keeps it through the kill.
