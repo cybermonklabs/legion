@@ -11,7 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -25,11 +26,11 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	if apitest.RetiredGraphStands(t, fixture.database) {
 		t.Fatal("embeddings_cosine stands on the fixture; want it retired, so the walk uses its kind's own index")
 	}
-	walkSettings := append(api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest), searchPlanSettings...)
+	walkSettings := append(core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest), searchPlanSettings...)
 	walkSettings = append(walkSettings, "set local jit = off", searchGenericPlanSetting)
-	exactSettings := append(api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest), "set local statement_timeout = 0",
+	exactSettings := append(core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest), "set local statement_timeout = 0",
 		searchWithoutApproximateIndexes, "set local jit = off")
-	exactPlanSettings := append(api.SearchScanSettingsForTest((*api.SearchMeaningScanForTest), api.SearchStatementBoundForTest), "set local statement_timeout = 0",
+	exactPlanSettings := append(core.SearchScanSettingsForTest((*core.SearchMeaningScanForTest), core.SearchStatementBoundForTest), "set local statement_timeout = 0",
 		"set local enable_indexscan = off", "set local enable_bitmapscan = off", "set local jit = off")
 	requireWalk := func(t *testing.T, statement string, arguments []any, indexName string) {
 		t.Helper()
@@ -60,24 +61,24 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 			{"joined scoped", "meaningJoined", fixture.projects[0], "todo"},
 		} {
 			t.Run(kind.kind+"/"+shape.name, func(t *testing.T) {
-				parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Project: shape.project, Status: shape.status,
-					Limit: api.SearchDefaultLimitForTest, Kinds: api.SearchNoKindForTest &^ (1 << index), Viewer: apitest.EveryProjectViewer})
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Project: shape.project, Status: shape.status,
+					Limit: core.SearchDefaultLimitForTest, Kinds: core.SearchNoKindForTest &^ (1 << index), Viewer: apitest.EveryProjectViewer})
 				vector := fixture.embedder.Vectors[kind.word]
-				meaningArguments := api.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, fixture.embedder.Identity())
+				meaningArguments := core.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, fixture.embedder.Identity())
 				arguments := testserver.PresentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
 				mainArguments := apitest.MainAt4975Arguments(meaningArguments, true)
-				selectText := func(s *api.SearchStatementsForTest) string {
+				selectText := func(s *core.SearchStatementsForTest) string {
 					switch shape.field {
 					case "meaningScoped":
-						return api.SearchStatementsMeaningScopedForTest(s)
+						return core.SearchStatementsMeaningScopedForTest(s)
 					case "meaningJoined":
-						return api.SearchStatementsMeaningJoinedForTest(s)
+						return core.SearchStatementsMeaningJoinedForTest(s)
 					default:
-						return api.SearchStatementsMeaningEveryForTest(s)
+						return core.SearchStatementsMeaningEveryForTest(s)
 					}
 				}
-				live := selectText(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
-				main := selectText(mainAt4975Statements(uint8((*api.SearchParametersKindsForTest(&parameters)))))
+				live := selectText(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
+				main := selectText(mainAt4975Statements(uint8((*core.SearchParametersKindsForTest(&parameters)))))
 				candidates := "meaning_" + kind.kind + "_candidates"
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
@@ -103,7 +104,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 select count(*) from ` + source
 				}
 				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
-				liveArguments[api.SearchMeaningSeenParamForTest+1] = string(liveArguments[api.SearchMeaningSeenParamForTest+1].([]byte))
+				liveArguments[core.SearchMeaningSeenParamForTest+1] = string(liveArguments[core.SearchMeaningSeenParamForTest+1].([]byte))
 				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
 				liveCount, mainCount := countQuery(live, candidates), countQuery(main, "meaning_"+kind.kind+"_candidates")
 				indexName := searchMeaningArmIndexes[kind.kind]
@@ -133,11 +134,11 @@ select count(*) from ` + source
 	}
 
 	t.Run("full walk skips the exact read", func(t *testing.T) {
-		parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Limit: api.SearchDefaultLimitForTest, Kinds: api.SearchNoKindForTest &^ 1, Viewer: apitest.EveryProjectViewer})
+		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Limit: core.SearchDefaultLimitForTest, Kinds: core.SearchNoKindForTest &^ 1, Viewer: apitest.EveryProjectViewer})
 		arguments := testserver.PresentSearchArguments(t, ctx, fixture.database, parameters,
-			api.SearchMeaningQueryArgumentsForTest(ctx, parameters, fixture.embedder.Vectors["wombat"], fixture.embedder.Identity()))
+			core.SearchMeaningQueryArgumentsForTest(ctx, parameters, fixture.embedder.Vectors["wombat"], fixture.embedder.Identity()))
 		arguments[6] = 10
-		statement := api.SearchStatementsMeaningEveryForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
+		statement := core.SearchStatementsMeaningEveryForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 		var raw []byte
 		apitest.RunSearchStatement(t, ctx, fixture.database, "explain (analyze, format json) "+statement, arguments, walkSettings,
 			func(row pgx.CollectableRow) error { return row.Scan(&raw) })
@@ -172,13 +173,13 @@ select count(*) from ` + source
 	})
 
 	t.Run("short exact scope reads distance once", func(t *testing.T) {
-		parameters := *api.NewSearchParametersForTest(api.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Project: fixture.projects[0], Status: "todo",
-			Limit: api.SearchDefaultLimitForTest, Kinds: api.SearchNoKindForTest &^ (1 << 3), Viewer: apitest.EveryProjectViewer})
+		parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "unmatchedlexeme", Project: fixture.projects[0], Status: "todo",
+			Limit: core.SearchDefaultLimitForTest, Kinds: core.SearchNoKindForTest &^ (1 << 3), Viewer: apitest.EveryProjectViewer})
 		arguments := testserver.PresentMeaningArguments(t, ctx, fixture.database, parameters,
 			fixture.embedder.Vectors["quokka"], fixture.embedder.Identity())
-		statement := api.SearchStatementsMeaningScopedForTest(api.SearchKindsStatementsForTest((*api.SearchParametersKindsForTest(&parameters))))
+		statement := core.SearchStatementsMeaningScopedForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
 		var raw []byte
-		planStatement := strings.Replace(statement, api.SearchStatusCommentBodySQLForTest("c.body", "c.author", api.SearchViewerForTest), "c.body", 1)
+		planStatement := strings.Replace(statement, core.SearchStatusCommentBodySQLForTest("c.body", "c.author", core.SearchViewerForTest), "c.body", 1)
 		if planStatement == statement {
 			t.Fatal("the exact-scope EXPLAIN did not replace the status-comment rendering")
 		}

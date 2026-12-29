@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +63,7 @@ func checkThreadPage(t *testing.T, route string, page apitest.ThreadPageJSON, wa
 	} else {
 		last := want[len(want)-1]
 		if cursor := last.at + "," + last.id; page.Before == nil || *page.Before != cursor {
-			t.Fatalf("before = %q, want %q", api.DerefForTest(page.Before), cursor)
+			t.Fatalf("before = %q, want %q", core.DerefForTest(page.Before), cursor)
 		}
 	}
 }

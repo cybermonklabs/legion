@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -41,13 +42,13 @@ func DirectConversationOn(t *testing.T, login string, options TestServerOptions)
 	return handler, database, root, reply, &sent
 }
 
-func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) api.UserAgentStateForTest {
+func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) core.UserAgentStateForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/agents/state", nil, login)
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s agent state: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[map[string]api.UserAgentStateForTest](t, response)[sessionID]
+	return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)[sessionID]
 }
 
 func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) api.AgentConversationReadForTest {

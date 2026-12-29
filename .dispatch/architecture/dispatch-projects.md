@@ -13,5 +13,6 @@ paths:
   - packages/envoy/cmd/dispatch/settings_projects.go
   - packages/envoy/cmd/dispatch/settings_projects_test.go
   - packages/envoy/internal/dispatch/api/deps_projects.go
+  - packages/envoy/internal/dispatch/api/core/deps_projects.go
   - packages/envoy/internal/dispatch/api/testserver_projects_test.go
 ---

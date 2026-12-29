@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,7 +45,7 @@ var closedClientSenders = []closedClientSender{
 	},
 }
 
-func closedClientRequest(route api.ApiRouteForTest, sender closedClientSender, row int) *http.Request {
+func closedClientRequest(route core.ApiRouteForTest, sender closedClientSender, row int) *http.Request {
 	var body io.Reader = http.NoBody
 	if route.Method != http.MethodGet {
 		body = strings.NewReader(testserver.RouteProbeBody(route))
@@ -84,7 +85,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 		name := route.Method + " " + route.Pattern
 		handler := api.ServerRouteHandlerForTest(served, route)
 		for _, sender := range closedClientSenders {
-			if sender.keyedOnly && !api.KeyedMethodForTest(route) {
+			if sender.keyedOnly && !core.KeyedMethodForTest(route) {
 				continue
 			}
 			requests++

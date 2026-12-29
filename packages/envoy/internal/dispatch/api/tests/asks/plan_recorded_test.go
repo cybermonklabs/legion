@@ -15,9 +15,9 @@ import (
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -56,7 +56,7 @@ func TestAPlanWriteAppendsItsEvent(t *testing.T) {
 		t.Fatalf("the first plan write appended %d plan.recorded events, want one", len(recorded))
 	}
 	made := recorded[0]
-	if made.Actor.Kind != "session" || made.Actor.ID != api.LegionDaemonSessionOfForTest(issue) || made.Notify {
+	if made.Actor.Kind != "session" || made.Actor.ID != core.LegionDaemonSessionOfForTest(issue) || made.Notify {
 		t.Fatalf("the plan's event is by %+v, notify %t, want the daemon's session and no wake", made.Actor, made.Notify)
 	}
 	if read := planRead(t, handler, "LEG", issue); !reflect.DeepEqual(made.Record.PlanRecord, read) {

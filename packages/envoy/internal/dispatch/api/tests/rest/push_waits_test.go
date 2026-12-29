@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -61,7 +62,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 			inbox := personRequest(http.MethodGet, "/api/v1/inbox", nil, login, http.StatusOK)
 			rows := apitest.DecodeBody[[]struct {
 				ID string `json:"id"`
-				api.InboxCountRowForTest
+				core.InboxCountRowForTest
 			}](t, inbox)
 			count := 0
 			for _, row := range rows {
@@ -72,7 +73,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 				}
 			}
 			countResponse := personRequest(http.MethodGet, "/api/v1/me/asks/waiting-count", nil, login, http.StatusOK)
-			if got := apitest.DecodeBody[api.AsksWaitingCountForTest](t, countResponse).Count; got != count {
+			if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, countResponse).Count; got != count {
 				t.Errorf("%s: Inbox count for %s = %d, want %d from the Inbox rows", step, login, got, count)
 			}
 			if waits := want[key{askID, login}]; waits != (login == wantLogin) {
@@ -275,9 +276,9 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		listed := make(map[string]bool)
 		for _, row := range apitest.DecodeBody[[]struct {
 			ID string `json:"id"`
-			api.InboxCountRowForTest
+			core.InboxCountRowForTest
 		}](t, inbox) {
-			if api.InboxCountRowWaitsOnForTest(row.InboxCountRowForTest, "bob", now) {
+			if core.InboxCountRowWaitsOnForTest(row.InboxCountRowForTest, "bob", now) {
 				listed[row.ID] = true
 			}
 		}
@@ -292,7 +293,7 @@ func TestTheSenderChecksAccessToAConversationFile(t *testing.T) {
 		}
 		count := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/asks/waiting-count", nil, "bob")
 		apitest.RequirePushAnswer(t, count, http.StatusOK, "")
-		if got := apitest.DecodeBody[api.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
+		if got := apitest.DecodeBody[core.AsksWaitingCountForTest](t, count).Count; got != len(listed) {
 			t.Errorf("Bob's Inbox listed %v and counted %d", listed, got)
 		}
 		unified := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/inbox?shape=counts", nil, "bob")

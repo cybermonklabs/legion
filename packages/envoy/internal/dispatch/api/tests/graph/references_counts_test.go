@@ -8,9 +8,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -91,7 +91,7 @@ func TestReferencesDirectionPages(t *testing.T) {
 		{"direction=out&limit=1&offset=1", whole.Links[1].Node.ID, 2, 1},
 	} {
 		read := apitest.IssueReferencesQueryRequest(t, handler, key, "versions=latest&"+query.params, "")
-		got := apitest.DecodeBody[api.PageForTest[item]](t, read)
+		got := apitest.DecodeBody[core.PageForTest[item]](t, read)
 		if read.Code != http.StatusOK || len(got.Items) != 1 || got.Total != query.total || got.Offset != query.offset || got.Limit != 1 {
 			t.Fatalf("%s answered %d %+v; want one row at %d of %d", query.params, read.Code, got, query.offset, query.total)
 		}
@@ -100,7 +100,7 @@ func TestReferencesDirectionPages(t *testing.T) {
 		}
 	}
 	read := apitest.IssueReferencesQueryRequest(t, handler, key, "versions=latest&direction=in&limit=1", "")
-	got := apitest.DecodeBody[api.PageForTest[item]](t, read)
+	got := apitest.DecodeBody[core.PageForTest[item]](t, read)
 	if read.Code != http.StatusOK || len(got.Items) != 1 || got.Total != 1 || got.Items[0].Row.Node.ID == both {
 		t.Fatalf("incoming page must exclude the row already shown under References: %d %+v", read.Code, got)
 	}

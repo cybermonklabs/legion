@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -34,7 +35,7 @@ func holdDeploymentDependencyLock(t *testing.T, database *store.Store) pgx.Tx {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
-	if err := api.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
+	if err := core.LockDeploymentIssueDependenciesForTest(t.Context(), gate); err != nil {
 		t.Fatal(err)
 	}
 	return gate
@@ -43,7 +44,7 @@ func holdDeploymentDependencyLock(t *testing.T, database *store.Store) pgx.Tx {
 // serveBesideTheDependencyLock serves request on a connection of its own while gate holds the
 // deployment's dependency lock, and answers whether the request queued behind gate (pg_locks). A
 // request that queued is answered after this commits gate.
-func serveBesideTheDependencyLock(t *testing.T, deps api.Deps, gate pgx.Tx, request *http.Request) (*httptest.ResponseRecorder, bool) {
+func serveBesideTheDependencyLock(t *testing.T, deps core.Deps, gate pgx.Tx, request *http.Request) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
 	handler, pid := testserver.OneConnectionHandler(t, deps)
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -165,7 +166,7 @@ func readIssueSequence(t *testing.T, database *store.Store, key string) int64 {
 // checkedAdmissionRequest is the daemon's checked admission of key into in_progress at sequence.
 func checkedAdmissionRequest(t *testing.T, rig testserver.TaskWorkflowRig, key string, sequence int64) *http.Request {
 	t.Helper()
-	return rig.Request(t, *api.NewApiRouteForTest(api.ApiRouteFieldsForTest{RouteRow: api.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
+	return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPatch, Pattern: "/api/v1/issues/" + key}}),
 		testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress"}}, "")
 }
 

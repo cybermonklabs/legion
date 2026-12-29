@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -43,8 +43,8 @@ func ancestorsOf(t *testing.T, handler http.Handler, key string) []string {
 	t.Helper()
 	ancestors := []string{}
 	for parent := apitest.ReadResolved(t, handler, key).Parent; parent != nil; parent = apitest.ReadResolved(t, handler, *parent).Parent {
-		if len(ancestors) > api.ParentDepthCapForTest {
-			t.Fatalf("%s's parent chain runs past %d links: %v", key, api.ParentDepthCapForTest, ancestors)
+		if len(ancestors) > core.ParentDepthCapForTest {
+			t.Fatalf("%s's parent chain runs past %d links: %v", key, core.ParentDepthCapForTest, ancestors)
 		}
 		ancestors = append(ancestors, *parent)
 	}
@@ -117,7 +117,7 @@ func (n IssueNames) RequireResolvedEvents(t *testing.T, handler http.Handler, da
 	for _, key := range slices.Sorted(maps.Keys(gained)) {
 		for _, event := range gained[key] {
 			t.Errorf("%s gained an issue.updated naming only %v (resolved_priority %s from %s), want none: the write moved neither field of it",
-				n.Name(key), event.Payload.Changed, apitest.PriorityName(event.Payload.ResolvedPriority), n.KeyName(api.DerefForTest(event.Payload.PriorityFrom)))
+				n.Name(key), event.Payload.Changed, apitest.PriorityName(event.Payload.ResolvedPriority), n.KeyName(core.DerefForTest(event.Payload.PriorityFrom)))
 		}
 	}
 	for _, want := range written {

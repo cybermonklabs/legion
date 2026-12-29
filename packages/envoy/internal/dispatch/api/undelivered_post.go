@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -49,7 +50,7 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 	}
 	about := "dispatch://" + sent.project + "/artifact/" + slug
 	if sent.owner.IssueKey != nil {
-		sent.project, about = legionProjectOf(*sent.owner.IssueKey), "dispatch://"+*sent.owner.IssueKey
+		sent.project, about = core.LegionProjectOf(*sent.owner.IssueKey), "dispatch://"+*sent.owner.IssueKey
 	}
 	sent.what = "the " + end.Post.Kind + " " + about + "/" + end.Post.Kind + "/" + end.Post.ID
 
@@ -75,14 +76,14 @@ func intentFailure(intent model.DeliveryIntent, outcome sendOutcome) string {
 	if outcome.failure == "" || routeRole(intent.Target) == "" {
 		return outcome.failure
 	}
-	return rolesend.Tell(deref(intent.LastError), outcome.failure).Failure
+	return rolesend.Tell(core.Deref(intent.LastError), outcome.failure).Failure
 }
 
 func undeliveredOnAnswer(intent model.DeliveryIntent, outcome sendOutcome) *rolesend.Account {
 	if outcome.failure == "" || !waitsForItsLimit(outcome) {
 		return nil
 	}
-	return undeliveredToRole(intent, rolesend.Tell(deref(intent.LastError), outcome.failure))
+	return undeliveredToRole(intent, rolesend.Tell(core.Deref(intent.LastError), outcome.failure))
 }
 
 func undeliveredToRole(intent model.DeliveryIntent, known rolesend.Account) *rolesend.Account {

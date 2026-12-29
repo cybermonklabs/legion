@@ -7,13 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func SeedUnsubscribeEvent(t *testing.T, database *store.Store, own api.OwnerForTest, eventType string, actor model.Actor, payload map[string]any, createdAt time.Time) model.Event {
+func SeedUnsubscribeEvent(t *testing.T, database *store.Store, own core.OwnerForTest, eventType string, actor model.Actor, payload map[string]any, createdAt time.Time) model.Event {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -21,7 +21,7 @@ func SeedUnsubscribeEvent(t *testing.T, database *store.Store, own api.OwnerForT
 		t.Fatalf("begin seed event: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	written, err := events.NewBroker().Append(ctx, tx, api.OwnerEventForTest(own, eventType, actor, payload))
+	written, err := events.NewBroker().Append(ctx, tx, core.OwnerEventForTest(own, eventType, actor, payload))
 	if err != nil {
 		t.Fatalf("append %s: %v", eventType, err)
 	}

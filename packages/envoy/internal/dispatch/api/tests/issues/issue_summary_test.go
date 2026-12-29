@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -50,17 +50,17 @@ func TestIssueSummaryCarriesTheIssueAndEveryDocumentsLatestVersion(t *testing.T)
 	if len(read.Artifacts) != 3 {
 		t.Fatalf("full read lists %d artifacts, want the spec, the picture and the notes", len(read.Artifacts))
 	}
-	want := make([]api.IssueSummaryDocumentForTest, len(read.Artifacts))
+	want := make([]core.IssueSummaryDocumentForTest, len(read.Artifacts))
 	for index, artifact := range read.Artifacts {
 		latest := artifact.Versions[len(artifact.Versions)-1].Number
-		want[index] = api.IssueSummaryDocumentForTest{ID: artifact.ID, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind, LatestVersion: &latest, Primary: artifact.Primary}
+		want[index] = core.IssueSummaryDocumentForTest{ID: artifact.ID, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind, LatestVersion: &latest, Primary: artifact.Primary}
 	}
 
 	for caller, response := range summaryRead(t, handler, owner+"/summary") {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s summary: status=%d body=%s", caller, response.Code, response.Body.String())
 		}
-		summary := apitest.DecodeBody[api.IssueSummaryForTest](t, response)
+		summary := apitest.DecodeBody[core.IssueSummaryForTest](t, response)
 		if summary.Key != issue.Key || summary.Project != "TEST" || summary.Title != "Summarised" || summary.Status != model.IssueStatusTriage {
 			t.Fatalf("%s summary = %#v, want the issue's key, project, title and status", caller, summary)
 		}
@@ -112,7 +112,7 @@ func TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes(t *testing.T) {
 	if plan.Version.Number != 2 {
 		t.Fatalf("second upload of the plan = version %d, want 2", plan.Version.Number)
 	}
-	want := api.DocumentSummaryForTest{ID: plan.Artifact.ID, Project: "CORE", Slug: plan.Artifact.Slug, Name: "plan.md", Kind: "doc"}
+	want := core.DocumentSummaryForTest{ID: plan.Artifact.ID, Project: "CORE", Slug: plan.Artifact.Slug, Name: "plan.md", Kind: "doc"}
 
 	for _, reference := range []string{plan.Artifact.Slug, "plan.md"} {
 		path := owner + "/artifacts/" + reference
@@ -124,7 +124,7 @@ func TestProjectDocumentSummaryResolvesAsTheDocumentReadDoes(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s summary of %q: status=%d body=%s", caller, reference, response.Code, response.Body.String())
 			}
-			summary := apitest.DecodeBody[api.DocumentSummaryForTest](t, response)
+			summary := apitest.DecodeBody[core.DocumentSummaryForTest](t, response)
 			latest := summary.LatestVersion
 			summary.LatestVersion = nil
 			if summary != want || latest == nil || *latest != 2 {

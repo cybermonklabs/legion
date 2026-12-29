@@ -11,5 +11,6 @@ paths:
   - packages/envoy/dispatchwire/deploys
   - packages/envoy/dispatchwire/events/deploys.go
   - packages/envoy/internal/dispatch/api/deps_deploys.go
+  - packages/envoy/internal/dispatch/api/core/deps_deploys.go
   - packages/envoy/internal/dispatch/api/testserver_deploys_test.go
 ---

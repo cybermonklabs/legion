@@ -14,6 +14,8 @@ paths:
   - packages/envoy/cmd/dispatch/settings_pod_view.go
   - packages/envoy/cmd/dispatch/settings_pod_view_test.go
   - packages/envoy/internal/dispatch/api/deps_agents.go
+  - packages/envoy/internal/dispatch/api/core/deps_agents.go
   - packages/envoy/internal/dispatch/api/server_agents_state.go
+  - packages/envoy/internal/dispatch/api/core/server_agents_state.go
   - packages/envoy/internal/dispatch/api/testserver_agents_test.go
 ---

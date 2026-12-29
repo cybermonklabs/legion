@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -67,7 +68,7 @@ func TestAnAgentsConversationListsItsFilesNewestFirst(t *testing.T) {
 					artifact.Slug, artifact.Name, artifact.Kind, expected.slug, expected.name, expected.kind)
 			}
 			if artifact.SessionID == nil || *artifact.SessionID != session || artifact.IssueKey != nil ||
-				artifact.RefKey != api.AgentOwnerKeyForTest(session)+"/"+expected.slug {
+				artifact.RefKey != core.AgentOwnerKeyForTest(session)+"/"+expected.slug {
 				t.Fatalf("%s's file %s is owned by session %v, issue %v, at %s; want the conversation alone",
 					session, expected.slug, artifact.SessionID, artifact.IssueKey, artifact.RefKey)
 			}

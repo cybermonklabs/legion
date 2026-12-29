@@ -17,7 +17,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -211,8 +212,8 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	}
 
 	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", api.AgentArtifactByNameOrSlugSQLForTest, "shot.png"},
-		{"agent_artifact_slug_taken", api.AgentArtifactSlugTakenSQLForTest, "shot-png"},
+		{"agent_artifact_by_name_or_slug", core.AgentArtifactByNameOrSlugSQLForTest, "shot.png"},
+		{"agent_artifact_slug_taken", core.AgentArtifactSlugTakenSQLForTest, "shot-png"},
 	} {
 		if custom := explain(lookup.query, apitest.AgentSession, lookup.second); !apitest.PlanReadsIndex(t, custom, "artifacts_session_id") {
 			t.Errorf("%s's custom plan reads no artifacts_session_id:\n%s", lookup.statement, custom)
@@ -244,8 +245,8 @@ func TestAnAgentsConversationRefusesADocumentAndAnInvalidSessionID(t *testing.T)
 		"markdown file": apitest.MultipartRequest(t, handler, base, map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("# Notes"), "alice"),
 	} {
 		refusal := apitest.DecodeBody[struct{ Code, Error string }](t, response)
-		if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != api.AgentOwnsFilesOnlyForTest {
-			t.Errorf("%s: %d %s %q, want 400 ARTIFACT_INPUT %q", name, response.Code, refusal.Code, refusal.Error, api.AgentOwnsFilesOnlyForTest)
+		if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != core.AgentOwnsFilesOnlyForTest {
+			t.Errorf("%s: %d %s %q, want 400 ARTIFACT_INPUT %q", name, response.Code, refusal.Code, refusal.Error, core.AgentOwnsFilesOnlyForTest)
 		}
 	}
 	for _, session := range []string{"a%2Fb", "a%3Fb", "a%23b", "a%20b", "a%09b"} {
@@ -304,7 +305,7 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	}
 	who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
 	if who.Session == nil || *who.Session != apitest.BrokerTestSession {
-		t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", api.DerefForTest(who.Session), apitest.BrokerTestSession)
+		t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", core.DerefForTest(who.Session), apitest.BrokerTestSession)
 	}
 	read := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet,
 		"/api/v1/agents/"+anotherSession+"/artifacts/shot-png", nil, "", ""), apitest.BrokerTestPerson))
@@ -336,7 +337,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 	answer.Session = sessionA
 	rig.Broker.Says(token, answer)
 	target := "/api/v1/agents/" + sessionA + "/artifacts"
-	content := apitest.PngBytes(strings.Repeat("x", int(api.MaxJSONRequestBytesForTest)))
+	content := apitest.PngBytes(strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)))
 	multipartBody := func(name, session string) ([]byte, string) {
 		t.Helper()
 		var body bytes.Buffer
@@ -429,7 +430,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 			Artifact model.Artifact `json:"artifact"`
 			Version  model.Version  `json:"version"`
 		}](t, response)
-		if made.Artifact.ID == "" || api.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.IssueKey != nil ||
+		if made.Artifact.ID == "" || core.DerefForTest(made.Artifact.SessionID) != sessionA || made.Artifact.IssueKey != nil ||
 			made.Artifact.CreatedBy.Kind != actorKind || made.Artifact.CreatedBy.ID != actorID || made.Version.Number != 1 {
 			t.Fatalf("stored upload = %+v, want version 1 in %s by %s %s", made, sessionA, actorKind, actorID)
 		}
@@ -525,7 +526,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 	})
 
 	t.Run("json-actor-after-inspection-bound", func(t *testing.T) {
-		body := []byte(`{"name":"large.md","content":"` + strings.Repeat("x", int(api.MaxJSONRequestBytesForTest)) +
+		body := []byte(`{"name":"large.md","content":"` + strings.Repeat("x", int(core.MaxJSONRequestBytesForTest)) +
 			`","actor":{"kind":"session","id":"` + sessionB + `"}}`)
 		const key = "upload-body-json"
 		refused(t, send(body, "application/json", key, false))
@@ -537,7 +538,7 @@ func TestAgentUploadRefusesAnotherBodySessionBeforeKeys(t *testing.T) {
 			"own session": send(bytes.Replace(body, []byte(sessionB), []byte(sessionA), 1), "application/json", "", false),
 		} {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != api.AgentOwnsFilesOnlyForTest {
+			if response.Code != http.StatusBadRequest || refusal.Code != "ARTIFACT_INPUT" || refusal.Error != core.AgentOwnsFilesOnlyForTest {
 				t.Errorf("%s's JSON document: status=%d body=%s, want the agent's 400 ARTIFACT_INPUT",
 					name, response.Code, response.Body.String())
 			}

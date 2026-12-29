@@ -21,6 +21,6 @@ func (s *server) noteResultRoleNamed(issue, session string, held bool) {
 	if held {
 		answer = "yes"
 	}
-	s.resultRolesNamed.Inc([2]string{"held", answer})
-	s.log().Info(resultRoleNamedMessage, "issue", issue, "session", session, "held", answer)
+	s.ResultRolesNamed.Inc([2]string{"held", answer})
+	s.Log().Info(resultRoleNamedMessage, "issue", issue, "session", session, "held", answer)
 }

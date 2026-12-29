@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -156,7 +157,7 @@ func (s *stopsRun) Fail(what string, details ...string) {
 func (s *stopsRun) nextSettler(part int) {
 	s.settlers++
 	s.settler = startedSettler(s.t, s.rig, fmt.Sprintf("settler %d", s.settlers))
-	(*api.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))), (*api.CheckStatesScheduleRoundsForTest(api.CheckStatesSettlerScheduleForTest(s.settler))) = part, 1
+	(*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))), (*core.CheckStatesScheduleRoundsForTest(api.CheckStatesSettlerScheduleForTest(s.settler))) = part, 1
 	s.evidence = (*api.CheckStatesSettlerEvidenceForTest(s.settler))
 	s.readCI()
 }
@@ -260,7 +261,7 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(s.t.Context()))
 	defer cancel()
 	parts, disturbed := 0, false
-	(*api.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(s.settler))) = func(string) {
+	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(s.settler))) = func(string) {
 		if parts++; parts != at {
 			return
 		}
@@ -291,7 +292,7 @@ func (s *stopsRun) Settle(stop string, at int) bool {
 	if !disturbed {
 		stop = "runs undisturbed"
 	}
-	s.step("a settle in parts of %d %s and gets through: %v; it ended %d parts before its last", (*api.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))), stop, through, parts)
+	s.step("a settle in parts of %d %s and gets through: %v; it ended %d parts before its last", (*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))), stop, through, parts)
 	s.counts[stop]++
 	events := apitest.CheckStateEventsAfter(s.t, s.rig.Database, s.read)
 	for _, event := range events {
@@ -378,9 +379,9 @@ func TestAReaderOfTheEventsAloneIsRightWhereverASettleStops(t *testing.T) {
 				for range 1 + s.random.IntN(4) {
 					s.change()
 				}
-				(*api.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))) = 1 + s.random.IntN(stopsPart)
+				(*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler))) = 1 + s.random.IntN(stopsPart)
 				rarest := slices.MinFunc(stopsKinds, func(a, b string) int { return cmp.Compare(s.counts[a], s.counts[b]) })
-				s.Settle(rarest, 1+s.random.IntN(stopsPart/(*api.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler)))))
+				s.Settle(rarest, 1+s.random.IntN(stopsPart/(*core.CheckStatesSchedulePartForTest(api.CheckStatesSettlerScheduleForTest(s.settler)))))
 			}
 
 			s.unreadAt = 0

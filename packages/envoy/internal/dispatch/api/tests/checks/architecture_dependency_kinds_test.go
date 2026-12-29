@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -389,7 +390,7 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 			namesKey := !row.undecodable || read.list == "edges"
 			t.Run(target, func(t *testing.T) {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-				refusal := apitest.DecodeBody[api.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 				if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_QUERY" ||
 					!strings.Contains(refusal.Error, row.names) || namesKey && !strings.Contains(refusal.Error, "dependency_kind") {
 					t.Errorf("GET %s = %d %s %q, want 400 INVALID_QUERY naming %q, and dependency_kind where %t", target, response.Code, refusal.Code, refusal.Error, row.names, namesKey)
@@ -410,9 +411,9 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 	t.Parallel()
 	for _, read := range []struct {
-		version api.ApiVersionForTest
+		version core.ApiVersionForTest
 		path    string
-	}{{api.ApiV1ForTest, "/api/v1/references"}, {api.ApiV2ForTest, "/api/v2/references"}} {
+	}{{core.ApiV1ForTest, "/api/v1/references"}, {core.ApiV2ForTest, "/api/v2/references"}} {
 		t.Run(read.path, func(t *testing.T) {
 			var document struct {
 				Paths map[string]struct {
@@ -532,7 +533,7 @@ func alwaysWrittenFields(value any) []string {
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
-		edgeFields, nodeFields := alwaysWrittenFields(api.GraphEdgeReadForTest{}), alwaysWrittenFields(model.GraphNode{})
+		edgeFields, nodeFields := alwaysWrittenFields(core.GraphEdgeReadForTest{}), alwaysWrittenFields(model.GraphNode{})
 		object, _ := answer.(map[string]any)
 		items, _ := object[list].([]any)
 		for index, item := range items {
@@ -736,7 +737,7 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			Optional string `json:"optional,omitzero"`
 		}
 		for name, zero := range map[string]any{
-			"an edge": api.GraphEdgeReadForTest{},
+			"an edge": core.GraphEdgeReadForTest{},
 			"a node":  model.GraphNode{},
 			"a struct that embeds a required and an optional field": struct {
 				promoted

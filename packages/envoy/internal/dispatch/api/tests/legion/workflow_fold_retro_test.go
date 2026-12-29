@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -34,7 +35,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
-			project := api.LegionProjectOfForTest(f.Issue.Key)
+			project := core.LegionProjectOfForTest(f.Issue.Key)
 			parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the Legion parent",
 				apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
 					"project": project, "title": "The parent takes over the work", "labels": []string{"legion"}, "force": true,
@@ -47,7 +48,7 @@ func TestFoldedIssueKeepsConfirmedGeneratedRetroReportOnlyAsHistory(t *testing.T
 			parentRig.Issue = parent
 			apitest.WantStatus(t, "the daemon publishes the parent's proven architect",
 				parentRig.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon, map[string]any{
-					"holders": []api.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
+					"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
 				}), http.StatusOK)
 			testserver.SetDefaultRepository(t, f.Handler, project, apitest.SettlementRepo)
 			apitest.SeedExec(t, f.Database, "attribute the source pull to the child", `update pull_request_heads set attribution_complete = true

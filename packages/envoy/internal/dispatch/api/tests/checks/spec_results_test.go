@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
@@ -665,17 +666,17 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 	rig.RefusedWith(t, rig.AsPerson(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 
-	for name, caller := range map[string]api.ResolvedCallerForTest{
-		"the shared token":     *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: api.ScopelessCredentialForTest}}),
-		"no credential at all": *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-1"}}),
-		"a credential that names a run and is no results token": *api.NewResolvedCallerForTest(api.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"),
+	for name, caller := range map[string]core.ResolvedCallerForTest{
+		"the shared token":     *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}),
+		"no credential at all": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-1"}}),
+		"a credential that names a run and is no results token": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"),
 			Credential: &model.Credential{CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}}),
 	} {
 		request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", apitest.PassOf(apitest.ProbeCheck), "", "")
 		request.SetPathValue("key", apitest.SpecResultsProject)
-		request = request.WithContext(context.WithValue(request.Context(), api.AdmittedCallerKeyForTest{}, caller))
+		request = request.WithContext(context.WithValue(request.Context(), core.AdmittedCallerKeyForTest{}, caller))
 		response := httptest.NewRecorder()
-		api.WithAPIVersionForTest(api.ApiV1ForTest, api.ServerRecordSpecCheckResultFuncForTest(rig.Served))(response, request)
+		api.WithAPIVersionForTest(core.ApiV1ForTest, api.ServerRecordSpecCheckResultFuncForTest(rig.Served))(response, request)
 		rig.RefusedWith(t, response, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 		t.Logf("the handler refused %s: %d %s", name, response.Code, strings.TrimSpace(response.Body.String()))
 	}

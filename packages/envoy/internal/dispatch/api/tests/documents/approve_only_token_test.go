@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
@@ -128,9 +129,9 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		}
 		walked++
 	}
-	live := rig.Send(t, rig.ApproveOnly, http.MethodGet, dispatchapi.LiveSocketPatternForTest, nil)
+	live := rig.Send(t, rig.ApproveOnly, http.MethodGet, core.LiveSocketPatternForTest, nil)
 	if !refusedAsApproveOnly(live) {
-		t.Errorf("GET %s under the approve-only token = %d %s; want 403 %s", dispatchapi.LiveSocketPatternForTest, live.Code, live.Body.String(), contracts.DispatchApproveOnlyToken)
+		t.Errorf("GET %s under the approve-only token = %d %s; want 403 %s", core.LiveSocketPatternForTest, live.Code, live.Body.String(), contracts.DispatchApproveOnlyToken)
 	}
 	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
 	if document := rig.Send(t, rig.ApproveOnly, http.MethodGet, room, nil); !refusedAsApproveOnly(document) {
@@ -140,7 +141,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 		t.Fatalf("walked %d rows, %d of them on the approve list; want both above zero", walked, listed)
 	}
 	t.Logf("walked %d rows of the table (test hooks in), GET %s and GET /ws/doc/{room}: %d on the approve list, %d for caller introspection, %d refused",
-		walked, dispatchapi.LiveSocketPatternForTest, listed, introspection, walked-listed-introspection+2)
+		walked, core.LiveSocketPatternForTest, listed, introspection, walked-listed-introspection+2)
 }
 
 func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {

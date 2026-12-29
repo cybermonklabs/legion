@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // TestOutsideLaunchRoutesAdmitOnlyTheRecordedExecutingDaemon: an outside team's attempt records
@@ -23,13 +24,13 @@ import (
 func TestOutsideLaunchRoutesAdmitOnlyTheRecordedExecutingDaemon(t *testing.T) {
 	t.Parallel()
 	source := testserver.NewTaskWorkflowRig(t)
-	testserver.SetDefaultRepository(t, source.Handler, api.LegionProjectOfForTest(source.Issue.Key), "acme/source")
+	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	source.SetPlan(t, apitest.GraphTask("work"))
 	// The fixture takes the task and confirms launch 1 as the executing team's daemon.
 	held := testserver.TakeOutsideTaskForRecovery(t, source, "work")
 	third, thirdRun := testserver.ActiveTaskTeam(t, source.RouteTour)
-	if api.LegionProjectOfForTest(third.Issue.Key) == api.LegionProjectOfForTest(held.Taker.Issue.Key) ||
-		api.LegionProjectOfForTest(held.Taker.Issue.Key) == api.LegionProjectOfForTest(source.Issue.Key) || thirdRun == held.Grant.TeamRun {
+	if core.LegionProjectOfForTest(third.Issue.Key) == core.LegionProjectOfForTest(held.Taker.Issue.Key) ||
+		core.LegionProjectOfForTest(held.Taker.Issue.Key) == core.LegionProjectOfForTest(source.Issue.Key) || thirdRun == held.Grant.TeamRun {
 		t.Fatal("the test did not create three projects")
 	}
 	launch := "/runs/" + held.Grant.Attempt + "/launches/1"

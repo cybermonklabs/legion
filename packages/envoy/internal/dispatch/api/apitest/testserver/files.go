@@ -10,8 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -49,6 +49,6 @@ func ReadIssueOwnerLockHolder(t *testing.T, database *store.Store, issue string)
 	if err != nil {
 		t.Fatalf("read the holder of issue %s's owner lock: %v", issue, err)
 	}
-	holder.State, holder.Query = api.DerefForTest(state), api.DerefForTest(query)
+	holder.State, holder.Query = core.DerefForTest(state), core.DerefForTest(query)
 	return &holder
 }

@@ -15,6 +15,8 @@ paths:
   - packages/envoy/dispatchwire/graph
   - packages/envoy/dispatchwire/events/graph.go
   - packages/envoy/internal/dispatch/api/deps_graph.go
+  - packages/envoy/internal/dispatch/api/core/deps_graph.go
   - packages/envoy/internal/dispatch/api/server_questions_state.go
+  - packages/envoy/internal/dispatch/api/core/server_questions_state.go
   - packages/envoy/internal/dispatch/api/testserver_graph_test.go
 ---
