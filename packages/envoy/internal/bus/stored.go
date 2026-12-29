@@ -412,7 +412,8 @@ func cutLast(subject string) (before, after string, found bool) {
 // One place is one request on the server: a read is sent once, since the server can still work on a request whose
 // answer nobody waits for any more, and a second one would take a second worker.
 // ReadSequencePresence takes no place. Dispatch calls it too and never calls ResumeStoredReads, so one read without an
-// answer would hold all its later ones.
+// answer would hold all its later ones. StoredCopyAt takes none either: a request waits for it, so a read of others
+// that got no answer must not hold it, and it asks again each second.
 const StoredReadsAtOnce = 4
 
 // storedReadStep is the time from the start of one read by number to the start of the next, so a client starts at most
@@ -441,6 +442,56 @@ func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage
 		return StoredMessage{}, otherSequence(seq, message.Sequence)
 	}
 	return message.stored(), nil
+}
+
+// StoredCopyAt reads the message at stream sequence seq, on whatever subject it lies, for a caller
+// that was told of that message and names the subjects, or the filters, that it can lie on. The read
+// names the sequence alone, so the server searches nothing for it. A server that finds none can be one
+// that no longer leads the stream, so a miss asks the leader how far the stream reaches and reads once
+// more: ErrStreamWentBack says that the stream ends before seq. After a second miss, NextStoredMessage
+// reads each of subjects from seq, and answers ErrUnreadableSubject where the leader lists a message
+// there and no read returns it. nats.ErrMsgNotFound then says that the message left the stream, or that
+// it cannot be read and a later message on its subject hides it.
+func (c *Client) StoredCopyAt(ctx context.Context, seq uint64, subjects ...string) (StoredMessage, error) {
+	read := func() (StoredMessage, error) {
+		return c.storedMessage(ctx, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq}, leaderReadTry)
+	}
+	stored, err := read()
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		info, infoErr := c.leaderStreamInfo(ctx, "info", struct{}{})
+		switch {
+		case infoErr != nil:
+			return StoredMessage{}, infoErr
+		case info.State.LastSeq < seq:
+			return StoredMessage{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, seq)
+		}
+		stored, err = read()
+	}
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		stored, err = c.missedMessageAt(ctx, seq, subjects, err)
+	}
+	if err != nil {
+		return StoredMessage{}, err
+	}
+	if stored.Sequence != seq {
+		return StoredMessage{}, otherSequence(seq, stored.Sequence)
+	}
+	return stored, nil
+}
+
+func (c *Client) missedMessageAt(ctx context.Context, seq uint64, subjects []string, missed error) (StoredMessage, error) {
+	for _, subject := range subjects {
+		next, err := c.NextStoredMessage(ctx, subject, seq)
+		switch {
+		case err == nil && next.Sequence == seq:
+			return next, nil
+		case err != nil && !errors.Is(err, nats.ErrMsgNotFound):
+			return StoredMessage{}, err
+		}
+	}
+	return StoredMessage{}, missed
 }
 
 // StoredMessageExists reports whether the notification stream answers with the message at stream

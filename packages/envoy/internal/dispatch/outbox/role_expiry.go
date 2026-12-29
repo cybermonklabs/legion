@@ -263,7 +263,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			continue
 		}
 		resolution, err := resolveRole(ctx, deps, held.role)
-		forward := eventRoleForward(event.event.Type, held.role, event.item, roleResolution{resolution: resolution, err: err, at: time.Now()})
+		forward := eventRoleForward(event, held.role, roleResolution{resolution: resolution, err: err, at: time.Now()})
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "":

@@ -90,6 +90,7 @@ func refusedWith(answer *ResolvedMention) sendOutcome {
 }
 
 type resolvedDelivery struct {
+	project        string
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost
@@ -133,7 +134,7 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	if target.redirect == nil {
 		input.Role = routeRole(d.route)
 	}
-	input.DirectSend = d.directSend
+	input.DirectSend, input.Project = d.directSend, s.deps.SessionCopyForm.SendProject(d.project)
 	if d.beforeSend != nil {
 		if err := d.beforeSend(ctx, target); err != nil {
 			return sendOutcome{beforeSendErr: err}

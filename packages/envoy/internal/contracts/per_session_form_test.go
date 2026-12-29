@@ -16,6 +16,12 @@ func TestPerSessionFormOfReadsEachSubjectAsTheSharedFixtureDoes(t *testing.T) {
 		if got, ok := PerSessionFormOf(row.Subject); ok != (row.Kind != "") || got != want {
 			t.Errorf("PerSessionFormOf(%q) = %+v, %t; want %+v, %t", row.Subject, got, ok, want, row.Kind != "")
 		}
+		if got, want := DispatchFormFor(row.Subject, row.Session), row.Kind == PerSessionFormDispatch; got != want {
+			t.Errorf("DispatchFormFor(%q, %q) = %t, want %t", row.Subject, row.Session, got, want)
+		}
+		if DispatchFormFor(row.Subject, "ses_another") {
+			t.Errorf("DispatchFormFor(%q, ses_another) = true, want false", row.Subject)
+		}
 	}
 	for _, row := range fixture.PerSessionFormBound {
 		subject := "notifications.github._._.merge_state.ses_a.acme." + strings.Repeat(row.Fill, row.Repeat) + ".7"
