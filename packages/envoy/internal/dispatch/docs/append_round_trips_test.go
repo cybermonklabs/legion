@@ -134,7 +134,7 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	var runs [][]roundTrip
 	trips := r.recorded()
 	for index, trip := range trips {
-		if trip.prepare || !trip.batch || !trip.names(room) || oneLineSQL(trip.sql[0]) != "begin" {
+		if trip.prepare || !trip.batch || !trip.names(room) || firstStatement(trip) != "begin" {
 			continue
 		}
 		run := []roundTrip{trip}
@@ -196,7 +196,7 @@ func roundTripLabels(trips []roundTrip) []string {
 }
 
 func roundTripLabel(trip roundTrip) string {
-	label := statementLabel(oneLineSQL(trip.sql[0]))
+	label := statementLabel(firstStatement(trip))
 	if trip.batch {
 		label = pipelineLabel(trip, label)
 	}
@@ -208,6 +208,15 @@ func roundTripLabel(trip roundTrip) string {
 
 func isCommit(sql string) bool {
 	return oneLineSQL(sql) == "commit"
+}
+
+func firstStatement(trip roundTrip) string {
+	for _, sql := range trip.sql {
+		if line := oneLineSQL(sql); !trip.batch || line != "select clock_timestamp()" {
+			return line
+		}
+	}
+	return ""
 }
 
 func isAppendInsert(sql string) bool {

@@ -218,6 +218,7 @@ const (
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
 	documentRoomSession      = `select pg_advisory_lock(hashtext($1))`
 	documentRoomTry          = `select pg_try_advisory_lock(hashtext($1))`
+	documentRoomTxTry        = `select pg_try_advisory_xact_lock(hashtext($1))`
 	documentRoomUnlock       = `select pg_advisory_unlock(hashtext($1))`
 	dutyLeaseSQL             = `select pg_try_advisory_lock($1, hashtext($2))`
 	dutyTransactionLeaseSQL  = `select pg_try_advisory_xact_lock($1, hashtext($2))`
@@ -479,7 +480,8 @@ var (
 	DocumentRoom = Row{
 		Name: "document-room", Key: single(hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction | Session, Extent: PerEntity,
 		Guards: "Durable document room writes, checkpoint and settlement ordering.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}}, unlockSQL: documentRoomUnlock,
+		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}, {Tried, Transaction, documentRoomTxTry}}, unlockSQL: documentRoomUnlock,
+		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
 	}
 	DutyLease = Row{
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,

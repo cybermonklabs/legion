@@ -700,4 +700,12 @@ select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids')) \g /dev/null
 \echo '# captured at 288e6a65 (internal/dispatch/events/raise_ids.go:30)'
 select 'event-ids-raise', 'tried', 'transaction', '', * from fixture_advisory_locks;
 rollback;
+
+-- 300595b2 internal/dispatch/docs/persistence.go:826,861, the document room's lock that a room
+-- writer that does not wait tries for its transaction alone
+begin;
+select pg_try_advisory_xact_lock(hashtext(:'artifact')) \g /dev/null
+\echo '# captured at 300595b2 (internal/dispatch/docs/persistence.go:826,861)'
+select 'document-room', 'tried', 'transaction', 'room=' || :'artifact', * from fixture_advisory_locks;
+rollback;
 \endif

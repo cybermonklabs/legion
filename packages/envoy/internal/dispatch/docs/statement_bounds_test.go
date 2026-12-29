@@ -182,7 +182,7 @@ func TestARoomsAppendWaitsForTheRoomsLockPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	bounds := &lockWaitBounds{lock: `select pg_advisory_xact_lock(hashtext($1))`}
+	bounds := &lockWaitBounds{lock: sentStatement(advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction))}
 	deps := testServiceDeps(storetest.TracedStore(t, database, bounds))
 	deps.Settle = time.Hour
 	service := newSeamService(t, deps)
@@ -662,6 +662,14 @@ const stepWaitDefault = time.Second
 func sentStatement(take advisorystore.Take) string {
 	statement, _ := take.SQL()
 	return statement
+}
+
+func queuedStatement(take advisorystore.Take) string {
+	sql, args := take.SQL()
+	queued := &pgx.QueuedQuery{SQL: sql, Arguments: args}
+	var locks advisorystore.Batch
+	locks.Track(queued, take)
+	return queued.SQL
 }
 
 func waitingOn(take advisorystore.Take) string {
