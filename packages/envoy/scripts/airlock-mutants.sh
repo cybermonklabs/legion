@@ -26,6 +26,7 @@ NATS_MUTANT_PACKAGES=(
 	infra/core
 	infra/gcp
 	infra/barrierread
+	infra/census
 )
 NATS_DIR="${TMPDIR:-/tmp}/airlock-mutants"
 ORIGINAL="$NATS_DIR/original"
@@ -63,7 +64,7 @@ line in a policy-*.patch or requests-*.patch. The PASS line says which runs caug
 A nats-*.patch lives in the testdata/mutants of natsgrant, natslayout, natslayout/reviewed,
 natslayout/verify, natscensus, internal/cipher/natscallout, internal/cipher/sessionpath,
 internal/cipher/api, internal/cipher/oauth, internal/cipherclient, natscred, internal/bus, infra/core,
-infra/gcp or infra/barrierread.
+infra/gcp, infra/barrierread or infra/census.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),
 each followed by its `# must fail: <Test>` lines; a test may be a subtest, Test<Name>/<row> or
@@ -507,6 +508,13 @@ nats_build() {
 		module="$module/infra"
 		target="./${package#./infra/}"
 		tags=()
+		if [[ "$package" == ./infra/gcp/ ]]; then
+			tags=(-tags natslive)
+			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]]; then
+				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null || return 2
+				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
+			fi
+		fi
 	fi
 	(cd "$module" && GOWORK=off go test "${tags[@]}" -c -o "$bin" "$target") >>"$log" 2>&1 </dev/null || return 2
 	if [[ ! -x "$bin" ]]; then
