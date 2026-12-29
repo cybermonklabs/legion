@@ -5,14 +5,23 @@ import type { IconName } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
 import { useTooltipsOn } from "./TooltipsOff";
 
-type StandardButtonVariant = "primary" | "secondary" | "ghost";
+type StandardButtonVariant =
+  | "primary"
+  | "secondary"
+  | "ghost"
+  | "success-outline"
+  | "danger-outline";
 type OwnLookVariant = "secondary-compact" | "secondary-small" | "link" | "link-danger";
 export type ButtonVariant = StandardButtonVariant | OwnLookVariant;
+export type TextVariant = "text" | "text-muted" | "text-inherit";
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
   secondary: "border-border-strong bg-surface text-text hover:bg-surface-hover",
   ghost: "border-transparent bg-transparent text-text hover:bg-surface-hover",
+  "success-outline":
+    "border-callout-success-line bg-transparent text-success hover:bg-surface-hover",
+  "danger-outline": "border-callout-danger-line bg-transparent text-danger hover:bg-surface-hover",
 };
 
 const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus`;
@@ -21,12 +30,21 @@ const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 min-w-6 shrink-0 
 
 const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
 
-const OWN_LOOK: Readonly<Record<OwnLookVariant, string>> = {
+const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
+
+const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "secondary-compact": COMPACT_SECONDARY,
   "secondary-small": SMALL_SECONDARY,
   link: `${TEXT_LINK} text-primary dark:text-accent`,
   "link-danger": `${TEXT_LINK} text-danger`,
+  text: `${TEXT_NAME} text-sm font-medium text-text`,
+  "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
+  "text-inherit": TEXT_NAME,
 };
+
+function isStandard(variant: ButtonVariant | TextVariant): variant is StandardButtonVariant {
+  return variant in VARIANT;
+}
 
 export function buttonLook(variant: StandardButtonVariant, square: boolean): string {
   return `${CONTROL_TARGET} ${square ? CONTROL_SQUARE : `${CONTROL_FACE} px-3`} inline-flex shrink-0 cursor-pointer select-none items-center justify-center gap-2 whitespace-nowrap rounded-md border text-sm font-medium aria-disabled:cursor-default aria-disabled:opacity-60 ${VARIANT[variant]}`;
@@ -54,6 +72,7 @@ export function PressButton({
   square,
   type = "button",
   onClick,
+  onKeyDown,
   "aria-describedby": describedBy,
   title,
   children,
@@ -61,9 +80,8 @@ export function PressButton({
 }: Omit<PressProps, "variant"> &
   (
     | { readonly square: true; readonly variant?: StandardButtonVariant }
-    | { readonly square: false; readonly variant?: ButtonVariant }
+    | { readonly square: false; readonly variant?: ButtonVariant | TextVariant }
   ) & { readonly children: ReactNode }) {
-  const standard = variant === "primary" || variant === "secondary" || variant === "ghost";
   const ownReasonId = useId();
   const reason = typeof refused === "string" ? { id: ownReasonId, words: refused } : refused;
   const tooltips = useTooltipsOn();
@@ -78,7 +96,7 @@ export function PressButton({
         aria-busy={pending || undefined}
         aria-describedby={description === "" ? undefined : description}
         aria-disabled={held || undefined}
-        className={standard ? buttonLook(variant, square) : OWN_LOOK[variant]}
+        className={isStandard(variant) ? buttonLook(variant, square) : OWN_LOOK[variant]}
         data-design-focus={nativeFocus ? undefined : ""}
         onClick={(event) => {
           if (held) {
@@ -86,6 +104,10 @@ export function PressButton({
             return;
           }
           onClick?.(event);
+        }}
+        onKeyDown={(event) => {
+          onKeyDown?.(event);
+          if (event.repeat && event.key === "Enter") event.preventDefault();
         }}
         title={tooltips ? (reason?.words ?? title) : undefined}
         type={type}
