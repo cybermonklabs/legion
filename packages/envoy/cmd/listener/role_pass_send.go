@@ -64,20 +64,16 @@ func passedRepeat(ctx context.Context, item contracts.Envelope) func(held contra
 			return held.Source == "dispatch" && (item.SourceEventID != "" && held.SourceEventID == item.SourceEventID ||
 				!strings.HasPrefix(held.DedupeKey, bus.PublishDedupePrefix) || namesMention(item, held.DedupeKey))
 		}
-	case native.RoleCallerDaemon:
-		return func(held contracts.Envelope) bool {
-			return contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessageOfNoSession(item, held)
-		}
 	case native.RoleCallerSession:
 		return func(held contracts.Envelope) bool {
-			return item.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessageOfNoSession(item, held)
+			return item.SourceSession == "" && held.SourceSession == "" && !contracts.IsLegionDaemonKey(item.DedupeKey) && sameMessage(item, held)
 		}
 	}
 	return nil
 }
 
-func sameMessageOfNoSession(item, held contracts.Envelope) bool {
-	return held.Source == item.Source && held.SourceSession == "" &&
+func sameMessage(item, held contracts.Envelope) bool {
+	return held.Source == item.Source &&
 		held.PayloadSummary == item.PayloadSummary && held.Payload == item.Payload &&
 		held.InReplyTo == item.InReplyTo && held.Supersedes == item.Supersedes &&
 		held.Urgency == item.Urgency && held.ExpectsReply == item.ExpectsReply

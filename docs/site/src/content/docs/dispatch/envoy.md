@@ -1629,7 +1629,8 @@ id, and no stored copy of it was read: …`, and the same request again gets the
 be read. The stored copy is answered whole, its `event_id` included, to its own request and to
 its own sender: the same `source` and the `source_session` the copy names and, where the request
 presents a secrets-broker token, the session the token proves. A copy that names no session is
-whole only to its own request, since no caller can prove it owns it. Anyone else repeating the key
+whole only to its own request, since no caller can prove it owns it, with one exception: a Legion
+daemon, proven by its token, that repeats the same message under a daemon's key. Anyone else repeating the key
 gets nothing the other sender wrote. A request that sends the header `Envoy-Reads: key-taken`
 learns only that the key is taken: the copy's `event_id`, its times, its topic, its dedupe key and
 the reply it asks for. Any other request gets the envelope the listener built for it, with

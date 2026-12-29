@@ -34,6 +34,11 @@ func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r), repeats: passedRepeat(r.Context(), item)}
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
+		if daemonCaller(r) && contracts.IsLegionDaemonKey(item.DedupeKey) {
+			sender.repeats = func(held contracts.Envelope) bool {
+				return (held.SourceSession == "" || held.SourceSession == caller.Session) && sameMessage(item, held)
+			}
+		}
 	}
 	return sender
 }

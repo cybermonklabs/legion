@@ -18,7 +18,6 @@ body: |-
   machine id that holds a dot keeps the grant that it had. Two accounts may still have an entry with
   one machine id, and each sends as that Dispatch. `native.RoleServiceDispatchScope` is the authority
   that it states with each send, and the role service needs no setting for it.
-  A `daemon` entry keeps the grant that it had.
   A `listener` or `webhook-listener` entry of scope `*` also takes the hand-overs, in the queue
   `envoy-role-pass` alone, and answers them. No other identity gets either, and no static user that
   Envoy itself makes gets any of these subjects.

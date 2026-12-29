@@ -162,6 +162,7 @@ So the second is answered as a repeat of the first, and not with `key_taken`.
 `expires_at` does not count, because a sender may compute it anew for each try.
 The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
 A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
+The daemon itself is known by its words under that key, on this way and on the listener's own route, where the stored copy names the daemon's own session or none.
 A message of Dispatch is known by its source event, and not by these fields.
 
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.

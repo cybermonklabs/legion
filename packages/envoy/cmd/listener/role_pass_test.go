@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -51,6 +53,7 @@ func withoutOwnID(t *testing.T, item contracts.Envelope) map[string]any {
 func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T) {
 	t.Parallel()
 	const privateRole = "legion-priv-priv-9-reviewer"
+	subagent := contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(passSender)) + "~Worker"
 	for _, row := range []struct {
 		name      string
 		role      string
@@ -90,6 +93,7 @@ func TestAHandOverAnswersAndStoresAsThePublishRouteDoesForItsCaller(t *testing.T
 			rig.makePrivate(t, "PRIV")
 		}, role: "reviewers", subject: contracts.LegacyAgentSubject(passHolder), status: http.StatusOK, stored: 2, hides: passHolder},
 		{name: "another session as the source", session: passOther, status: http.StatusForbidden, says: "source_session"},
+		{name: "a task subagent's address as the source", session: subagent, status: http.StatusForbidden, says: subagent},
 		{name: "no source session", session: "-", status: http.StatusNotFound, code: listenerwire.CodeRoleNotKept},
 		{name: "Dispatch as the source", source: "dispatch", status: http.StatusBadRequest},
 		{name: "a mode that the holder does not take", payload: `{"delivery":{"mode":"steer"}}`,
@@ -228,6 +232,14 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	n := 0
 	routeAsSession := func(t *testing.T, item contracts.Envelope) passedAs { return rig.route(t, rig.token, item, nil) }
+	notice := func(role string) contracts.Envelope {
+		item := passEnvelope(role, "agent", "", "legion-notice:"+id.New(), "one notice")
+		item.Payload = `{"notice":1}`
+		return item
+	}
+	routeAsDaemon := func(t *testing.T, item contracts.Envelope) passedAs {
+		return rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false})
+	}
 	for _, sender := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
@@ -252,15 +264,18 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 				return passEnvelope(role, "agent", passSender, "to-a-controller-"+id.New(), "one id")
 			},
 			routeAsSession, true, true},
-		{"the daemon's notice", passDaemon("INFRA"),
-			func(role string) contracts.Envelope {
-				item := passEnvelope(role, "agent", "", "legion-notice:"+id.New(), "one notice")
-				item.Payload = `{"notice":1}`
-				return item
-			},
+		{"the daemon's notice", passDaemon("INFRA"), notice, routeAsDaemon, true, false},
+		{"the notice of a daemon that names itself on its own route", passDaemon("INFRA"), notice,
 			func(t *testing.T, item contracts.Envelope) passedAs {
-				return rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false})
-			}, false, false},
+				item.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+				return routeAsDaemon(t, item)
+			}, true, false},
+		{"the notice of a daemon that names itself both ways", passDaemon("INFRA"),
+			func(role string) contracts.Envelope {
+				item := notice(role)
+				item.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "INFRA"
+				return item
+			}, routeAsDaemon, true, false},
 		{"Dispatch's post", passDispatch(),
 			func(role string) contracts.Envelope {
 				item := passEnvelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New(), "one post")
@@ -421,6 +436,17 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		rig.route(t, rig.token, forged, nil).require(t, "the session's forged notice", http.StatusOK)
 		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", "a forged notice")
 	})
+	t.Run("the words of another project's daemon under the daemon's key", func(t *testing.T) {
+		t.Parallel()
+		rig := newPassRig(t)
+		rig.broker.Says("other-daemon", daemonAnswer("OTHER", "ada@example.com", rig.caller.JKT()))
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		item := passEnvelope(passRole, "agent", "", "legion-notice:"+id.New(), "the daemon's notice")
+		others := item
+		others.SourceSession = ciphertoken.LegionDaemonSessionPrefix + "OTHER"
+		rig.route(t, "other-daemon", others, map[string]any{"keep": false, "handoff": false}).require(t, "the other daemon's notice", http.StatusOK)
+		rig.send(t, passOf(t, passDaemon("INFRA"), item)).requireKeyTaken(t, "the daemon's notice", item.PayloadSummary)
+	})
 	t.Run("another post under Dispatch's key", func(t *testing.T) {
 		t.Parallel()
 		rig := newPassRig(t)
@@ -493,7 +519,7 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 			if err != nil {
 				t.Fatal(err)
 			}
-			if passedRepeat(ctx, item)(held) {
+			if senderOf((&http.Request{}).WithContext(ctx), item).mayRead(held) {
 				t.Errorf("the comment counts as the message of %s that names its key", name)
 			}
 		}
