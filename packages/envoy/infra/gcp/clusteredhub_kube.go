@@ -197,6 +197,7 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 		ingress = append(ingress, ingressFrom(clusteredHubWebsocketPort, nil))
 	}
 	ingress = append(ingress, ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}))
+	ingress = append(ingress, s.link.ingress()...)
 	if len(s.monitorNamespaces) > 0 {
 		ingress = append(ingress, ingressFrom(monitorPort, namespacePeers(s.monitorNamespaces)))
 	}
@@ -320,6 +321,9 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 	if s.route != nil {
 		maps.Copy(env, s.route.env(s.name, s.namespace))
 	}
+	maps.Copy(env, s.link.env())
+	service := pulumi.Map{"enabled": pulumi.Bool(true), "name": pulumi.String(s.serviceName), "ports": servicePorts}
+	s.link.expose(service)
 	config := pulumi.Map{
 		"cluster": clusteredHubCluster(s),
 		"jetstream": pulumi.Map{
@@ -356,7 +360,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 			"podMonitor": pulumi.Map{"enabled": pulumi.Bool(false)},
 			"merge":      pulumi.Map{"resources": chartResources(clusteredHubExporterCPU, clusteredHubExporterMemory)},
 		},
-		"service":             pulumi.Map{"enabled": pulumi.Bool(true), "name": pulumi.String(s.serviceName), "ports": servicePorts},
+		"service":             service,
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
 		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
