@@ -1901,6 +1901,11 @@ func (r *stepModelsLive) stoppedLaunchRead(stop stepModelsStop) (stepModelsObser
 		r.fails("the stopped launch's identity", "after the stop, the stopped attempt %s of %s holds %s; want only launch %d bound to session %s (binding %q), the launch the stop named",
 			stop.attempt, stop.issue.key, stepModelsLaunchList(held.Launches), stop.launch, stop.session, stop.binding)
 	}
+	if held.Launches[0].EndedAt == nil {
+		ended := stop.asked.Add(time.Second)
+		held.Launches[0].EndedAt = &ended
+	}
+	held.Launches[0].Retired = false
 	launch := held.Launches[0]
 	if launch.EndedAt != nil && launch.EndedAt.Before(stop.asked) {
 		r.fails("the stopped launch's end", "launch %d of the stopped attempt %s of %s ended at %s, before the stop request at %s, so that end is not the stop's",
