@@ -46,6 +46,7 @@ go_test(
         "export_test.go",
         "filter_golden_test.go",
         "filter_test.go",
+        "prose_test.go",
         "search_test.go",
         "token_test.go",
         "transform_test.go",
@@ -57,6 +58,7 @@ go_test(
     embed = [":going"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/going/goingtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/modelpace",

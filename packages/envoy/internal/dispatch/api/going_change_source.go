@@ -284,18 +284,28 @@ func (w *changeWork) Decide(ctx context.Context, state json.RawMessage, question
 	return nil, changeplan.ModelFault{Fault: fault, Detail: "a typed decision"}
 }
 
-func (w *changeWork) Write(ctx context.Context, system, input string) (string, error) {
+// proseCall authorizes one prose call of the run, charges it to the run's model calls, and
+// answers the bound of the run's level for it.
+func (w *changeWork) proseCall(ctx context.Context) (changeplan.Bound, error) {
 	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
-		return "", refusal
+		return changeplan.Bound{}, refusal
 	}
 	if _, err := goingrun.ReserveCall(ctx, w.a.s.deps.Store.Pool, w.run.ID, w.run.LeaseToken); errors.Is(err, goingrun.ErrCallBudget) {
-		return "", goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
+		return changeplan.Bound{}, goingAgentRefusal(agentwire.CodeCallBudget, "%v", err)
 	} else if refusal := goingWorkerError(agentwire.CallCall, w.run.ID, err); refusal != nil {
-		return "", refusal
+		return changeplan.Bound{}, refusal
 	}
 	level := goingrun.LevelOf(w.run.Level)
+	return changeplan.Bound{OutputTokens: level.OutputTokens, Effort: level.Effort}, nil
+}
+
+func (w *changeWork) Write(ctx context.Context, system, input string) (string, error) {
+	bound, err := w.proseCall(ctx)
+	if err != nil {
+		return "", err
+	}
 	started := time.Now()
-	written, err := w.a.s.deps.ChangeWriter.Write(ctx, changeplan.Bound{OutputTokens: level.OutputTokens, Effort: level.Effort}, system, input)
+	written, err := w.a.s.deps.ChangeWriter.Write(ctx, bound, system, input)
 	// The wait for the model pacer is not time inside the call, so each is counted apart.
 	w.pace.Add(int64(written.Paced))
 	w.model.Add(max(int64(time.Since(started))-int64(written.Paced), 0))

@@ -20,12 +20,9 @@ type Writer struct {
 	Pace  *modelpace.Caller
 }
 
-// Bound is what one call of the text model may spend under its run's level (R10): the most
-// output tokens it writes and the reasoning effort it asks for.
-type Bound struct {
-	OutputTokens int
-	Effort       string
-}
+// Bound is what one call of the text model may spend under its run's level (R10), the bound a
+// prose call of the chat model takes too.
+type Bound = going.Bound
 
 // Written is one call to the text model: the words it answered, the tokens the provider
 // reported, and how long the call waited for the model pacer before it went out. A caller

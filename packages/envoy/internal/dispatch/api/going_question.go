@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -19,7 +20,7 @@ import (
 const questionReadTool = "dispatch_get"
 
 type questionProser interface {
-	Prose(ctx context.Context, system, input string, onText func(string) error) (string, int, error)
+	Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (string, int, error)
 }
 
 type questionWork struct{ *changeWork }
@@ -202,15 +203,19 @@ func questionReadPath(arguments json.RawMessage) (string, *agentwire.Error) {
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
-	if _, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute)); refusal != nil {
-		return "", refusal
+	proser, streams := w.a.s.deps.Answerer.(questionProser)
+	if !streams {
+		return w.changeWork.Write(ctx, system, input)
 	}
-	if proser, streams := w.a.s.deps.Answerer.(questionProser); streams {
-		written, tokens, err := proser.Prose(ctx, system, input, onText)
-		w.tokens.Add(int64(tokens))
-		return written, err
+	bound, err := w.proseCall(ctx)
+	if err != nil {
+		return "", err
 	}
-	return w.changeWork.Write(ctx, system, input)
+	started := time.Now()
+	written, tokens, err := proser.Prose(ctx, bound, system, input, onText)
+	w.model.Add(int64(time.Since(started)))
+	w.tokens.Add(int64(tokens))
+	return written, err
 }
 
 func (w questionWork) Draw(ctx context.Context, block going.RunBlock) (going.BlockData, error) {

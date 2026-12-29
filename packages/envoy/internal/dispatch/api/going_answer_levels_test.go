@@ -1,0 +1,73 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// answerProse stands in for the chat model of a panel answer and keeps the bound of each call.
+type answerProse struct {
+	fault  agentloop.Fault
+	bounds chan going.Bound
+	calls  atomic.Int64
+}
+
+func (p *answerProse) Run(context.Context, going.Request, func(going.Event) error) error { return nil }
+
+func (p *answerProse) Prose(_ context.Context, bound going.Bound, _, _ string, onText func(string) error) (string, int, error) {
+	p.calls.Add(1)
+	p.bounds <- bound
+	if p.fault != "" {
+		_ = onText("The ferry leaves")
+		return "", proseTokens, going.ProseFault{Fault: p.fault, Status: http.StatusOK}
+	}
+	return "The winter ferry timetable is the subject of an issue of this project.", proseTokens, nil
+}
+
+// TestEachLevelBoundsTheCallsOfAnAnswer reads the prose call of a panel answer at each level: it
+// takes the output tokens and effort of the run's level, it is one of the run's model calls, and
+// an answer that the model cut at those tokens stops the run at that bound, with Continue.
+func TestEachLevelBoundsTheCallsOfAnAnswer(t *testing.T) {
+	t.Parallel()
+	for level, want := range map[string]going.Bound{
+		"fast": {OutputTokens: 4000, Effort: "low"}, "standard": {OutputTokens: 8000, Effort: "medium"}, "deep": {OutputTokens: 16000, Effort: "high"},
+	} {
+		t.Run(level, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+			var made atomic.Int64
+			scriptDecisions(t, w.server, &scriptedDecisions{seen: func([]byte) { made.Add(1) }})
+			prose := &answerProse{bounds: make(chan going.Bound, 8)}
+			w.server.deps.Answerer, w.server.deps.ChangeWriter = prose, scriptedTitles("")
+			runPlanner(t, w.server)
+			run := w.settled(t, w.ask(t, goingRunInput{Words: "when does the winter ferry leave", Line: "ask", Level: level}))
+			if got := testwait.Receive(t, "the answer's prose call", prose.bounds); got != want {
+				t.Fatalf("a %s answer's prose call may write %d tokens at %q effort; want %d at %q", level, got.OutputTokens, got.Effort, want.OutputTokens, want.Effort)
+			}
+			if run.State != "done" {
+				t.Fatalf("the answer ended %s %q; want it done", run.State, stopReason(run))
+			}
+			if used := runUsedOf(t, w, run.ID); prose.calls.Load() != 1 || used.Calls != int(made.Load())+1 {
+				t.Fatalf("an answer of %d decisions and %d prose calls saved %d model calls; want one prose call and each counted", made.Load(), prose.calls.Load(), used.Calls)
+			}
+		})
+	}
+	t.Run("cut at its output tokens", func(t *testing.T) {
+		t.Parallel()
+		w := newCommandWitness(t)
+		createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
+		scriptDecisions(t, w.server, &scriptedDecisions{})
+		w.server.deps.Answerer = &answerProse{fault: agentloop.FaultLength, bounds: make(chan going.Bound, 8)}
+		w.server.deps.ChangeWriter = scriptedTitles("")
+		runPlanner(t, w.server)
+		run := w.settled(t, w.ask(t, goingRunInput{Words: "when does the winter ferry leave", Line: "ask", Level: "fast"}))
+		requireStoppedAtBound(t, w, run, "OUTPUT_TOKEN_BUDGET")
+	})
+}
