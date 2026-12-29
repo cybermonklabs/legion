@@ -114,13 +114,14 @@ func TestARefusalReplayedAfterAPromptTheOldConnectionStillCarriedCreditsNoNews(t
 
 type gatedShimmedConn struct {
 	*shimmedConn
+	holds   int
 	entered chan string
 	release chan struct{}
 }
 
 func (c *gatedShimmedConn) Prompt(ctx context.Context, send runtime.Send, text string) error {
 	err := c.shimmedConn.Prompt(ctx, send, text)
-	if c.daemonSends() == 2 {
+	if c.daemonSends() == c.holds {
 		c.entered <- send.Delivery
 		select {
 		case <-c.release:
@@ -137,8 +138,8 @@ func TestAnEarlierPromptsNoTurnResultReadAfterALaterSendCreditsNoNews(t *testing
 	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
 	h := newsHarness(t, answer)
 	h.reach(StateReady)
-	c := &gatedShimmedConn{shimmedConn: &shimmedConn{Conn: h.conn, local: true}, entered: make(chan string, 1),
-		release: make(chan struct{})}
+	c := &gatedShimmedConn{shimmedConn: &shimmedConn{Conn: h.conn, local: true}, holds: 2,
+		entered: make(chan string, 1), release: make(chan struct{})}
 	h.conns.Register(testToken, c)
 	h.must(tc.start)
 	if results := c.results(); len(results) != 1 {

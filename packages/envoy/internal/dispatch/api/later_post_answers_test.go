@@ -25,6 +25,10 @@ import (
 // more for the rule. A session whose credential lists its projects is refused outside the handler
 // once some project is private, so each row runs before a project is private and after. From then on
 // no message is in the shared token's sight, so a session that it names is answered as for no row.
+// Another person's personal token that names the session is refused the session, which the
+// session's broker token proved for its own person (refuseSessionOfAnotherPerson): it gets what an
+// id no row has gets, is never sent on, and is answered 403 ACTOR_SESSION_MISMATCH on a message
+// this build holds.
 func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementArgsRecorder{}
@@ -59,6 +63,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	}
 	session := map[string]any{"kind": "session", "id": brokerTestSession}
 	shared := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
+	bob := mintPersonalToken(t, rig.handler, sessionPersonOther, "bobs token", nil)
 	callers := []caller{
 		{name: "a session by its own credential", session: true},
 		{name: "a session by its own credential that names itself", session: true, actor: session},
@@ -67,6 +72,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		{name: "the shared token naming nobody", present: shared},
 		{name: "a person at a browser", present: func(r *http.Request) { r.Header.Set("X-Dispatch-User", brokerTestPerson) }},
 		{name: "a caller without a credential", present: func(*http.Request) {}},
+		{name: "another person's token naming the session", actor: session, present: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+bob.Token) }},
 	}
 	send := func(who caller, method, pattern, id string, fields map[string]any, key string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -228,6 +234,33 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			t.Errorf("%s: request_keys keeps %d answers of 503, want none", phase, kept)
 		}
 	}
+	// A message this build holds, sent to the session: another person's token that names the
+	// session is refused it on each write, and the write stores nothing.
+	heldRefused := func(phase string) {
+		for _, w := range writes {
+			what := phase + ": " + callers[len(callers)-1].name + ", " + w.method + " " + w.pattern + " of a message this build holds"
+			id := uuid.NewString()
+			seedExec(t, rig.database, "a message this build holds, sent to the session", `
+				with message as (
+					insert into messages (id, author, body, target) values ($1, '{"kind":"user","id":"alice"}', $2, 'session:' || $3::text) returning id
+				), node as (
+					insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+					select 'message', id::text, 'message', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, array['person:alice', 'session:' || $3::text]
+					from message
+				)
+				insert into message_deliveries (message_id, attempt, session_id, delivery, state, requested_by)
+				select id, 1, $3, 'steer', 'sent', '{"kind":"user","id":"alice"}' from message
+			`, id, words, brokerTestSession)
+			requireSessionOfAnotherPersonRefused(t, what, send(callers[len(callers)-1], w.method, w.pattern, id, w.body, ""))
+			var stored int
+			if err := rig.database.Pool.QueryRow(context.Background(), w.stored, id).Scan(&stored); err != nil {
+				t.Fatalf("%s: count what the write stored: %v", what, err)
+			}
+			if stored != 0 {
+				t.Errorf("%s: the refused write is stored %d times, want none", what, stored)
+			}
+		}
+	}
 	// The later build answered the first request and stored that answer under its key, and the client
 	// lost the response, so its repeat reaches this build. A repeat of a take replays the stored
 	// answer, which holds all of it. A repeat of an answer would read the reply's message, which this
@@ -287,7 +320,10 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			}
 		}
 	}
+	wantStatus(t, "the session's broker token proves it for its person",
+		rig.serve(rig.caller.presenting(t, http.MethodGet, "/api/v1/whoami", scopedToken, nil)), http.StatusOK)
 	walk("no project is private", false)
+	heldRefused("no project is private")
 	keyed("no project is private", callers[0])
 	keyed("no project is private", callers[2])
 	keyedByTheLaterBuild()
