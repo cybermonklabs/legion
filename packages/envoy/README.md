@@ -17,6 +17,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
 | `event-jobs` | `cmd/event-jobs` | the Envoy image |
+| `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
@@ -35,7 +36,7 @@ A command that needs one gets it at run time through `agent-secrets <NAME> -- <c
 - `cmd/`: the programs above and the development, test and operator tools.
 
 - `internal/`: the implementation packages, some of which `infra/` imports.
-  Packages the daemon imports, such as `listenerwire`, sit at the module's root (`ARCHITECTURE.md`, "Dependency rules").
+  Packages the daemon imports, such as `listenerwire`, sit outside `internal/`, most of them at the module's root (`ARCHITECTURE.md`, "Invariants").
 
 - `internal/contracts`, `listenerwire` and `internal/dispatch/pmdoc`: their `*generated.go` files, which `packages/contracts/scripts/gen-go.ts` writes.
 
@@ -87,38 +88,36 @@ Run the Go commands from `packages/envoy`:
 
 ```bash
 go build ./cmd/dispatch ./cmd/listener
-go test -timeout 20m ./...
-go test -count=1 -run '^TestName$' ./internal/bus/
+go test -tags testhooks -timeout 20m ./...
+go test -tags testhooks -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
+go vet -tags testhooks ./...
 go vet ./...
-bazel test //packages/envoy/checks/subject-order:subject_order_test
-bash scripts/code-rules-vet.sh
+bazel test //packages/envoy/checks/subject-order:all
 ```
 
-Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
+The tests that run the query files of `docs/queries`, those of `internal/linequery` among them, use the DuckDB command-line program that `bazel/tools/pins.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
+Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
+Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
+
 `checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
-CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, and over the files that build under `testhooks` as `subject_order_testhooks_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-Plain `go vet ./...` runs none of the code rules under `internal/lint`.
-`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
-The script needs `jq`, `shasum` and Python 3.
-It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
-Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
-Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
-The package's result includes its declared files even if the build leaves them out.
-`//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+Run the module's tests with `-tags testhooks`:
+a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
+The untagged `go vet ./...` checks the build that production runs.
 
-The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
-A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
-Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and `seed.txt` by their form and against those at the change's base.
-A sleep that stays is a line with its reason.
-A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or deletes the lines of the files that lost them, and deletes a list left with no line, and commits the lists it rewrote; no change adds a line or raises a count.
-Run the lists' test with `--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it judges them against `seed.txt` alone.
-`sleeplist check -root <checkout> [-base <commit>]` makes the same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census `seed.txt` is held to.
+A test split out of `<name>_test.go` because it uses a hook goes in `<name>_hooks_test.go`, under `//go:build testhooks` or the origin file's constraint `&& testhooks`.
+A file that uses a hook in most of its lines keeps its name under the tag instead, so that a change of it on `main` merges, and what the untagged build needs of it goes in a file named for what that holds.
+
+Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
+The package's result includes its declared files even if the build leaves them out.
+`//packages/envoy:code_rules_vet` fails on `go vet`'s findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
+Bazel's Bun dependency install keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -129,13 +128,17 @@ Without them most of those tests skip, and `go test` still prints `ok`.
 `scripts/dev-postgres.sh` starts a pgvector Postgres that allows 10 prepared transactions (`-c max_prepared_transactions=10`), which the event horizon's tests need, and prints its URL; it refuses to reuse a `dispatch-pg` whose server allows fewer, with the commands that move its databases to a new container (`docs/site/src/content/docs/dispatch/server/local-postgres.md` at the repository root).
 `scripts/database-skips.sh` (`scripts/README.md`) reads one package's `go test -json` report and fails on any skip its table does not expect.
 
-Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/README.md`, "Tests").
+Build tags select suites that `go test ./...` does not build, including `natslive`, `smoke`, `multiprocess`, and Dispatch's `twobuild` and `memory` suites (`cmd/dispatch/compatibility-testing.md`).
+While one name of a list such as `-run '^(TestA|TestB)$'` matches, `go test` prints `ok` and does not name the others, such as a test in a file whose tag is not given: count the tests that ended (`-v`) against the list.
+In a script under `set -euo pipefail`, print that count before any line that ends in `grep` or `head`, since such a line can end the script.
+A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15_4` to that server's absolute path; without it, each test that starts the server fails at once.
+A tag's Bazel target can skip a test that has a target of its own (`-test.skip`), as `//packages/envoy/cmd/listener:listener_natslive_test` leaves one to `listener_natslive_project_loss_test`.
 The `natsgrant` live suite uses an in-process broker.
 The legacy consumer-cap test uses the NATS 2.10.29 executable that Bazel supplies.
 For a direct `go test -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 A direct run of a test that starts a container through testcontainers-go, such as `go test -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 The release workflow still runs its Docker smoke tests against the image it builds for publication.
-GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel suite, including the tests that need Docker.
+GitHub's `ci` job runs the affected `small` Bazel tests, on a pull request and on each of the merge bot's staging pushes, and the deployment runs the full suite, with the tests that need Docker (`docs/testing/running-tests-with-bazel.md` at the repository root).
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
@@ -154,7 +157,7 @@ Run a model replay through its Bazel target so it uses those declared tools and 
 bazel test //packages/envoy/internal/mergestate:formal_model_stall_notice_envoy_go_tests
 ```
 
-`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `requireR3RestoreTools` says where it looks for them.
+Each test that calls `storetest.Restore` or `storetest.RequireClients`, such as the `TestEachReadOfABlockTextAnswersItsVersion` of five packages under `internal/dispatch`, runs a `pg_dump` and a `pg_restore` that can read the server's version, and fails without them; `storetest.RequireClients` says where it looks for them.
 
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share Quint traces across replay packages and fault trees.
 `modelreplay/cache.go` documents the cache inputs (`TraceCacheEnv`), lock wait (`lockTraceCache`) and publication rules (`cached`).
@@ -264,7 +267,9 @@ It saves each answer in `events.code_commit_pulls`, including when the commit me
 An answer that a commit merged no pull request stands only while no stored merged message names the commit as its merge commit: a message stored later replaces it, so a pull request that both reads of the list missed is measured once the store holds its message.
 The run that measures it also measures again each earlier measured pull request on the first-parent chain whose 30-day mark is at or after the commit's committer time, so the lines the commit removed from them are attributed to its pull request; once the commit's own row is written, no later run repeats this.
 The job also fetches a body marked truncated when it needs it.
-When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Remaining: 0`), the job waits as long as the answer says, at most an hour at a time, and reads again.
+When GitHub answers that a rate limit holds a read back (a 403 or 429 with `Retry-After`, or with `X-RateLimit-Reset` where `X-RateLimit-Remaining` is 0 or the answer's `documentation_url` names a secondary rate limit), the job waits as long as the answer says, at most an hour at a time, and reads again.
+It sends one read again at most 3 times, and in one run it waits at most 6 hours in all for such answers, apart from the reserve's waits below; a read still held back at either cap fails with an error that names the cap.
+The job follows a redirect only to the origin of `GITHUB_API_URL`; it sends no request to any other origin, so the token goes nowhere else.
 The deployment installs the job's views and result tables before the first run.
 The job checks the columns it uses at startup.
 A run's result is its rows of `events.code_removals`, then of `events.code_line_versions`, then its `events.code_tips` row, all of one stamp; the tip row is written last and marks the run committed.
@@ -326,6 +331,53 @@ Each run writes these tables:
 - `events.git_base_commits` records each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`.
   A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed.
 
+- `events.git_merge_proofs` records the proof files that each of those new first-parent commits changed, in the repositories whose name starts `linux-exp-` alone.
+  A proof file is named exactly `Proof.lean`, at any depth, outside `LinuxProof/`.
+  The job compares the commit with its first parent, pairs renames over the whole difference with no limit on its size (`git diff-tree -M -l0`), and then keeps each entry whose old or new path is a proof file.
+  An entry in `files` holds both paths (`''` for a side that does not exist), the status (`added`, `modified`, `deleted` or `renamed`), and `before_count` and `after_count`: the `sorry` and `admit` tokens in the file at the first parent and at the commit, counted in Lean code, not in comments, strings or longer names.
+  The code inside the braces of an interpolated string, such as `s!"{sorry}"`, counts, and a string nested in it does not. Names end where Lean's own identifiers end, so `sorry℘`, `«sorry»` and the field `(f x).sorry` are not tokens.
+  Some of Lean's forms, such as `throwError` and `throwErrorAt`, interpolate their message string with no prefix on it. The job counts such a message only when it follows on the same line, right after the form's arguments, each an identifier that is not itself such a form. No line's end may stand between the form and the message, not even inside a name such as `«a b»`.
+  When anything else comes before the message, such as a line's end, a string or another form, the job cannot tell which string is the message. From there to the end of the file, a string with no prefix that holds a `{` leaves the file without a count, whatever clear message comes in between. The same holds for the code in a string's braces.
+  The text of an escaped name such as `«x] sorry»` is never read as code. A name that is left open leaves the file without a count.
+  In `(f x).sorry` the dot names a field, but a dot with a space, an operator or an opening bracket before it, as in `by .sorry`, can be a tactic's bullet or a constructor's name. The job cannot tell which, so that also leaves the file without a count. `. sorry` and `· sorry` count.
+  Lean also reads `sorry` as a name where its grammar takes a raw identifier: a constructor (`| sorry : T`, with or without modifiers and attributes before the name), an attribute to remove (`attribute [-sorry]`), a field (`(f x).sorry`, `x |>.sorry`), a name after a dot (`.sorry`), and the text of a documentation comment. Fields and documentation are not counted. A `|` also starts a match arm and a tactic's alternative, so a `sorry` right after a `|`, after a declaration's modifiers or attributes, or after a `-` that starts a list's item leaves the file without a count. `| x => sorry` and `x - sorry` count. The same holds in those places for a word that decides how the next one is read, such as `by` or `throwError`: in `| by admit : T` the constructor is named `by` and `admit` is its binder. A file that uses `raw⟦ … ⟧` or `html%{ … }` has no count either.
+  Lean reserves `sorry` but not `admit`, which is a placeholder only as a tactic and a plain identifier anywhere else. It counts right after `by` or `<;>`. In any other place, such as a later line of a tactic block, it leaves the file without a count.
+  Syntax that a file declares or imports can also read `sorry` as a name or as text. So the job follows the file's imports through the repository's tree at the side's commit, with git objects alone, and a side has a count only when all of these hold:
+  - **Toolchain:** `lean-toolchain` names a toolchain that the job's audit covers. `leantoolchain.txt` lists the modules it has under `Init`, `Lean`, `Std` and `Lake`. Such a name that is not on the list is an import like any other. If the repository or a package has a file for a module on the list, every file of the commit is without a count.
+  - **Imports:** the file's header is a list of plain `import` lines, and each module it reaches is in the tree, in the one source directory that the root's or a `path` package's lakefile gives it, or is the toolchain's. A module that is missing or ambiguous, a `git` package, and a manifest or lakefile that the job cannot parse leave the file without a count.
+  - **Packages outside the tree:** a `path` package whose directory is not in the tree is known only by an audit of it. `leanpackages.txt` holds the audit of the three packages that `vendor/fetch-packages.sh` fetches by commit. It counts only while that script and `lake-manifest.json` are the exact blobs that were audited. Any other blob leaves every file of the commit without a count.
+  - **Grammars:** neither the file nor a module it reaches declares a grammar that takes a `rawIdent` or reads its own text, or one that the job cannot tell. The job reads each `syntax`, `macro`, `elab`, `notation`, `infix`, `prefix`, `postfix` and `binder_predicate`, and leaves the file without a count for a `rawIdent`, for a parser written in Lean (below), for a declaration that a macro builds, and for a token that would change how the rest of a line is read, such as `"by"` or one with `--` or a quote in it. A name in `«…»` is read as Lean reads it, so `Lean.Parser.«rawIdent»` is `rawIdent`, and `«sorry»` is a name and no placeholder.
+  - **Parsers written in Lean:** neither the file nor a module it reaches names what such a parser is made of, in any place of its code: a type, an expression, an `open`, an `export`, an `abbrev` or a quoted name. That is `Lean.Parser.Parser` and the names in `leanparsers.txt`: the parser types, the functions that read text, such as `identFnAux` and `takeWhileFn`, and the functions that take or give a parser, such as `withAntiquot`. The same holds for `leading_parser`, for an attribute such as `@[term_parser]`, for a call that registers a parser, for a record that replaces another's `fn`, for `open private` and `export private`, which reach a parser that Lean keeps private, and for a macro that opens `Lean` or `Lean.Parser` where it is used. `Parser`, `many` and other plain words count only as Lean's: as `Lean.Parser.many`, or in a file that has opened `Lean` or `Lean.Parser`. The name of a syntax kind, as in `` ``Lean.Parser.Term.hole `` or `@[tactic Lean.Parser.Tactic.exact]`, and a part of a `syntax` declaration, such as `many1(ident)`, are no such name. Neither is a module's name in an `import`.
+  - **Rewriting:** neither the file nor a module it reaches holds code that can rewrite the placeholder, such as ``macro_rules | `(tactic| sorry) => `(tactic| rfl)``. The job runs no Lean, so it does not know what such code makes of a placeholder, only that it can rewrite it. The code is a syntax quotation of any form (below) that holds `sorry` or `admit` at any depth, or a name of a syntax kind that Lean gives them: `Lean.Parser.Term.sorry`, `Lean.Parser.Tactic.tacticSorry`, `Lean.Parser.Tactic.tacticAdmit`, `Lean.Parser.Tactic.Grind.sorry` and `Lean.Parser.Tactic.Grind.grindAdmit`, whole or by their last parts, as in `@[term_elab «sorry»]`, and with one or two backticks too, as in ``` mkNode ``Lean.Parser.Term.sorry ```. Only the side of a merge that reaches such code is without a count. The row keeps the merge and the other side's count, and the job's log gives the module and the reason.
+    A quotation is any number of backticks and a `(`, up to the `)` that closes it, whether Lean's grammar takes that form or not. These are the forms that the audited toolchain, theorem-labs/lean4 at 2a14131a, defines:
+
+    | Form | Holds | Defined at, under `src/` |
+    | --- | --- | --- |
+    | `` `(…) `` | a term | `Lean/Parser/Command.lean:20`, `Term.quot` |
+    | ``` ``(…) ``` | a term whose names are checked where it is written | `Lean/Parser/Command.lean:22`, `Term.precheckedQuot` |
+    | `` `(…) `` | commands | `Lean/Parser/Command.lean:50`, `Command.quot` |
+    | `` `(tactic\| …) `` | a tactic, or several | `Lean/Parser/Term.lean:1259` and `:1261`, `Tactic.quot` and `Tactic.quotSeq` |
+    | `` `(p\| …) `` | what the category or parser `p` reads, such as `command`, `level`, `doElem`, `stx`, `conv` or `tacticSeq` | `Lean/Parser/Term.lean:1164`, `Term.dynamicQuot` |
+    | `` `(c\| …) `` | what the category `c` reads, for each `declare_syntax_cat c` | `Lean/Elab/Syntax.lean:293`, `declareSyntaxCatQuotParser` |
+
+    The toolchain's other grammars that start with a backtick hold names alone: `` `x `` and ``` ``x ``` (`Lean/Parser/Term.lean:533` and `:540`), and Lake's `` `+x `` and `` `@x `` (`lake/Lake/DSL/Syntax.lean:427` and `:432`).
+  - **Interpolated strings:** a module can declare a form that interpolates its string, as `syntax "note " interpolatedStr(term) : term` does. That cannot read `sorry` as a name, so it leaves without a count only a file whose code holds the word that starts the form. Where the job cannot tell that word exactly, every file that reaches the module has no count.
+
+  To audit other packages or commits, run `vendor/fetch-packages.sh` in a checkout and then `event-jobs audit-lean-packages <checkout>`, after you update the blobs in `leanpackages.go`. Put what it prints below the header of `leanpackages.txt`, and read by hand each module it marks `raw`. Do the same after any change to `lean*.go`, `leanparsers.txt` or `leantoolchain.txt`: the first line it prints is a digest of those files and of the lines after it, and a test fails when either has changed. For another toolchain, replace `leantoolchain.txt` by the command in its header and `leanparsers.txt` by the names that its own header describes, and compare its uses of `rawIdent` and of raw-text parsers, its forms of quotation and its syntax kinds for `sorry` and `admit` with the audited one's.
+
+  The row's `first_parent` names the commit the `before_count` values were read at, and is empty for a commit with no parent.
+  A count is null, not 0, where the file does not exist on that side. It is also null where the job cannot read the file or cannot count it with certainty, and then the entry's `complete` is 0.
+  The row's `evidence` is `no_proof_path` for a commit that changes no proof file, `complete`, or `incomplete`: an entry is not complete, or git cannot compare the commit with its first parent, as for a commit with no parent. An `incomplete` row can hold no entries, so an empty `files` does not mean that no proof file changed.
+  `pr` and `merged_at` come from the stored `pr` items with action `closed` and `merged` true whose repository ID is the one the repository's newest stored item names, `repository_id`, and whose merge commit is this commit.
+  `pr_state` says what the stored closes give the commit, and `pr` and `merged_at` are null unless it is `matched`:
+  - `matched`: exactly one pull request was closed as merged on this commit, and on no other.
+  - `none`: no such close is stored.
+  - `conflict`: the closes contradict each other. One pull request was closed on more than one commit, with or without a merge time, and then each of those commits is a conflict; or two pull requests name the commit; or one pull request's closes give different times. A row once written as `conflict` stays `conflict`, whatever the store holds later.
+
+  In a `matched` row, `merged_at` is null when no close of the pull request on this commit carries a merge time. A time comes only from a close on the same commit, and no other time replaces it.
+  Each run joins the stored rows again, taking the pull request that a row holds as one more close, and writes a row again when the answer changes. So a close that the store came to hold after the commit's run still names its pull request, a second commit turns the first commit's row into a conflict, and a row keeps its pull request and time when the store no longer holds the item.
+  When the repository's ID changes, a row that names a pull request of the earlier ID is written again under the new one, with the pull request that the new ID's closes give, or `none`.
+
 - `events.git_merges` records each merge commit on a pull request head's first-parent chain down to its merge base with the default branch.
   For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges.
   A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`).
@@ -378,12 +430,12 @@ An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own en
 ## The edge listener's deployment
 
 The edge listener is the listener that `ENVOY_EDGE_PROJECTS` sets, which an outside person's agents reach Envoy through.
-The header of `cmd/listener/project_scope.go` holds its rules and names the function that holds each one.
+`cmd/listener/project_scope.go` holds its rules.
 `cmd/listener/edge_frames.go` holds the frame rules, and `cmd/listener/edge_forwarded.go` reads the caller's address, as it does on every listener for a peer in `ENVOY_TRUSTED_PROXY_RANGES` (`deploy/README.md`).
 `readyzHandler` (`cmd/listener/starting_gate.go`) serves `/readyz`.
 `proofReleasingWriter` (`cmd/listener/brokerauth.go`) handles the DPoP proof a `503` gives back.
 `cmd/listener/relay_socket.go` holds the relay socket's protocol and limits.
-The deployment constraints and address-limit caveat below remain outside those code rules:
+That code does not show these limits, which the deployment sets:
 
 - `/metrics` and `/healthz` answer on the edge's port with no credential, so the edge's public route forwards `/v1/` alone.
   The edge's load balancer health check reads `/readyz`, and the deployment's health-check policy for the edge names that path.
@@ -396,7 +448,7 @@ The deployment constraints and address-limit caveat below remain outside those c
 
 ## The listener's conditional role claim
 
-`roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; a comment in its body says why the listener does not authenticate the caller-named predecessor.
+`roleSetHandler` (`cmd/listener/api.go`) implements the conditional role claim; the listener does not authenticate the caller-named predecessor.
 A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
@@ -474,9 +526,15 @@ A token sees no private project unless it names it, whatever its project scope.
   A read of any other role whose holder the rule hides (see **Reads**), live or lapsed, answers as the read of a role no claim holds, and a claim's `409` names no such holder and no revision of its claim;
   a lapsed holder whose session entry is gone is judged by its known-session record.
   A claim's `503` for a takeover record that did not store names no such holder either, nor the record's failure.
+  A claim whose `previous_session_id` names a session the rule hides or cannot judge is told what one is told that names a session no store knows, that the handover is pending, and the claim itself sends the claimant that notice, unless the claim is refused for its own credential or registration, or because the known-session bucket is not open;
+  one that names a session of its own principal hands over as any other claim does, with no warning.
+  Whether a handover record is written and messages are handed over does not depend on this rule.
+  A claim's `503` for a handover record or a notice that did not store has one text for both, which names the record; the listener logs which of the two it was, and why.
+  A claim that names the role's holder as the session it replaces can take the role from it, also where the rule hides that holder from the caller; a soft claim leaves the role to a live holder of another client process.
   A publish to the lane of a role whose holder the rule hides is still forwarded to that holder, and its answer names no holder, as the edge's answer names none it does not show;
   one handed to a stopped Legion agent names that agent as `recipient` only where the rule shows it.
   While the rule may hide anything from the token, a read of a holder's session that did not answer is the `503` in the listener's own words, naming no holder, since that read is the one that would tell whether the token may see it.
+  A role effect that states `holder_epochs` counts such a holder as hidden and gets the effect's own checks, with no `503`, and so does one whose read of the holder does not answer within `roleHolderReadTimeout`, so a stated epoch tells nothing of a holder the token may not see.
   A role claim writes its credential only once it lands - a hard claim taken, a soft or conditional claim granted - and a refused claim (`409`) leaves the session's credential as it was.
   A claim that lands with a broker token writes that token's projects and broker-token mark on the session's entry, and its projects on the session's known-session record, so a session that stops is judged by the broker token that last registered or claimed;
   a claim made with no broker token keeps the entry's own credential and the record's scope, so it neither widens a broker token's session to a service's nor drops the projects the edge shows the session by.
@@ -494,7 +552,7 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Publishes**: `POST /v1/messages/publish` refuses a subject of such a project, a role lane in either form among them, with `403 topic_not_in_project`, and nothing is stored or delivered.
 
 - **Topics**: `POST /v1/interests/subscribe` refuses a topic of such a project, a failed-delivery report of one (`notifications.envoy.exceptions.<subject>`), and a wildcard that reaches either (`notifications.dispatch.issue.>`), with `403 topic_not_in_project` naming each refused topic, so the client drops exactly those and registers the rest.
-  The listener's kept, resume and takeover lanes, and the failed-delivery reports of agent and team subjects, are refused to every session by the rule that keeps another session's inbox out of every row (`bus.ReachesPrivateStreamSubject`).
+  The listener's kept, resume and takeover lanes, the sessions' lists (`notifications.envoy.list.`), and the failed-delivery reports of agent and team subjects, are refused to every session by the rule that keeps another session's inbox out of every row (`bus.ReachesPrivateStreamSubject`).
   The topics the session's stored row already holds are held to the same rule at each registration, a registration refused `403` for its topics included: each one refused is removed from the row and from the session's consumer, and a stored registration's `warnings` name it.
   A refused registration decides what to remove on the row as the interest bucket's leader holds it, and reconciles the session's consumer filter and known-session record with the row each time, a row already clean included; a removal, a filter repair or a record write that fails - for the filter, a session lock that was not free or an update the server refused or the listener's grant denied among them - answers `503 registration_repair_failed` with `Retry-After: 1` in place of the `403`, naming no cause, which the listener logs, and the client's next registration repairs it, while the unsubscribe route keeps leaving such a filter failure to the session's next heartbeat.
   Where only a copy of the interest bucket misses the session's row, the known-session record is written from the row the bucket's leader holds; where the leader confirms the row missing while the session is not gone, the record keeps the topics it names, the consumer's filter is held as it was, and the refusal still answers `403`.
@@ -539,7 +597,7 @@ A token sees no private project unless it names it, whatever its project scope.
   Its payload requires the strings `commit` and `started_at` and permits only two other keys, `emits` and `emits_fields`; each list may be absent, null or an array.
   Each `emits` entry is a nonempty string, and each `emits_fields` entry matches the existing ECMAScript regex `/^[^:\s]+:[^:\s]+$/` in `DispatchServerStartedPayloadSchema`.
   Any other such payload is one no read can place.
-  A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
+  A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither, unless it is a person's message in the session's own conversation or a direct post to the session (a comment with no issue and no document), each on the session's own agent subject or its own Dispatch form - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
   A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
   The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.
@@ -559,6 +617,7 @@ The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsB
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.
+With `ENVOY_STREAMS_OPERATOR_MADE=1` a listener has no absent state: the hub's operator makes the bucket, so a missing or unsynced one leaves no list the listener may act on from its first read.
 After the first synced listing, a missing, unsynced or refused bucket leaves no list the listener may act on until another synced listing.
 A refused read is unknown even before the first synced listing, since the refusal does not say whether the bucket exists.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) does not read the bucket and reads no project as private; a refused reader asks again a minute later or on a new connection.

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An event with two copies for one session, such as the holder of the issue's role who also claims
+  the issue, now waits as one event while a mention of that session is still being sent. Before,
+  Dispatch's outbox logged that NATS was unreachable and stopped its scan, with NATS up.
+time: 2026-12-27T20:00:00Z
+custom:
+  Issue: INFRA-9354

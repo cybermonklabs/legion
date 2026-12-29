@@ -248,7 +248,7 @@ async function chipsLeaveLine(row: Locator, where: string): Promise<boolean> {
   // The trigger's count was waited for above, so the bar is drawn, and it takes its layout from
   // its own width before it first paints: the width read here is the one it chose by.
   const width = await row.evaluate((node) => node.getBoundingClientRect().width);
-  if (width >= NARROW_BELOW) return false;
+  if (!isPhone(page) && width >= NARROW_BELOW) return false;
   await expect(
     control(row, CONTROL.chip),
     `${where}: chips stand in the narrow bar's line`
@@ -1293,7 +1293,7 @@ test("the search bar's key over an open shared panel closes the panel first, and
 test("a filter panel cut to a short window scrolls to its last control @firefox @webkit", async ({
   page,
 }) => {
-  await page.setViewportSize({ height: 340, width: 1440 });
+  await page.setViewportSize({ height: 300, width: 1440 });
   await seedAsk("Which lease holds?");
   await page.goto("/");
   const main = page.getByTestId("main-content");
@@ -1306,7 +1306,7 @@ test("a filter panel cut to a short window scrolls to its last control @firefox 
   }));
   const under = await trigger.boundingBox();
   console.log(
-    `Filter panel at 1440x340, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: cut to ${measured.cut || "nothing"}, ${measured.client} px shown of ${measured.holds}`
+    `Filter panel at 1440x300, under a trigger at ${under?.y}-${(under?.y ?? 0) + (under?.height ?? 0)} px: cut to ${measured.cut || "nothing"}, ${measured.client} px shown of ${measured.holds}`
   );
   expect(measured.cut, "the window is not short enough to cut the Filter panel").not.toBe("");
   const wrong: string[] = [];
@@ -3506,9 +3506,9 @@ test("Change answer opens the answer form with its first choice whole in the win
       } else {
         await change.click();
       }
-      const form = turn.locator("form").filter({ has: page.getByRole("radio", { name: "Ship" }) });
+      const form = turn.locator(`[data-ask-answer-form="${ask.id}"]`);
       await expect(form, `${at}: Change answer opened no answer form`).toBeVisible();
-      const ship = form.getByRole("radio", { name: "Ship" });
+      const ship = turn.getByRole("radio", { name: "Ship" });
       const whole = await expect
         .poll(() =>
           ship.evaluate((node) => {
@@ -4761,7 +4761,7 @@ test("at 390 the Inbox selection bar replaces the reading strip, and clearing it
   ).toBe(true);
   await scroller.evaluate((box) => box.blur());
   await expect(scroller).not.toBeFocused();
-  await scroller.click({ position: { x: 4, y: 60 } });
+  await scroller.click({ position: { x: 4, y: sight.bottom - sight.top - 4 } });
   await expect(scroller).toBeFocused();
   expect(
     await scroller.evaluate((box) => box.matches(":focus-visible")),

@@ -32,7 +32,7 @@ import {
   seedPane,
   session,
 } from "./keyboard-inbox";
-import { hasReadingPane } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
@@ -412,12 +412,12 @@ paneTest(
 );
 
 paneTest(
-  "l moves no focus below 1280 px, where the Inbox draws no reading pane",
+  "l moves no focus below the split width, where the Inbox draws no reading pane",
   async ({ page, scene }) => {
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
 
-    await page.setViewportSize({ height: 900, width: 1279 });
+    await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/?assignee=everyone");
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
