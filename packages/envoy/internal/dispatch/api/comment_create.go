@@ -751,7 +751,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ranked, err := afterRank(r.Context(), tx, validated.reader, actor, deref(owner.IssueKey), deref(input.Under), input.After,
+	ranked, err := afterRank(r.Context(), tx, actor, deref(owner.IssueKey), deref(input.Under), input.After,
 		graphstore.KindComment, rowID, reads.createdAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

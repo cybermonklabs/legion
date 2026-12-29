@@ -299,7 +299,7 @@ func (s *server) openAsk(
 		return openedAsk{}, nil, nil, false
 	}
 	rowID := ask.ID
-	ranked, err := afterRank(r.Context(), tx, reader, actor, deref(owner.IssueKey), deref(input.Under), input.After, graphstore.KindAsk, rowID, ask.CreatedAt)
+	ranked, err := afterRank(r.Context(), tx, actor, deref(owner.IssueKey), deref(input.Under), input.After, graphstore.KindAsk, rowID, ask.CreatedAt)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return openedAsk{}, nil, nil, false
