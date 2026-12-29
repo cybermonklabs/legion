@@ -51,6 +51,8 @@ const callerResultsRepo = specResultsRepository
 
 var callerUnkeyedMounts = []string{"POST /api/v1/comments/{id}/reply", "POST /api/v1/messages/{id}/reply", "POST /api/v1/messages/{id}/deliveries/{attempt}/accept"}
 
+var callerAcceptMounts = []string{"POST /api/v1/messages/{id}/deliveries/{attempt}/accept", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state"}
+
 var callerIssueCreateMounts = []string{"POST /api/v1/issues", "POST /api/v2/issues"}
 
 var callerPersonDecisionMounts = []string{"POST /api/v1/asks/{id}/answer", "POST /api/v1/asks/{id}/decline", "PUT /api/v1/asks/{id}/asked-of"}
@@ -484,6 +486,9 @@ type callerBuilt struct {
 
 func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, build func(t *testing.T) callerBuilt) {
 	t.Helper()
+	if slices.Contains(callerAcceptMounts, mount.name()) {
+		seedExec(t, w.database, "a recipient that no token has placed", `delete from agent_sessions where id = $1`, tourRecipient)
+	}
 	var built callerBuilt
 	untouched := false
 	for _, kind := range capturedCallers {

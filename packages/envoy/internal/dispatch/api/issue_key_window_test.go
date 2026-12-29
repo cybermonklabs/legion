@@ -45,6 +45,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 		name    string
 		repeats int
 		writes  []string
+		used    string
 		send    func(*testing.T)
 		want    []string
 	}{
@@ -57,6 +58,10 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 		}},
 		{name: "a written row without the key", send: plant(`insert into refs (from_kind, from_id, to_kind, to_id)
 			values ('plant', gen_random_uuid()::text, 'issue', 'NONE-1')`), want: []string{"changed table refs"}},
+		{name: "the row of the session that the request uses", used: "ses-census-writer",
+			send: plant(`insert into agent_sessions (id) values ('ses-census-writer')`)},
+		{name: "the row of another session", used: "ses-census-writer",
+			send: plant(`insert into agent_sessions (id) values ('ses-census-other')`), want: []string{"changed table agent_sessions"}},
 		{name: "a claim token outside the tables it writes", send: event(claim), want: []string{"changed table events", "events.payload = "}},
 		{name: "a claim token in a table it writes", writes: []string{"events"}, send: event(claim), want: []string{"left in the tables it writes events.payload = "}},
 		{name: "the key after an ampersand in a table it writes", writes: []string{"events"}, send: event(`{"page": "a&` + key + `"}`),
@@ -86,7 +91,7 @@ func TestTheIssueKeyCensusJudgesWhatEachWindowWrote(t *testing.T) {
 			for range max(window.repeats, 1) {
 				opened := openKeyWindow(t, key, window.writes, tour.served)
 				window.send(t)
-				found, _ := opened.problems(t, nil, "", "")
+				found, _ := opened.problems(t, nil, "", "", window.used)
 				opened.hold.Release()
 				problems := strings.Join(found, "; ")
 				if len(window.want) == 0 && problems != "" {
@@ -143,14 +148,30 @@ func answeredAtOnce(t *testing.T, hold *lockstep.Hold, handler http.Handler, pid
 }
 
 type windowState struct {
-	tables map[string]string
-	proofs map[dpopProof]bool
-	owners map[string]bool
+	tables   map[string]string
+	proofs   map[dpopProof]bool
+	owners   map[string]bool
+	sessions map[string]string
 }
 
 func readWindowState(t *testing.T, database *store.Store) windowState {
 	t.Helper()
-	return windowState{tables: databaseFingerprint(t, database), proofs: dpopProofRows(t, database), owners: sessionOwnerRows(t, database)}
+	return windowState{tables: databaseFingerprint(t, database), proofs: dpopProofRows(t, database), owners: sessionOwnerRows(t, database),
+		sessions: agentSessionRows(t, database)}
+}
+
+func agentSessionRows(t *testing.T, database *store.Store) map[string]string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select s.id, s::text from agent_sessions s`)
+	if err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	held := map[string]string{}
+	var id, row string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &row}, func() error { held[id] = row; return nil }); err != nil {
+		t.Fatalf("read agent_sessions: %v", err)
+	}
+	return held
 }
 
 type keyWindow struct {
@@ -231,13 +252,18 @@ func partitionsOf(t *testing.T, database *store.Store, tables []string) []string
 	return parts
 }
 
-func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun string) ([]string, windowState) {
+// problems judges what the window wrote. used is the session that the request proves or names as its writer: Dispatch
+// records that use before it looks for what the request is about, so a refused request can change that session's row.
+func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun, used string) ([]string, windowState) {
 	t.Helper()
 	if queued := w.drain(t); queued != "" {
 		return []string{queued}, windowState{}
 	}
 	after := readWindowState(t, w.database)
 	judgedBefore, judgedAfter := maps.Clone(w.before.tables), maps.Clone(after.tables)
+	if maps.Equal(withoutSession(w.before.sessions, used), withoutSession(after.sessions, used)) {
+		judgedAfter["agent_sessions"] = judgedBefore["agent_sessions"]
+	}
 	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, w.database, w.writes)...) {
 		delete(judgedBefore, table)
 		delete(judgedAfter, table)
@@ -284,6 +310,12 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun s
 			strings.Join(w.key.values(t, w.database, changed), "; ")))
 	}
 	return problems, after
+}
+
+func withoutSession(rows map[string]string, session string) map[string]string {
+	rest := maps.Clone(rows)
+	delete(rest, session)
+	return rest
 }
 
 func (w *keyWindow) keptContext(t *testing.T, run string) (string, string) {

@@ -10,12 +10,14 @@ import (
 )
 
 // TestAnAcceptFollowsTheReceivingSessionsProject: a message to a session without a project has none, so every full
-// member's credential reads it and the shared token accepts it in the session's name. Once the session's own token has
-// placed it in a private project, the next message to it is that project's, and the shared token gets what it gets for a
-// message that nobody has.
+// member's credential reads it, the shared token accepts it in the session's name, and another session is told that its
+// credential proves a session of its own. Once the session's own token has placed it in a private project, the next
+// message to it is that project's, and the shared token and the other session get what they get for a message that
+// nobody has. A refused accept writes nothing.
 func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 	t.Parallel()
 	const receiver, receiverToken = "session-that-gets-its-project-later", "a-token-of-the-session-that-gets-its-project-later"
+	const otherSession, otherToken = "session-outside-the-private-project", "a-token-of-the-session-outside-the-private-project"
 	listener := newRoleRouteListener(t)
 	listener.claim("later", receiver, true)
 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
@@ -23,6 +25,9 @@ func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 	answer := liveNamedToken(rig.caller.jkt)
 	answer.Session, answer.Projects = receiver, []string{privateTestProject}
 	rig.broker.Says(receiverToken, answer)
+	other := liveNamedToken(rig.caller.jkt)
+	other.Session = otherSession
+	rig.broker.Says(otherToken, other)
 
 	for _, placed := range []bool{false, true} {
 		project := ""
@@ -45,11 +50,28 @@ func TestAnAcceptFollowsTheReceivingSessionsProject(t *testing.T) {
 				shared := func(message string) *httptest.ResponseRecorder {
 					return sessionRequest(t, rig.handler, call.method, call.path(version, message), call.bodyOf(receiver))
 				}
+				outside := func(message string) *httptest.ResponseRecorder {
+					return rig.send(t, otherToken, call.method, call.path(version, message), call.bodyOf(receiver))
+				}
+				requireNothingAccepted := func() {
+					t.Helper()
+					if written := countRows(t, rig.database, `select
+						(select count(*) from message_deliveries where message_id = $1::text::uuid and accepted_at is not null) +
+						(select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1::text)`, message); written != 0 {
+						t.Errorf("the refused accepts wrote %d rows, want none", written)
+					}
+				}
 				if !placed {
+					if refused := outside(message); refused.Code != http.StatusForbidden || responseCode(t, refused) != "ACTOR_SESSION_MISMATCH" {
+						t.Errorf("another session accepts a message of no project = %d %s, want 403 ACTOR_SESSION_MISMATCH", refused.Code, refused.Body)
+					}
+					requireNothingAccepted()
 					requireTaken(t, "the shared token accepts a message of no project", shared(message), http.StatusOK)
 					return
 				}
 				requireAnsweredAsMissing(t, "the shared token accepts a message of a hidden project", message, shared)
+				requireAnsweredAsMissing(t, "another session accepts a message of a hidden project", message, outside)
+				requireNothingAccepted()
 				requireTaken(t, "the session accepts its own message",
 					rig.send(t, receiverToken, call.method, call.path(version, message), call.bodyOf(receiver)), http.StatusOK)
 			})

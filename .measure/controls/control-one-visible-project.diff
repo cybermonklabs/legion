@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/v2_issue_filters_test.go b/packages/envoy/internal/dispatch/api/v2_issue_filters_test.go
+--- a/packages/envoy/internal/dispatch/api/v2_issue_filters_test.go
++++ b/packages/envoy/internal/dispatch/api/v2_issue_filters_test.go
+@@ -1814,7 +1814,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
+ 	}
+ 	// A reader of a single project gets the text of that project. With a second public one, each reader who does not see
+ 	// the private project reads the lists of several projects, and still hides rows.
+-	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PC', 'No issues', $1)`, corpus.Owner); err != nil {
++	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) select 'PC', 'No issues', $1::text where false`, corpus.Owner); err != nil {
+ 		t.Fatalf("make a second public project: %v", err)
+ 	}
+ 

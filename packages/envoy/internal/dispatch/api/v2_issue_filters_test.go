@@ -1812,6 +1812,11 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
+	// A reader of a single project gets the text of that project. With a second public one, each reader who does not see
+	// the private project reads the lists of several projects, and still hides rows.
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('PC', 'No issues', $1)`, corpus.Owner); err != nil {
+		t.Fatalf("make a second public project: %v", err)
+	}
 
 	sent := &storetest.SentStatements{}
 	rig := newBrokerTokenRigOn(t, testServerOptions{
@@ -2258,7 +2263,10 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	priorityCreds := map[string]bool{"member-browser": true, "outsider-personal-token": true}
 	checkRow := func(row textRow) {
 		t.Run(row.name, func(t *testing.T) {
-			wantSQL := builtTexts[cmp.Or(hidingTexts[row.name], row.name)]
+			wantTexts := []string{row.name}
+			if hiding := hidingTexts[row.name]; hiding != "" {
+				wantTexts = append(wantTexts, hiding)
+			}
 			rowCreds := creds
 			if row.ordered || row.refused {
 				rowCreds = orderCreds
@@ -2273,8 +2281,12 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			defer func() {
 				rig.served.prioritySide = prioritySideOfStatistics
 				roster.down.Store(false)
-				if wantSQL != "" && !slices.ContainsFunc(sent.Statements()[answers.since:], func(st storetest.SentStatement) bool { return st.SQL == wantSQL }) {
-					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
+				statements := sent.Statements()[answers.since:]
+				for _, name := range wantTexts {
+					want := builtTexts[name]
+					if want != "" && !slices.ContainsFunc(statements, func(st storetest.SentStatement) bool { return st.SQL == want }) {
+						t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, name)
+					}
 				}
 			}()
 			readAs := func(run func(string, func(*testing.T)), cred accessCred) {
@@ -3360,7 +3372,7 @@ func TestTheChangedAfterFilterAnswersEachIssueChangedAfterTheCursor(t *testing.T
 				next.keys(), next.ChangedThrough, next.ChangedComplete, fixture.retro, horizon)
 		}
 
-		statement := changedStatement(t, rep, builtV2IssueListTexts(served), v2TextsForAReaderWhoHidesRows()["changed_after_paged"])
+		statement := changedStatement(t, rep, builtV2IssueListTexts(served), "changed_after_paged")
 		bound := fmt.Sprintf("w.examined < %d", changedAfterBound)
 		unbounded := strings.Replace(statement.sql, bound, "w.examined < 1000000000", 1)
 		if unbounded == statement.sql {

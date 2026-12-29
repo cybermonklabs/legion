@@ -53,6 +53,10 @@ func issuesTourSteps() []tourStep {
 			insert into pull_request_former_heads (repo, number, head_sha, event_at)
 			values ($1, 70, $2, now())
 		`, repo, headCommit)
+		// The worker of a running server settles a stored head at once. Until then only a reader of every project reads it.
+		if err := tour.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+			t.Fatal(err)
+		}
 		return tourRequest{Path: map[string]string{"key": issue.Key}, As: alice, Body: map[string]any{
 			"check": "k1", "commit": formerB, "carried_from": headCommit, "reason": "The pass still holds.",
 		}}

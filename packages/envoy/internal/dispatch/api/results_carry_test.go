@@ -465,6 +465,37 @@ func TestACarryCannotCopyAHiddenSourceResult(t *testing.T) {
 	requireTaken(t, "copy the same source with access to its recording project", control, http.StatusCreated)
 }
 
+// TestACarryThroughAnUnreadPullRequestEndsWhereAHiddenProjectNamesItsRepository: nobody has read the words of the pull
+// request, so they can name an issue of any project that uses its repository. A member outside that project gets what they
+// get for commits that share no pull request, and the project's own member still carries.
+func TestACarryThroughAnUnreadPullRequestEndsWhereAHiddenProjectNamesItsRepository(t *testing.T) {
+	t.Parallel()
+	rig, checkIssue, _, _, _ := newCarryProtectionRig(t)
+	seedMember(t, rig.database, rig.deps, "bob", "full", "")
+	requireTaken(t, "record a pass that every member reads", rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+checkIssue+"/results",
+		resultBody("k1", "pass", formerA, map[string]any{"role": "", "run": "go test source.go", "surface": "api"})), http.StatusCreated)
+	rig.makePrivate(t)
+	const suffix = "/result-carries/dry-run"
+	carry := func(version, from string) *httptest.ResponseRecorder {
+		return dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/issues/"+checkIssue+suffix, carryProtectionBody(checkIssue, from), "bob")
+	}
+	for _, version := range []string{"v1", "v2"} {
+		requireTaken(t, version+": carry while no hidden project names the repository", carry(version, formerA), http.StatusOK)
+	}
+	requireTaken(t, "name the repository in the hidden project", rig.asPerson(t, http.MethodPut,
+		"/api/v1/projects/"+privateTestProject+"/default-repository", map[string]any{"repo": marksOwnRepo}), http.StatusOK)
+	for _, version := range []string{"v1", "v2"} {
+		hidden, apart := carry(version, formerA), carry(version, strings.Repeat("f", 40))
+		if hidden.Code != http.StatusConflict || responseCode(t, hidden) != "CARRY_SOURCE_NOT_IN_PULL_REQUEST" ||
+			apart.Code != hidden.Code || responseCode(t, apart) != responseCode(t, hidden) {
+			t.Errorf("%s: carry once a hidden project names the repository = %d %s; commits of no pull request = %d %s; want 409 CARRY_SOURCE_NOT_IN_PULL_REQUEST for both",
+				version, hidden.Code, hidden.Body, apart.Code, apart.Body)
+		}
+		requireTaken(t, version+": the hidden project's member carries", rig.asPerson(t, http.MethodPost, "/api/"+version+"/issues/"+checkIssue+suffix,
+			carryProtectionBody(checkIssue, formerA)), http.StatusOK)
+	}
+}
+
 func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {

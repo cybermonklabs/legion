@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/unplaced_session_test.go
++++ b/packages/envoy/internal/dispatch/api/unplaced_session_test.go
+@@ -22,6 +22,8 @@
+ 	listener.claim("later", receiver, true)
+ 	rig := newPrivateProjectRig(t, testServerOptions{envoyURL: listener.server.URL})
+ 	rig.makePrivate(t)
++	seedExec(t, rig.database, "messages without row security", `alter table messages disable row level security`)
++	seedExec(t, rig.database, "deliveries without row security", `alter table message_deliveries disable row level security`)
+ 	answer := liveNamedToken(rig.caller.jkt)
+ 	answer.Session, answer.Projects = receiver, []string{privateTestProject}
+ 	rig.broker.Says(receiverToken, answer)

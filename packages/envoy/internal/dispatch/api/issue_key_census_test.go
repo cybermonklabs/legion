@@ -290,6 +290,18 @@ func (u *unbornIssues) reachingCaller(t *testing.T, caller tourCaller) tourCalle
 	return twin
 }
 
+func (u *unbornIssues) sessionUsed(t *testing.T, request tourRequest) string {
+	t.Helper()
+	if answer, told := u.tour.brokerAnswer(request.As.Token); told && answer.Session != "" {
+		return answer.Session
+	}
+	if actor, _ := tourBodyMap(t, request.Body)["actor"].(map[string]any); actor["kind"] == "session" {
+		session, _ := actor["id"].(string)
+		return session
+	}
+	return request.Query.Get("session")
+}
+
 func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route apiRoute, request tourRequest, unborn string) {
 	t.Helper()
 	if row.status >= http.StatusBadRequest && row.code == "" {
@@ -317,14 +329,14 @@ func (u *unbornIssues) run(t *testing.T, served *server, row issueKeyRow, route 
 	if slices.Contains(row.writes, "going_runs") {
 		keptRun = answered.ID
 	}
-	problems, after := window.problems(t, sending, u.tour.expectedTie(request.As.Token), keptRun)
+	problems, after := window.problems(t, sending, u.tour.expectedTie(request.As.Token), keptRun, u.sessionUsed(t, request))
 	if len(problems) > 0 {
 		t.Fatalf("%s %s", what, strings.Join(problems, "; "))
 	}
 	if len(row.writes) == 0 {
 		return
 	}
-	if later, _ := window.since(after).problems(t, nil, "", ""); len(later) > 0 {
+	if later, _ := window.since(after).problems(t, nil, "", "", ""); len(later) > 0 {
 		t.Fatalf("%s: after its window closed, its work went on writing: %s", what, strings.Join(later, "; "))
 	}
 }

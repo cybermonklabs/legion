@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/issue_key_window_test.go b/packages/envoy/internal/dispatch/api/issue_key_window_test.go
+--- a/packages/envoy/internal/dispatch/api/issue_key_window_test.go
++++ b/packages/envoy/internal/dispatch/api/issue_key_window_test.go
+@@ -261,7 +261,7 @@ func (w *keyWindow) problems(t *testing.T, sending *http.Request, tie, keptRun,
+ 	}
+ 	after := readWindowState(t, w.database)
+ 	judgedBefore, judgedAfter := maps.Clone(w.before.tables), maps.Clone(after.tables)
+-	if maps.Equal(withoutSession(w.before.sessions, used), withoutSession(after.sessions, used)) {
++	if len(after.sessions) != 0 {
+ 		judgedAfter["agent_sessions"] = judgedBefore["agent_sessions"]
+ 	}
+ 	for _, table := range append(slices.Clone(w.writes), partitionsOf(t, w.database, w.writes)...) {
