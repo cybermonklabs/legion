@@ -235,19 +235,10 @@ type issueWriteResult struct {
 	admissionReply  json.RawMessage
 }
 
-// parkPlansStop answers whether a status write to status, from the status prior its issue stood in
-// when the write read it before any lock, is planned as a stop. A park is a stop only from a status
-// that is not parked (stopCauseOf): a move between two parked statuses, backlog to icebox, stops
-// nothing, so it plans no stop and takes no lock for one. A park this read misses, of an issue that
-// left the parked statuses before the write locked it, is refused 409 PARENT_CONTENDED under the
-// locks. A status the write could not read ("") is not parked, so a park from it plans a stop.
 func parkPlansStop(prior, status string) bool {
 	return isBacklogStatus(status) && !isBacklogStatus(prior)
 }
 
-// issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker
-// waits: the notice is Dispatch's, never the blocker's writer's, whose project a reader of the
-// waiting issue may not see.
 var issueEligibilityActor = model.Actor{Kind: "system", ID: "issue-eligibility"}
 
 type issueWriteRead struct {
@@ -517,21 +508,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		return issueWriteResult{}, err
 	}
 
-	// A write that may stop its issue is planned here, before any lock, because a stop locks more
-	// than its own write needs. The plan must hold whenever stopCauseOf can stop the issue below; a
-	// stop it misses is refused 409 PARENT_CONTENDED there. A reasoned close is read by its reason,
-	// not by `call.close.cancelled`: judgeVerifiedClose sets that flag only after the locks, and only
-	// a close with a reason can be cancelled (issue_close.go). A label list without legion is a stop
-	// only when the issue carries legion now; read unlocked, a label a concurrent write adds is the
-	// stop the plan misses.
 	mayCancel := closes && (fold != nil || call.close != nil && call.close.reason != "")
-	// A status write takes the dependency locks when it can open or close an issue: a close, or a move
-	// out of an issue that is not open now (stopFanoutOpenSQL), read unlocked here as the labels are
-	// below; a reopen this read misses is refused once the issue is locked. A blocker is met by its
-	// done status (issue_unmet_blockers), so a reopen can unmeet the blocker a checked admission reads,
-	// and must not commit between that read and the admission's commit. A move between two open
-	// statuses changes no blocker and no stop's open descendants, and takes none. The same read gives
-	// the status a park moves out of (parkPlansStop).
 	mayReopen, prior := false, ""
 	if input.Status != nil && !closes {
 		if err := tx.QueryRow(ctx, `select not (`+stopFanoutOpenSQL+`), i.status from issues i where i.key = $1`, key).Scan(&mayReopen, &prior); err != nil &&
@@ -550,12 +527,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		mayRemoveLegion = carriesLegion(current)
 	}
 	mayStop := mayCancel || mayPark || mayRemoveLegion
-	// A planned stop takes the dependency locks that every parent write and every status write that
-	// opens or closes an issue takes, so no issue joins or leaves the stopped issue's open descendants
-	// while the stop runs: the recipients it reads below are the ones it commits with. A park or a
-	// label removal need not open or close its issue, so it takes them as a planned stop; without
-	// them a reparent under a closed descendant, whose owner the stop does not lock, could land
-	// between the stop's last read of its recipients and its commit.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided ||
 		input.RefuseOpenForeignChildren || closes || mayReopen || input.CheckAdmission || fold != nil || mayStop
 	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
@@ -573,8 +544,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			}
 		}
 	}
-	// The GitHub link reservations follow the proven-sessions setting, so that no write holds a
-	// reservation while it waits on the setting's writer.
 	if input.ExternalLinks != nil {
 		var lockKeys []string
 		for _, link := range *input.ExternalLinks {
@@ -671,8 +640,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
-	// sorted set of owners this write locks rather than being locked one at a time after it.
 	var stopOwners []string
 	if mayStop {
 		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
@@ -682,11 +649,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		named = append(named, stopOwners...)
 	}
 	if input.CheckAdmission {
-		// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
-		// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
-		// every status write takes its issue's owner lock - either commit before that read, which
-		// then sees it, or wait for this write's commit. The dependency lock taken above holds the
-		// blocker set itself, so a plain status write needs no dependency lock.
 		blockers, err := readAdmissionBlockerKeys(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
@@ -802,9 +764,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	}
 	closing := closes && before.ClosedAt == nil
 	reopening := input.Status != nil && !closes && before.ClosedAt != nil
-	// A status write that opens its issue holds the dependency locks (mayReopen). One that read its
-	// issue open before the locks, and finds it closed under them, holds none, so it is refused with
-	// 409 PARENT_CONTENDED and the retry plans the reopen.
 	if input.Status != nil && !dependencyWrite && (before.ClosedAt != nil || before.Status == "done") {
 		return issueWriteResult{}, errorf(apicode.ParentContended,
 			"%s closed while this request read it, so its reopen was not locked. Read the issue and retry.", key)
@@ -1085,9 +1044,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 			return issueWriteResult{}, err
 		}
 	}
+	if closing || reopening {
+		ledger.IssueOpenChanged(key)
+	}
 	if err := writeReopenedAbove(ctx, tx, above); err != nil {
 		return issueWriteResult{}, err
 	}
+	ledger.IssueOpenChanged(above.keys()...)
 	if previousClaim != nil {
 		if err := writeIssueClaim(ctx, tx, key, nil); err != nil {
 			return issueWriteResult{}, err
@@ -1316,32 +1279,6 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
-	// R36's fan-out. The transaction this runs in opens at `pool.BeginTx` and commits at
-	// `ledger.CommitReading`; every statement between them, this one included, commits or rolls
-	// back together, so no daemon is told of a stop that did not happen. It sits **after** the
-	// stopping event is queued (appended above) because the notification's `by_seq` is that
-	// event's own sequence, read from the stopped issue's row when the notification inserts.
-	//
-	// It re-derives no authority. `stopCauseOf` reads the issue's state before and after this
-	// write, and the close disposition this same write records on its `issue.closed` event, and
-	// nothing else. By the time it runs, a status move has passed `statusAuthority`, a label
-	// removal has passed `checkLegionLabelRemoval`, and a close has passed its own authorization:
-	// `judgeVerifiedClose` for a reasoned close, `authorizeChildFold` for a fold. So a write that
-	// was refused never reaches here, and a write that was permitted is not judged a second time.
-	//
-	// Cancellation is read from the recorded disposition rather than from `call.close.cancelled`
-	// because two writers cancel a close here and only one of them sets that flag: a fold carries
-	// its cancellation in `fold.mark`, with `call.close` nil. Reading the flag would stop the
-	// descendants of a reasoned cancellation and leave a folded child's running.
-	//
-	// A stop runs only as planned before the locks (mayStop): with the dependency locks held and its
-	// recipients locked in the one sorted set of owners, with the stopped issue. A stop the plan
-	// missed, a label removal from an issue that gained legion after the plan read it, holds neither,
-	// so it is refused with 409 PARENT_CONTENDED and the retry plans it. The recipients are read
-	// again under the locks. Every Dispatch writer that moves an issue into or out of the set, or
-	// opens or closes one, takes the dependency locks this stop holds, so the two reads agree; a
-	// writer that skipped them would change the set here, and the stop is then refused the same way
-	// rather than lock the new recipient late, out of the owner order a concurrent writer takes.
 	cancelled := payload.Close != nil && payload.Close.Disposition == model.IssueCloseCancelled
 	if cause, stops := stopCauseOf(before, after, cancelled); stops {
 		if !mayStop {
@@ -1700,7 +1637,6 @@ func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
 	return true
 }
 
-// githubIssueLinkPattern captures the GitHub repository, repository name, number and trailing slash.
 var githubIssueLinkPattern = regexp.MustCompile(`^(?i:https?://github\.com/)((?:` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `))/(?i:issues|pull)/([1-9][0-9]*)(/?)$`)
 
 type githubExternalLink struct {
@@ -1710,8 +1646,6 @@ type githubExternalLink struct {
 	pullURL    string
 }
 
-// githubLinkForms identifies the GitHub number and both URL forms. The comparison retains the
-// scheme, trailing slash and exact suffix, and the stored link keeps its original spelling.
 func githubLinkForms(linkURL string) (githubExternalLink, bool) {
 	end := strings.IndexAny(linkURL, "?#")
 	if end < 0 {
@@ -1733,13 +1667,10 @@ func githubLinkForms(linkURL string) (githubExternalLink, bool) {
 	}, true
 }
 
-// githubIssueLockKey names the reservation shared by imports and patches of one GitHub number.
 func githubIssueLockKey(repo, number string) string {
 	return strings.ToLower(repo) + "#" + number
 }
 
-// lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
-// Sorting gives patches that write several links the same lock order.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	slices.Sort(keys)
 	for _, key := range slices.Compact(keys) {

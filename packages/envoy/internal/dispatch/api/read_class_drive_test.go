@@ -377,6 +377,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/signins":                  {target: "/api/v1/signins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {target: "/api/v1/credentials/capabilities", fromMemory: noBroker},
 	"GET /api/v1/artifacts/_test/rooms":    {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
+	"GET /api/v1/artifacts/_test/room-faults": {target: "/api/v1/artifacts/_test/room-faults",
+		fromMemory: testHookRead},
 	"GET /api/v1/artifacts/_test/schema-rechecks": {target: "/api/v1/artifacts/_test/schema-rechecks",
 		fromMemory: testHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
@@ -392,6 +394,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/socket-pauses/before-token?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/write-pauses/after-read?wait=100ms",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/compaction-pauses/after-fold?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	"GET /api/v1/github/_test/authority": {
