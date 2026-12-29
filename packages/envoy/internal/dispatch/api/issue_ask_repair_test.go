@@ -394,7 +394,6 @@ func TestRepairSkipsAClosedIssueWithNoClosingEvent(t *testing.T) {
 func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
 	closed := createInteractionIssue(t, f.handler, "TEST", "Closed by this release", closeDecision)
 	older := createInteractionIssue(t, f.handler, "OTHER", "Closed by an older release", "Context\n")
 	if response := dispatchRequest(t, f.handler, http.MethodPatch, "/api/v1/issues/"+closed.Key, map[string]string{"status": "done"}, "alice"); response.Code != http.StatusOK {
@@ -404,7 +403,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	plainAsk := createSessionAsk(t, f.handler, older.Key, "Which region?")
 	peer := connectBrowserPeer(t, f.documents, older.PrimaryArtifactID)
 	stored := storedUpdateCount(t, f.database, older.PrimaryArtifactID)
-	peer.appendParagraph(t, `:::ask{#browser-decision urgency="low" multiple="false"}`+"\nWritten in a browser?\n:::\n")
+	peer.appendParagraph(t, `:::ask{#browser-decision urgency="low" multiple="false" state="resolved"}`+"\nWritten in a browser?\n:::\n")
 	peer.barrier(t)
 	awaitLiveText(t, f.handler, older.PrimaryArtifactID, "#browser-decision")
 	awaitStoredUpdates(t, f.database, older.PrimaryArtifactID, stored+1)
@@ -415,11 +414,11 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 	closeWithoutWithdrawing(t, f, older.Key, &closer, time.Now().Add(-time.Hour))
 	peer.awaitLetGo(t)
 
-	if first := repairNow(t, f); first.Withdrawn != 1 || first.Swept != 1 || first.Restored != 0 {
-		t.Fatalf("first repair = %+v, want the plain ask withdrawn and the unindexed block swept", first)
+	if first := repairNow(t, f); first != (IssueAskRepair{Withdrawn: 1}) {
+		t.Fatalf("first repair = %+v, want the plain ask withdrawn", first)
 	}
 	requireWithdrawn(t, f.handler, older.Key, plainAsk, closer)
-	requireLiveText(t, f.handler, older.PrimaryArtifactID, `#browser-decision state="resolved"`)
+	requireLiveTree(t, f.documents, older.PrimaryArtifactID, `#browser-decision urgency="low" multiple="false"}`)
 	documents := []string{closed.PrimaryArtifactID, older.PrimaryArtifactID}
 	for _, document := range documents {
 		awaitOwedSettlement(t, f.database, document)
@@ -454,7 +453,6 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 func unreadableRepairFixture(t *testing.T, address string) (repairFixture, string, string) {
 	t.Helper()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
 	issue := createInteractionIssue(t, f.handler, "PRIV", "Repair an unreadable document", "Before.\n")
 	askID := createSessionAsk(t, f.handler, issue.Key, "Which region?")
 	corruptDocument(t, f.database, f.deps, issue.PrimaryArtifactID, func(ctx context.Context, database *store.Store, artifactID string) error {
@@ -553,7 +551,6 @@ func TestAnAskRepairDeadlineKeepsItsRefusalAndDeadlineInTheLog(t *testing.T) {
 func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	registerTwoBuilds(t, f.database)
 	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", closeDecision)
 	awaitIndexedAskBlock(t, f.handler, issue.PrimaryArtifactID, "close-decision", "Ship it?")
 	ask := requireBlockAsk(t, f.handler, issue.Key, issue.PrimaryArtifactID, "close-decision")

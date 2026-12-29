@@ -98,12 +98,9 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReadsIt(t *testing.T) {
 	logged := captureLog(t)
 	handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
-	registerTwoBuilds(t, database)
 	ctx := context.Background()
 	issue := createInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
 	asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-	awaitVersionText(t, handler, issue.PrimaryArtifactID, "the block written in step with its open ask",
-		contains(`:::ask{#region urgency="low" multiple="false" state="open"}`))
 	awaitSettled(t, database, issue.PrimaryArtifactID)
 	approved := latestVersion(t, database, issue.PrimaryArtifactID).Number
 	approveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)

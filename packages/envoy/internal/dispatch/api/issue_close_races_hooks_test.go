@@ -161,17 +161,16 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
 	if resolved := resolveAsSession(t, f.handler, decision); resolved.Code != http.StatusOK {
 		t.Fatalf("resolve: status=%d body=%s", resolved.Code, resolved.Body.String())
 	}
 	closer := repairActor("session-closer")
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now())
-	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="open" copied_from="`+decision+`"`)
+	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" copied_from="`+decision+`"`)
 
-	if repair := repairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 || repair.Swept != 0 {
-		t.Fatalf("repair = %+v, want no ask withdrawn or restored and no unindexed block swept", repair)
+	if repair := repairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 {
+		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
 	requireResolvedDecisionAndCopy(t, f.handler, f.database, issue.PrimaryArtifactID, decision, copied)
 	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="resolved" copied_from="`+decision+`"`)
@@ -180,21 +179,20 @@ func TestTheRepairSweepLeavesTheCopyOfAResolvedDecisionResolved(t *testing.T) {
 func TestTheRepairSweepLeavesTheCopyOfAnAnsweredDecisionAnswered(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
 	issue, decision, copied := decisionWithCopy(t, f.handler, f.documents)
 	answered := answerDecision(t, f.handler, f.database, issue.PrimaryArtifactID, decision)
 	closer := repairActor("session-closer")
 	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now())
-	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" state="open" copied_from="`+decision+`"`)
+	requireLiveTree(t, f.documents, copied, `#close-decision urgency="med" multiple="false" copied_from="`+decision+`"`)
 
-	if repair := repairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 || repair.Swept != 0 {
-		t.Fatalf("repair = %+v, want no ask withdrawn or restored and no unindexed block swept", repair)
+	if repair := repairNow(t, f); repair.Withdrawn != 0 || repair.Restored != 0 {
+		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
 	requireAnsweredDecisionAndCopy(t, f.handler, f.database, f.documents, issue.PrimaryArtifactID, decision, copied, answered)
 	if err := f.documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
 		t.Fatalf("settle the copy the sweep left owed: %v", err)
 	}
-	requireLiveTree(t, f.documents, copied, `state="answered"`, `answered_by="alice"`, decisionSelected, `answer="`+decisionAnswer+`"`, `copied_from="`+decision+`"`)
+	requireAnsweredDecisionAndCopy(t, f.handler, f.database, f.documents, issue.PrimaryArtifactID, decision, copied, answered)
 }
 
 func versionMarkdowns(t *testing.T, database *store.Store, document string) []string {

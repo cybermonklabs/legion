@@ -152,7 +152,6 @@ func repairNow(t *testing.T, f repairFixture) IssueAskRepair {
 func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	registerTwoBuilds(t, f.database)
 	swept := createInteractionIssue(t, f.handler, "TEST", "Written after its close", "Context\n")
 	untouched := createInteractionIssue(t, f.handler, "OTHER", "Settled after its close", "Context\n")
 	awaitSettled(t, f.database, swept.PrimaryArtifactID, untouched.PrimaryArtifactID)
@@ -167,7 +166,7 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 			t.Fatalf("close %s: status=%d body=%s", issue, closed.Code, closed.Body.String())
 		}
 	}
-	block := `:::ask{#other-room urgency="low" multiple="false"}` + "\nWritten in the other room?\n:::\n"
+	block := `:::ask{#other-room urgency="low" multiple="false" state="resolved"}` + "\nWritten in the other room?\n:::\n"
 	for _, peer := range peers {
 		peer.appendParagraph(t, block)
 		peer.barrier(t)
@@ -179,26 +178,27 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 	if _, err := f.database.Pool.Exec(context.Background(), `delete from doc_settlements_pending where artifact_id = $1`, untouched.PrimaryArtifactID); err != nil {
 		t.Fatalf("clear the untouched document's settlement: %v", err)
 	}
-	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room urgency="low" multiple="false"`)
-	untouchedText, _ := documentTexts(t, f.handler, untouched.PrimaryArtifactID)
+	for document := range peers {
+		requireLiveTree(t, f.documents, document, `#other-room urgency="low" multiple="false" state="resolved"`)
+	}
+	untouchedText := liveTree(t, f.documents, untouched.PrimaryArtifactID)
 	untouchedVersions := versionHashes(t, f.database, untouched.PrimaryArtifactID)
 	sweptSeq := latestIssueSeq(t, f.database, swept.Key)
 	untouchedEvents := eventCount(t, f.database, untouched.Key)
 
-	repair := repairNow(t, f)
-	if repair.Swept != 1 || repair.Withdrawn != 0 || repair.Restored != 0 {
-		t.Fatalf("repair = %+v, want one block swept", repair)
+	if repair := repairNow(t, f); repair != (IssueAskRepair{}) {
+		t.Fatalf("repair = %+v, want no ask withdrawn or restored", repair)
 	}
-	requireLiveText(t, f.handler, swept.PrimaryArtifactID, `#other-room state="resolved"`)
+	requireLiveTree(t, f.documents, swept.PrimaryArtifactID, `#other-room urgency="low" multiple="false"}`)
 	awaitSettled(t, f.database, swept.PrimaryArtifactID)
 	if id := findBlockAsk(t, f.handler, swept.Key, swept.PrimaryArtifactID, "other-room"); id != "" {
 		t.Fatalf("the other room's block is ask %s on a closed issue", id)
 	}
-	if _, version := documentTexts(t, f.handler, swept.PrimaryArtifactID); !strings.Contains(version, `#other-room urgency="low" multiple="false" state="resolved"`) {
-		t.Fatalf("the settlement after the sweep left the latest version reading:\n%s\nwant the block saved resolved", version)
+	if _, version := documentTexts(t, f.handler, swept.PrimaryArtifactID); !strings.Contains(version, `#other-room urgency="low" multiple="false"}`) {
+		t.Fatalf("the settlement after the sweep left the latest version reading:\n%s\nwant the block saved with no state", version)
 	}
 	requireQuietVersionEvents(t, f.database, swept.Key, sweptSeq, 1)
-	if got, _ := documentTexts(t, f.handler, untouched.PrimaryArtifactID); got != untouchedText {
+	if got := liveTree(t, f.documents, untouched.PrimaryArtifactID); got != untouchedText {
 		t.Fatalf("the repair changed the untouched document:\n%s\nwant\n%s", got, untouchedText)
 	}
 	if got := versionHashes(t, f.database, untouched.PrimaryArtifactID); !reflect.DeepEqual(got, untouchedVersions) {
@@ -212,7 +212,6 @@ func TestRepairSweepsAClosedIssuesDocumentWrittenByAnotherProcess(t *testing.T) 
 func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixture(t)
-	registerTwoBuilds(t, f.database)
 	stale := createInteractionIssue(t, f.handler, "TEST", "Marked before the bound", "Context\n")
 	fresh := createInteractionIssue(t, f.handler, "OTHER", "Marked after the bound", "Context\n")
 	awaitSettled(t, f.database, stale.PrimaryArtifactID, fresh.PrimaryArtifactID)
@@ -227,7 +226,7 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 			t.Fatalf("close %s: status=%d body=%s", issue, closed.Code, closed.Body.String())
 		}
 	}
-	block := `:::ask{#other-room urgency="low" multiple="false"}` + "\nWritten in the other room?\n:::\n"
+	block := `:::ask{#other-room urgency="low" multiple="false" state="resolved"}` + "\nWritten in the other room?\n:::\n"
 	for _, peer := range peers {
 		peer.appendParagraph(t, block)
 		peer.barrier(t)
@@ -243,21 +242,14 @@ func TestAnIntervalRepairSweepsOnlyTheDocumentsMarkedSinceItsLastPass(t *testing
 	}
 	s := &server{deps: f.deps}
 	bound := time.Now().Add(-time.Hour)
-	repair, _, _, err := s.repairIssueAsks(context.Background(), &bound, nil)
-	if err != nil {
+	if _, _, _, err := s.repairIssueAsks(context.Background(), &bound, nil); err != nil {
 		t.Fatalf("bounded repair: %v", err)
 	}
-	if repair.Swept != 1 {
-		t.Fatalf("bounded repair = %+v, want the fresh document's block alone swept", repair)
-	}
-	requireLiveTree(t, f.documents, fresh.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
-	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false"}`)
-	requireLiveText(t, f.handler, stale.PrimaryArtifactID, `#other-room state="resolved"`)
-
-	if repair := repairNow(t, f); repair.Swept != 1 {
-		t.Fatalf("full repair = %+v, want the stale document's block swept", repair)
-	}
+	requireLiveTree(t, f.documents, fresh.PrimaryArtifactID, `#other-room urgency="low" multiple="false"}`)
 	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false" state="resolved"`)
+
+	repairNow(t, f)
+	requireLiveTree(t, f.documents, stale.PrimaryArtifactID, `#other-room urgency="low" multiple="false"}`)
 }
 
 type issueAskFailingDocs struct {
@@ -267,14 +259,14 @@ type issueAskFailingDocs struct {
 	writes  map[string]int
 }
 
-func (d *issueAskFailingDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]docs.BlockRef, error) {
+func (d *issueAskFailingDocs) WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, stripUnindexed bool) error {
 	d.mu.Lock()
 	d.writes[issueKey]++
 	d.mu.Unlock()
 	if issueKey == d.failing {
-		return nil, errors.New("the issue's documents cannot be written")
+		return errors.New("the issue's documents cannot be written")
 	}
-	return d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, markUnindexed)
+	return d.API.WriteIssueAskStates(ctx, issueKey, asks, actor, stripUnindexed)
 }
 
 func (d *issueAskFailingDocs) takeWrites() map[string]int {
@@ -288,7 +280,6 @@ func (d *issueAskFailingDocs) takeWrites() map[string]int {
 func TestARepairPassThatFailsOneIssueStillMovesTheWindowAndRetriesIt(t *testing.T) {
 	t.Parallel()
 	f := newRepairFixtureSettlingAfter(t, time.Hour)
-	registerTwoBuilds(t, f.database)
 	failing := createInteractionIssue(t, f.handler, "FAIL", "Fails every pass", closeDecision)
 	remarked := createInteractionIssue(t, f.handler, "MARK", "Marked again", closeDecision)
 	untouched := createInteractionIssue(t, f.handler, "LEFT", "Left as it is", closeDecision)

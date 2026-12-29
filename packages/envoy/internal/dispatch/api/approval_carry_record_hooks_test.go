@@ -39,13 +39,10 @@ func TestACarriedApprovalIsRecordedAsACarryOnEachCarryPath(t *testing.T) {
 			agentEdit(t, handler, document.artifactID, 5, replaceOp("behind a flag and a canary.", "behind a flag."))
 			return carriedPath{handler: handler, issueKey: document.issueKey, artifactID: document.artifactID, version: 5, from: 3, reason: restoreCarriedSentence(1, 3), carries: 1}
 		}},
-		{name: "an answer while two builds serve, whose version differs in the server-owned ask attributes alone (carryApproval, the carry cases)", carry: func(t *testing.T) carriedPath {
+		{name: "an answer, whose version differs in the server-owned ask attributes alone (carryApproval, the carry cases)", carry: func(t *testing.T) carriedPath {
 			handler, database, _ := settlingCarryDocuments(t, 20*time.Millisecond)
-			registerTwoBuilds(t, database)
 			issue := createInteractionIssue(t, handler, "TEST", "Carried by the attributes' case", "Context\n\n"+waveAsk)
 			asks := indexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, waveBlock)
-			awaitVersionText(t, handler, issue.PrimaryArtifactID, "the block written in step with its open ask",
-				contains(`:::ask{#wave urgency="med" multiple="false" state="open"}`))
 			awaitSettled(t, database, issue.PrimaryArtifactID)
 			approved := latestVersion(t, database, issue.PrimaryArtifactID).Number
 			approveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)

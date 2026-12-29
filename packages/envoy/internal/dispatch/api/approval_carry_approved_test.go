@@ -38,13 +38,13 @@ func TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesToTheVersionWit
 			answerDecisionBlock(t, handler, asks["region"], "alice", []string{"East"}, "", nil)
 
 			setLiveBlockAttributes(t, documents, issue.PrimaryArtifactID, "region", map[string]any{tc.attribute: tc.shown})
-			whileTheReleaseBeforeServes(t, database, func() {
-				named := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the " + tc.attribute + " other than the row's", "actor": sessionActor()})
-				if named.Code != http.StatusCreated {
-					t.Fatalf("name the version showing the %s other than the row's: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
-				}
-			})
+			live := liveTree(t, documents, issue.PrimaryArtifactID)
+			named := sessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{"summary": "Name the " + tc.attribute + " other than the row's", "actor": sessionActor()})
+			if named.Code != http.StatusCreated {
+				t.Fatalf("name the version showing the %s other than the row's: status=%d body=%s", tc.attribute, named.Code, named.Body.String())
+			}
 			waitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 2)
+			storeAsTheLatestVersion(t, database, issue.PrimaryArtifactID, live)
 			shown := versionMarkdown(t, handler, issue.PrimaryArtifactID, 2)
 			if !strings.Contains(shown, tc.rendered) {
 				t.Fatalf("version 2 = %s, want it to show the %s other than the row's on the block alice answered", shown, tc.attribute)
