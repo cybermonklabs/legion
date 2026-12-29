@@ -2,6 +2,7 @@ package githubapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -304,6 +305,96 @@ func TestEachAnswerIsHeldAsTheSharedHoldRuleHoldsIt(t *testing.T) {
 				t.Errorf("GraphQLRateLimit reads %v; want no limit", queried)
 			case row.query != queryNone && (queried == nil || queried.Wait != row.want.wait || secondaryQuery != (row.query == querySecondary)):
 				t.Errorf("GraphQLRateLimit reads %v, secondary %t; want a wait of %s, secondary %t", queried, secondaryQuery, row.want.wait, row.query == querySecondary)
+			}
+		})
+	}
+}
+
+// A call that reads GitHub's answer for itself is refused as a rate limit (*RateLimitError) only
+// when the shared refusal rule (githubrate.ReadBody) reads the answer as a refusal for a rate. An
+// answer the rule reads as no rate refusal -- a 404, or a 403 of one of GitHub's non-rate
+// messages, whatever its Retry-After or X-RateLimit headers say -- is handed back as GitHub's own
+// status, and the hold the shared hold rule (githubrate.HoldOf) reads in its headers is still
+// recorded under the call's scope, so the next call there waits. CheckResponse reads a raw answer
+// the same way.
+func TestACallIsRefusedAsARateLimitOnlyWhenTheRuleReadsARateRefusal(t *testing.T) {
+	now := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
+	reset := strconv.FormatInt(now.Add(10*time.Minute).Unix(), 10)
+	const (
+		notFound         = `{"message":"Not Found","documentation_url":"https://docs.github.com/rest"}`
+		permission       = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
+		secondaryMessage = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+		validation       = `{"message":"Validation Failed","errors":[{"resource":"Issue","code":"invalid","field":"title"}]}`
+	)
+	retryAfter := http.Header{"Retry-After": {"120"}}
+	_, pemText := githubtest.Key(t)
+	for _, row := range []struct {
+		name    string
+		status  int
+		header  http.Header
+		body    string
+		limited bool // the call and CheckResponse return a *RateLimitError, not GitHub's status
+	}{
+		{"a 404 with Retry-After 120", http.StatusNotFound, retryAfter, notFound, false},
+		{"a permission 403 with Retry-After 120", http.StatusForbidden, retryAfter, permission, false},
+		{"a permission 403 with no request remaining and a reset", http.StatusForbidden,
+			http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {reset}}, permission, false},
+		{"a secondary-limit 403 with Retry-After 120", http.StatusForbidden, retryAfter, secondaryMessage, true},
+		{"a 429 with Retry-After 120", http.StatusTooManyRequests, retryAfter, `{"message":"Too Many Requests"}`, true},
+		{"a validation 422 with Retry-After 120", http.StatusUnprocessableEntity, retryAfter, validation, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var reads atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/web/installation" {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				reads.Add(1)
+				for name, values := range row.header {
+					w.Header()[name] = values
+				}
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(row.status)
+				_, _ = io.WriteString(w, row.body)
+			}})
+			limits := &writtenLimits{}
+			client, err := New(&auth.AppConfig{ID: 4242, ClientID: "Iv1.refusal", PEM: pemText}, base,
+				WithLimits(limits), WithRateLimitClock(clocktest.New(now)))
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+			installed, err := client.Installed(context.Background(), "acme", "web")
+			limited, isLimit := AsRateLimit(err)
+			var refused *StatusError
+			switch {
+			case row.limited && (!isLimit || limited.Status != row.status):
+				t.Errorf("Installed: %t, %v; want a rate limit of status %d", installed, err, row.status)
+			case !row.limited && isLimit:
+				t.Errorf("Installed: a rate limit %v; want GitHub's %d handed back", limited, row.status)
+			case !row.limited && row.status == http.StatusNotFound && (installed || err != nil):
+				t.Errorf("Installed: %t, %v; want false, nil: GitHub's 404 says the App is not installed", installed, err)
+			case !row.limited && row.status != http.StatusNotFound && (!errors.As(err, &refused) || refused.Status != row.status):
+				t.Errorf("Installed: %t, %v; want GitHub's %d as a *StatusError", installed, err, row.status)
+			}
+			if n := reads.Load(); n != 1 {
+				t.Errorf("GitHub was asked %d times; want 1", n)
+			}
+			var held []limitWrite
+			for _, written := range limits.taken() {
+				if written.scope == client.appScope {
+					held = append(held, written)
+				}
+			}
+			if len(held) != 1 || held[0].wait <= 0 {
+				t.Errorf("holds written under %s: %+v; want one, the hold of GitHub's headers, so the next call waits", client.appScope, held)
+			}
+
+			checked := CheckResponse(row.status, row.header, []byte(row.body))
+			_, checkedLimit := AsRateLimit(checked)
+			var checkedStatus *StatusError
+			if row.limited && !checkedLimit || !row.limited && (!errors.As(checked, &checkedStatus) || checkedStatus.Status != row.status) {
+				t.Errorf("CheckResponse: %v; want a rate limit %t, else GitHub's %d as a *StatusError", checked, row.limited, row.status)
 			}
 		})
 	}
