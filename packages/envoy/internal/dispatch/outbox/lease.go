@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -186,6 +187,7 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	unsent     *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -211,6 +213,7 @@ func New(deps Deps) *Outbox {
 		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+		unsent:      newOldestUnsent(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
@@ -218,6 +221,16 @@ func New(deps Deps) *Outbox {
 	o.deps.laneClock = &o.clock
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
+	}
+	if deps.Metrics != nil {
+		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
+			"The age in whole seconds of the oldest event, delivery or expired role copy the outbox still owes, one in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			func() (int64, bool) {
+				if !o.Publishing() {
+					return 0, false
+				}
+				return o.unsent.value()
+			})
 	}
 	return o
 }
@@ -620,6 +633,11 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	defer endReads()
+	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
