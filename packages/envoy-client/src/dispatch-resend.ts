@@ -91,13 +91,21 @@ async function fetchReceipt(
   if (saved.path === undefined) throw new Error("fetchReceipt: saved.path is undefined");
   const url = `${options.dispatchUrl}${reportReceiptPath(saved.path)}`;
   const fetchFn = options.fetchImpl ?? fetch;
-  const headers = await options.credential.headers("GET", url);
-  const currentSecret = options.credential.secret();
+
+  let headers = await options.credential.headers("GET", url);
+  let currentSecret = options.credential.secret();
   if (currentSecret !== "") secrets.add(currentSecret);
-  const response = await fetchFn(url, {
-    method: "GET",
-    headers,
-  });
+
+  let response = await fetchFn(url, { method: "GET", headers });
+
+  if (response.status === 401) {
+    options.credential.stale?.(undefined, headers);
+    headers = await options.credential.headers("GET", url);
+    currentSecret = options.credential.secret();
+    if (currentSecret !== "") secrets.add(currentSecret);
+    response = await fetchFn(url, { method: "GET", headers });
+  }
+
   let body = await response.text();
   for (const s of secrets) {
     body = body.replaceAll(s, "[REDACTED]");
@@ -231,15 +239,14 @@ export async function resendSavedRequest(
         receiptFetched: false,
       };
     }
-
     const url = `${options.dispatchUrl}${reportSubmitPath(saved.path)}`;
     const fetchFn = options.fetchImpl ?? fetch;
 
-    const authHeaders = await options.credential.headers(saved.method, url);
-    const putSecret = options.credential.secret();
+    let authHeaders = await options.credential.headers(saved.method, url);
+    let putSecret = options.credential.secret();
     if (putSecret !== "") secrets.add(putSecret);
 
-    const response = await fetchFn(url, {
+    let response = await fetchFn(url, {
       method: saved.method,
       headers: {
         "Content-Type": "application/json",
@@ -249,6 +256,22 @@ export async function resendSavedRequest(
       body: saved.body,
     });
 
+    if (response.status === 401) {
+      options.credential.stale?.(undefined, authHeaders);
+      authHeaders = await options.credential.headers(saved.method, url);
+      putSecret = options.credential.secret();
+      if (putSecret !== "") secrets.add(putSecret);
+      response = await fetchFn(url, {
+        method: saved.method,
+        headers: {
+          "Content-Type": "application/json",
+          "Idempotency-Key": saved.key,
+          ...authHeaders,
+        },
+        body: saved.body,
+      });
+    }
+
     const responseBody = await response.text();
     const code = extractCode(responseBody);
     const replayed = response.headers.get(IDEMPOTENCY_REPLAYED_HEADER) !== null;
@@ -256,7 +279,10 @@ export async function resendSavedRequest(
 
     if (isKeyCommitted(response.status, code)) {
       const receipt = await fetchReceipt(saved, options, secrets);
-      saveAnswer(savedDir, saved.key, receipt);
+      const receiptCode = extractCode(receipt.body);
+      if (isFinalAnswer(receipt.status, receiptCode)) {
+        saveAnswer(savedDir, saved.key, receipt);
+      }
       return {
         sent: true,
         answer: receipt,
@@ -275,7 +301,10 @@ export async function resendSavedRequest(
 
     if (isAnswerNotKept(response.status, replayed, parsedBody)) {
       const receipt = await fetchReceipt(saved, options, secrets);
-      saveAnswer(savedDir, saved.key, receipt);
+      const receiptCode = extractCode(receipt.body);
+      if (isFinalAnswer(receipt.status, receiptCode)) {
+        saveAnswer(savedDir, saved.key, receipt);
+      }
       return {
         sent: true,
         answer: receipt,

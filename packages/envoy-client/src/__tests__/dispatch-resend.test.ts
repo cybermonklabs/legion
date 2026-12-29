@@ -916,3 +916,293 @@ describe("credential rotation redaction on exception", () => {
     expect(outerKeepsMarker).toBe(true);
   });
 });
+
+describe("stale credential retry and transient receipt guard", () => {
+  function staleRetryCredential(
+    tokens: string[]
+  ): RequestCredential & { staleCalls: number; presented: string[] } {
+    let callIndex = 0;
+    let current = "";
+    const presented: string[] = [];
+    const cred: RequestCredential & { staleCalls: number; presented: string[] } = {
+      scheme: "Bearer",
+      staleCalls: 0,
+      presented,
+      headers: () => {
+        current = tokens[callIndex] ?? tokens[tokens.length - 1];
+        callIndex += 1;
+        presented.push(current);
+        return { Authorization: `Bearer ${current}` };
+      },
+      stale: () => {
+        cred.staleCalls += 1;
+      },
+      secret: () => current,
+    };
+    return cred;
+  }
+
+  test("PUT 401 retries once with fresh credential", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+    const staleToken = "stale-PUT-ABCDEFGHIJKLMNOPQRST";
+    const freshToken = "fresh-PUT-ZYXWVUTSRQPONMLKJIHG";
+    const credential = staleRetryCredential([staleToken, freshToken]);
+
+    const receivedKeys: string[] = [];
+    const receivedBodies: string[] = [];
+    let putCount = 0;
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        receivedKeys.push(headers?.["Idempotency-Key"] ?? "");
+        receivedBodies.push((init?.body as string) ?? "");
+        putCount += 1;
+        if (putCount === 1) {
+          return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ receipt: "r-1" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.answer?.status).toBe(200);
+    expect(putCount).toBe(2);
+    expect(credential.staleCalls).toBe(1);
+    const keysMatch = receivedKeys[0] === receivedKeys[1] && receivedKeys[0] === fields.key;
+    expect(keysMatch).toBe(true);
+    const bodiesMatch = receivedBodies[0] === receivedBodies[1];
+    expect(bodiesMatch).toBe(true);
+    const staleLeaks = (result.answer?.body ?? "").includes(staleToken);
+    expect(staleLeaks).toBe(false);
+    const freshLeaks = (result.answer?.body ?? "").includes(freshToken);
+    expect(freshLeaks).toBe(false);
+  });
+
+  test("GET receipt 401 retries once with fresh credential", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+    const putToken = "put-GET401-ABCDEFGHIJKLMNOPQRST";
+    const staleGetToken = "staleG-ZYXWVUTSRQPONMLKJIHGF";
+    const freshGetToken = "freshG-MNOPQRSTUVWXYZABCDEFG";
+    const credential = staleRetryCredential([putToken, staleGetToken, freshGetToken]);
+
+    let getCount = 0;
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "PUT") {
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        getCount += 1;
+        if (getCount === 1) {
+          return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ receipt: "r-fetched" }), { status: 200 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    expect(result.answer?.status).toBe(200);
+    expect(getCount).toBe(2);
+    expect(credential.staleCalls).toBe(1);
+    const bodyLeaksPut = (result.answer?.body ?? "").includes(putToken);
+    expect(bodyLeaksPut).toBe(false);
+    const bodyLeaksStale = (result.answer?.body ?? "").includes(staleGetToken);
+    expect(bodyLeaksStale).toBe(false);
+    const bodyLeaksFresh = (result.answer?.body ?? "").includes(freshGetToken);
+    expect(bodyLeaksFresh).toBe(false);
+  });
+
+  test("repeated PUT 401 is not persisted as final answer", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+    const tokenA = "repeat401-ABCDEFGHIJKLMNOPQRST";
+    const tokenB = "repeat401-ZYXWVUTSRQPONMLKJIHG";
+    const credential = staleRetryCredential([tokenA, tokenB]);
+
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async () => {
+        return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.answer?.status).toBe(401);
+    const persisted = readSavedAnswer(dir, fields.key);
+    const notPersisted = persisted === undefined;
+    expect(notPersisted).toBe(true);
+  });
+
+  test("transient receipt 401 not persisted, successful resend works", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+    const tokenA = "transR401-ABCDEFGHIJKLMNOPQRST";
+    const tokenB = "transR401-ZYXWVUTSRQPONMLKJIHG";
+    const tokenC = "transR401-MNOPQRSTUVWXYZABCDEF";
+
+    // First call: PUT 409 KEY_COMMITTED, then GET receipt 401 twice (retry also fails)
+    let credential = staleRetryCredential([tokenA, tokenB, tokenC]);
+    const result1 = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "PUT") {
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+      },
+    });
+
+    expect(result1.sent).toBe(true);
+    expect(result1.answer?.status).toBe(401);
+    const persistedAfterFirst = readSavedAnswer(dir, fields.key);
+    const firstNotPersisted = persistedAfterFirst === undefined;
+    expect(firstNotPersisted).toBe(true);
+
+    // Second call: PUT 409 KEY_COMMITTED again (key already committed), GET receipt succeeds
+    const tokenD = "resend2-ABCDEFGHIJKLMNOPQRSTUV";
+    const tokenE = "resend2-ZYXWVUTSRQPONMLKJIHGFE";
+    credential = staleRetryCredential([tokenD, tokenE]);
+    const result2 = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "PUT") {
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        return new Response(JSON.stringify({ receipt: "delivered" }), { status: 200 });
+      },
+    });
+
+    expect(result2.sent).toBe(true);
+    expect(result2.receiptFetched).toBe(true);
+    expect(result2.answer?.status).toBe(200);
+    const persistedAfterSecond = readSavedAnswer(dir, fields.key);
+    const secondPersisted = persistedAfterSecond !== undefined;
+    expect(secondPersisted).toBe(true);
+    expect(persistedAfterSecond?.status).toBe(200);
+    const savedLeaksD = (persistedAfterSecond?.body ?? "").includes(tokenD);
+    expect(savedLeaksD).toBe(false);
+    const savedLeaksE = (persistedAfterSecond?.body ?? "").includes(tokenE);
+    expect(savedLeaksE).toBe(false);
+  });
+
+  test("transient 5xx receipt not persisted as final answer", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+    const credential = staleRetryCredential(["tok5xx-ABCDEFGHIJKLMNOPQRST"]);
+
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const method = init?.method ?? "GET";
+        if (method === "PUT") {
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        return new Response("internal error", { status: 500 });
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.answer?.status).toBe(500);
+    const persisted = readSavedAnswer(dir, fields.key);
+    const notPersisted = persisted === undefined;
+    expect(notPersisted).toBe(true);
+  });
+
+  test("unchanged request key and body across PUT retry", async () => {
+    const dir = tempDir();
+    const { filePath, fields } = sampleReport(dir);
+    const credential = staleRetryCredential([
+      "keyBody-ABCDEFGHIJKLMNOPQRSTUV",
+      "keyBody-ZYXWVUTSRQPONMLKJIHGFE",
+    ]);
+
+    const receivedKeys: string[] = [];
+    const receivedBodies: string[] = [];
+    let putCount = 0;
+    await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const headers = init?.headers as Record<string, string> | undefined;
+        receivedKeys.push(headers?.["Idempotency-Key"] ?? "");
+        receivedBodies.push((init?.body as string) ?? "");
+        putCount += 1;
+        if (putCount === 1) {
+          return new Response(JSON.stringify({ code: "UNAUTHORIZED" }), { status: 401 });
+        }
+        return new Response(JSON.stringify({ receipt: "ok" }), { status: 200 });
+      },
+    });
+
+    expect(putCount).toBe(2);
+    const keyUnchanged = receivedKeys[0] === fields.key && receivedKeys[1] === fields.key;
+    expect(keyUnchanged).toBe(true);
+    const bodyUnchanged = receivedBodies[0] === receivedBodies[1];
+    expect(bodyUnchanged).toBe(true);
+    const bodyMatchesOriginal = receivedBodies[0] === fields.body;
+    expect(bodyMatchesOriginal).toBe(true);
+  });
+
+  test("all rotated secrets redacted across PUT and GET retries", async () => {
+    const dir = tempDir();
+    const { filePath } = sampleReport(dir);
+    const tokens = [
+      "rotAll-AAAAABBBBBCCCCCDDDDDE",
+      "rotAll-FFFFGGGGGHHHHHJJJJJKK",
+      "rotAll-LLLLLMMMMMNNNNNOOOOOP",
+      "rotAll-QQQQQRRRRRSSSSSTTTTTU",
+    ];
+    const credential = staleRetryCredential(tokens);
+
+    const result = await resendSavedRequest(filePath, {
+      credential,
+      dispatchUrl: "http://localhost:9999",
+      fetchImpl: async (_input, init) => {
+        const method = init?.method ?? "GET";
+        const headers = init?.headers as Record<string, string> | undefined;
+        const auth = headers?.Authorization ?? "";
+        const secret = auth.replace("Bearer ", "");
+        if (method === "PUT") {
+          if (credential.presented.length <= 1) {
+            return new Response(
+              JSON.stringify({ code: "UNAUTHORIZED", echo: secret }),
+              { status: 401 }
+            );
+          }
+          return new Response(JSON.stringify({ code: "KEY_COMMITTED" }), { status: 409 });
+        }
+        if (credential.presented.length <= 3) {
+          return new Response(
+            JSON.stringify({ code: "UNAUTHORIZED", echo: secret }),
+            { status: 401 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ receipt: "done", echo: secret }),
+          { status: 200 }
+        );
+      },
+    });
+
+    expect(result.sent).toBe(true);
+    expect(result.receiptFetched).toBe(true);
+    expect(result.answer?.status).toBe(200);
+    for (const token of tokens) {
+      const bodyLeaks = (result.answer?.body ?? "").includes(token);
+      expect(bodyLeaks).toBe(false);
+    }
+  });
+});
