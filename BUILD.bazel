@@ -1,6 +1,5 @@
 load("@gazelle//:def.bzl", "gazelle")
 load("@legion_workspace_packages//:gazelle_paths.bzl", "GAZELLE_PATHS")  # keep
-load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_gazelle_test", "workspace_sources")  # keep
@@ -539,19 +538,8 @@ tool_harness_test(
     name = "changelog_orphans_test",
     size = "small",
     src = ".github/scripts/changelog-orphans.test.sh",
-    data = [
-        ".github/changelog-packages",
-        ".github/scripts/release-push.sh",
-        ":changelog_fragment_files",
-    ],
+    data = [".github/scripts/release-push.sh"],
     tools = ["git"],
-)
-
-# keep
-tree_files(
-    name = "changelog_fragment_files",
-    srcs = [":tree"],
-    directory_names = [".changes"],
 )
 
 # keep

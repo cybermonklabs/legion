@@ -619,9 +619,6 @@ unlisted_files() {
   if ! git ls-tree -r -z --name-only HEAD -- packages/ plugins/ |
     while IFS= read -r -d '' path; do
       [[ $path == */.changes/* ]] || continue
-      # A path's package is the whole path above its first .changes, so a package nested in
-      # another is judged as itself, and a .changes deeper down, as in an installed
-      # node_modules, names no other package.
       [ -n "${listed[${path%%/.changes/*}]-}" ] || unlisted+=("$path")
     done; then
     fail_error "listing the files HEAD holds under packages/ and plugins/ failed, so none of them was read"

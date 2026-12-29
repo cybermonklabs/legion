@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When `envoy_publish` retries a publish and the retry fails after an attempt that may be stored, the tool reports that attempt's answer, with the end of the retry after it, whatever that end is. It reported the retry alone, which could say that nothing was stored. When only the retry says that the message may be stored, the tool still reports the retry.
+time: 2026-12-27T22:00:00Z
+custom:
+  Issue: pr14852

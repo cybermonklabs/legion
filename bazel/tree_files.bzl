@@ -16,9 +16,6 @@ A file is kept where any of these holds:
                its own name starts or ends with one of them (`Dockerfile.`, `.go`);
   parent_names the own name of the directory that holds it is one of them (`bin`: a file
                directly in any directory named bin);
-  directory_names
-               the own name of a directory above it, at any depth, is one of them (`.changes`:
-               every file below any directory named .changes);
   directories  its path is below one of them, a path from the repository's root (`.github`);
   paths        its path is one of them. Each must name a file of srcs, or the analysis fails, so a
                check never loses a file it opens by path in silence.
@@ -32,7 +29,6 @@ def _tree_files_impl(ctx):
     suffixes = tuple(ctx.attr.name_suffixes)
     excluded_suffixes = tuple(ctx.attr.exclude_name_suffixes)
     parents = {parent: True for parent in ctx.attr.parent_names}
-    directory_names = {directory: True for directory in ctx.attr.directory_names}
     directories = tuple([directory.rstrip("/") + "/" for directory in ctx.attr.directories])
     paths = {path: False for path in ctx.attr.paths}
     kept = []
@@ -46,7 +42,6 @@ def _tree_files_impl(ctx):
             (prefixes and name.startswith(prefixes)) or
             (suffixes and name.endswith(suffixes)) or
             (parents and path.rpartition("/")[0].rpartition("/")[2] in parents) or
-            (directory_names and [part for part in path.split("/")[:-1] if part in directory_names]) or
             (directories and path.startswith(directories))
         ):
             continue
@@ -55,7 +50,7 @@ def _tree_files_impl(ctx):
     if missing:
         fail("%s: srcs hold no file at %s, a path the check opens" % (ctx.label, ", ".join(missing)))
     if not kept:
-        fail("%s: no file of srcs matches its names, prefixes, suffixes, directory names, directories or paths" % ctx.label)
+        fail("%s: no file of srcs matches its names, prefixes, suffixes, directories or paths" % ctx.label)
     files = depset(kept)
     return [DefaultInfo(files = files, runfiles = ctx.runfiles(transitive_files = files))]
 
@@ -63,7 +58,6 @@ tree_files = rule(
     implementation = _tree_files_impl,
     attrs = {
         "directories": attr.string_list(doc = "Directories, as paths from the repository's root: every file below one is kept."),
-        "directory_names": attr.string_list(doc = "A file below a directory, at any depth, whose own name is one of these is kept."),
         "exclude_name_suffixes": attr.string_list(doc = "File name suffixes to omit, except for explicitly named paths."),
         "name_prefixes": attr.string_list(doc = "A file whose own name starts with one of these is kept."),
         "name_suffixes": attr.string_list(doc = "A file whose own name ends with one of these is kept."),
@@ -72,5 +66,5 @@ tree_files = rule(
         "paths": attr.string_list(doc = "Paths from the repository's root, each kept, each required: a path srcs lack fails the analysis."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "The tree: a :tree aggregate."),
     },
-    doc = "The files of srcs that a check's walk keeps, by name, parent directory, directory name or directory, and the files it opens by path.",
+    doc = "The files of srcs that a check's walk keeps, by name, parent directory or directory, and the files it opens by path.",
 )

@@ -274,9 +274,9 @@ instead; a CI test leg whose tests read Oh My Pi gets the pin there from Bazel's
 repository of it (`//bazel/tools:omp`), and the tests that run Claude Code or Codex declare them as
 tools (`bazel/tools/defs.bzl`).
 
-A change worth a changelog line adds a fragment to each package it changes that
-`.github/changelog-packages` lists. Open the pull request first, since the fragment carries its
-number, then run, in the package:
+A change worth a changelog line adds the fragments that `CONTRIBUTING.md` asks for. Open the pull
+request first, since a fragment carries its number, then run, in the package that takes the
+fragment:
 
 ```sh
 "$(git rev-parse --show-toplevel)/scripts/fetch-ci-tool.sh" changie "${TMPDIR:-/tmp}/changie"
