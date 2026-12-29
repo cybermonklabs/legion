@@ -218,7 +218,8 @@ A session's inspector starts reading the first transcript page when it opens, an
 2. Export a default `SurfaceDescriptor` from `web/src/surfaces/<name>/index.tsx`.
    The browser build discovers these entries with a Vite glob.
    The shell owns the scope and window in the URL.
-   A rolling window stays `hours=24` or `hours=168` in the URL; the server resolves its bounds.
+   The server resolves a rolling window sent as `hours=24` or `hours=168`.
+   Opening a row from the Experiment chooser uses the fixed window displayed by the list.
    Pass the first response's `receipt.window` to `onWindowRead` so the shell can show the bounds the server read.
    Declare page-specific fields on the surface's `queryParameters`.
    Use `setQueryParameters` to replace those fields without modifying the shared selection.

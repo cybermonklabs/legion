@@ -171,6 +171,66 @@ describe("whether the window's tool time and model cost are read", () => {
     });
   });
 
+  test("the exact call window joins one whole hour with both clipped edges", () => {
+    using model = experimentModel();
+    model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
+    prepared(model, experimentSurface, "g", day.to);
+    model.db.run("INSERT INTO experiment_call_snapshot VALUES ('g', ?)", [day.to]);
+
+    const middle = day.from + hour;
+    const last = middle + hour;
+    const edge = 30 * 60_000;
+    const from = day.from + edge;
+    const to = last + edge;
+    costHour(model, measured, day.from, 36);
+    costHour(model, measured, middle, 11);
+    costHour(model, measured, last, 7, 1);
+    toolHour(model, measured, middle);
+    model.db.run("INSERT INTO experiment_cost_points VALUES (?, ?, ?, ?), (?, ?, ?, ?)", [
+      ...measured,
+      day.from,
+      JSON.stringify([
+        [edge - 1, 31],
+        [edge, 2],
+        [edge + 1, 3],
+      ]),
+      ...measured,
+      last,
+      JSON.stringify([
+        [edge - 1, 7],
+        [edge, null],
+      ]),
+    ]);
+    model.db.run(
+      "INSERT INTO experiment_tool_slices VALUES (?, ?, ?, 'lower', ?), (?, ?, ?, 'upper', ?)",
+      [
+        ...measured,
+        day.from,
+        JSON.stringify([
+          [edge - 2, edge + 3, 1],
+          [edge, edge + 2, 1],
+        ]),
+        ...measured,
+        last,
+        JSON.stringify([
+          [edge - 4, edge + 1, 1],
+          [edge, edge + 2, 1],
+        ]),
+      ]
+    );
+
+    const result = read(model, { from, to });
+    expect(result.cost).toMatchObject({ usd: 23, unpriced: 0, usdReason: null });
+    expect(result.tools).toEqual({
+      state: "costed",
+      classes: [
+        { class: "bash", ms: 1000, calls: 1, byRole: { prover: 1000 } },
+        { class: "lower", ms: 5, calls: 1, byRole: { prover: 5 } },
+        { class: "upper", ms: 4, calls: 1, byRole: { prover: 4 } },
+      ],
+    });
+  });
+
   test("comparison periods between millisecond ticks include the correct hour and clip the tool", () => {
     using model = experimentModel();
     model.db.run("DELETE FROM experiment_memberships WHERE session_id <> 'measured'");
