@@ -187,6 +187,6 @@ fn a_file_is_put_back_into_a_directory_that_can_not_be_written_where_it_is_there
     assert!(matches!(said["a"], Now::Restores(..)), "{said:?}");
     assert!(matches!(said["b"], Now::Restores(..)), "{said:?}");
     assert_eq!((&ends["a"], &ends["b"]), (&RESTORED, &RESTORED));
-    assert_eq!(mode & 0o200, 0o200, "the directory stays writable, as with Pivot before the engine");
+    assert_eq!(mode & 0o200, 0o200, "the directory stays writable, as the host's own restore left it");
     assert_eq!(scratch.read("out/a.txt"), "a");
 }

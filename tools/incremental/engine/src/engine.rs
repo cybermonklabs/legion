@@ -1661,7 +1661,7 @@ impl<'a> Engine<'a> {
             // The engine writes here: no look from before serves a later decision.
             self.world.moved();
             if let Some(dir) = chmod {
-                // As Pivot did before the engine, the directory stays writable.
+                // It stays writable, as the host's own restore left it before the engine.
                 let made = fs::metadata(&dir).and_then(|there| {
                     fs::set_permissions(&dir, fs::Permissions::from_mode(there.permissions().mode() | 0o200))
                 });
