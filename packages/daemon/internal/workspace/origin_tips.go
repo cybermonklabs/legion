@@ -127,10 +127,11 @@ func lsRefsInEitherFormat(ctx context.Context, client *http.Client, url, token s
 	if refused == nil {
 		return refs, nil
 	}
-	if refs, err := lsRefs(ctx, client, url, token, pktLine("object-format=sha256\n")); err == nil {
-		return refs, nil
+	refs, err := lsRefs(ctx, client, url, token, pktLine("object-format=sha256\n"))
+	if err != nil {
+		return originRefs{}, errors.Join(refused, fmt.Errorf("asked again with object-format=sha256: %w", err))
 	}
-	return originRefs{}, refused
+	return refs, nil
 }
 
 func lsRefs(ctx context.Context, client *http.Client, url, token, capabilities string) (originRefs, error) {

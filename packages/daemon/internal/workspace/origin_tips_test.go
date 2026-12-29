@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -88,13 +89,16 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 	token := func(value string) func(context.Context, ghrepo.Repository) (string, error) {
 		return func(context.Context, ghrepo.Repository) (string, error) { return value, nil }
 	}
-	answered := func(status int, body string) (GitOrigin, []byte) {
-		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-			_, _ = w.Write([]byte(body))
-		}))
+	serving := func(answer http.HandlerFunc) (GitOrigin, []byte) {
+		server := httptest.NewTLSServer(answer)
 		t.Cleanup(server.Close)
 		return GitOrigin{Base: server.URL}, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	}
+	answered := func(status int, body string) (GitOrigin, []byte) {
+		return serving(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(body))
+		})
 	}
 	for _, tc := range []struct {
 		name   string
@@ -112,6 +116,13 @@ func TestOriginTipsNotAnsweredInFullAreAnError(t *testing.T) {
 		{name: "an answer cut before its flush", origin: func() (GitOrigin, []byte) {
 			return answered(http.StatusOK, pktLine(strings.Repeat("a", 40)+" refs/heads/main\n"))
 		}, says: "flush"},
+		{name: "a SHA-256 origin that fails once asked in its format", origin: func() (GitOrigin, []byte) {
+			return serving(func(w http.ResponseWriter, r *http.Request) {
+				if asked, _ := io.ReadAll(r.Body); strings.Contains(string(asked), "object-format=sha256") {
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			})
+		}, says: "503"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
