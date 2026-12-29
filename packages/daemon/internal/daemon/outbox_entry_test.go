@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -686,25 +685,23 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	}
 
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	sweeper := &workflowRuntime{pool: rig.pool, records: records, admission: admission,
-		handlers: []intake.Handler{engine, admission}, dispatchProject: "LEGION", bootID: "test-boot", log: quietLogger()}
-	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now())
+	applyFactPass(t, rig.pool, rig.issue.Key, "pass-while-working", engine, admission)
 	if again := testerStart(2); again.row.ID != owed.row.ID {
-		t.Fatalf("the sweep wrote the tester row %d while its worker works entry 1's task, want only the refusal's row %d", again.row.ID, owed.row.ID)
+		t.Fatalf("the pass wrote the tester row %d while its worker works entry 1's task, want only the refusal's row %d", again.row.ID, owed.row.ID)
 	}
 	endTurn(ctx, t, machine, tester)
 	if got := machine.Claim(); got.Pending != nil || got.GivenEntry != 1 || got.ServedEntry != 1 {
 		t.Fatalf("the claim after the turn = %+v, want its delivery retired, entry 1 given and entry 1 served", got)
 	}
-	sweeper.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Second))
+	applyFactPass(t, rig.pool, rig.issue.Key, "pass-after-the-turn", engine, admission)
 	if again := testerStart(2); again.row.ID != owed.row.ID {
-		t.Fatalf("the sweep after the turn wrote the tester row %d, want only the refusal's row %d", again.row.ID, owed.row.ID)
+		t.Fatalf("the pass after the turn wrote the tester row %d, want only the refusal's row %d", again.row.ID, owed.row.ID)
 	}
 
 	run("the start row the refusal queued", owed)
 	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if got := machine.Claim(); got.Pending == nil || got.Pending.Entry != 2 || got.Pending.Task != entry.Task || got.GivenEntry != 2 {
-		t.Fatalf("the claim after the sweep's start row = %+v, want it queued entry 2's task and given entry 2", got)
+		t.Fatalf("the claim after the refusal's start row = %+v, want it queued entry 2's task and given entry 2", got)
 	}
 	testwait.Eventually(t, "entry 2's task to be acknowledged", func() bool {
 		p := machine.Claim().Pending

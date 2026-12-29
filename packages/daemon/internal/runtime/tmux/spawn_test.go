@@ -3,7 +3,6 @@ package tmux
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -260,33 +259,23 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	}
 }
 
-func TestPaneVariablesNamesNoOverlayOfLegionsOwn(t *testing.T) {
+func TestPaneVariablesLeavesTheStateDirectoryUntouched(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: stateDir}, nil)
+	spec := testSpec()
+	variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(variables, "PI_CONFIG_FILES=") {
-		t.Errorf("a pane's variables = %q, want an empty PI_CONFIG_FILES among them", variables)
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
 	}
-	var settings []string
-	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case entry.IsDir():
-			return nil
-		}
-		if ext := filepath.Ext(path); ext == ".yml" || ext == ".yaml" {
-			settings = append(settings, path)
-		}
-		return nil
-	}); err != nil {
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(settings) != 0 {
-		t.Errorf("PaneVariables wrote %q under the state directory, want no settings file of Legion's", settings)
+	if len(entries) != 0 {
+		t.Errorf("PaneVariables wrote %v under the state directory", entries)
 	}
 }
 

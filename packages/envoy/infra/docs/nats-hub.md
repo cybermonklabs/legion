@@ -520,6 +520,186 @@ untagged lines (each pod's `envoy-infra.sjawhar.dev/auth-callout` annotation is 
 hash), so that no pod carries the tag while 8222 is open, the order the chart keeps when the tag
 comes.
 
+### The login's own database
+
+The auth service decides a login at the hub by tables of its own: the row of the writer hold with its
+log, records and cutovers, the mail path of each session with its changes and kept refusals, and the
+key of the connections' labels. `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that they
+stand in. Unset, they stand in the broker's own database, and rows that are there stay.
+
+- **The address.** It is a URL as `BROKER_DATABASE_URL` is, and the broker signs in with it in the same
+  way. The tables stand in the one schema that its `search_path` names, or in `public`. Write that name
+  with the letters `a` to `z`, digits and `_` alone: a start refuses each other name, since Postgres
+  reads `Login` as `login`. The broker makes the tables at its start, so its user needs the right to
+  create tables there. Each connection sets `idle_in_transaction_session_timeout` to a minute in its
+  startup message, unless the URL sets another time, so a pooler on the way has to pass that parameter.
+- **A dead connection** gives up its place in the broker at once when a login on it gets no answer. One
+  that nobody uses, and one whose statement runs long, the broker's machine finds out within 25 seconds,
+  since the other machine's kernel no longer answers it. Where a proxy to the database runs beside the
+  broker, only the proxy can find that out.
+- **While that database is away** the broker starts, and hands out secrets and tokens. A login that has
+  to be read there is refused. A broker that has not read the database since its start admits the
+  operator alone, and tries again every 2 seconds. In `broker_nats_callout_decisions_total` it then
+  refuses a service as `login_database_unread`. A session's path is read before that, so a session is
+  refused as `path_try_again` or, with `BROKER_NATS_HOLD_READ=true`, as `hold_unknown`. A start waits 5
+  seconds for the database, so that a rollout does not take logins from the older pods too soon.
+  Each try gives up a connection that does not answer for 5 seconds, and the next one takes a new
+  connection. Only where tables have to be made can a try last longer (below).
+- **Which database is away** is in `broker_nats_callout_reads_total`: `no_answer` under `stop_record`,
+  `path` or `label_key` is the login's own database, and under `token` the broker's.
+- **Where tables have to be made**, at the first start with a database and at a release that adds a
+  table, a try gets 10 minutes. The copies of the broker take one lock for it, so one of them makes the
+  tables and the others wait, and the hub admits the operator alone: a copy is healthy after its first 5
+  seconds, so a rollout has replaced the older ones by then. In the log each copy that waits has a line
+  `the NATS login's database` with `state` `migrating`, and none with `ready` after it. If the connection
+  of the one that makes them goes silent, the server ends it a minute after its last statement, and the
+  next copy makes the tables. To end it sooner, end that connection on the database's server. This finds
+  it:
+
+  ```sql
+  select a.pid, a.client_addr, a.state, a.state_change
+  from pg_locks l join pg_stat_activity a using (pid)
+  where l.locktype = 'advisory' and l.objid = 8330001 and l.granted and a.datname = current_database();
+  ```
+
+  `active` says that it still makes the tables: leave it. `idle in transaction`, with a `state_change`
+  that is many seconds ago, says that the server waits for a copy that does not answer. Then run
+  `select pg_terminate_backend(<pid>);`. The next copy makes the tables at once, and the others follow.
+  Behind a proxy beside the broker, the copy that had the connection may not learn that it is gone, and
+  wait for its 10 minutes: restart the one that still has no line with `ready`.
+- **A database that another build wrote to** stops the start, as the broker's own does, where it records
+  another file for a version that this release has. A later version that this release does not have stops
+  nothing, so a stack can go back to an older release. Where the database is reached only after the
+  start's first 5 seconds, such a refusal is only in the log, and the hub admits the operator alone.
+
+Rows do not follow the setting from one database to the other. So set it before the stack has rows to
+keep, in this order:
+
+1. Set the address on every auth pod, and wait until the last pod without it has ended.
+2. Write the first `released` row of the writer hold ([Restoring a lost hold
+   row](../README.md#restoring-a-lost-hold-row)).
+3. Set `BROKER_NATS_HOLD_READ=true`.
+4. Offer `native` by the steps of the next section.
+
+After that, treat a change of the address as a restore of that database. Never roll the broker back
+below the release that knows the setting: an older one ignores the address, reads the broker's own
+database, and so knows neither the newest hold nor a stored path.
+
+### A session's mail path
+
+The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
+session gets its path at its first connection and keeps it, whatever the settings say later. Its
+program learns the path from its token answer, and the hub gives the connection the rights of the
+stored path. A session on `legacy` that has not connected for 31 days counts as new.
+
+A new session whose program names the sessions that it replaces starts on `native` where the newest
+of them that the same person or service stands behind is on `native`. A person who signs in to a
+session takes the place of the machine's service there, and a later token of the machine does not put
+the service back.
+
+Four settings of the broker, all of them optional:
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `BROKER_NATS_SESSION_PROFILES` | `legacy`; `legacy,native`, with which the stack offers `native`; `restore`, while the paths are set again after a restore of their database | `legacy` |
+| `BROKER_NATS_NATIVE_SESSIONS` | session ids parted by spaces, at most 256: `native` is offered to these alone | empty: to every session |
+| `BROKER_NATS_NEW_SESSION_PATH` | `legacy` or `native`: the path of a new session whose program can run it | `legacy` |
+| `BROKER_NATS_NATIVE_INSTALL` | one line with the versions of the programs that can run `native`, for the owner of an older one. The line stays while any session is on `native`, also after the offer has ended | empty |
+
+This release has no rights for a session on `native`. So a broker with `legacy,native` does not
+start, and says so. It also refuses to start with `native` offered and no install line, with new
+sessions on `native` that is not offered to every session, and with session ids named and no offer.
+
+**The requests.** The operator's entry of `BROKER_NATS_SERVICES` may send them, and so may the entry
+of the tool that moves sessions, `session-move/-/*=<account>`, except where the table says otherwise.
+Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` or
+`BROKER_NATS_GOOGLE_AUDIENCE`. A `session-move` entry has no rights at the hub.
+
+| Request | What it does |
+| --- | --- |
+| `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. The same request again gets the first change again and changes nothing |
+| The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
+| The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
+| `GET /v1/nats/sessions/{session}/path` | The path, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
+| `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
+
+The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
+left. Do not compare that time with another clock. Send the same request again until
+`from_path_ended` is `true`.
+
+Some refusals end a move: `no_path` and `other_path`, and, while the move has made no change yet,
+`program_too_old` and `not_offered`. The broker keeps them, so each later request of the session with
+that `transfer` gets the same `error` again, in both directions. A request whose change was made gets
+that change, as always. A new try takes a new `transfer`. After any other refusal, such as
+`change_open` or a 503, the same request can still succeed.
+
+**Before a stack offers `native`:**
+
+1. Each listener with `ENVOY_INBOUND=listener` reads the stored path before it opens a session's
+   relay socket, on every replica. A session that takes its mail there passes no login at the hub.
+2. The release that stores the paths has run on every auth pod for at least one token's life
+   (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
+3. The address of the login's own database is set, where the stack has one, and then every session that
+   the listener knows has a path: send the `"from": "none"` request for each, at
+   the earliest 10 minutes after the last older auth pod has ended. An offer that names its sessions
+   does not wait for this. The offer to every session does.
+4. The release has the rights for `native`.
+5. The broker is never rolled back below the release that stores the paths. An older one ignores a
+   stored `native` and gives the session today's rights, so its mail comes from the wrong side.
+
+Right after the offer to every session, move each actor that is stored on `legacy`: until then the
+hub refuses it.
+
+**After a restore of the database that holds the paths**, the login's own or the broker's, the stored
+paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+
+1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
+   broker kept. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every auth pod before you restore the
+   database, also while the old database still serves. No session is let in at the hub from then on. The
+   operator and the services are. The tool gets 503 `try_again` to each request, and so does the
+   operator to each move, `"from": "legacy"` or `"from": "native"`.
+2. Restore the database. Wait until 12 minutes after the last auth pod without that value has ended.
+   The login's own database is restored into a new instance, once the old one is closed. Each pod that
+   reaches the hub gets the new address together with `restore`, never before it. Then set the row of
+   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
+   `row_exists`, and that row stands. A stop that was held when the backup was taken is
+   `held` again under its own hold id, and ends in the ordinary way
+   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
+   names an address at which nothing listens takes these requests also while no pod reaches the hub.
+3. Set the path of each session that the listener knows, that has a record at the move tool or that
+   has a list in the log. Take the first line that fits:
+
+   | The session | Send |
+   | --- | --- |
+   | Its newest stored change has a `place` as high as the tool's record and the log, or higher, and `GET` names its path | nothing |
+   | The same, but `GET` answers `unknown` for the path and not for that change's `to` | that change's own `to`, `transfer` and `place` |
+   | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
+   | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
+   | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
+   | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
+
+4. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back. The programs ask every
+   30 seconds in that time and come back by themselves.
+
+A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
+clock is compared. A request whose `place` is not above the stored one changes nothing and answers
+the stored change. A session whose newest change has the highest `place` cannot be moved: a move gets
+400 `invalid`, and its path stays.
+
+Both `GET`s answer `unknown` for a stored path that this release does not know, and for such a word in
+a change. The hub refuses a session on such a path, and a move of it gets a 503. Over such a path, a
+request of these steps first stores the path of the session's newest change. If that change goes to
+such a word too, it stores the path that it names itself, as a new change with the next `place` or
+under the change that it made before.
+
+**The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
+labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
+`registration` is one session's own, also where several sessions share a pod or a machine. The digits
+are a keyed hash of the record's id, for a `person` the address in lower case. The key belongs to
+the login's database (`connection_label_key`), so a label tells an outsider nothing and differs from
+stack to stack. An operator that signs in before the broker has read that key carries no label.
+
 ## The hub's listener
 
 With `listener`, the VM runs Envoy's listener beside NATS, as machine `<h>`. It listens on the
@@ -1213,8 +1393,13 @@ this test decides is checked by a reviewer.
   well as forward. It edits `packages/envoy/go.mod`'s and `packages/envoy/infra/go.mod`'s
   nats-server and the `go.mod` and `go.sum` files that `go work sync` changes;
   `testnats.HubImage`; `testnats.Image`; and the release `lastseqfault.Run` requires of the server
-  it links. No test holds those images to the module's release, so the
-  moving pull request makes these edits together and its reviewer checks them. It also ports the
+  it links. `TestTheHubImageAnnouncesTheReplacedRelease` holds `testnats.HubImage` to the version
+  and the commit of `packages/envoy/go.mod`'s `replace`, and `//bazel/images/nats-hub:nats_hub_image_test`
+  holds the image that this repository builds to the `replace` of all three modules.
+  `TestTheHubHoldsTheAdmittedUsersCappedExpiry` holds the server in the `ci_nats_hub` pull to
+  Envoy's `replace` too. All three fail without a `replace`, so a move to a stock release changes
+  them too. No test holds `testnats.Image`
+  to the module's release, so the reviewer checks that edit. The pull request also ports the
   hooks to the release (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates
   the fault cases' expected outcomes, dropping the earlier declarations on the run that links the
   release, while build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a
@@ -1241,8 +1426,9 @@ this test decides is checked by a reviewer.
   passes, and on "patch" only a move to a listed patched build passes.
 - A move to a later cut of the same base release. The release line's pull request that moves the
   module's `replace` to the cut moves with it the stamp's value (the one value the repository's Go
-  build stamps as the linked nats-server's `gitCommit`), `testnats.HubImage` and its row, and the
-  `services:` NATS image. While the rule has a value, a hold or `General`, and no minimum is set,
+  build stamps as the linked nats-server's `gitCommit`) and `testnats.HubImage` with its
+  `ci_nats_hub` pull and loader tag (`bazel/images/images.MODULE.bazel`, `bazel/images/tags.bzl`).
+  While the rule has a value, a hold or `General`, and no minimum is set,
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
   release line writes that cut's record,
@@ -2365,9 +2551,9 @@ listener answers it `503` `waiting`, naming the bucket in `missing_buckets`, whi
 for a required copied bucket; otherwise 200 `starting` from its first answer, before its `/v1`
 opens, or, with `ENVOY_CONSUMER_NAMES=fresh`, `503` `not_ready` while the selection bucket refuses
 every consumer call (`startingSelectionHealth` in `cmd/listener`).
-The PodDisruptionBudget `<n>-listener` allows one unavailable pod, so a node drain or an
-Autopilot upgrade moves the pod rather than stalling on it. The pod-down alert below names this
-pod and its container.
+The PodDisruptionBudget `<n>-listener` allows no eviction of the pod, so emptying its node
+[waits for it](clustered-nats-hub.md#the-session-listener). The pod-down alert below names this pod
+and its container.
 
 ### Metrics and alerts
 
@@ -2463,10 +2649,10 @@ AWS listener's `interest-row-held` and `handover-pending` alarms page on.
 `envoy_listener_interest_rows_held` is the number of sessions the listener holds now: sessions
 whose consumer filter a rebuild left as it was because the session's interest row is missing
 while the session is not gone. Such a consumer starts no pull and skips no followed-topic
-message. The hold ends within two heartbeats, or when the session is gone; for a held session, read
-the session's registration errors and the interest bucket's health.
+message. The hold ends once a check, one each minute, finds the row stored or the session gone, or
+once a restart of the session's relay reads the row; for a held session, read the session's registration errors and the interest bucket's health.
 `envoy_listener_interest_row_held_total`, labelled `writer` and `cause`, counts the held rebuilds.
-Many sessions held at once mean `envoy_interests` lost rows (a restore, an expiry, damage). During
+Many sessions held at once can mean `envoy_interests` lost rows (a restore, an expiry, damage). During
 a rolling release a listener of the earlier build still deletes a session's row at a
 deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
