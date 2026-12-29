@@ -115,6 +115,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           });
         },
@@ -231,6 +232,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: (result) => delivery.answered(result.delivery),
@@ -376,6 +378,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: (result) => delivery.answered(result.delivery),
