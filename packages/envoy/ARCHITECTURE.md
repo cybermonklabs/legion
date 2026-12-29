@@ -602,13 +602,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
 
-- An edge relay builds the notice that replaces a Dispatch event too large to relay from the stored event, not from the event that it has cut (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name fewer projects than the registration's, and the socket could not build the notice of another token's cut again to check it.
-  The socket builds the notice of the stored event itself and compares the two byte for byte before it passes anything on (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).
-  The session then gets the event as the socket's token allows it where that fits the max payload, and otherwise a notice of that event, because the sizes of the stored event would tell that something was taken out.
-  A notice of an event from which nothing is taken out goes on unchanged.
-  A relay that is not at the edge sends to the session itself, so it builds the notice from the event that it has cut.
-  The socket also takes a notice of the event as it has cut it itself, with or without what the event holds for the servers.
-  It holds any other notice of an event that the session may get, and a notice whose stored event it cannot read.
+- An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
+  The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.
+  The socket cuts the stored event for the projects that the header names, builds the notice of the result and compares the two byte for byte (`relaySocket.noticeVerdict`, `cmd/listener/relay_socket_notice.go`).
+  Then it takes the header off and cuts the result again for its own token.
+  The session gets that event where its frame fits the max payload without the header, and otherwise a new notice of it, whose `size` and `frame_size` count neither what was taken out nor the header.
+  A notice of a Dispatch event without the header is from a relay whose cut the socket does not know.
+  It goes on unchanged where it is the notice of the event as the socket's own token cuts it, and the socket sends and builds nothing else from the stored event then: two different cuts can leave the same length, so the notice does not show what the relay took out.
+  A relay that is not at the edge sends to the session itself, so it names no projects.
+  The socket holds any other notice of an event that the session may get, a notice whose stored event it cannot read, and one whose `Envoy-Projects` is not one list as the relay writes it.
   So while a relay and a socket run builds that make different notices of one event, the socket holds the notice and the message stays unacknowledged: the relay sends it again, after a delay that grows to 30 seconds, until the two run builds that agree.
   The message is lost where `ENVOY_NOTIFICATIONS` drops it before that, at 72 hours.
 

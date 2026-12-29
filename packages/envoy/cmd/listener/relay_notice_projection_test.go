@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -61,10 +62,13 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			header := bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
-			headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-			build := func(basis []byte) []byte {
+			unnamed := bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
+			header := maps.Clone(unnamed)
+			header.Set(bus.RelayHeaderProjects, "MID PRIV PUB")
+			headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: unnamed}))
+			build := func(basis []byte, header natsgo.Header) []byte {
 				t.Helper()
+				headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
 				notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: subject, Data: basis},
 					streamID, int64(len(basis))+headerBytes, limit, relayNoticeTestIssuedAt).fitting(limit - headerBytes)
 				if err != nil {
@@ -72,7 +76,7 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 				}
 				return notice
 			}
-			notice := build(data)
+			notice := build(data, header)
 			msg := &natsgo.Msg{Header: header, Data: notice}
 			verdict, err := socket.noticeVerdict(msg, subject)
 			if err != nil || verdict.action != framePass {
@@ -100,15 +104,19 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 				}
 			}
 			cut := socket.judge(subject, "", data).data(data)
-			projectFirst := bus.StoredMessage{Subject: subject, Sequence: ack.Sequence, Data: cut}
-			if err := socket.canonicalNotice(msg, subject, projectFirst, streamID); err == nil && !row.references {
+			claimed, err := socket.readNotice(msg, subject, streamID, ack.Sequence)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := claimed.canonical(cut); err == nil && !row.references {
 				t.Fatal("the project-first control accepted an original-basis notice")
 			}
-			older := *msg
+			older := natsgo.Msg{Header: unnamed}
 			if !row.fits {
-				older.Data = build(cut)
-				if old, err := socket.noticeVerdict(&older, subject); err != nil || old.action != framePass {
-					t.Fatalf("an older relay with exactly the socket's projection: %+v, %v", old, err)
+				older.Data = build(cut, unnamed)
+				old, err := socket.noticeVerdict(&older, subject)
+				if err != nil || old.action != framePass || !bytes.Equal(old.data(older.Data), older.Data) {
+					t.Fatalf("an older relay with exactly the socket's projection: %+v, %v, got %s want its notice as it came: %s", old, err, old.data(older.Data), older.Data)
 				}
 			}
 			if !row.references {
@@ -116,9 +124,11 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 				if err != nil {
 					t.Fatal(err)
 				}
-				older.Data = build(intermediate)
-				if old, err := socket.noticeVerdict(&older, subject); old.action != frameHold || old.reason != withheldNoticeNotCanonical || err == nil {
-					t.Fatalf("an older intermediate projection must hold, not weaken proof: %+v, %v", old, err)
+				for _, basis := range [][]byte{data, intermediate} {
+					older.Data = build(basis, unnamed)
+					if old, err := socket.noticeVerdict(&older, subject); old.action != frameHold || old.reason != withheldNoticeNotCanonical || old.projected != nil || err == nil {
+						t.Fatalf("an older relay's notice of another projection than the socket's must hold: %+v, %v", old, err)
+					}
 				}
 			}
 			reads.Fail(bustest.NextRead, subject, -1)
@@ -129,22 +139,29 @@ func TestANoticeAuthenticatesTheStoredEventBeforeTheSocketsProjection(t *testing
 			}
 		})
 	}
-	t.Run("an unchanged public notice keeps every byte", func(t *testing.T) {
+	t.Run("an unchanged public notice is main's in every byte", func(t *testing.T) {
 		data := routed(t, issueEvent("PUB", "issue.updated", map[string]string{"title": strings.Repeat("t", limit)}), subject, "")
 		ack, err := client.JS().Publish(subject, data)
 		if err != nil {
 			t.Fatal(err)
 		}
-		header := bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
-		headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
-		notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: subject, Data: data},
-			streamID, int64(len(data))+headerBytes, limit, relayNoticeTestIssuedAt).fitting(limit - headerBytes)
-		if err != nil {
-			t.Fatal(err)
+		build := func(header natsgo.Header) []byte {
+			t.Helper()
+			headerBytes := int64(bus.MessageBytes(&natsgo.Msg{Header: header}))
+			notice, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: ack.Sequence, Subject: subject, Data: data},
+				streamID, int64(len(data))+headerBytes, limit, relayNoticeTestIssuedAt).fitting(limit - headerBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return notice
 		}
+		header := bus.RelayFrameHeader(subject, ack.Sequence, streamID, 1, time.Unix(1, 0), false, bus.RelayGapRetention)
+		want := build(header)
+		header.Set(bus.RelayHeaderProjects, "PUB")
+		notice := build(header)
 		verdict, err := socket.noticeVerdict(&natsgo.Msg{Header: header, Data: notice}, subject)
-		if err != nil || verdict.action != framePass || !bytes.Equal(verdict.data(notice), notice) {
-			t.Fatalf("an unchanged public notice changed: %+v %v", verdict, err)
+		if err != nil || verdict.action != framePass || !bytes.Equal(verdict.data(notice), want) {
+			t.Fatalf("the notice of an event with nothing to cut is %s (%+v, %v), want the one that a frame without %s has: %s", verdict.data(notice), verdict, err, bus.RelayHeaderProjects, want)
 		}
 	})
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -119,12 +120,13 @@ func requireFenceNext(t *testing.T, relay *relayRig, client *relaySocketClient, 
 func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name      string
-		blockedBy []string
-		held      bool
+		name                  string
+		registered, blockedBy []string
+		held                  bool
 	}{
-		{"an event that the old socket's token sees whole", []string{"PUB-3"}, false},
-		{"an event that the old socket's token cuts", []string{"PUB-3", "MID-4"}, true},
+		{"an event that the old socket's token sees whole", []string{"MID", "PUB"}, []string{"PUB-3"}, false},
+		{"an event that the relay cuts as the old socket's token does", []string{"PUB"}, []string{"PUB-3", "MID-4"}, false},
+		{"an event that only the old socket's token cuts", []string{"MID", "PUB"}, []string{"PUB-3", "MID-4"}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -143,7 +145,7 @@ func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.
 			rig := newEdgeRigServingOn(t, projects, relay, window.configure, shortenEdgeNakLadder)
 			current := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: capped})
 			old, oldClient := openPreviousNoticeSocket(t, url, session, token)
-			requireStatus(t, rig.subscribe(t, rig.personToken(session, projects...), session), http.StatusOK, "register both projects with the edge relay")
+			requireStatus(t, rig.subscribe(t, rig.personToken(session, row.registered...), session), http.StatusOK, "register the row's projects with the edge relay")
 			window.require(t, relay.consumers, session)
 			subject := contracts.LegacyAgentSubject(session)
 			build := func(title string) []byte {
@@ -161,8 +163,9 @@ func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.
 				requireHeldByTheOldSocket(t, old, oldClient, relay.consumers, session, ack.Sequence)
 			} else {
 				frame := oldClient.next(listenerWaitBound(t))
-				if _, detail := decodeNotice(t, frame.data(t)); detail.StreamSeq != ack.Sequence || detail.Size != len(data) {
-					t.Fatalf("the old socket sent %+v, want the edge relay's own notice of the %d stored bytes at %d", detail, len(data), ack.Sequence)
+				relayed := crossedCut(t, session, subject, data, row.registered...)
+				if _, detail := decodeNotice(t, frame.data(t)); detail.StreamSeq != ack.Sequence || detail.Size != len(relayed) {
+					t.Fatalf("the old socket sent %+v, want the edge relay's own notice of the %d bytes that the registration sees at %d", detail, len(relayed), ack.Sequence)
 				}
 				answer(oldClient, frame)
 				requireFenceNext(t, relay, oldClient, session, ack.Sequence)
@@ -180,6 +183,61 @@ func TestAnEdgeRelaysNoticeArrivesOnceAcrossTheOldSocketsReplacement(t *testing.
 				answer(client, frame)
 			}
 			requireFenceNext(t, relay, client, session, ack.Sequence)
+		})
+	}
+}
+
+func TestAnOlderRelaysNoticeShowsNothingThatEitherSideHides(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		ids  []string
+		held bool
+	}{
+		{"a notice as long as that of the token's cut comes as it is", []string{"MID-1", "ALT-1"}, false},
+		{"any other waits until a newer relay has the session", []string{"MID-1", "ALT-1", "ALT-2"}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const session, limit = "ses_older_relay_rollout", 64 << 10
+			_, url := testnats.StartConfig(t, "max_payload: 65536\njetstream {}\n", []string{"-js"}, true)
+			rig := newCrossedNoticeRig(t, url, limit, session, []string{"ALT", "PUB"}, []string{"MID", "PUB"})
+			listenertest.Provision(t, url, nil)
+			old := startEdgeListenerProcess(t, previousNoticeBinary(t), url, "old-notice-relay", strings.Join(rig.registered, ","), rig.edge.broker.Server.URL, edgeAccountToken)
+			old.waitHealthy(t)
+			if status, body := edgeProcessCall(t, rig.edge.caller, old, rig.edge.personToken(session, rig.registered...), http.MethodPost, "/v1/interests/subscribe", consumerRegistration(session, "epoch-1")); status != http.StatusOK {
+				t.Fatalf("register the session with the old relay: status %d %s", status, body)
+			}
+			subject, streamID := contracts.LegacyAgentSubject(session), rig.relay.streamID(t)
+			title := bandText(t, func(title string) int {
+				return headerSize(crossedHeader(subject, streamID, 1)) + len(crossedCut(t, session, subject, crossedEvent(t, subject, title, row.ids...), rig.registered...))
+			}, limit+crossedNoticeMargin)
+			seq := rig.store(t, crossedEvent(t, subject, title, row.ids...))
+			relayed := nextRelayed(t, rig.relayed)
+			if _, named := relayed.Header[bus.RelayHeaderProjects]; named || !relayNoticeClaimed(relayed.Data) {
+				t.Fatalf("UNKNOWN: the old relay sent %.300s under %v, want its notice without %s", relayed.Data, relayed.Header, bus.RelayHeaderProjects)
+			}
+			want := relayed.Data
+			if row.held {
+				testwait.Eventually(t, "the newer socket to hold the old relay's notice", func() bool {
+					return len(edgeSessionLogLines(rig.socket.logs.String(), "WARN", "listener: the relay socket held a frame", session)) > 0
+				})
+				if floor := ackFloorOf(t, rig.relay.consumers, session); floor >= seq {
+					t.Fatalf("the newer socket acknowledged held message %d at floor %d", seq, floor)
+				}
+				old.Terminate(t)
+				old.WaitExit(t, "replacement of the old notice relay")
+				rig.register(t)
+				want = crossedEvent(t, subject, title)
+			}
+			frame := rig.client.next(listenerWaitBound(t))
+			shown := frame.data(t)
+			requireNothingHidden(t, shown, row.ids...)
+			if !bytes.Equal(shown, want) {
+				t.Fatalf("the newer socket sent %.600s, want %.600s", shown, want)
+			}
+			answer(rig.client, frame)
+			requireFenceNext(t, rig.relay, rig.client, session, seq)
 		})
 	}
 }

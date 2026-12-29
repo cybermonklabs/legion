@@ -10,10 +10,11 @@ body: >-
   and in an event of any kind. An entry of `references_changed` goes where it names a hidden project, or none that the
   listener can read. The events `result.recorded` and `result.retracted` reach only a session that may see the issue that
   recorded the result as well as the check's issue. While every project is public, a listener that is not at the edge
-  passes each event on as before. The notice that an edge listener sends in place of an event too large to relay gives
-  the sizes of the event as the session may see it, and the session gets the event itself where that fits. While an older
-  listener runs beside one of this build, such a notice can wait until the older one stops. The session gets it then,
-  unless the wait takes longer than the 72 hours for which the stream keeps a message. Dispatch's event lists and its live
+  passes each event on as before. An event too large to relay reaches a session at an edge listener without what its
+  registration hides and without what the token of its relay socket hides: as the event itself where that fits, and
+  otherwise as a notice that gives the sizes of that event. While an older listener runs beside one of this build, a
+  notice can wait until the older one stops. The session gets it then, unless the wait takes longer than the 72 hours for
+  which the stream keeps a message. Dispatch's event lists and its live
   event socket no longer answer the fields that an event holds for the servers alone: `project` in an entry of
   `references_changed`, `references_changed_truncated_projects`, `result_sources` and `event_projects`.
 time: 2026-12-28T18:40:00Z

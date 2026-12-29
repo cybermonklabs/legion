@@ -457,7 +457,7 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 		return
 	}
 	for key := range msg.Header {
-		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) {
+		if strings.EqualFold(key, bus.RelayHeaderScopeSubject) || strings.EqualFold(key, bus.RelayHeaderProjects) {
 			delete(msg.Header, key)
 		}
 	}

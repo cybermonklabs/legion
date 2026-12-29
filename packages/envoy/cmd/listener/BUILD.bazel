@@ -983,6 +983,7 @@ go_test(
         "relay_moves_test.go",
         "relay_notice_projection_test.go",
         "relay_notice_replacement_test.go",
+        "relay_notice_two_cuts_test.go",
         "relay_probe_receipt_test.go",
         "relay_receipt_test.go",
         "relay_restart_closed_test.go",

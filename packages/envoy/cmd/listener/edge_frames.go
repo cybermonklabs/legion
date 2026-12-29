@@ -65,6 +65,7 @@ type frameVerdict struct {
 	answered      bool
 	storedSubject string
 	projected     *json.RawMessage
+	judgedBy      string
 	failure       *frameprojects.Failure
 }
 
@@ -112,18 +113,23 @@ func edgeFrameVerdict(repositories *edgeRepositories, projects []string, scope c
 	if verdict := edgeRulesVerdict(repositories, projects, event); verdict.action != framePass {
 		return verdict
 	}
-	cut := framePasses()
-	if text := scope.readableText(); text.Event != nil {
-		cut = cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: func(project string) bool {
-			return project != "" && slices.Contains(projects, project)
-		}})
-	}
+	cut := cutForProjects(scope, projects)
 	if cut.action != framePass {
 		return cut
 	}
 	verdict := edgeRulesVerdict(repositories, projects, place)
 	verdict.projected = cut.projected
 	return verdict
+}
+
+func cutForProjects(scope copyScope, projects []string) frameVerdict {
+	text := scope.readableText()
+	if text.Event == nil {
+		return framePasses()
+	}
+	return cutFrame(text, frameprojects.Reader{Session: scope.reader, Sees: func(project string) bool {
+		return project != "" && slices.Contains(projects, project)
+	}})
 }
 
 func edgeRulesVerdict(repositories *edgeRepositories, projects []string, rules []session.ExpiryAccessRule) frameVerdict {
