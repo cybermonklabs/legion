@@ -3,6 +3,7 @@
 package rolestandin
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +42,8 @@ type Reply struct {
 	Silent bool
 	// Unheard decides the answer, and gives the daemon one that it cannot read.
 	Unheard bool
+	// About is the publication that the answer names, where that is another one than the send's.
+	About string
 }
 
 func (r Reply) decides() bool {
@@ -282,7 +285,7 @@ func (s *Service) takeSend(msg *nats.Msg) {
 	case reply.Code != 0:
 		s.fail(msg, reply.Code)
 	default:
-		reply.Answer.PublicationID = request.PublicationID
+		reply.Answer.PublicationID = cmp.Or(reply.About, request.PublicationID)
 		s.respond(msg, nil, encodeAnswer(s.t, reply.Answer))
 	}
 }
