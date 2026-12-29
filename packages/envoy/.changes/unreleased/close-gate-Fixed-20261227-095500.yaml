@@ -1,24 +1,25 @@
 kind: Fixed
 body: |-
   Dispatch closes an issue with a merged pull request, by a PATCH or by a status
-  change that is not a dry run, only when its checks pass twice: in the read the
-  close makes, and again when the same decision runs over one database snapshot of
-  the stored facts it read, including links, repository and parent the close would
-  change. Check results, retractions, the document version and deploys are read by
-  statements of their own. One close request takes each GitHub answer and each CI
-  answer once, and every attempt and the decision over the snapshot read it from
-  there; what the snapshot lacks is read through those sources before the
-  transaction, never in it, and until then answers not known. A pull request head or
-  merge known only to the request, after a failed store or another request's held
-  fetch, can refuse a close but never permit one. A check that does not pass in the
-  snapshot, or check results that changed after the read, make the close read again;
-  it returns ISSUE_CHECKS_CHANGED after three windows of a PATCH, and after four
-  windows in which a status change confirms every issue it closes before any write.
-  A status change confirms a refusal against the stored facts as the PATCH does, and
-  when it closes several issues it confirms every issue again after one of them is
-  read again and stores facts the others read, so a refusal found before the first
-  write changes no status. A status change's dry run reads, checks the proposed
-  basis and answers as before, with no confirmation.
+  change that is not a dry run, only when its checks are decided alike twice: in the
+  read the close makes, and again when the same decision runs over one database
+  snapshot of the stored facts it read, including links, repository and parent the
+  close would change. Check results, retractions, the document version, deploys and
+  the CI selectors are read by statements of their own. One close request takes each
+  GitHub answer once, and reads stored CI evidence again on each attempt; what the
+  snapshot lacks is read through those sources before the transaction, never in it,
+  and until then answers not known where it can change an answer. A pull request
+  head, merge or hold known only to the request, after a failed store or another
+  request's held fetch, can refuse a close but never permit one. A check whose stored
+  answer differs from its read's, or check results that changed after the read, make
+  the close read again; it returns ISSUE_CHECKS_CHANGED once an issue has had three
+  stale windows of a PATCH, or four in which a status change confirms every issue it
+  closes before any write. A refusal is confirmed against the stored facts as a pass
+  is, and a status change that closes several issues counts each issue's windows
+  apart and confirms every issue again after any read stores a fact the others read,
+  a branch row included, so a refusal found before the first write changes no status.
+  A status change's dry run reads each issue on its own, checks the proposed basis
+  and answers as before, with no confirmation.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661

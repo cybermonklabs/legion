@@ -11,8 +11,9 @@ body: |-
   answers against stored state, including when the check results it read (their ids,
   retractions and document version) changed before it confirmed them. Both say 409
   ISSUE_CLOSE_BASIS_CHANGED also covers a change of the repository the issue resolves
-  to while its pull requests stay the same. The refusal codes and HTTP statuses stay
-  unchanged.
+  to while its pull requests stay the same, and that a status change's dry run reads
+  each issue on its own and confirms nothing, so it can answer 200 where the status
+  change then refuses. The refusal codes and HTTP statuses stay unchanged.
 time: 2026-12-27T12:06:00Z
 custom:
   Issue: INFRA-8661

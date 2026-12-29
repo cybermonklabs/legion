@@ -64,7 +64,7 @@ Reuse the unchanged driver and fixtures.
 The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
 - `failing-check` / `failing-check-refusal`: In `readCloseChecks`, set `read.refusal` to nil right after `closeChecksRefusal` assigns it.
-  P's close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the decision over the stored facts still refuses it on each of the three attempts.
+  P's close returns 503 `ISSUE_CHECKS_CHANGED`, not 409, because the decision over the stored facts still refuses it in each of the status change's four windows.
 
 - `no-merge` / `no-merge-accepted`: In `closeCheckBasisOf`, skip the early return when `hasMergedCloseHead` is false.
   The issue with only an open pull request is refused despite having no merge.

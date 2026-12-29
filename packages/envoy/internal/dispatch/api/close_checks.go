@@ -28,7 +28,7 @@ const issueCloseChecksText = " A close of an issue with a merged pull request is
 	"Both refusals leave the issue open, name the first ten checks that do not pass and the number of any more, " +
 	"and give the command that shows them all. Close the issue once every check passes, or remove checks that no " +
 	"longer apply from its Verification document. An issue with no merged pull request or no Verification document " +
-	"closes as before. A status change's dry run answers the same check refusal. A real status change checks all " +
+	"closes as before. A status change's dry run reads each issue on its own and confirms nothing, so it can answer 200 where the status change then refuses. A real status change checks all " +
 	"issues it would close before changing any status. Document versions settled before a recheck are saved even " +
 	"if the recheck refuses. Retry 503 ISSUE_CHECKS_CHANGED, which Dispatch answers when no attempt confirms its read. " +
 	"Its causes include an input of the read that changed before Dispatch confirmed it, such as the check results it read " +
