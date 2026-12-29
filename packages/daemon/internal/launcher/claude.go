@@ -276,8 +276,9 @@ func (k *claudeKeeper) take(c keptConversation) {
 
 // rotate takes the keeper to each conversation that the adapter has opened since the last save, and
 // keeps the one it leaves, so that what the program still writes there reaches its row. A claim
-// names the files of one session, so a fenced keeper takes a fence of the new session with it. A
-// conversation it could not take stays open, and the next save tries it again.
+// names the files of one session, so a fenced keeper takes a fence of the new session with it, and
+// only after it has read that its generation still holds the claim. A conversation it could not
+// take stays open, and the next save tries it again.
 func (k *claudeKeeper) rotate(ctx context.Context) {
 	k.mu.Lock()
 	opened := k.opened
@@ -290,6 +291,18 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 			continue
 		case session == k.session:
 			continue
+		}
+		if err := k.stillOwns(ctx); err != nil {
+			k.mu.Lock()
+			k.opened = append(slices.Clone(opened[i:]), k.opened...)
+			k.mu.Unlock()
+			if errors.Is(err, ompsessions.ErrStaleKeeper) {
+				k.stale = true
+				k.logf("stops saving for the rest of the generation: %v; the conversation %s that the adapter opened gets no claim and no row of this launcher", err, session)
+			} else {
+				k.logf("could not read the claim of this generation: %v; the conversation %s is kept at the next save", err, session)
+			}
+			return
 		}
 		left := k.current()
 		if err := k.turnTo(ctx, session); err != nil {
@@ -304,6 +317,16 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 			k.earlier = append(k.earlier, &left)
 		}
 	}
+}
+
+// stillOwns says whether this generation still holds the claim of the conversation the keeper is
+// on. A launcher whose generation was taken turns to no other conversation and takes no fence for
+// one: it would write rows of a claim that belongs to a later generation.
+func (k *claudeKeeper) stillOwns(ctx context.Context) error {
+	if k.fence == nil || k.placeholder {
+		return nil
+	}
+	return k.holdsClaim(ctx)
 }
 
 // turnTo makes one conversation the one the keeper saves. A conversation the keeper kept before is
