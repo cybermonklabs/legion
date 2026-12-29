@@ -75,11 +75,8 @@ import {
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  borderDefault,
   dangerText,
   focusVisibleRing,
-  linkHoverText,
-  linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
@@ -452,16 +449,9 @@ function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>)
     words: { busy: "Loading…", idle: "Show more" },
   });
   return (
-    // biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged
-    <button
-      // biome-ignore lint/plugin: main's spacing; the shared design's migration replaces it
-      className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-      data-inbox-show-more="done"
-      {...more.props}
-      type="button"
-    >
+    <Button {...more.props} data-inbox-show-more="done" pending={more.out}>
       {more.label}
-    </button>
+    </Button>
   );
 }
 
