@@ -11,7 +11,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,7 +39,6 @@ type rulesGitHubEvent struct {
 	runs         map[string][]map[string]any
 	statuses     map[string][]map[string]any
 	workflowRuns map[string][]rulesWorkflowRunEvent
-	jobLogs      map[string]string
 	requests     []string
 	counter      *githubtest.Counter
 	hold         *rulesHoldEvent
@@ -49,7 +47,7 @@ type rulesGitHubEvent struct {
 func newRulesGitHubEvent(t *testing.T) *rulesGitHubEvent {
 	return &rulesGitHubEvent{
 		t: t, branches: map[string]map[string]string{}, files: map[string]*string{}, runs: map[string][]map[string]any{},
-		statuses: map[string][]map[string]any{}, workflowRuns: map[string][]rulesWorkflowRunEvent{}, jobLogs: map[string]string{},
+		statuses: map[string][]map[string]any{}, workflowRuns: map[string][]rulesWorkflowRunEvent{},
 	}
 }
 
@@ -105,20 +103,6 @@ func (g *rulesGitHubEvent) setWorkflowRuns(repo, head string, runs ...rulesWorkf
 	defer g.mu.Unlock()
 	g.workflowRuns[rulesHeadEvent(repo, head)] = runs
 }
-
-// setJobLog gives job id of repo a log, which the fake serves as GitHub does: a redirect from
-// /repos/{owner}/{repo}/actions/jobs/{id}/logs to the log's storage, which is asked with no
-// credential. The fake answers 404 for the log of a job given none here, as GitHub does for a job
-// whose log it does not hold.
-func (g *rulesGitHubEvent) setJobLog(repo string, id int64, log string) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.jobLogs[rulesJobLogEvent(repo, strconv.FormatInt(id, 10))] = log
-}
-
-func rulesJobLogEvent(repo, id string) string { return repo + "#" + id }
-
-const rulesJobLogStorageEvent = "/job-log-storage/"
 
 func (g *rulesGitHubEvent) holdBlob(checksFile string) *rulesHoldEvent {
 	g.mu.Lock()
@@ -286,9 +270,6 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && target == "/graphql":
 		g.serveRollups(w, r)
 		return
-	case r.Method == http.MethodGet && strings.HasPrefix(target, rulesJobLogStorageEvent):
-		g.serveJobLogStorage(w, r, strings.TrimPrefix(target, rulesJobLogStorageEvent))
-		return
 	}
 	if installation, ok := strings.CutPrefix(target, "/app/installations/"); ok {
 		g.serveInstallation(w, r, installation)
@@ -324,7 +305,7 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	case rest == "/actions/runs" && r.URL.Query().Get("head_sha") != "":
 		g.serveWorkflowRuns(w, r, repo, r.URL.Query().Get("head_sha"))
 	case strings.HasPrefix(rest, "/actions/jobs/") && strings.HasSuffix(rest, "/logs"):
-		g.serveJobLog(w, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/actions/jobs/"), "/logs"))
+		serveJobLogEvent(w)
 	case len(branches) == 0:
 		githubtest.Unexpected(g.t, w, r)
 	case refAsked && branches[refBranch] != "":
@@ -340,30 +321,13 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveJobLog answers GET /repos/{owner}/{repo}/actions/jobs/{id}/logs as GitHub does: 302 to the
-// log's storage for a job given a log (setJobLog), and 404 for any other job.
-func (g *rulesGitHubEvent) serveJobLog(w http.ResponseWriter, repo, id string) {
-	if _, ok := g.jobLogs[rulesJobLogEvent(repo, id)]; !ok {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run","status":"404"}`)
-		return
-	}
-	w.Header().Set("Location", rulesJobLogStorageEvent+url.PathEscape(rulesJobLogEvent(repo, id))+"?sig=storage")
-	w.WriteHeader(http.StatusFound)
-}
-
-// serveJobLogStorage answers a read of the storage serveJobLog names. Storage takes no credential;
-// that the reader sends none is asserted where its client is read whole
-// (internal/dispatch/joblogrefusals/queue_test.go).
-func (g *rulesGitHubEvent) serveJobLogStorage(w http.ResponseWriter, r *http.Request, named string) {
-	key, err := url.PathUnescape(named)
-	log, ok := g.jobLogs[key]
-	if err != nil || !ok {
-		githubtest.Unexpected(g.t, w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain")
-	_, _ = io.WriteString(w, log)
+// serveJobLogEvent answers GET /repos/{owner}/{repo}/actions/jobs/{id}/logs, which the job-log
+// reader asks for each failed job a test posts, as GitHub answers for a job whose log it does not
+// hold: 404. The fake holds no job's log, so the reader finishes each such job's owed read gone
+// (requireJobLogResult), never clean.
+func serveJobLogEvent(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = io.WriteString(w, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run","status":"404"}`)
 }
 
 func (g *rulesGitHubEvent) serveInstallation(w http.ResponseWriter, r *http.Request, named string) {
