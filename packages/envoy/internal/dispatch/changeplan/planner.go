@@ -70,6 +70,7 @@ type Source interface {
 	Projects(ctx context.Context) ([]string, error)
 	Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error)
 	Agents(ctx context.Context, issue string) ([]Agent, error)
+	Records(ctx context.Context, issue string) ([]Record, error)
 	Write(ctx context.Context, system, input string) (string, error)
 	Note(ctx context.Context, label string) error
 }
@@ -232,12 +233,15 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 	if proposal, planned, err := p.settingChanges(asked); planned || err != nil {
 		return proposal, err
 	}
+	if proposal, planned, err := p.recordChanges(asked); planned || err != nil {
+		return proposal, err
+	}
 	if !asked.changes() {
 		return nil, ask("I can create or split issues, change their status, priority, assignee, labels, parent, blockers, title, due date or claim, comment on issues, and message the agents that work on them. What should change, and on which issue?")
 	}
 	if asked.beyond {
-		p.gone = append(p.gone, "the part of the request that asks a person a question, writes a spec or another document, deletes something or runs something, which I cannot do yet")
-		if err := p.source.Note(p.ctx, "Left out: I cannot ask people questions, write specs or documents, or delete anything, yet"); err != nil {
+		p.gone = append(p.gone, "the part of the request that writes a new document or runs something, which I cannot do yet")
+		if err := p.source.Note(p.ctx, "Left out: I cannot write new documents or run things, yet"); err != nil {
 			return nil, err
 		}
 	}

@@ -6,6 +6,7 @@ go_library(
         "execution_store.go",
         "observe.go",
         "plan.go",
+        "records.go",
         "review.go",
         "rules.go",
         "settings.go",
@@ -30,6 +31,7 @@ go_test(
     srcs = [
         "observe_test.go",
         "plan_test.go",
+        "records_test.go",
         "review_test.go",
         "rules_test.go",
         "settings_test.go",

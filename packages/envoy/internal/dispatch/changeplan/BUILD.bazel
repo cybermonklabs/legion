@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "changeplan",
     srcs = [
+        "asks.go",
         "decisions.go",
+        "document_acts.go",
         "held.go",
         "operations.go",
         "planner.go",
@@ -29,6 +31,7 @@ go_test(
     srcs = [
         "conversation_test.go",
         "counts_test.go",
+        "document_acts_test.go",
         "faults_test.go",
         "messages_test.go",
         "operations_test.go",

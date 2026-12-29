@@ -34,6 +34,7 @@ type scripted struct {
 	agents  map[string][]Agent
 	bodies  string
 	unread  bool
+	records map[string][]Record
 }
 
 func (s scripted) Issue(_ context.Context, key string) (Issue, bool, error) {
@@ -57,6 +58,9 @@ func (s scripted) Agents(_ context.Context, issue string) ([]Agent, error) {
 		return nil, ErrAgentsUnread
 	}
 	return slices.Clone(s.agents[issue]), nil
+}
+func (s scripted) Records(_ context.Context, issue string) ([]Record, error) {
+	return slices.Clone(s.records[issue]), nil
 }
 func (s scripted) Write(_ context.Context, system, input string) (string, error) {
 	if s.wrote != nil {

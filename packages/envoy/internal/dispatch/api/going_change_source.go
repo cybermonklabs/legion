@@ -33,6 +33,7 @@ const (
 	changeTextUnits    = 24000
 	changeAgentsRead   = 200
 	changeAgentPages   = 25
+	changeRecordsRead  = 100
 )
 
 var _ changeplan.Source = (*changeWork)(nil)
@@ -411,4 +412,72 @@ func pauseFor(ctx context.Context, wait time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Records reads the documents, the comment threads and the asks of an issue through the routes
+// of its page, so a person reads only what that page shows them. An issue the person may not
+// read leaves the list empty.
+func (w *changeWork) Records(ctx context.Context, issue string) ([]changeplan.Record, error) {
+	if issue == "" {
+		return nil, nil
+	}
+	page := url.Values{"limit": {strconv.Itoa(changeRecordsRead)}}
+	at := "/api/v2/issues/" + url.PathEscape(issue)
+	var documents struct {
+		Items []struct {
+			ID            string `json:"id"`
+			Name          string `json:"name"`
+			LatestVersion *int   `json:"latest_version"`
+		}
+	}
+	if _, err := w.readListed(ctx, at+"/artifacts", page, &documents); err != nil {
+		return nil, err
+	}
+	records := make([]changeplan.Record, 0, len(documents.Items))
+	for _, document := range documents.Items {
+		version := 0
+		if document.LatestVersion != nil {
+			version = *document.LatestVersion
+		}
+		records = append(records, changeplan.Record{
+			ID: document.ID, Kind: "document", Name: document.Name, Version: version,
+		})
+	}
+	var threads struct {
+		Items []struct {
+			ID         string `json:"id"`
+			Body       string `json:"body"`
+			Resolved   bool   `json:"resolved"`
+			Suggestion *struct {
+				State string `json:"state"`
+			} `json:"suggestion"`
+		}
+	}
+	if _, err := w.readListed(ctx, at+"/comments", page, &threads); err != nil {
+		return nil, err
+	}
+	for _, thread := range threads.Items {
+		state := "open"
+		switch {
+		case thread.Suggestion != nil:
+			state = "suggesting"
+		case thread.Resolved:
+			state = "resolved"
+		}
+		records = append(records, changeplan.Record{ID: thread.ID, Kind: "thread", Name: thread.Body, State: state})
+	}
+	var asks struct {
+		Items []struct {
+			ID       string `json:"id"`
+			Question string `json:"question"`
+			State    string `json:"state"`
+		}
+	}
+	if _, err := w.readListed(ctx, at+"/asks", page, &asks); err != nil {
+		return nil, err
+	}
+	for _, one := range asks.Items {
+		records = append(records, changeplan.Record{ID: one.ID, Kind: "ask", Name: one.Question, State: one.State})
+	}
+	return records, w.Note(ctx, fmt.Sprintf("Read %d documents, comment threads and asks", len(records)))
 }

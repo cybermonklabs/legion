@@ -105,14 +105,9 @@ var goingPersonRoutesLeftOut = map[string]goingLeftOut{
 
 	"PUT /api/v2/comments/{id}/body": {kind: leftOutThroughAnother, through: "dispatch_edit_comment writes a post's words"},
 
-	// Every restore is 409 RESTORE_NOT_AVAILABLE and changes no mark, ask, version or event.
-	"POST /api/v2/artifacts/{id}/restores": {kind: leftOutAlwaysRefused},
-	// A conversation holds files and images alone, a Markdown document is refused there, and the
-	// bytes come from the person's own file picker.
+	"POST /api/v2/artifacts/{id}/restores":       {kind: leftOutAlwaysRefused},
 	"POST /api/v2/agents/{session_id}/artifacts": {kind: leftOutPickedFile},
-	// The handler refuses an actor that is no session (comment_delivery.go), so no credential of a
-	// person's own reaches it.
-	"POST /api/v2/comments/{id}/replies": {kind: leftOutMentionedAgent},
+	"POST /api/v2/comments/{id}/replies":         {kind: leftOutMentionedAgent},
 
 	"POST /api/v2/asks/{id}/rewrites":            {kind: leftOutThroughAnother, through: "dispatch_edit_ask writes an ask's words"},
 	"POST /api/v2/asks/{id}/instructed-rewrites": {kind: leftOutThroughAnother, through: "dispatch_edit_ask writes an ask's words"},
@@ -122,8 +117,6 @@ var goingPersonRoutesLeftOut = map[string]goingLeftOut{
 // still to be built, by the group it belongs to. The test prints it, and it is empty when row 14
 // of the gap list is done: a route stays here only while its group waits.
 var goingPersonRoutesNotBuiltYet = map[string]string{
-	// Both are bound by dispatch_artifact on INFRA-1588/document-edits, which this branch does not
-	// hold: binding them here would give one operation two entries in two maps.
 	"POST /api/v2/issues/{key}/artifacts":   "documents",
 	"POST /api/v2/projects/{key}/artifacts": "documents",
 

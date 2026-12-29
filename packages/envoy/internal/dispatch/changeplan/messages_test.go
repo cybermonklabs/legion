@@ -319,7 +319,7 @@ func TestWordsThatSpeakOfWhatIsLeftOutAreLeftOut(t *testing.T) {
 			yes:    yesTo("beyond", "op:send", "pick:send:session-triage-01"),
 			scores: map[string]float64{"gone:send:session-triage-01:L1": 1}},
 			"delete DEMO-9 and tell the triage agent that it is gone", "I found nothing to change on DEMO-9. What should be different?",
-			"Left out: the message to Triage agent, since its words speak of what is left out: the part of the request that asks a person a question, writes a spec or another document, deletes something or runs something, which I cannot do yet", ""},
+			"Left out: the message to Triage agent, since its words speak of what is left out: the part of the request that writes a new document or runs something, which I cannot do yet", ""},
 	} {
 		var notes []string
 		tc.source.notes, tc.source.bodies = &notes, bodies

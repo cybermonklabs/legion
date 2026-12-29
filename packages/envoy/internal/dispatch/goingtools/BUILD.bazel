@@ -5,8 +5,11 @@ go_library(
     srcs = [
         "reads.go",
         "tools.go",
+        "writes_asks.go",
+        "writes_document_acts.go",
         "writes_fields.go",
         "writes_settings.go",
+        "writes_threads.go",
         "writes_words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingtools",

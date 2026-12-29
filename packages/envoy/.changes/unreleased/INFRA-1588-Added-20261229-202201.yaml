@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The command bar plans, carries out and, where Dispatch can undo it, undoes a change to a document, a comment thread or a question to a person: renaming, deleting, rebuilding or naming a version of a document, asking a person to approve one, recording a verdict on one, resolving or reopening a comment thread, accepting or rejecting a suggestion, editing or deleting a comment, sending one to its agent again, and opening, rewording, closing or declining a question. A row that records a person's judgment, an approval or a review, always waits for the person. The planner reads the documents, comment threads and asks of the issue through the routes of its page, so it offers only what the person may read.
+time: 2026-12-29T20:22:01Z
+custom:
+  Issue: INFRA-1588
