@@ -137,6 +137,9 @@ class CaseTimes(unittest.TestCase):
                  "\x16=== RUN   TestSlow\n\x16--- FAIL: TestSlow (70.00s)\n\x16=== PAUSE TestSlow\n", 1),
                 ("a framed pause before its test passed", "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n"
                  "\x16=== CONT  TestSlow\n\x16--- PASS: TestSlow (70.00s)\n", 0),
+                # an indented report deeper than any test test2json has open is output, which ends no test
+                ("a plain pause after indented output like its report",
+                 "=== RUN   TestSlow\n    --- PASS: TestSlow (0.01s)\n=== PAUSE TestSlow\n=== CONT  TestSlow\n", 0),
                 # test2json reads a line longer than its 4096-byte buffer as output
                 ("a framed pause in a line over 4096 bytes",
                  "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow" + " " * 4096 + "\n", 1),
@@ -193,6 +196,10 @@ class CaseTimes(unittest.TestCase):
                 ("a suite named for a test whose name Go does not give, one slow",
                  pytest(1, 61, ("test_lookup", "test_lookup/eu"), "tests.test_lookup", "tests"),
                  LISTED + "//pkg:py_test\ttest_lookup\t75\tslow\n", 1, "test_lookup/eu took 61.0 s"),
+                ("a Go-looking suite inside another suite, one slow",
+                 '<testsuites><testsuite name="tests">' + go_report(62, ("TestLookup", 1), ("TestLookup/zone/eu", 61))
+                 .removeprefix("<testsuites>").removesuffix("</testsuites>") + '</testsuite></testsuites>',
+                 LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "TestLookup/zone/eu took 61.0 s"),
                 ("a test and its subtests of a class that rules_go does not give, one slow",
                  pytest(1, 61, ("TestLookup", "TestLookup/zone/eu"), "com.acme.TestLookup", "com.acme.TestLookup"),
                  LISTED + "//pkg:py_test\tTestLookup\t75\tslow\n", 1, "TestLookup/zone/eu took 61.0 s"),

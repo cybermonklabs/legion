@@ -17,8 +17,8 @@ failed, an attempt that failed itself is named, not judged. Exit status:
      Bazel's last event; or no test.xml at all.
 
 A test.xml is rules_go's where its root is a bare <testsuites> and each <testsuite> is one rules_go
-writes: named <package>.<test> for a top-level test named as Go names a test function, holding that
-test's own case and its subtests', of class path.Base(<package>). Another report (pytest's, say) is
+writes: a child of the root, named <package>.<test> for a top-level test named as Go names a test
+function, holding that test's own case and its subtests', of class path.Base(<package>). Another report (pytest's, say) is
 read case by case; in one that holds both kinds of suite, which no runner writes, each is read by its
 kind. A Go
 top-level test's time is its <testsuite time> (RUN to PASS, its parallel subtests included) when it
@@ -289,8 +289,8 @@ def read_paused(log):
             names.discard(name.strip())
         elif action == "PAUSE" and name.strip() in running:
             names.add(name.strip())
-        elif (report := line.lstrip(" ")).startswith(GO_REPORTS[:3]):  # --- PASS: <test> (<seconds>s) ends it
-            running.discard(report[len("--- PASS: "):].partition(" (")[0].strip())
+        elif line.startswith(GO_REPORTS[:3]):  # --- PASS: <test> (<seconds>s), not indented, ends a top-level test
+            running.discard(line[len("--- PASS: "):].partition(" (")[0].strip())
     return names
 
 
@@ -325,15 +325,17 @@ def go_base(path):
     return "." if not path else path.rstrip("/").rpartition("/")[2] or "/"
 
 
-def rules_go_suite(suite):
-    """Whether a testsuite is one that rules_go writes (go/tools/bzltestutil/xml.go, toXML), or None for
-    one without a case: a suite for one top-level test, named <package>.<test> for a test that Go names,
-    holding the test's own case and its subtests', each of class path.Base(<package>). go_times charges
-    the suite's time to that test, so another runner's suite (pytest's, of several tests, whose names may
-    hold a / or look like Go's) is read case by case."""
-    cases = suite.findall("testcase")
-    if not cases:
+def rules_go_suite(suite, root):
+    """Whether a testsuite of root is one that rules_go writes (go/tools/bzltestutil/xml.go, toXML), or
+    None for one without a case or a suite: a suite of the root, holding no suite, for one top-level test,
+    named <package>.<test> for a test that Go names, with the test's own case and its subtests', each of
+    class path.Base(<package>). go_times charges the suite's time to that test, so another runner's suite
+    (pytest's, of several tests, whose names may hold a / or look like Go's) is read case by case."""
+    cases, nested = suite.findall("testcase"), suite.find("testsuite") is not None
+    if not cases and not nested:
         return None
+    if nested or not cases or not any(child is suite for child in root):
+        return False
     top = cases[0].get("name", "").split("/")[0]
     package = suite.get("name", "").removesuffix(f".{top}")
     return (GO_TEST.fullmatch(top) is not None and package != suite.get("name", "")
@@ -356,19 +358,19 @@ def case_times(xml, threshold=LIMIT):
     if (len(cases) == len(suites) == 1 and cases[0].get("duration") is not None
             and cases[0].get("name") == suites[0].get("name")):
         return "bazel", []  # Bazel's own report for a runner that writes none: one case named as its suite.
-    kinds = {rules_go_suite(suite) for suite in root.iter("testsuite")} - {None}
+    kinds = {rules_go_suite(suite, root) for suite in root.iter("testsuite")} - {None}
     if root.tag != "testsuites" or root.attrib or kinds == {False}:
         return "other", list(bun_times([root] if root.tag == "testsuite" else root))  # Playwright's or pytest's, say
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
     if kinds == {True, False}:  # no runner writes both: each suite is read as its own runner's
         suites, cases = rules_go_part(root)
         return "mixed", [*go_times(suites, log, threshold), *bun_times(root, cases)]
-    return "go", list(go_times(root.iter("testsuite"), log, threshold))
+    return "go", list(go_times(root.findall("testsuite"), log, threshold))
 
 
 def rules_go_part(root):
     """The suites of a report that rules_go writes, and the ids of their cases."""
-    suites = [suite for suite in root.iter("testsuite") if rules_go_suite(suite)]
+    suites = [suite for suite in root.findall("testsuite") if rules_go_suite(suite, root)]
     return suites, {id(case) for suite in suites for case in suite.findall("testcase")}
 
 
