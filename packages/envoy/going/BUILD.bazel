@@ -7,6 +7,7 @@ go_library(
         "answer_numbers.go",
         "answer_rules.go",
         "answer_steps.go",
+        "answer_text.go",
         "answer_words.go",
         "answerer.go",
         "blocks.go",
@@ -36,6 +37,7 @@ go_test(
     srcs = [
         "answer_check_test.go",
         "answer_steps_test.go",
+        "answer_text_test.go",
         "answerer_test.go",
         "blocks_test.go",
         "estimate_test.go",
@@ -47,7 +49,10 @@ go_test(
         "token_test.go",
         "transform_test.go",
     ],
-    data = ["testdata/filtered-answers.json"],
+    data = [
+        "testdata/answer-text.json",
+        "testdata/filtered-answers.json",
+    ],
     embed = [":going"],
     deps = [
         "//packages/envoy/agentloop",
@@ -59,6 +64,14 @@ go_test(
 )
 
 exports_files(["decision_models.json"])
+
+# The table that web/src/features/going/card/useGoingAnswer.test.ts of //packages/dispatch reads.
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/answer-text.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
 
 # keep
 filegroup(

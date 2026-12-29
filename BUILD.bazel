@@ -281,6 +281,7 @@ tool_harness_test(
         ".github/scripts/test-target.py",
         ".github/scripts/test_target_cache_test.py",
         ".github/workflows/test-target-run.yaml",
+        "//bazel:change_base_staging_files",
     ],
     tags = ["block-network"],
     tools = [
