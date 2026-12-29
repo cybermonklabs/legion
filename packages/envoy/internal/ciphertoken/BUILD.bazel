@@ -60,6 +60,7 @@ go_test(
         "principal_test.go",
         "resultstoken_test.go",
         "revocation_model_test.go",
+        "stored_path_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "revocation.qnt",
