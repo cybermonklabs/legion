@@ -832,7 +832,7 @@ It counts no receipt: a role forward counts `delivered` once the stream stored i
 | `delivery_status` | Outcome it counts |
 | --- | --- |
 | `delivered` | A role forward the stream acknowledged storing for its holder |
-| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, or a role message was published on a subject that holds a literal `*` or `>`, which the lane ends with a WARN line |
+| `skipped` | Nothing to deliver: the session's own consumer holds the message and the relay of that consumer delivers it, a message on a session's agent subject that the session's consumer took (read at the delivery after the listener's hold) or that no consumer of the session holds, the durable's subject matches no session of this machine, a role message would echo back to the session that holds the role, a role message was published on a subject that holds a literal `*` or `>`, or the decoded durable path found a message on a program's topic whose envelope names another topic; the last two end with a WARN line |
 | `dedupe` | A repeat the dedupe cache recognised as already delivered, or the attempt cache as already attempted |
 | `kept` | A role message no live holder could take, kept for one hour for the next session to hold the role live, and dropped at the end of that hour if none does |
 | `failed` | The delivery, the role forward, or the delivery-mode guard before either, failed |
@@ -2150,10 +2150,10 @@ a publish on a literal wildcard from a client that asks for no strict checks, no
 lose the project that the subject names. The role lane, the durable path and a relay that would copy the message to
 its role's kept lane each end it, with one WARN line and the `skipped` count, and no dead letter. A session whose
 relay hands it the message itself still gets it, judged by the subject it is stored on.
-The durable path ends a message on a program's topic (`notifications.team.program.`) in the same way where its envelope
-names another topic (`endsUnlessItNamesItsTopic`), since routing by that topic could send it to another program or a role.
-The session relay also ends such a mismatch before role takeover, acknowledges it undelivered, logs it and counts
-`program_topic_mismatch` (`judgeFrame`).
+When the durable path decodes a message on a program's topic (`notifications.team.program.`), it ends the message with a WARN line and the `skipped` count if its envelope names another topic (`endsUnlessItNamesItsTopic`).
+Routing by that other topic could send it to another program or a role.
+The subject-only acknowledgment path (`durableNeedsDelivery`) does not inspect the envelope and adds no mismatch count; with no follower it acknowledges the message without decoding it.
+Each follower's session relay rejects such a mismatch before role takeover, acknowledges it undelivered, logs it and counts `program_topic_mismatch` (`judgeFrame`).
 A matching message reaches its follower, and its envelope's `role` field never causes a copy to a role's kept lane (`takeOverFrame`).
 A hand-over writes one INFO line for each copy under a publisher's source, the listener's own `envoy` among them,
 that was first published on an agent subject (`handOverDirectFrame`); a copy handed over again writes it again.
