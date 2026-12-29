@@ -478,14 +478,15 @@ var (
 )
 
 var sightStatements = map[projectPath]sightRow{
-	projectPathIssue:    {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
-	projectPathProject:  {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
-	projectPathArtifact: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
-	projectPathAsk:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
-	projectPathComment:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
-	projectPathMessage:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
-	projectPathSession:  {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
-	projectPathResult:   {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+	projectPathIssue:          {value: "key", code: apicode.IssueNotFound, noun: "issue", statement: sightIssueStatement},
+	projectPathProject:        {value: "key", code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
+	projectPathArtifact:       {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document", statement: sightArtifactStatement},
+	projectPathAsk:            {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask", statement: sightAskStatement},
+	projectPathComment:        {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment", statement: sightCommentStatement},
+	projectPathMessage:        {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message", statement: sightMessageStatement},
+	projectPathSession:        {value: "session_id", code: apicode.NotFound, noun: "session", statement: sightSessionStatement},
+	projectPathResult:         {value: "id", code: apicode.ResultNotFound, noun: "result", statement: sightResultStatement},
+	projectPathCodegraphOwner: {code: apicode.ProjectNotFound, noun: "project", statement: sightProjectStatement},
 }
 
 type sightRow struct {
@@ -513,7 +514,11 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 	}
 	return func(ctx context.Context, q queryer, r *http.Request, viewer model.Viewer) (bool, bool, error) {
 		var sees bool
-		if err := q.QueryRow(ctx, read.statement, r.PathValue(read.value), access.VisibilityArgument(viewer)).Scan(&sees); err != nil {
+		value := r.PathValue(read.value)
+		if of == projectPathCodegraphOwner {
+			value = s.deps.CodegraphOwnerProject
+		}
+		if err := q.QueryRow(ctx, read.statement, value, access.VisibilityArgument(viewer)).Scan(&sees); err != nil {
 			if unaddressed(err) {
 				return false, false, nil
 			}

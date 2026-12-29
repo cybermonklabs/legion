@@ -1,0 +1,220 @@
+package codegraphsched
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type chainState struct {
+	Chain
+	dueVersion     int64
+	coveredVersion int64
+	lastSequence   int64
+	lastError      string
+	nextGC         time.Time
+	retiredAt      *time.Time
+	gcStopped      bool
+}
+
+const selectChains = `
+	select c.chain_id::text, s.repo, s.default_branch, s.test, s.enabled,
+	       e.hash, e.release, e.archive_sha256, e.engine_json, e.settings, e.state, e.version, e.activated_at, e.retire_at,
+	       c.due_version, c.covered_version, c.last_run_sequence, c.last_error, c.next_gc_at, c.retired_at, c.gc_stopped
+	from codegraph_chains c join codegraph_sources s using (test, repo)
+	join codegraph_engines e on (e.test, e.hash) = (c.test, c.engine_hash) `
+
+func readChain(row pgx.Row) (chainState, error) {
+	var chain chainState
+	var raw string
+	err := row.Scan(&chain.ID, &chain.Source.Repo, &chain.Source.DefaultBranch, &chain.Source.Test, &chain.Source.Enabled,
+		&chain.Engine.Hash, &chain.Engine.Release, &chain.Engine.ArchiveSHA256, &raw, &chain.Engine.Settings,
+		&chain.Engine.State, &chain.Engine.Version, &chain.Engine.ActivatedAt, &chain.Engine.RetireAt,
+		&chain.dueVersion, &chain.coveredVersion, &chain.lastSequence, &chain.lastError, &chain.nextGC, &chain.retiredAt, &chain.gcStopped)
+	chain.Engine.Test = chain.Source.Test
+	chain.Engine.JSON = json.RawMessage(raw)
+	return chain, err
+}
+
+func readChains(ctx context.Context, db queries, suffix string, args ...any) ([]chainState, error) {
+	rows, err := db.Query(ctx, selectChains+suffix+` order by c.test, c.repo, e.hash`, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (chainState, error) { return readChain(row) })
+}
+
+func (chain chainState) building() bool {
+	return chain.Source.Enabled && (chain.Engine.State == Preparing || chain.Engine.State == Active)
+}
+
+func (chain chainState) accepts(request JobRequest) bool {
+	return chain.building() && chain.Source.DefaultBranch == request.Source.DefaultBranch &&
+		chain.Engine.Version == request.Engine.Version
+}
+
+func (chain chainState) request(kind JobKind) JobRequest {
+	return JobRequest{Kind: kind, ChainID: chain.ID, Test: chain.Source.Test, Source: chain.Source, Engine: chain.Engine}
+}
+
+func buildKind(kind JobKind) bool  { return kind == KindFull || kind == KindUpdate }
+func buildKey(chain string) string { return "build:" + chain }
+
+const noCurrentBuild = `not exists (
+	select 1 from codegraph_runs r where r.test = c.test and r.work_key = 'build:' || c.chain_id::text and r.state = 'open'
+	and (not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id)
+	     or exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null)))`
+
+func auxiliaryRequest(kind JobKind, test bool) JobRequest {
+	hash := strings.Repeat("0", 64)
+	return JobRequest{Kind: kind, Test: test,
+		Source: Source{Repo: "github.com/codegraph-bases/sources", DefaultBranch: "main", Test: test},
+		Engine: Engine{Hash: hash, Test: test},
+	}
+}
+
+type runRow struct {
+	id      string
+	request JobRequest
+}
+
+func insertRun(ctx context.Context, tx pgx.Tx, request JobRequest, key string, now time.Time) (runRow, error) {
+	row := runRow{request: request}
+	err := tx.QueryRow(ctx, `
+		insert into codegraph_runs (test, chain_id, work_key, run_sequence, kind, request, created_at, next_attempt_at)
+		values ($1, nullif($2, '')::uuid, $3, nullif($4::bigint, 0), $5, $6, $7, $7) returning run_id::text`,
+		request.Test, request.ChainID, key, request.RunSequence, request.Kind, request, now).Scan(&row.id)
+	return row, err
+}
+
+type attemptRow struct {
+	runID      string
+	request    JobRequest
+	created    time.Time
+	jobCreated *time.Time
+}
+
+func insertAttempt(ctx context.Context, tx pgx.Tx, run runRow, number int, now time.Time) (attemptRow, error) {
+	request := run.request
+	request.RunID = run.id
+	request.Attempt = number
+	request.Name = "cgb-" + string(request.Kind) + "-" + strings.ReplaceAll(run.id, "-", "") + "-" + strconv.Itoa(number)
+	if request.ChainID == "" {
+		request.ChainID = run.id
+	}
+	if request.Kind != KindList {
+		list, err := sources(ctx, tx, request.Test)
+		if err != nil {
+			return attemptRow{}, err
+		}
+		request.List = list
+	}
+	if buildKind(request.Kind) && request.Test {
+		if number > 1 && !request.Fault.EveryAttempt {
+			request.Fault = Fault{}
+		}
+		fault, err := sourceFault(ctx, tx, request.Source.Repo)
+		if err != nil {
+			return attemptRow{}, err
+		}
+		if fault.Until != nil && now.Before(*fault.Until) {
+			request.Fault = fault
+		}
+	}
+	_, err := tx.Exec(ctx, `insert into codegraph_attempts (run_id, attempt_number, job_name, request, created_at) values ($1, $2, $3, $4, $5)`,
+		run.id, number, request.Name, request, now)
+	return attemptRow{runID: run.id, request: request, created: now}, err
+}
+
+func sourceFault(ctx context.Context, tx pgx.Tx, repo string) (Fault, error) {
+	var fault *Fault
+	if err := tx.QueryRow(ctx, `select fault from codegraph_sources where test and repo = $1`, repo).Scan(&fault); err != nil {
+		return Fault{}, err
+	}
+	if fault == nil {
+		return Fault{}, nil
+	}
+	return *fault, nil
+}
+
+func (s *Scheduler) openAttempts(ctx context.Context) ([]attemptRow, error) {
+	rows, err := s.db.Query(ctx, `
+		select a.run_id::text, a.request, a.created_at, a.job_created_at
+		from codegraph_attempts a join codegraph_runs r using (run_id)
+		where a.finished_at is null and r.state = 'open' and (not $1 or r.test) order by a.created_at, a.job_name`, s.testOnly)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (attemptRow, error) {
+		var a attemptRow
+		err := row.Scan(&a.runID, &a.request, &a.created, &a.jobCreated)
+		return a, err
+	})
+}
+
+func (s *Scheduler) queuedAttempts(ctx context.Context, now time.Time) ([]attemptRow, error) {
+	rows, err := s.db.Query(ctx, `
+		select r.run_id::text, r.request from codegraph_runs r where r.state = 'open' and r.next_attempt_at <= $1
+		and (not $2 or r.test)
+		and not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null)
+		order by r.created_at, r.run_id`, now, s.testOnly)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (runRow, error) {
+		var run runRow
+		err := row.Scan(&run.id, &run.request)
+		return run, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []attemptRow
+	var errs []error
+	for _, run := range runs {
+		var a attemptRow
+		err := writeTenant(ctx, s.db, run.request.Test, func(tx pgx.Tx) error {
+			var eligible bool
+			var previous int
+			if err := tx.QueryRow(ctx, `
+				select r.state = 'open' and r.next_attempt_at <= $2 and
+				  not exists (select 1 from codegraph_attempts a where a.run_id = r.run_id and a.finished_at is null),
+				  coalesce((select max(a.attempt_number) from codegraph_attempts a where a.run_id = r.run_id), 0)
+				from codegraph_runs r where r.run_id = $1`, run.id, now).Scan(&eligible, &previous); err != nil || !eligible {
+				return err
+			}
+			if buildKind(run.request.Kind) {
+				chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, run.request.Test, run.request.ChainID))
+				if err != nil {
+					return err
+				}
+				if !chain.accepts(run.request) {
+					return endRun(ctx, tx, run.id, "superseded", "source or engine changed", now)
+				}
+				if previous > 0 && chain.dueVersion > chain.coveredVersion {
+					return nil
+				}
+			}
+			var err error
+			a, err = insertAttempt(ctx, tx, run, previous+1, now)
+			return err
+		})
+		if err != nil {
+			errs = append(errs, fmt.Errorf("prepare run %s: %w", run.id, err))
+		} else if a.runID != "" {
+			out = append(out, a)
+		}
+	}
+	return out, errors.Join(errs...)
+}
+
+func endRun(ctx context.Context, tx pgx.Tx, runID, state, outcome string, now time.Time) error {
+	_, err := tx.Exec(ctx, `update codegraph_runs set finished_at = $2, state = $3, outcome = $4 where run_id = $1 and state = 'open'`, runID, now, state, outcome)
+	return err
+}

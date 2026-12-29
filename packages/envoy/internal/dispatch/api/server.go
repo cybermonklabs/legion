@@ -96,6 +96,8 @@ type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.Wr
 type Deps struct {
 	ProcessRoles roles.Set
 
+	CodegraphOwnerProject string
+
 	Store    *store.Store
 	Identity identity.Identity
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
@@ -405,8 +407,9 @@ const defaultSocketCheckBound = 3 * time.Second
 // DepsInput contains raw boot values used to construct API dependencies. A module's new field goes
 // in its part, in deps_<module>.go.
 type DepsInput struct {
-	Store    *store.Store
-	Identity identity.Identity
+	CodegraphOwnerProject string
+	Store                 *store.Store
+	Identity              identity.Identity
 	// IdentityCache is the process's one identity cache, which the caller also gives each
 	// identity it builds (cmd/dispatch's requestIdentityFor), so a sign-in's entries and a
 	// personal token's live in one cache and every writer that ends a credential drops its entry
@@ -601,6 +604,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Identity:                 input.Identity,
 		IdentityCache:            identityCache,
 		AgentTokens:              input.AgentTokens,
+		CodegraphOwnerProject:    strings.TrimSpace(input.CodegraphOwnerProject),
 		checksDeps:               checksDeps(input.ChecksDepsInput),
 		projectsDeps:             projectsDeps(input.ProjectsDepsInput),
 		issuesDeps:               issues,

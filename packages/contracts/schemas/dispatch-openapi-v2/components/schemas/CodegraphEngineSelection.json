@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "hash": {
+      "type": "string"
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "hash"
+  ],
+  "type": "object"
+}

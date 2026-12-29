@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "repo": {
+      "type": "string"
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "repo"
+  ],
+  "type": "object"
+}

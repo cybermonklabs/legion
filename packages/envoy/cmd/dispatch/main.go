@@ -7,6 +7,10 @@ func main() {
 func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
+	if startup.boot.Roles == codegraphRole {
+		startup.runCodegraphRole()
+		return
+	}
 	defer startup.startAccessLines()()
 	closeStream, closeNATS := startup.connectMessageBus()
 	defer closeNATS()

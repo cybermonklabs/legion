@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "buckets": {
+      "additionalProperties": {
+        "$ref": "#/components/schemas/BucketResult"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "cluster": {
+      "type": "string"
+    },
+    "googleAccount": {
+      "type": "string"
+    },
+    "kubernetesServiceAccount": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "parent": {
+      "type": "string"
+    },
+    "parentBucket": {
+      "type": "string"
+    },
+    "pods": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "buckets"
+  ],
+  "type": "object"
+}

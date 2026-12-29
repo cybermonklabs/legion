@@ -12,6 +12,7 @@ const (
 	API Role = 1 << iota
 	Rooms
 	Worker
+	CodegraphBases
 )
 
 type Set uint8
@@ -19,10 +20,11 @@ type Set uint8
 const All = Set(API | Rooms | Worker)
 
 const (
-	apiName    = "api"
-	roomsName  = "rooms"
-	workerName = "worker"
-	allName    = "all"
+	apiName            = "api"
+	roomsName          = "rooms"
+	workerName         = "worker"
+	codegraphBasesName = "codegraph-bases"
+	allName            = "all"
 )
 
 func Of(roles ...Role) Set {
@@ -58,6 +60,8 @@ func ParseWords(words iter.Seq[string]) (Set, int, error) {
 			role = Rooms
 		case workerName:
 			role = Worker
+		case codegraphBasesName:
+			role = CodegraphBases
 		case allName:
 			if index != 0 {
 				return 0, index, fmt.Errorf("role %q must appear alone", word)
@@ -78,6 +82,9 @@ func ParseWords(words iter.Seq[string]) (Set, int, error) {
 	if index < 0 {
 		return 0, -1, fmt.Errorf("roles must contain at least one role word")
 	}
+	if set.Has(CodegraphBases) && set != Set(CodegraphBases) {
+		return 0, 0, fmt.Errorf("role %q must appear alone", codegraphBasesName)
+	}
 	return set, -1, nil
 }
 
@@ -95,6 +102,8 @@ func (s Set) String() string {
 		return roomsName
 	case Set(Worker):
 		return workerName
+	case Set(CodegraphBases):
+		return codegraphBasesName
 	case Set(API | Rooms):
 		return apiName + "," + roomsName
 	case Set(API | Worker):

@@ -126,7 +126,7 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 	if err := options.sizes.Check(options.roles); err != nil {
 		return nil, err
 	}
-	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+	if err := poolTable[primaryPoolFor(options.roles)].checkRoles(options.roles); err != nil {
 		return nil, err
 	}
 	sizes := options.sizes.effective(options.roles)
@@ -144,6 +144,8 @@ func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, 
 }
 
 func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
+	kind := primaryPoolFor(options.roles)
+	row := poolTable[kind]
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -154,20 +156,27 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 	if declared {
 		return nil, fmt.Errorf(
 			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
-			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
+			DSNSetting, poolSizeParam, sizes[kind], row.Setting, row.Default)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = int32(sizes[sharedPool])
+	config.MaxConns = int32(sizes[kind])
+	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
+	if row.applicationName != "" {
+		config.ConnConfig.RuntimeParams["application_name"] = row.applicationName
+		if baseAppName != "" {
+			config.ConnConfig.RuntimeParams["application_name"] = baseAppName + "/" + row.applicationName
+		}
+	}
 	if options.maxConnIdleTime > 0 {
 		config.MaxConnIdleTime = options.maxConnIdleTime
 		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
 	onPgError := config.ConnConfig.OnPgError
 	if options.idleSessionEnded != nil {
-		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
+		config.ConnConfig.OnPgError = reportingIdleSessionEnds(row.Name, onPgError, options.idleSessionEnded)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
@@ -182,7 +191,7 @@ func open(ctx context.Context, databaseURL string, options openOptions, sizes ef
 		pool:             pool,
 		roles:            options.roles,
 		poolSizes:        sizes,
-		baseAppName:      config.ConnConfig.RuntimeParams["application_name"],
+		baseAppName:      baseAppName,
 		onPgError:        onPgError,
 		idleSessionEnded: options.idleSessionEnded,
 	}).under(options.decorators)

@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "bucket": {
+      "enum": [
+        "us-west1",
+        "us-central1"
+      ],
+      "type": "string"
+    },
+    "every_attempt": {
+      "type": "boolean"
+    },
+    "kind": {
+      "enum": [
+        "invariant",
+        "hold-publish",
+        "hold-publish-until",
+        "fail-upload"
+      ],
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "seconds": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "repo",
+    "kind"
+  ],
+  "type": "object"
+}

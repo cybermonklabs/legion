@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "engines": {
+      "items": {
+        "$ref": "#/components/schemas/CodegraphEngineView"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "engines"
+  ],
+  "type": "object"
+}

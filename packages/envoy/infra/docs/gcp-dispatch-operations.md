@@ -166,7 +166,9 @@ With `roles` and `migrateStep`, the component does not roll the listener before 
 A consumer's apply job must budget for those waits: its deadline must exceed the app's wait, with
 `migrateStep` the migrate Job's wait too, plus the job's Preview, its other work and the reserves
 it keeps after the apply.
-With `roles`, the Deployment of the entry that runs `api` waits for each other entry's Deployment, so its rollout wait starts only once theirs end: the deadline must cover the other entries' wait and then the `api` entry's, two of these waits in turn, after the migrate Job's with `migrateStep`.
+With `roles`, the API Deployment waits for the worker Deployments before its own rollout starts.
+The CodeGraph scheduler's rollout runs independently and can fail while the API reaches readiness.
+Budget for the longer of the scheduler's wait and the worker and API waits in sequence.
 With `roles` and `migrateStep`, the front door's rollout starts after the Job too, and the listener's after the front door's where NATS is outside the cluster: that chain runs beside the entries', so the deadline must cover the longer of the two.
 Nothing bounds the rest of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another operation and leave the stack's lock held.
 

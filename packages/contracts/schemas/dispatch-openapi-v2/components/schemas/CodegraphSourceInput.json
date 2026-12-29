@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "branch": {
+      "description": "Literal branch name. Defaults to the repository's GitHub default branch.",
+      "type": "string"
+    },
+    "repo": {
+      "type": "string"
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "repo"
+  ],
+  "type": "object"
+}

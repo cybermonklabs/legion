@@ -1,0 +1,234 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"cloud.google.com/go/storage"
+	"github.com/sjawhar/envoy/internal/codegraphbases"
+	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
+	"github.com/sjawhar/envoy/internal/codegraphbases/jobspec"
+	"github.com/sjawhar/envoy/internal/dispatch/codegraphsched"
+	"google.golang.org/api/option"
+	batchv1 "k8s.io/api/batch/v1"
+	batchclient "k8s.io/client-go/kubernetes/typed/batch/v1"
+	"k8s.io/client-go/rest"
+)
+
+func TestCodegraphCreatesAndAdoptsAnUpdateWithStableRunIdentity(t *testing.T) {
+	t.Parallel()
+	const (
+		jobName = "cgb-update-337fa45b1e6b4f13bff3797125a40002-2"
+		run     = "337fa45b-1e6b-4f13-bff3-797125a40002"
+		jobsURL = "/apis/batch/v1/namespaces/proof-builds/jobs"
+		repo    = "github.com/example/private-repo"
+		profile = "fixture_private_codegraph_read"
+	)
+	var mu sync.Mutex
+	var created batchv1.Job
+	var posts, reads int
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == jobsURL && r.URL.RawQuery == "":
+			posts++
+			var job batchv1.Job
+			if err := json.NewDecoder(r.Body).Decode(&job); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if posts == 1 {
+				created = job
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(job)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"AlreadyExists","code":409}`))
+		case r.Method == http.MethodGet && r.URL.Path == jobsURL+"/"+jobName:
+			reads++
+			job := created.DeepCopy()
+			if reads > 1 {
+				job.Spec.Template.Spec.ServiceAccountName = "other-builder"
+			}
+			_ = json.NewEncoder(w).Encode(job)
+		default:
+			t.Errorf("unexpected manager request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer manager.Close()
+	batch, err := batchclient.NewForConfig(&rest.Config{Host: manager.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var productionMarker atomic.Bool
+	productionMarker.Store(true)
+	objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Query().Get("alt") != "media" {
+			t.Errorf("unexpected test bucket request %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		role := "test"
+		switch r.URL.Path {
+		case "/storage/v1/b/proof-test-central/o/v1/bucket-role.json":
+			if productionMarker.Load() {
+				role = "production"
+			}
+		case "/storage/v1/b/proof-test-west/o/v1/bucket-role.json":
+		default:
+			t.Errorf("unexpected test bucket %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"role":%q}`, role)
+	}))
+	defer objects.Close()
+	client, err := storage.NewClient(t.Context(), option.WithEndpoint(objects.URL+"/storage/v1/"), option.WithoutAuthentication(), storage.WithJSONReads())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	backend := codegraphBackend{store: codegraphbases.Store{Client: client}, jobs: batch.Jobs("proof-builds"), config: codegraphConfig{
+		namespace: "proof-builds", image: "example.com/proof-builder:fixture", serviceAccount: "proof-builder",
+		queue: "proof", spotClass: "proof-spot", onDemandClass: "proof-ondemand",
+		production: codegraphbases.BucketPair{"us-west1": "proof-west", "us-central1": "proof-central"},
+		test:       codegraphbases.BucketPair{"us-west1": "proof-test-west", "us-central1": "proof-test-central"},
+		brokerURL:  "https://proof-broker.example", brokerProfile: profile, brokerEgressLabel: "example.com/broker-egress",
+		privateSources: []string{repo},
+	}}
+	hash := strings.Repeat("1", 64)
+	request := codegraphsched.JobRequest{
+		Kind: codegraphsched.KindUpdate, Name: jobName, ChainID: "proof-chain", RunID: run, Attempt: 2, RunSequence: 7, Test: true,
+		Source: codegraphsched.Source{Repo: repo, DefaultBranch: "scheduler-proof", Test: true},
+		Engine: codegraphsched.Engine{Hash: hash, Release: "v1.0.0-fork.1", ArchiveSHA256: hash, Test: true},
+		Target: strings.Repeat("a", 40), Predecessor: "8c92662d-a303-4295-af44-628e453293fb",
+		List: codegraphsched.SourceList{Revision: 9},
+	}
+	if err := backend.CreateJob(t.Context(), request); err == nil || !strings.Contains(err.Error(), `has role "production"`) {
+		t.Fatalf("test Job against a bucket marked production: %v, want marker refusal", err)
+	}
+	productionMarker.Store(false)
+	if err := backend.CreateJob(t.Context(), request); err != nil {
+		t.Fatalf("submit update: %v", err)
+	}
+	if err := backend.CreateJob(t.Context(), request); err != nil {
+		t.Fatalf("adopt matching Job after conflict: %v", err)
+	}
+	if err := backend.CreateJob(t.Context(), request); !errors.Is(err, codegraphsched.ErrJobRefused) {
+		t.Fatalf("Job with another builder account: %v, want refusal", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if posts != 3 || reads != 2 {
+		t.Fatalf("manager saw %d creates and %d reads, want 3 and 2", posts, reads)
+	}
+	job := created
+	if job.Name != jobName || job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != 2700 {
+		t.Fatalf("update Job name=%q deadline=%v", job.Name, job.Spec.ActiveDeadlineSeconds)
+	}
+	if job.Spec.Template.Labels["example.com/broker-egress"] != "true" || job.Spec.Template.Spec.ServiceAccountName != "proof-builder" {
+		t.Fatalf("builder pod labels=%v account=%q", job.Spec.Template.Labels, job.Spec.Template.Spec.ServiceAccountName)
+	}
+	pod := job.Spec.Template.Spec
+	if len(pod.Containers) != 1 || len(pod.Containers[0].Args) != 4 || pod.Containers[0].Args[1] != "update" {
+		t.Fatalf("unexpected builder command in %+v", pod.Containers)
+	}
+	var wire builder.Request
+	if err := json.Unmarshal([]byte(pod.Containers[0].Args[3]), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.Validate(jobspec.Update); err != nil {
+		t.Fatalf("builder rejected scheduler payload: %v", err)
+	}
+	if wire.Run != run || wire.Attempt != 2 || wire.RunSequence != 7 || wire.Sources.Revision != 9 || wire.BrokerProfile != profile || wire.BrokerURL != "https://proof-broker.example" {
+		t.Fatalf("unexpected builder request %+v", wire)
+	}
+}
+
+func TestCodegraphReadsProbeResultFromTheFetchProbeScope(t *testing.T) {
+	t.Parallel()
+	const (
+		job     = "cgb-fetch-probe-test-1"
+		cluster = "example-worker"
+		ksa     = "proof-builds/proof-builder"
+		gsa     = "proof-builder@example.iam.gserviceaccount.com"
+		repo    = "github.com/example/private-repo"
+		object  = "/o/runs/v1/github.com/example/private-repo/fetch-probe/cgb-fetch-probe-test-1.json"
+	)
+	for _, row := range []struct {
+		name              string
+		attempt           int
+		cluster, ksa, gsa string
+	}{
+		{"matching identity", 1, cluster, ksa, gsa},
+		{"unexpected worker", 1, "another-worker", ksa, gsa},
+		{"wrong attempt", 2, cluster, ksa, gsa},
+		{"absent worker", 1, "", ksa, gsa},
+		{"wrong Kubernetes account", 1, cluster, "proof-builds/other", gsa},
+		{"wrong Google account", 1, cluster, ksa, "other@example.iam.gserviceaccount.com"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			objects := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Query().Get("alt") != "media" || !strings.HasSuffix(r.URL.Path, object) {
+					t.Errorf("unexpected result read %s %s", r.Method, r.URL)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/storage/v1/b/proof-test-west" + object:
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":{"code":404,"message":"missing result"}}`))
+				case "/storage/v1/b/proof-test-central" + object:
+					w.Header().Set("X-Goog-Generation", "1")
+					fmt.Fprintf(w, `{"job":%q,"attempt":%d,"cluster":%q,"kubernetesServiceAccount":%q,"googleAccount":%q,"buckets":{"us-central1":{"result":"ok"}}}`, job, row.attempt, row.cluster, row.ksa, row.gsa)
+				default:
+					t.Errorf("unexpected result bucket in %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer objects.Close()
+			client, err := storage.NewClient(t.Context(), option.WithEndpoint(objects.URL+"/storage/v1/"), option.WithoutAuthentication(), storage.WithJSONReads())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			backend := codegraphBackend{store: codegraphbases.Store{Client: client}, config: codegraphConfig{
+				namespace: "proof-builds", serviceAccount: "proof-builder", googleAccount: gsa,
+				test: codegraphbases.BucketPair{"us-west1": "proof-test-west", "us-central1": "proof-test-central"},
+			}}
+			result, err := backend.RunResult(t.Context(), codegraphsched.JobRequest{
+				Kind: codegraphsched.KindFetchProbe, Name: job, Attempt: 1, Test: true, ExpectedCluster: cluster,
+				Source: codegraphsched.Source{Repo: repo}, Engine: codegraphsched.Engine{Hash: strings.Repeat("0", 64)},
+			})
+			if row.name == "unexpected worker" {
+				if err != nil || result == nil || result.Outcome != "source" || !strings.Contains(result.Reason, "another-worker") {
+					t.Fatalf("probe result on another worker = %+v, %v, want source failure with worker evidence", result, err)
+				}
+				return
+			}
+			if row.name != "matching identity" {
+				if err == nil || !strings.Contains(err.Error(), "expected attempt and builder identity") || result != nil {
+					t.Fatalf("wrong identity result = %+v, %v", result, err)
+				}
+				return
+			}
+			if err != nil || result == nil || result.Cluster != cluster || result.KubernetesServiceAccount != ksa || result.GoogleAccount != gsa {
+				t.Fatalf("probe result = %+v, %v", result, err)
+			}
+		})
+	}
+}

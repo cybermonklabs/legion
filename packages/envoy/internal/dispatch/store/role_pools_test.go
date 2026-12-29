@@ -49,30 +49,43 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 		"outbox":            "DISPATCH_POOL_SIZE_OUTBOX",
 		"display tree fill": "DISPATCH_POOL_SIZE_TEXT_TREES",
 		"lease":             "DISPATCH_POOL_SIZE_LEASES",
+		"codegraph bases":   "DISPATCH_POOL_SIZE_CODEGRAPH_BASES",
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize}
 	rows := PoolTable()
-	if len(rows) != 20 {
-		t.Errorf("pool inventory has %d rows, want 20", len(rows))
-	}
+	knownRoles := roles.All | roles.Of(roles.CodegraphBases)
+	var primaryRoles roles.Set
 	seen := make(map[string]bool)
 	for _, row := range rows {
 		if seen[row.Name] {
 			t.Errorf("pool %q appears twice in the budget", row.Name)
 		}
 		seen[row.Name] = true
-		wantFields[row.Field]--
-		if row.Roles == 0 || row.Roles&^roles.All != 0 {
+		if row.Field == "pool" {
+			if overlap := primaryRoles & row.Roles; overlap != 0 {
+				t.Errorf("roles %v open more than one primary pool", overlap)
+			}
+			if primaryRoles == 0 {
+				wantFields[row.Field]--
+			}
+			primaryRoles |= row.Roles
+		} else {
+			wantFields[row.Field]--
+		}
+		if row.Roles == 0 || row.Roles&^knownRoles != 0 {
 			t.Errorf("pool %q has invalid roles: %#x", row.Name, uint8(row.Roles))
 		}
 		if setting, configurable := wantSettings[row.Name]; configurable {
-			if !row.Configurable || row.Setting != setting || row.Default <= 0 || row.FloorFor(roles.All) <= 0 {
+			if !row.Configurable || row.Setting != setting || row.Default <= 0 || row.FloorFor(row.Roles) <= 0 {
 				t.Errorf("pool %q: expected a configurable row with %s and a positive default and floor, got %+v", row.Name, setting, row)
 			}
 			delete(wantSettings, row.Name)
 		} else if row.Configurable || row.Setting != "" || row.Default != cmp.Or(wantFixed[row.Name], 1) || row.Floor != 0 {
 			t.Errorf("pool %q: expected a fixed row with %d connections, got %+v", row.Name, cmp.Or(wantFixed[row.Name], 1), row)
 		}
+	}
+	if primaryRoles != knownRoles {
+		t.Errorf("primary pools cover %v, want %v", primaryRoles, knownRoles)
 	}
 	for field, missing := range wantFields {
 		if missing != 0 {
@@ -102,6 +115,7 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		{roles.Of(roles.API, roles.Worker), 139, 47},
 		{roles.Of(roles.Rooms, roles.Worker), 134, 44},
 		{roles.All, 139, 47},
+		{roles.Of(roles.CodegraphBases), 5, 1},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -124,7 +138,8 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				{horizonPool, roles.Of(roles.API, roles.Worker)},
 				{outboxPool, roles.Of(roles.Worker)},
 				{textTreesPool, roles.Of(roles.Worker)},
-				{leasesPool, roles.All},
+				{leasesPool, roles.All | roles.Of(roles.CodegraphBases)},
+				{codegraphBasesPool, roles.Of(roles.CodegraphBases)},
 			} {
 				row := poolTable[change.kind]
 				opened := tc.set&change.openedBy != 0

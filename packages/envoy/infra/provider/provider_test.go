@@ -150,6 +150,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:gcp:DispatchPoolSizes",
 		"envoy-infra:gcp:DispatchProcess",
 		"envoy-infra:gcp:DispatchRole",
+		"envoy-infra:gcp:DispatchRoleServiceAccount",
 		"envoy-infra:gcp:EventStoreBackup",
 		"envoy-infra:gcp:HubListener",
 		"envoy-infra:gcp:NatsUser",
@@ -449,6 +450,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	require.Equal(t, "string", dispatch.InputProperties["codegraphOwnerProject"].Type)
+	require.True(t, dispatch.InputProperties["codegraphOwnerProject"].Plain)
+	require.False(t, dispatch.InputProperties["codegraphOwnerProject"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "codegraphOwnerProject")
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)
@@ -477,6 +482,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "string", role.Properties["memory"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchAutoscaler", role.Properties["autoscaler"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchPoolSizes", role.Properties["poolSizes"].Ref)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchRoleServiceAccount", role.Properties["serviceAccount"].Ref)
+	require.Equal(t, "object", role.Properties["env"].Type)
+	require.Equal(t, "string", role.Properties["env"].AdditionalProperties.Type)
+	account := s.Types["envoy-infra:gcp:DispatchRoleServiceAccount"]
+	require.ElementsMatch(t, []string{"name", "googleServiceAccount"}, account.Required)
+	require.Equal(t, "string", account.Properties["name"].Type)
+	require.Equal(t, "string", account.Properties["googleServiceAccount"].Type)
 	autoscaler := s.Types["envoy-infra:gcp:DispatchAutoscaler"]
 	require.ElementsMatch(t, []string{"minReplicas", "maxReplicas", "targetCpuUtilization"}, autoscaler.Required)
 	for _, field := range autoscaler.Required {
@@ -484,7 +496,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	}
 	poolSizes := s.Types["envoy-infra:gcp:DispatchPoolSizes"]
 	require.Empty(t, poolSizes.Required)
-	require.ElementsMatch(t, []string{"shared", "rooms", "roomAppends", "compaction", "eventHorizon", "outbox", "textTrees", "leases"}, slices.Collect(maps.Keys(poolSizes.Properties)))
+	require.ElementsMatch(t, []string{"shared", "rooms", "roomAppends", "compaction", "eventHorizon", "outbox", "textTrees", "leases", "codegraphBases"}, slices.Collect(maps.Keys(poolSizes.Properties)))
 	for field, spec := range poolSizes.Properties {
 		require.Equal(t, "integer", spec.Type, field)
 	}

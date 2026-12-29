@@ -45,6 +45,11 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	for name, drive := range readRowDrives {
 		add(name, callerGET(drive))
 	}
+	requests["GET "+codegraphTourProbePath+"/{job}"] = func(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
+		return w.readsBuild(mount, func(t *testing.T) callerSend {
+			return callerSend{method: http.MethodGet, target: codegraphTourProbePath + "/" + seedCodegraphTourProbe(t, w.handler)}
+		})
+	}
 	for name, drive := range getWriteDrives {
 		add(name, callerGET(drive))
 	}
@@ -255,6 +260,9 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 		}
 		made := w.privatize(t)
 		project := callerPathProject(send.target)
+		if mount.route.ProjectOf == projectPathCodegraphOwner {
+			project = w.deps.CodegraphOwnerProject
+		}
 		if project == "" && len(made) > 0 {
 			project = made[len(made)-1]
 		}

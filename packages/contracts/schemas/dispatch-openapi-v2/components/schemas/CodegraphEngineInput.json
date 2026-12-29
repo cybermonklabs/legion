@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "archive_sha256": {
+      "type": "string"
+    },
+    "engine": {},
+    "hash": {
+      "type": "string"
+    },
+    "release": {
+      "type": "string"
+    },
+    "settings": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "test": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "hash",
+    "release",
+    "archive_sha256",
+    "engine",
+    "settings"
+  ],
+  "type": "object"
+}

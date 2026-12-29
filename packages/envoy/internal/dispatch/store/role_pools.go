@@ -57,19 +57,20 @@ const (
 	relayListener
 	deliveryHubListener
 	outboxListener
+	codegraphBasesPool
 	poolKindCount
 )
 
 var poolTable = [poolKindCount]PoolRow{
 	sharedPool:                {"shared", roles.All, true, "DISPATCH_POOL_SIZE_SHARED", sharedPoolSize, 2, "pool", "shared", ""},
-	healthPool:                {"health", roles.All, false, "", healthPoolSize, 0, "health", "", healthApplicationName},
-	healthRetirement:          {"health retirement", roles.All, false, "", healthRetirementAllowance, 0, "", "", ""},
+	healthPool:                {"health", roles.All | roles.Set(roles.CodegraphBases), false, "", healthPoolSize, 0, "health", "", healthApplicationName},
+	healthRetirement:          {"health retirement", roles.All | roles.Set(roles.CodegraphBases), false, "", healthRetirementAllowance, 0, "", "", ""},
 	registryPool:              {"registry", roles.All, false, "", registryPoolSize, 0, "registry", "", "dispatch-registry"},
 	horizonPool:               {"event horizon", roles.Set(roles.API | roles.Worker), true, "DISPATCH_POOL_SIZE_EVENT_HORIZON", horizonPoolSize, 1, "horizon", "event_horizon", "dispatch-horizon"},
 	roomsPool:                 {"rooms", roles.All, true, "DISPATCH_POOL_SIZE_ROOMS", RoomsPoolSize, 1, "rooms", "rooms", roomsApplicationName},
 	roomAppendsPool:           {"room appends", roles.All, true, "DISPATCH_POOL_SIZE_ROOM_APPENDS", roomAppendsPoolSize, 1, "roomAppends", "room_appends", roomAppendsApplicationName},
 	compactionPool:            {"compaction", roles.All, true, "DISPATCH_POOL_SIZE_COMPACTION", compactionPoolSize, 1, "compaction", "compaction", compactionApplicationName},
-	leasesPool:                {"lease", roles.All, true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
+	leasesPool:                {"lease", roles.All | roles.Set(roles.CodegraphBases), true, "DISPATCH_POOL_SIZE_LEASES", LeasePoolSize, 0, "leases", "leases", "dispatch-leases"},
 	outboxPool:                {"outbox", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_OUTBOX", outboxPoolSize, 2, "outbox", "outbox", "dispatch-outbox"},
 	relayPool:                 {"delivery relay", roles.Set(roles.Worker), false, "", relayPoolSize, 0, "relay", "", relayApplicationName},
 	textTreesPool:             {"display tree fill", roles.Set(roles.Worker), true, "DISPATCH_POOL_SIZE_TEXT_TREES", textTreePoolSize, 1, "textTrees", "text_trees", "dispatch-text-trees"},
@@ -81,6 +82,7 @@ var poolTable = [poolKindCount]PoolRow{
 	relayListener:             {"listener: event relay", roles.Set(roles.API), false, "", 1, 0, "listen", "", RelayListenerApplicationName},
 	deliveryHubListener:       {"listener: delivery hub", roles.Set(roles.API), false, "", 1, 0, "listen", "", DeliveryHubListenerApplicationName},
 	outboxListener:            {"listener: outbox LISTEN", roles.Set(roles.Worker), false, "", 1, 0, "listen", "", OutboxListenerApplicationName},
+	codegraphBasesPool:        {"codegraph bases", roles.Set(roles.CodegraphBases), true, "DISPATCH_POOL_SIZE_CODEGRAPH_BASES", 2, 1, "pool", "codegraph_bases", "dispatch-codegraph-bases"},
 }
 
 func PoolTable() []PoolRow { return slices.Clone(poolTable[:]) }
@@ -114,6 +116,7 @@ func LeaseCallersFor(set roles.Set) int {
 	}{
 		{roles.Set(roles.API), 3},
 		{roles.Set(roles.Worker), 44},
+		{roles.Set(roles.CodegraphBases), 1},
 	} {
 		if set&callers.roles != 0 {
 			count += callers.count
@@ -124,6 +127,7 @@ func LeaseCallersFor(set roles.Set) int {
 
 type PoolSizes struct {
 	Shared, Rooms, RoomAppends, Compaction, EventHorizon, Outbox, TextTrees, Leases *int
+	CodegraphBases                                                                  *int
 }
 
 type PoolSizeSetting struct {
@@ -133,7 +137,7 @@ type PoolSizeSetting struct {
 }
 
 var poolSizeOrder = [...]poolKind{
-	sharedPool, roomsPool, roomAppendsPool, compactionPool, horizonPool, outboxPool, textTreesPool, leasesPool,
+	sharedPool, roomsPool, roomAppendsPool, compactionPool, horizonPool, outboxPool, textTreesPool, leasesPool, codegraphBasesPool,
 }
 
 func (s *PoolSizes) Settings() [len(poolSizeOrder)]PoolSizeSetting {
@@ -163,6 +167,8 @@ func (s *PoolSizes) field(kind poolKind) **int {
 		return &s.TextTrees
 	case leasesPool:
 		return &s.Leases
+	case codegraphBasesPool:
+		return &s.CodegraphBases
 	default:
 		panic("fixed pool has no size setting")
 	}
@@ -237,6 +243,13 @@ func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 		sizes[kind] = row.DefaultFor(set)
 	}
 	return sizes
+}
+
+func primaryPoolFor(set roles.Set) poolKind {
+	if set.Has(roles.CodegraphBases) {
+		return codegraphBasesPool
+	}
+	return sharedPool
 }
 
 func ConnectionsFor(set roles.Set, sizes PoolSizes) int {

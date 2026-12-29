@@ -1,0 +1,185 @@
+package codegraphsched
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+)
+
+func jobsOf(ports *fakePorts, kind JobKind, hash string) []JobRequest {
+	var jobs []JobRequest
+	for _, job := range ports.created {
+		if job.Kind == kind && (hash == "" || job.Engine.Hash == hash) {
+			jobs = append(jobs, job)
+		}
+	}
+	return jobs
+}
+
+func regionalSuccess() *Result {
+	return &Result{Buckets: map[string]BucketResult{"us-west1": {Result: "ok"}, "us-central1": {Result: "ok"}}}
+}
+
+func TestWithdrawalWaitsForBothIndexMarks(t *testing.T) {
+	f := setup(t)
+	f.add(true, engineA)
+	f.tick()
+	base := f.latest()
+	f.ports.publish(t, base)
+	f.tick()
+	generation := "8e38ed3c-89e4-49d0-9dd8-136b13c6ea31"
+	entries := f.ports.indexes[base.ChainID]
+	entries[0][0].Generation = generation
+	if err := f.admin.Withdraw(f.ctx, "bad-generation", true); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("withdrawal with an invalid generation returned %v", err)
+	}
+	requireOK(t, f.admin.Withdraw(f.ctx, generation, true))
+	f.tick()
+	withdrawals := jobsOf(f.ports, KindWithdraw, engineA)
+	if len(withdrawals) != 1 || !withdrawals[0].Test || withdrawals[0].Generation != generation {
+		t.Fatalf("scheduled withdrawal jobs = %+v", withdrawals)
+	}
+	f.ports.withdrawn[base.ChainID] = &[2][]string{{generation}, {}}
+	f.ports.finish(t, withdrawals[0], regionalSuccess())
+	f.tick()
+	if got := f.runState(withdrawals[0].Name); got != "open" {
+		t.Fatalf("one mark completed withdrawal: state=%s", got)
+	}
+	f.now = f.now.Add(time.Minute)
+	f.tick()
+	withdrawals = jobsOf(f.ports, KindWithdraw, engineA)
+	if len(withdrawals) != 2 || withdrawals[1].Attempt != 2 || withdrawals[0].Name == withdrawals[1].Name {
+		t.Fatalf("withdrawal did not retry with a distinct Job: %+v", withdrawals)
+	}
+	f.ports.withdrawn[base.ChainID][1] = []string{generation}
+	f.ports.finish(t, withdrawals[1], nil)
+	f.tick()
+	if got := f.runState(withdrawals[0].Name); got != "done" {
+		t.Fatalf("both marks with no result left withdrawal in %s", got)
+	}
+	requireOK(t, f.admin.Withdraw(f.ctx, generation, true))
+	f.tick()
+	if got := jobsOf(f.ports, KindWithdraw, engineA); len(got) != 2 {
+		t.Fatalf("repeated operation created extra job: %+v", got)
+	}
+}
+
+func TestRetirementWaitsForEveryBuildBeforeDailyCollection(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA, engineB)
+	requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: "example/another", DefaultBranch: "main"}))
+	requireOK(t, f.admin.ActivateEngine(f.ctx, engineA, false))
+	requireOK(t, f.admin.ActivateEngine(f.ctx, engineB, false))
+	f.tick()
+	old := jobsOf(f.ports, KindFull, engineA)
+	if len(old) != 2 {
+		t.Fatalf("need live builds of the old engine for two sources: %+v", old)
+	}
+	f.now = f.now.Add(7*24*time.Hour - time.Second)
+	f.tick()
+	if len(jobsOf(f.ports, KindRetire, engineA)) != 0 {
+		t.Fatal("old engine retired before the grace interval")
+	}
+	for _, job := range jobsOf(f.ports, KindBucketGC, engineA) {
+		f.ports.finish(t, job, regionalSuccess())
+	}
+	f.now = f.now.Add(time.Second)
+	f.ports.publish(t, old[0])
+	f.tick()
+	if len(jobsOf(f.ports, KindRetire, engineA)) != 0 {
+		t.Fatal("retirement overlapped the old engine's other live build")
+	}
+	f.ports.publish(t, old[1])
+	f.tick()
+	retirements := jobsOf(f.ports, KindRetire, engineA)
+	if len(retirements) != 2 {
+		t.Fatalf("retirement did not cover both chains: %+v", retirements)
+	}
+	for _, job := range retirements {
+		f.ports.finish(t, job, regionalSuccess())
+	}
+	f.tick()
+	before := len(jobsOf(f.ports, KindBucketGC, engineA))
+	f.now = f.now.Add(24*time.Hour - time.Second)
+	f.tick()
+	if got := len(jobsOf(f.ports, KindBucketGC, engineA)); got != before {
+		t.Fatalf("retired index collected too early: %d jobs before, %d now", before, got)
+	}
+	f.now = f.now.Add(time.Second)
+	f.tick()
+	collections := jobsOf(f.ports, KindBucketGC, engineA)[before:]
+	if len(collections) != 2 {
+		t.Fatalf("daily collection did not cover retired chains: %+v", collections)
+	}
+	for _, job := range collections {
+		delete(f.ports.indexes, job.ChainID)
+		f.ports.finish(t, job, regionalSuccess())
+	}
+	f.tick()
+	f.now = f.now.Add(24 * time.Hour)
+	f.tick()
+	if got := len(jobsOf(f.ports, KindBucketGC, engineA)); got != before+2 {
+		t.Fatalf("retired chain with no objects collected again: %d jobs", got)
+	}
+}
+
+func TestUpdateFallbackPreservesTargetAndPredecessor(t *testing.T) {
+	for _, outcome := range []string{"parent-missing", "invariant"} {
+		t.Run(outcome, func(t *testing.T) {
+			f := setup(t)
+			f.add(false, engineA)
+			f.tick()
+			f.ports.publish(t, f.latest())
+			f.tick()
+			f.push(commitB)
+			f.tick()
+			update := f.latest()
+			if update.Kind != KindUpdate || update.Predecessor == "" {
+				t.Fatalf("expected an update with a parent candidate: %+v", update)
+			}
+			f.push(commitC)
+			f.ports.finish(t, update, &Result{Outcome: outcome})
+			f.tick()
+			full := f.latest()
+			if full.Kind != KindFull || full.Target != commitB || full.Predecessor != update.Predecessor || full.RunSequence != 3 || full.Attempt != 1 {
+				t.Fatalf("full fallback lost original target or predecessor: %+v", full)
+			}
+			f.ports.publish(t, full)
+			f.tick()
+			if got := f.latest(); got.Kind != KindUpdate || got.Target != commitC || got.RunSequence != 4 || got.Predecessor == update.Predecessor {
+				t.Fatalf("push did not continue from the full fallback: %+v", got)
+			}
+		})
+	}
+}
+
+func TestEngineRetryIgnoresOlderEngineVerdict(t *testing.T) {
+	f := setup(t)
+	f.add(false, engineA)
+	requireOK(t, f.admin.AddSource(f.ctx, Source{Repo: "example/another", DefaultBranch: "main"}))
+	f.tick()
+	builds := f.ports.builds()
+	if len(builds) != 2 {
+		t.Fatalf("need two open builds, got %d", len(builds))
+	}
+	f.ports.finish(t, builds[0], &Result{Outcome: "engine-mismatch"})
+	f.tick()
+	e, err := f.admin.ListEngines(f.ctx, false)
+	requireOK(t, err)
+	if len(e) != 1 || e[0].State != Broken || len(f.ports.failures) != 1 {
+		t.Fatalf("first engine mismatch left engines %+v, alerts %v", e, f.ports.failures)
+	}
+	requireOK(t, f.admin.RetryEngine(f.ctx, engineA, false))
+	f.ports.finish(t, builds[1], &Result{Outcome: "engine-mismatch"})
+	f.tick()
+	e, err = f.admin.ListEngines(f.ctx, false)
+	requireOK(t, err)
+	if len(e) != 1 || e[0].State != Preparing || len(f.ports.failures) != 1 {
+		t.Fatalf("old engine verdict changed retried engine %+v, alerts %v", e, f.ports.failures)
+	}
+	created := f.ports.builds()
+	if len(created) != 4 || !slices.ContainsFunc(created[2:], func(job JobRequest) bool { return job.Source.Repo == testRepo }) {
+		t.Fatalf("retry did not start fresh runs of both chains: %+v", created)
+	}
+}

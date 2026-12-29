@@ -1,0 +1,167 @@
+package codegraphsched
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+var retryWait = [...]time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute}
+
+func attemptOutcome(request JobRequest, result *Result) string {
+	if result == nil {
+		return "no result"
+	}
+	switch result.Outcome {
+	case "source", "preempted", "invariant", "engine-mismatch", "parent-missing":
+		return result.Outcome
+	case "":
+	default:
+		return "invalid result"
+	}
+	west := result.Buckets["us-west1"].Result
+	central := result.Buckets["us-central1"].Result
+	if request.Test && buildKind(request.Kind) && west == "held" && central == "held" {
+		return "held"
+	}
+	if request.Kind == KindFetchProbe && (west == "ok" || central == "ok") {
+		return "ok"
+	}
+	if success(west) && success(central) {
+		return "ok"
+	}
+	return "upload"
+}
+
+func success(outcome string) bool {
+	return outcome == "ok" || outcome == "skipped" || outcome == "superseded"
+}
+
+func (s *Scheduler) settle(ctx context.Context, attempt attemptRow, result *Result, outcome string, now time.Time) error {
+	request := attempt.request
+	if outcome == "" {
+		outcome = attemptOutcome(request, result)
+	}
+	var state [2]BucketState
+	var readErr error
+	if request.Kind == KindWithdraw || request.Kind == KindBucketGC && outcome == "ok" {
+		state, readErr = s.ports.ReadState(ctx, Chain{ID: request.ChainID, Source: request.Source, Engine: request.Engine})
+	}
+	if request.Kind == KindWithdraw && outcome != "refused" {
+		if bothMarked(state, request.Generation) {
+			outcome = "ok"
+		} else if outcome == "ok" {
+			outcome = "withdrawal pending"
+		}
+	}
+	var failed *Chain
+	err := writeTenant(ctx, s.db, request.Test, func(tx pgx.Tx) error {
+		updated, err := tx.Exec(ctx, `
+			update codegraph_attempts set finished_at = $2, outcome = $3, result = $4
+			where job_name = $1 and finished_at is null`, request.Name, now, outcome, result)
+		if err != nil || updated.RowsAffected() == 0 {
+			return err
+		}
+		if !buildKind(request.Kind) {
+			return finishAuxiliary(ctx, tx, attempt, outcome, state, now)
+		}
+		chain, err := readChain(tx.QueryRow(ctx, selectChains+` where c.test = $1 and c.chain_id = $2`, request.Test, request.ChainID))
+		if err != nil {
+			return err
+		}
+		failure, err := finishBuild(ctx, tx, chain, attempt, outcome, now)
+		if failure {
+			failed = &chain.Chain
+		}
+		return err
+	})
+	if err == nil && failed != nil {
+		s.ports.ObserveFailure(*failed, outcome)
+	}
+	return errors.Join(err, readErr)
+}
+
+func finishBuild(ctx context.Context, tx pgx.Tx, chain chainState, attempt attemptRow, outcome string, now time.Time) (bool, error) {
+	request := attempt.request
+	if !chain.accepts(request) || outcome == "disabled" {
+		return false, endRun(ctx, tx, attempt.runID, "superseded", outcome, now)
+	}
+	if outcome == "engine-mismatch" {
+		if _, err := tx.Exec(ctx, `update codegraph_engines set state = 'broken' where test = $1 and hash = $2`, request.Test, request.Engine.Hash); err != nil {
+			return false, err
+		}
+		return true, finishFailedBuild(ctx, tx, attempt, "broken", outcome, now)
+	}
+	if outcome == "ok" || outcome == "held" {
+		if _, err := tx.Exec(ctx, `update codegraph_chains set last_success_at = case when $4 then $3 else last_success_at end,
+			last_error = '', state = 'ready' where test = $1 and chain_id = $2`, request.Test, request.ChainID, now, outcome == "ok"); err != nil {
+			return false, err
+		}
+		return false, endRun(ctx, tx, attempt.runID, "done", outcome, now)
+	}
+	if request.Kind == KindUpdate && (outcome == "invariant" || outcome == "parent-missing") {
+		if err := endRun(ctx, tx, attempt.runID, "fallback", outcome, now); err != nil {
+			return false, err
+		}
+		fallback := chain.request(KindFull)
+		fallback.Target, fallback.Predecessor = request.Target, request.Predecessor
+		fallback.RunSequence = chain.lastSequence + 1
+		if _, err := insertRun(ctx, tx, fallback, buildKey(request.ChainID), now); err != nil {
+			return false, err
+		}
+		_, err := tx.Exec(ctx, `update codegraph_chains set last_run_sequence = $3 where test = $1 and chain_id = $2`, request.Test, request.ChainID, fallback.RunSequence)
+		return false, err
+	}
+	if outcome == "refused" || request.Attempt > len(retryWait) {
+		return true, finishFailedBuild(ctx, tx, attempt, "failed", outcome, now)
+	}
+	return false, deferRun(ctx, tx, attempt, outcome, now)
+}
+
+func finishFailedBuild(ctx context.Context, tx pgx.Tx, attempt attemptRow, state, outcome string, now time.Time) error {
+	_, err := tx.Exec(ctx, `update codegraph_chains set last_error = $3, state = 'failing' where test = $1 and chain_id = $2`, attempt.request.Test, attempt.request.ChainID, outcome)
+	if err != nil {
+		return err
+	}
+	return endRun(ctx, tx, attempt.runID, state, outcome, now)
+}
+
+func deferRun(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string, now time.Time) error {
+	pause := retryWait[min(attempt.request.Attempt, len(retryWait))-1]
+	_, err := tx.Exec(ctx, `update codegraph_runs set next_attempt_at = $2, outcome = $3 where run_id = $1 and state = 'open'`, attempt.runID, now.Add(pause), outcome)
+	return err
+}
+
+func bothMarked(state [2]BucketState, generation string) bool {
+	return state[0].Readable && state[1].Readable && slices.Contains(state[0].Withdrawn, generation) && slices.Contains(state[1].Withdrawn, generation)
+}
+
+func finishAuxiliary(ctx context.Context, tx pgx.Tx, attempt attemptRow, outcome string, state [2]BucketState, now time.Time) error {
+	request := attempt.request
+	if outcome != "ok" {
+		if outcome == "refused" || outcome == "disabled" || request.Kind == KindFetchProbe || request.Kind == KindBucketGC && request.Attempt > len(retryWait) {
+			return endRun(ctx, tx, attempt.runID, "failed", outcome, now)
+		}
+		return deferRun(ctx, tx, attempt, outcome, now)
+	}
+	if err := endRun(ctx, tx, attempt.runID, "done", outcome, now); err != nil {
+		return err
+	}
+	switch request.Kind {
+	case KindRetire:
+		_, err := tx.Exec(ctx, `update codegraph_chains set retired_at = $3, next_gc_at = $4 where test = $1 and chain_id = $2`, request.Test, request.ChainID, now, now.Add(gcInterval))
+		return err
+	case KindWithdraw:
+		_, err := tx.Exec(ctx, `update codegraph_withdrawals set finished_at = $3 where test = $1 and generation = $2`, request.Test, request.Generation, now)
+		return err
+	case KindBucketGC:
+		if request.Engine.State == Retired && state[0].Readable && state[1].Readable && state[0].Empty && state[1].Empty {
+			_, err := tx.Exec(ctx, `update codegraph_chains set gc_stopped = true where test = $1 and chain_id = $2 and retired_at is not null`, request.Test, request.ChainID)
+			return err
+		}
+	}
+	return nil
+}

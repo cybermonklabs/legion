@@ -223,6 +223,7 @@ type testServerOptions struct {
 	admins                   []string
 	accessAccounts           []ServiceSubject
 	privacyStores            PrivacyStores
+	codegraphOwnerProject    string
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -533,6 +534,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		HorizonWarnEvery:         horizontest.StallWarning,
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
+		CodegraphOwnerProject:    options.codegraphOwnerProject,
 		AccessAccounts:           options.accessAccounts,
 		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
