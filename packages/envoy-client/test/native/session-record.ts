@@ -1,14 +1,21 @@
+import type { SessionHandled, SessionMailPage } from "@legion/contracts/envoy-native";
 import type { SessionMailOptions } from "../../src/native/follows";
 import type { SessionNews, TopicChange } from "../../src/native/session-news";
-import { type Rig, withOptions } from "./session-bench";
+import { ack, currentReceipt, type Rig, withOptions } from "./session-bench";
 
 /** What a host has on disk: only a write that ended counts, and a program that starts gets just this. */
 export class SessionRecord {
   readonly saved: SessionNews[] = [];
+  readonly handled = new Set<string>();
   constructor(public options: SessionMailOptions) {}
 
   start(): Rig {
     return withOptions(this.options).event({ kind: "up" }).run();
+  }
+
+  handle(rig: Rig, id: string): void {
+    this.handled.add(id);
+    rig.word(id, "handled");
   }
 
   change(rig: Rig, words: readonly TopicChange[]): void {
@@ -68,5 +75,21 @@ export class SessionRecord {
       on: this.saved.flatMap(({ takenOn }) => takenOn.map(({ topic }) => topic)),
       off: this.saved.flatMap(({ takenOff }) => takenOff.map(({ topic }) => topic)),
     };
+  }
+}
+
+export class SessionMailbox {
+  private handled: SessionHandled | null = null;
+
+  receipt(rig: Rig): void {
+    this.handled = currentReceipt(rig).handled ?? this.handled;
+    ack(rig);
+  }
+
+  read(rig: Rig, mail: SessionMailPage): void {
+    rig.answer("mail", {
+      ...mail,
+      ...(this.handled === null ? {} : { host_handled: this.handled }),
+    });
   }
 }

@@ -215,3 +215,28 @@ export function saveAll(rig: Rig): void {
     rig.event({ kind: "saved", id }).run();
   }
 }
+
+export function serve(rig: Rig, standing: SessionList): SessionList {
+  const { request } = rig.last("list");
+  if (request.verb !== "list" || "end" in request.request) throw new Error("no change of a list");
+  const { base, add, remove, saved } = request.request;
+  if (base?.log_id !== standing.log_id || base.list_seq !== standing.list_seq) {
+    rig.answer("list", { status: "changed", context_id: "c", list: standing });
+    return standing;
+  }
+  const kept = standing.topics.filter((topic) => !remove.includes(topic) && !add.includes(topic));
+  const next: SessionList = {
+    ...standing,
+    list_seq: standing.list_seq + 1n,
+    topics: [...kept, ...add],
+    taken_off: new Map(
+      [...standing.taken_off]
+        .map(
+          ([reason, topics]) => [reason, topics.filter((topic) => !saved.includes(topic))] as const
+        )
+        .filter(([, topics]) => topics.length > 0)
+    ),
+  };
+  rig.answer("list", { ...STORED, list: next });
+  return next;
+}

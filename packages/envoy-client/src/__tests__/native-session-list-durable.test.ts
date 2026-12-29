@@ -1,5 +1,15 @@
 import { expect, test } from "bun:test";
-import { ack, gap, known, list, page, STORED } from "../../test/native/session-bench";
+import {
+  ack,
+  copy,
+  gap,
+  known,
+  list,
+  messages,
+  page,
+  serve,
+  STORED,
+} from "../../test/native/session-bench";
 import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
 
@@ -154,4 +164,115 @@ test("FO21: a completed adopted list retains both difference notices across rest
   host.saveAll(rig);
   expect(host.told()).toEqual({ on: ["U"], off: ["T"] });
   expect(rig.last("list").request).toMatchObject({ request: { saved: [] } });
+});
+
+test("FO12.1: after the heartbeat removes T1, the later follow stores only T2 and T3", () => {
+  const initial = { ...list, topics: ["T1", "T2"] };
+  const host = new SessionRecord({
+    changes: [],
+    isNew: false,
+    savedList: { at: { logId: "l1", listSeq: 1n }, topics: initial.topics },
+  });
+  const rig = host
+    .start()
+    .answer("list", { ...STORED, list: initial })
+    .answer("mail", page());
+  host.saveAll(rig);
+  rig
+    .event({
+      kind: "heartbeat",
+      fence: heartbeatFence(rig.state),
+      mail: { ...known(), taken_off: new Map([["closed", ["T1"]]]) },
+    })
+    .run();
+  host.saveAll(rig);
+  expect(rig.last("list").request).toMatchObject({ request: { saved: ["T1"], add: [] } });
+  const removed = serve(rig, {
+    ...initial,
+    topics: ["T2"],
+    taken_off: new Map([["closed", ["T1"]]]),
+  });
+  host.saveAll(rig);
+  host.change(rig, [{ id: "t3", topic: "T3", kind: "follow" }]);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: false, whole: false, saved: [], add: ["T3"], remove: [] },
+  });
+  const standing = serve(rig, removed);
+  host.saveAll(rig);
+  expect(standing.topics).toEqual(["T2", "T3"]);
+  expect(rig.state.follows.list?.topics).toEqual(["T2", "T3"]);
+  expect(host.options.savedList?.topics).toEqual(["T2", "T3"]);
+  expect(host.options.changes).toEqual([]);
+  expect(host.saved.flatMap(({ takenOff }) => takenOff)).toEqual([
+    { topic: "T1", reason: "closed" },
+  ]);
+});
+
+for (const followsAgain of [false, true]) {
+  test(`FO14.${followsAgain ? "2" : "1"}: the newer ${followsAgain ? "follow" : "end"} reaches stored and X is ${followsAgain ? "present" : "absent"}`, () => {
+    const host = new SessionRecord({ changes: [], isNew: false });
+    const rig = host.start().answer("list", STORED).answer("mail", page());
+    host.saveAll(rig);
+    host.change(rig, [{ id: "follow-x", topic: "X", kind: "follow" }]);
+    rig.advance(1000);
+    host.change(rig, [{ id: "end-x", topic: "X", kind: "unfollow" }]);
+    if (followsAgain) host.change(rig, [{ id: "again-x", topic: "X", kind: "follow" }]);
+    rig.advance(4000);
+    const first = serve(rig, list);
+    host.saveAll(rig);
+    expect(rig.last("list").request).toMatchObject({
+      request: { start: false, add: followsAgain ? ["X"] : [], remove: followsAgain ? [] : ["X"] },
+    });
+    const topics = followsAgain ? ["X"] : [];
+    const standing = serve(rig, first);
+    host.saveAll(rig);
+    expect(standing.topics).toEqual(topics);
+    expect(rig.state.follows.list?.topics).toEqual(topics);
+    expect(host.options.savedList?.topics).toEqual(topics);
+    expect(host.options.changes).toEqual([]);
+    expect(host.saved.flatMap(({ answered }) => answered)).toEqual(
+      followsAgain ? ["follow-x", "end-x", "again-x"] : ["follow-x", "end-x"]
+    );
+    const count = rig.calls("list").length;
+    rig.advance(120_000);
+    expect(rig.calls("list")).toHaveLength(count);
+  });
+}
+
+test("FO19.1: partial whole acceptance keeps the accepted order and opens mail after list_full", () => {
+  const host = new SessionRecord({ changes: [], isNew: false });
+  const rig = host.start().answer("list", { status: "no_list" });
+  host.whole(rig, [
+    { id: "t3", topic: "T3", kind: "follow" },
+    { id: "t1", topic: "T1", kind: "follow" },
+    { id: "t2", topic: "T2", kind: "follow" },
+    { id: "t4", topic: "T4", kind: "follow" },
+  ]);
+  expect(rig.last("list").request).toMatchObject({
+    request: { start: true, whole: true, add: ["T3", "T1", "T2", "T4"] },
+  });
+  const whole = rig.last("list").request;
+  if (whole.verb !== "list" || "end" in whole.request) throw new Error("no whole list");
+  const accepted = whole.request.add.slice(0, 2);
+  rig.answer("list", {
+    ...STORED,
+    list: { ...list, list_seq: 2n, topics: accepted },
+    refused: whole.request.add.slice(2).map((topic) => ({ topic, reason: "list_full" })),
+  });
+  host.saveAll(rig);
+  expect(host.saved.flatMap(({ refused }) => refused)).toEqual([
+    { topic: "T2", reason: "list_full" },
+    { topic: "T4", reason: "list_full" },
+  ]);
+  expect(rig.state.follows.list?.topics).toEqual(["T3", "T1"]);
+  expect(host.options.savedList?.topics).toEqual(["T3", "T1"]);
+  expect(host.options.changes).toEqual([]);
+  expect(rig.calls("mail")).toHaveLength(1);
+  rig.answer("mail", page([copy(1)]));
+  expect(messages(rig)).toEqual(["m1"]);
+  host.handle(rig, "m1");
+  ack(rig);
+  const count = rig.calls("list").length;
+  rig.advance(120_000);
+  expect(rig.calls("list")).toHaveLength(count);
 });

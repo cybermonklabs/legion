@@ -8,8 +8,10 @@ import {
   page,
   STORED,
   saveAll,
+  serve,
   withOptions,
 } from "../../test/native/session-bench";
+import { SessionRecord } from "../../test/native/session-record";
 import { heartbeatFence } from "../native/session";
 
 const aList = { ...list, list_seq: 90211n, topics: ["T"] };
@@ -133,4 +135,42 @@ test("LO15.1: a null-base start receiving no_list uses one durable host whole ca
   saveAll(rig);
   expect(rig.state.follows.savedList).toEqual({ at: { logId: "l2", listSeq: 3n }, topics: ["T"] });
   expect(rig.state.follows.changes.size).toBe(0);
+});
+
+test("FO3.1: simultaneous follows reconcile to both stored topics in both host records", () => {
+  const hostA = new SessionRecord({ changes: [], isNew: false });
+  const hostB = new SessionRecord({ changes: [], isNew: false });
+  const a = hostA.start().answer("list", STORED).answer("mail", page());
+  const b = hostB.start().answer("list", STORED).answer("mail", page());
+  hostA.saveAll(a);
+  hostB.saveAll(b);
+  hostA.change(a, [{ id: "t", topic: "T", kind: "follow" }]);
+  hostB.change(b, [{ id: "u", topic: "U", kind: "follow" }]);
+  expect(a.last("list").request).toMatchObject({ request: { base: { list_seq: 1n }, add: ["T"] } });
+  expect(b.last("list").request).toMatchObject({ request: { base: { list_seq: 1n }, add: ["U"] } });
+  const first = serve(a, list);
+  hostA.saveAll(a);
+  serve(b, first);
+  hostB.saveAll(b);
+  expect(b.last("list").request).toMatchObject({
+    request: { start: false, whole: false, base: { list_seq: 2n }, add: ["U"], remove: [] },
+  });
+  const both = serve(b, first);
+  hostB.saveAll(b);
+  expect(both.topics).toEqual(["T", "U"]);
+  a.event({
+    kind: "heartbeat",
+    fence: heartbeatFence(a.state),
+    mail: { ...known(), list_seq: 3n },
+  }).run();
+  serve(a, both);
+  hostA.saveAll(a);
+  for (const [host, rig] of [
+    [hostA, a],
+    [hostB, b],
+  ] as const) {
+    expect(rig.state.follows.list?.topics).toEqual(["T", "U"]);
+    expect(host.options.savedList?.topics).toEqual(["T", "U"]);
+    expect(host.options.changes).toEqual([]);
+  }
 });
