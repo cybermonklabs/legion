@@ -51,7 +51,7 @@
     "compound-engineering": ["ce-dogfood"]
   },
   "reviewer": {
-    "legion": ["thermonuclear-code-quality", "thermonuclear-deep-review"],
+    "legion": [],
     "superpowers": ["requesting-code-review", "verification-before-completion", "writing-skills"],
     "compound-engineering": []
   },
