@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
@@ -57,6 +59,12 @@ func TestTheDisplayResponseGateRefusesAStaleValidatorAndKeepsNothing(t *testing.
 		}
 		w.Header().Set("ETag", `"stale"`)
 		w.WriteHeader(http.StatusNotModified)
+		if _, err := w.Write([]byte("stale")); !errors.Is(err, docs.ErrSchemaChangedDuringRead) {
+			t.Errorf("the refused write returned %v, want the actual read-again refusal", err)
+		}
+		if err := http.NewResponseController(w).Flush(); !errors.Is(err, docs.ErrSchemaChangedDuringRead) {
+			t.Errorf("the refused flush returned %v, want the actual read-again refusal", err)
+		}
 	})
 	response := httptest.NewRecorder()
 	handler(response, httptest.NewRequest(http.MethodGet, "/api/v1/test", nil))

@@ -68,8 +68,12 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 		if pmdoc.ServedSchema() != schema {
 			continue
 		}
-		if state.err != nil {
-			err = state.err
+		state.mu.Lock()
+		failure, keeps := state.err, state.keeps
+		state.keeps = nil
+		state.mu.Unlock()
+		if failure != nil {
+			err = failure
 		}
 		if err != nil {
 			displayFailure(ctx, err)
@@ -77,7 +81,7 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 			return zero, schema, err
 		}
 		if parent == nil {
-			for _, keep := range state.keeps {
+			for _, keep := range keeps {
 				keep()
 			}
 		} else {
@@ -88,7 +92,7 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 			}
 			if parent.err == nil {
 				parent.schema = schema
-				parent.keeps = append(parent.keeps, state.keeps...)
+				parent.keeps = append(parent.keeps, keeps...)
 				parent.accepted = response
 			}
 			parent.mu.Unlock()
@@ -143,6 +147,7 @@ type displaySchemaWriter struct {
 	request *http.Request
 	state *displaySchemaState
 	began bool
+	failure error
 	refused bool
 }
 
@@ -159,6 +164,7 @@ func (w *displaySchemaWriter) accept() bool {
 	w.state.accepted = err == nil
 	w.state.mu.Unlock()
 	if err != nil {
+		w.failure = err
 		w.refused = true
 		if w.began {
 			panic(http.ErrAbortHandler)
@@ -184,7 +190,7 @@ func (w *displaySchemaWriter) WriteHeader(status int) {
 
 func (w *displaySchemaWriter) Write(body []byte) (int, error) {
 	if !w.accept() {
-		return len(body), pmdoc.ErrSchemaChangedTwice
+		return len(body), w.failure
 	}
 	w.began = true
 	return w.ResponseWriter.Write(body)
@@ -192,7 +198,7 @@ func (w *displaySchemaWriter) Write(body []byte) (int, error) {
 
 func (w *displaySchemaWriter) FlushError() error {
 	if !w.accept() {
-		return pmdoc.ErrSchemaChangedTwice
+		return w.failure
 	}
 	w.began = true
 	return http.NewResponseController(w.ResponseWriter).Flush()

@@ -19,6 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
+	reader := builtDisplayTrees(context.Background(), true)
+	events := []model.Event{event}
+	attachEventTrees(events, reader)
+	reader.resolve()
+	return events[0].Trees
+}
+
 func treesRequest(t *testing.T, handler http.Handler, target string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
