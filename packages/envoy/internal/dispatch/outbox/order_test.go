@@ -1739,6 +1739,13 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	if rowsRead == 0 && secondRowsRead == 0 {
 		t.Errorf("the claim read 0 rows from events on both runs: track_counts must be on for pg_stat_xact_user_tables to count a row")
 	}
+	healthyRows, healthyBlocks := rowsRead, blocks
+	if _, err := conn.Exec(ctx, `drop index event_delivery_queue_retry`); err != nil {
+		t.Fatalf("control setup: drop event_delivery_queue_retry: %v", err)
+	}
+	rowsRead, seqRead, blocks, kept = claimReads(t, conn, claim)
+	t.Logf("control: with a backlog of %d the claim read %d rows and fetched %d blocks with event_delivery_queue_retry, and read %d rows, %d of them sequentially, and fetched %d blocks without it",
+		backlog, healthyRows, healthyBlocks, rowsRead, seqRead, blocks)
 
 	return claimCost{
 		backlog:     backlog,
@@ -1840,6 +1847,10 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 			t.Errorf("with a backlog of %d the claim read %d rows of events sequentially, want none",
 				cost.backlog, cost.seqRead)
 		}
+	}
+	if grew := big.rowsRead - small.rowsRead; grew < int64(big.backlog-small.backlog) {
+		t.Fatalf("control setup: without event_delivery_queue_retry the claim read %d more rows with a backlog of %d than with %d, want at least %d",
+			grew, big.backlog, small.backlog, big.backlog-small.backlog)
 	}
 	if big.rowsRead != small.rowsRead {
 		t.Errorf("the claim read %d rows of events with a backlog of %d and %d with a backlog of %d, want the same figure at both sizes",
