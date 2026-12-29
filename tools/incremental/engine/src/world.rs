@@ -191,11 +191,6 @@ impl Moment {
         (system <= SystemTime::now()).then(|| Self { time: system - tick - behind.unwrap_or_default(), ..self })
     }
 
-    /// Whether this one is earlier for the files.
-    pub fn is_before(&self, other: &Self) -> bool {
-        self.time < other.time
-    }
-
     /// Whether it is later than this time, for the files.
     pub(crate) fn is_after(&self, time: SystemTime) -> bool {
         self.time > time
