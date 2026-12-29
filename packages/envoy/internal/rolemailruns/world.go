@@ -186,6 +186,8 @@ type present struct {
 
 	gapsGiven []uint64
 	gapsKnown map[uint64]uint64
+	reached   uint64
+	readOver  bool
 	unhanded  map[string]time.Time
 	savedHere []uint64
 
@@ -682,6 +684,7 @@ func (w *world) forget() {
 func (w *world) giveUpOpen() {
 	for _, r := range w.of {
 		r.holdOpen, r.mailOpen = nil, nil
+		r.reached, r.readOver = 0, false
 	}
 	clear(w.brought)
 }

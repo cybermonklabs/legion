@@ -519,6 +519,7 @@ var brokenClients = []struct{ how, run, text string }{
 	{"claims only after an answered heartbeat", "a crash, then fewer rights/heartbeat, never answered", "at the end: the host wants role * and nobody else holds it, and the session does not hold it"},
 	{"ends the host's claim with the word lost", "the holder changes/read a 3, request_late", "at the end: the host wants role * and nobody else holds it, and the session does not hold it"},
 	{"never claims again", "the host gives a role up/as it stands", "at the end: the host wants role * and nobody else holds it, and the session does not hold it"},
+	{"gives a kept gap before the new read has come so far", "gaps/catchup a 3, answer_unavailable", "order: the host gets a gap of *, and the read has not come as far as the page that named it"},
 	{"gives a claim up after three tries", "the program ends in a hurry/claim b 2, answer_unreadable", "at the end: the session holds role *, and its host was last told *"},
 	{"asks only for the roles that it holds", "the host gives a role up/claim b 3, request_late", "at the end: the session still holds role *, which it should not"},
 	{"does not look for a claim that came late", "the rights shrink/claim b 1, answer_late", "at the end: the session still holds role *, which it should not"},

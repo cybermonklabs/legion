@@ -100,10 +100,13 @@ type held struct {
 	newer   map[string]bool
 	waits   map[string]time.Time
 	gap     uint64
-	gaps    []uint64
+	gaps    []kept
+	readAll bool
 	gapsOff map[uint64]bool
 	gapPage uint64
 }
+
+type kept struct{ at, after uint64 }
 
 type call struct {
 	r      *held
@@ -605,7 +608,7 @@ func (h *held) fresh() {
 	if h.c.breaks("gives again from memory after a loss") {
 		return
 	}
-	h.page, h.next = nil, 0
+	h.page, h.next, h.readAll = nil, 0, false
 	h.run++
 	h.put = nil
 	if h.c.breaks("counts the not nows anew at a new hold") {
@@ -619,7 +622,15 @@ func (h *held) fresh() {
 }
 
 func (h *held) savedGap(at uint64) {
-	h.gaps = slices.DeleteFunc(h.gaps, func(x uint64) bool { return x == at })
+	h.gaps = slices.DeleteFunc(h.gaps, func(x kept) bool { return x.at == at })
+}
+
+func (h *held) keptGap() (first kept, may bool) {
+	if len(h.gaps) == 0 {
+		return kept{}, false
+	}
+	first = h.gaps[0]
+	return first, (h.next >= first.after || h.readAll || h.c.breaks("gives a kept gap before the new read has come so far")) && (len(h.page) == 0 || h.page[0].Seq > first.after)
 }
 
 func (h *held) readsOn() bool { return len(h.page) == 0 && h.gave() || h.fromStart }
@@ -972,7 +983,7 @@ func (h *held) sendRead() {
 				if h.leaving || h.stale {
 					break
 				}
-				h.next = a.Next
+				h.next, h.readAll = a.Next, !a.More
 				if after == 0 && !c.breaks("gives again from memory after a loss") {
 					h.page = nil
 				}
@@ -986,7 +997,7 @@ func (h *held) sendRead() {
 						h.gaps = nil
 					}
 					h.gap = a.GapAt
-					h.gaps = append(h.gaps, h.gap)
+					h.gaps = append(h.gaps, kept{h.gap, after})
 				}
 			}
 			return true
@@ -1031,25 +1042,26 @@ func (h *held) give() {
 		if c.breaks("waits for each receipt") && len(h.ends) > 0 {
 			return
 		}
-		gap := len(h.gaps) > 0 || c.breaks("tells of a gap at each page") && h.gap != 0 && len(h.page) > 0 && h.gapPage != h.next
+		first, may := h.keptGap()
+		gap := may || c.breaks("tells of a gap at each page") && h.gap != 0 && len(h.page) > 0 && h.gapPage != h.next
 		if len(h.put) > 0 {
 			x := h.put[0]
 			h.put = h.put[1:]
 			h.start(x)
 			continue
 		}
-		if gap && !h.gapOpen && !((c.broken == slow || c.breaks("forgets a put-off gap when a newer one comes")) && len(h.page) > 0 && !(len(h.gaps) > 0 && h.gapsOff[h.gaps[0]])) {
+		if gap && !h.gapOpen && !((c.broken == slow || c.breaks("forgets a put-off gap when a newer one comes")) && len(h.page) > 0 && !(may && h.gapsOff[first.at])) {
 			if c.breaks("gives a gap beside its open call") {
 				c.w.Gap(h.role, h.gap, h.offs, func(rolemailruns.Answer) int { return h.offs })
 			}
 			h.gapPage = h.next
-			place := uint64(1)
+			place := 2*first.after + 1
 			for open := range h.open {
 				place = max(place, open|1)
 			}
 			at := h.gap
-			if len(h.gaps) > 0 {
-				at = h.gaps[0]
+			if may {
+				at = first.at
 			}
 			h.start(item{gap: at, place: place})
 			continue

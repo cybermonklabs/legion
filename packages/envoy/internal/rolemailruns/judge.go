@@ -642,9 +642,8 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	case native.RoleCatchupResultPage:
 		r.gapsGiven = append(r.gapsGiven, a.page.GapAt)
 		if _, known := r.gapsKnown[a.page.GapAt]; counts && a.page.GapAt != 0 && !known {
-			r.gapsKnown[a.page.GapAt] = 2*c.after + 1
+			r.gapsKnown[a.page.GapAt] = c.after
 		}
-		w.firstPage(l, a.page)
 		if a.page.Next > c.after {
 			r.steppedAt = time.Now()
 			w.moves(l)
@@ -653,6 +652,8 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 			w.owesPage(l, c.after, a.page.Copies)
 		}
 		if c.epoch == r.heard && under == w.conn0() {
+			w.firstPage(l, a.page)
+			r.reached, r.readOver = max(r.reached, a.page.Next), r.readOver || !a.page.More
 			for _, m := range a.page.Copies {
 				w.brought[m.Copy] = append(w.brought[m.Copy], m)
 				w.ready[m.Copy] = w.ready[m.Copy] || counts
@@ -836,6 +837,7 @@ func (w *world) judgeLate(l string) {
 
 func (w *world) forgetPages(l string) {
 	w.of[l].begun++
+	w.of[l].reached, w.of[l].readOver = 0, false
 	for _, m := range w.of[l].mail {
 		delete(w.brought, m.copy.Copy)
 	}
@@ -870,15 +872,21 @@ func (w *world) judgeHandle(l string, m *stored, c native.RoleMailCopy) {
 	if w.isOpen(l, m.name) {
 		w.fail("order", "the host gets message %s beside its open call", m.name)
 	}
+	if e := w.comesFirst(l, placeOf(m.copy.Seq), func(*stored) bool { return true }); e != nil {
+		w.fail("order", "the host gets %s before %s", m.name, e.name)
+	}
+}
+
+func (w *world) comesFirst(l string, place uint64, among func(*stored) bool) *stored {
 	for _, e := range w.of[l].mail {
-		if e == m {
-			return
+		if placeOf(e.copy.Seq) >= place {
+			break
 		}
-		if !e.ended && !e.missed && gives(e) && w.sees(w.rights, l, e) && w.record[e.name] == "" && !w.isOpen(l, e.name) && !w.untaken[e.name] {
-			w.fail("order", "the host gets %s before %s", m.name, e.name)
-			return
+		if among(e) && !e.ended && !e.missed && gives(e) && w.sees(w.rights, l, e) && w.record[e.name] == "" && !w.isOpen(l, e.name) && !w.untaken[e.name] {
+			return e
 		}
 	}
+	return nil
 }
 
 func (w *world) leftOpen(l string) string {
@@ -1010,11 +1018,18 @@ func (w *world) judgeGap(l, key string, at uint64) {
 	if w.isOpen(l, key) {
 		w.fail("order", "the host gets a gap of %s beside its open call", l)
 	}
-	if slices.ContainsFunc(slices.Collect(maps.Keys(w.of[l].gapsKnown)), func(x uint64) bool {
+	if r := w.of[l]; r.gapsKnown[at] > r.reached && !r.readOver {
+		w.fail("order", "the host gets a gap of %s, and the read has not come as far as the page that named it", l)
+	}
+	if e := w.comesFirst(l, behind(w.of[l].gapsKnown[at]), func(m *stored) bool { return len(w.brought[m.copy.Copy]) > 0 }); e != nil {
+		w.fail("order", "the host gets a gap of %s before %s", l, e.name)
+	}
+	for x := range w.of[l].gapsKnown {
 		older := gapName(l, x)
-		return x < at && !slices.Contains(w.of[l].gapsSaved, x) && !w.isOpen(l, older) && !w.untaken[older]
-	}) {
-		w.fail("order", "the host gets a gap of %s, and not an older one that this session knows and the host has not saved", l)
+		if x < at && !slices.Contains(w.of[l].gapsSaved, x) && !w.isOpen(l, older) && !w.untaken[older] {
+			w.fail("order", "the host gets a gap of %s, and not an older one that this session knows and the host has not saved", l)
+			break
+		}
 	}
 }
 

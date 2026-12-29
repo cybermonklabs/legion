@@ -32,6 +32,10 @@ func (c *hostCall) laterThan(x *hostCall) bool {
 	return c.behind(x) && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
 }
 
+func placeOf(seq uint64) uint64 { return 2 * seq }
+
+func behind(seq uint64) uint64 { return placeOf(seq) + 1 }
+
 func (c *hostCall) behind(x *hostCall) bool { return byPlace(c, x) > 0 }
 
 func byPlace(x, y *hostCall) int {
@@ -65,7 +69,7 @@ func (o *Outside) Handle(r Role, c native.RoleMailCopy, number int, answer func(
 	m := w.of[l].mail[i]
 	w.say("host gets %s with %d", m.name, number)
 	w.judgeHandle(l, m, c)
-	return w.host(o, l, &hostCall{what: m.name, message: m.number, place: 2 * m.copy.Seq, number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
+	return w.host(o, l, &hostCall{what: m.name, message: m.number, place: placeOf(m.copy.Seq), number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
 		switch {
 		case w.record[m.name] == Handled:
 			return HandledBefore
@@ -95,7 +99,7 @@ func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bo
 	w.say("host gets a gap of %s with %d", l, number)
 	key := gapName(l, at)
 	w.judgeGap(l, key, at)
-	place := max(1, w.of[l].gapsKnown[at])
+	place := behind(w.of[l].gapsKnown[at])
 	for _, x := range slices.Concat(w.of[l].open, w.of[l].underWay) {
 		place = max(place, x.place|1)
 	}

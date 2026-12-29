@@ -26,12 +26,17 @@ type scripted struct {
 func (*scripted) Claim(rolemailruns.Role, bool) {}
 func (*scripted) Release(rolemailruns.Role)     {}
 func (*scripted) HandBack(rolemailruns.Role)    {}
-func (*scripted) Rights(string)                 {}
 func (*scripted) Down()                         {}
 func (*scripted) Up()                           {}
 func (*scripted) Push([]byte)                   {}
 func (*scripted) Stop(time.Duration)            {}
 func (*scripted) Crash()                        {}
+
+func (c *scripted) Rights(rights string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.env.Rights = rights
+}
 
 func (c *scripted) held() native.HeldRole {
 	c.mu.Lock()
@@ -43,7 +48,10 @@ func (c *scripted) send(verb string, body []byte, err error, answered func([]byt
 	if err != nil {
 		panic(err)
 	}
-	c.w.Call(verb, c.env.Rights, body, answered)
+	c.mu.Lock()
+	rights := c.env.Rights
+	c.mu.Unlock()
+	c.w.Call(verb, rights, body, answered)
 }
 
 type act struct {
@@ -308,6 +316,34 @@ func TestAnAnswerSpeaksForItsOwnCall(t *testing.T) {
 			[]act{soft, {2200 * time.Millisecond, readsMail}, {2400 * time.Millisecond, gives}, {5200 * time.Millisecond, readsMail}, {5400 * time.Millisecond, tellsTheGap}, {10200 * time.Millisecond, soft.do}, {10500 * time.Millisecond, readsAnew}, {13 * time.Second, gives}},
 			[]string{"fault: page_misses_one", "host gets b2", "host answers gap b", "it is up again", "host gets b1"},
 			"a gap that it put off before has not come again", false,
+		},
+		{
+			"a gap comes before a message that an earlier page has brought",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain"]}, {"at": 3, "do": "gap", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}},
+			[]string{"catchup b: page", "catchup b epoch", "host gets a gap of b"},
+			"the host gets a gap of b before b1", true,
+		},
+		{
+			"a page of older rights has brought a message, and it comes again before a gap that was put off",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["put_off"]}, {"at": 2.25, "do": "rights", "rights": "other"}, {"at": 2.5, "do": "gap", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2600 * time.Millisecond, soft.do}, {2900 * time.Millisecond, readsAnew}, {3200 * time.Millisecond, tellsTheGap}, {3400 * time.Millisecond, gives}, {12 * time.Second, gives}},
+			[]string{"rights  other", "catchup b: page", "host answers gap b", "host answers b1: not now", "host gets b1"},
+			"a gap that it put off before has not come again", true,
+		},
+		{
+			"a gap comes again before the new read has come as far as the page that named it",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain", "plain"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 8, "do": "break"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2500 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {10200 * time.Millisecond, soft.do}, {10500 * time.Millisecond, readsAnew}, {10900 * time.Millisecond, tellsTheGap}},
+			[]string{"host answers gap b", "it is up again", "catchup b: page", "host gets a gap of b"},
+			"the read has not come as far as the page that named it", true,
+		},
+		{
+			"a gap comes again once the new read is over, whatever it has reached",
+			`{"steps": [{"do": "start"}, {"at": 1, "do": "store", "role": "b", "messages": ["plain", "plain", "plain"]}, {"at": 3, "do": "gap", "role": "b"}, {"at": 8, "do": "break"}, {"at": 8.2, "do": "take", "role": "b"}, {"at": 9.5, "do": "let_go", "role": "b"}]}`, nil,
+			[]act{soft, {2200 * time.Millisecond, readsMail}, {2500 * time.Millisecond, readsMail}, {3200 * time.Millisecond, readsMail}, {3500 * time.Millisecond, tellsTheGap}, {10200 * time.Millisecond, soft.do}, {10500 * time.Millisecond, readsAnew}, {10900 * time.Millisecond, tellsTheGap}},
+			[]string{"host answers gap b", "it is up again", "catchup b: page", "host gets a gap of b"},
+			"the read has not come as far as the page that named it", false,
 		},
 		{
 			"a message was given, and only a later try to give it again fails",
