@@ -14,37 +14,17 @@ export LEGION_CACHE_R2_ENDPOINT=endpoint.example LEGION_CACHE_R2_BUCKET=private-
 export LEGION_CACHE_R2_ACCESS_KEY_ID=example LEGION_CACHE_R2_SECRET_ACCESS_KEY=example
 export BUILDS=true REQUIRE_REMOTE_CACHE=true HEAD_REPOSITORY=example/legion REPOSITORY=example/legion ACTOR=example
 export GITHUB_OUTPUT="$work/github-output"
-export BAZEL_REMOTE_WAIT_SECONDS=20
+export BAZEL_REMOTE_WAIT_SECONDS=2
+export BAZEL_REMOTE_GRPC_ADDRESS=127.0.0.1:0 BAZEL_REMOTE_HTTP_ADDRESS=127.0.0.1:0
 export GITHUB_RUN_ID=12 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=ci
 unset GITHUB_REF_NAME GITHUB_EVENT_NAME
 mkdir -p "$RUNNER_TEMP" "$HOME"
 trap 'RUNNER_TEMP="$work/temp" bash "$cache" stop; rm -rf "$work"' EXIT
 
-read -r BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS < <(python3 - <<'PY'
-import socket
-
-sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(2)]
-print(*(f"127.0.0.1:{s.getsockname()[1]}" for s in sockets))
-PY
-)
-export BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS
-
-cat > "$work/bazel-remote" <<'PY'
-#!/usr/bin/env python3
-import os
-import socket
-import sys
-import time
-from pathlib import Path
-
-Path(os.environ["RUNNER_TEMP"], "proxy-started").touch()
-
-flags = dict(argument[2:].split("=", 1) for argument in sys.argv[1:])
-os.makedirs(flags["dir"])
-addresses = [flags[name].rsplit(":", 1) for name in ("grpc_address", "http_address")]
-listeners = [socket.create_server((host, int(port))) for host, port in addresses]
-time.sleep(300)
-PY
+cat > "$work/bazel-remote" <<'SH'
+#!/bin/sh
+: > "$RUNNER_TEMP/proxy-started"
+SH
 chmod +x "$work/bazel-remote"
 
 fill() {
@@ -73,7 +53,7 @@ check "the old proxy was never launched" "$([ ! -e "$RUNNER_TEMP/proxy-started" 
 bash "$cache" stop
 
 # Retained drain diagnostics operate on process state from an older setup.
-sleep 300 &
+sleep 300 </dev/null >/dev/null 2>&1 &
 pid=$!
 read -r stat < "/proc/$pid/stat"
 read -r -a fields <<< "${stat##*) }"
