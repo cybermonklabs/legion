@@ -72,6 +72,7 @@ type listenerDeps struct {
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
+	presence                     *presenceWriter
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
@@ -873,6 +874,7 @@ func main() {
 	registrationRefusals := deliverySeries.refusals
 	legacySubjects := met.NewCounter(legacySubjectsMetric, "Names a caller gave in their old form, without the project the rename put into them, by kind: an interest a registration named, a role a claim named, a role a publish, the role lane or a holder lookup named (role_read)")
 	checkCounters := newProductionCheckCounters(met)
+	presenceWrites := newPresenceWrites(met)
 	startSample := []metrics.GaugeSample{{Labels: [][2]string{{"machine", cfg.MachineID}}, Value: processStart.Unix()}}
 	met.NewGaugeSetFunc(startTimeMetric, "When this listener process started, in Unix seconds, under its machine: every counter on this page counts from that moment", func() []metrics.GaugeSample { return startSample })
 	fanoutUnresponsiveSkips := met.NewCounter("envoy_fanout_unresponsive_skipped_total", "Topic fan-outs skipped for a session past the live window; the message is stored for the session either way")
@@ -921,6 +923,7 @@ func main() {
 		mux.Handle(hook.path, webhookGate)
 	}
 	apiAuthConfig.requests = newListenerRequests(met)
+	rolePassStands := newRolePassGauge(met)
 	apiAuthConfig.proxyRefusals = newProxyRefusals(met)
 	apiAuthConfig.directRefusals = newDirectRefusals(met)
 	registerIssuerGauge(met, apiAuthConfig)
@@ -1420,12 +1423,102 @@ func main() {
 		relaySockets:         sockets,
 		repositories:         repositories,
 		privateProjects:      private,
+		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
 		repositoryWarnings:   &repositoryWarningCache{},
 		registrationBudget:   storeRequestWait(),
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		legionKeyPolicy:              legionKeys,
 	}
+	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
+	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
+
+	observeBeforeBind(stopping)
+	bind, err := bindStartupListenerDurable(stopping, clock.Real(), ready, jetStreamDeliveryHandler(deliveryConfig), logger, bindings.acquire())
+	if err != nil {
+		switch {
+		case durableRefused(err):
+			logger.Error(durableRefusedLine, slog.String("error", err.Error()))
+		case errors.Is(err, errListenerDurableBindExhausted):
+			logger.Error("subscribe failed after max attempts, shutting down",
+				slog.String("error", err.Error()),
+				slog.Int("attempts", bind.attempts),
+				slog.Int64("waited_ms", bind.waited.Milliseconds()),
+			)
+		case stopping.Err() != nil:
+			logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()), slog.String("phase", "durable bind"))
+		default:
+			logger.Error("durable bind failed, shutting down",
+				slog.String("error", err.Error()),
+				slog.Int("attempts", bind.attempts),
+				slog.Int64("waited_ms", bind.waited.Milliseconds()),
+			)
+		}
+		shutdownListener(logger, parts, listenerLoops{})
+	}
+	deps.Store(ready)
+	logger.Info("envoy-listener ready (NATS connected)")
+	consumerSweep := newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger)
+	relays.setOwned(true)
+
+	// Phase 6b: Start interest reaper for stale KV cleanup.
+	// Cross-references envoy_sessions with envoy_interests (permanent) to stop the rows of dead
+	// sessions, keeping their subscriptions for their next registration. It counts each row's age
+	// from the later of the row's last write and the session's last heartbeat in this listener's
+	// session copy (sessionLastHeartbeat), so a row no heartbeat rewrites lives from its session's
+	// heartbeat. It deletes rows with nothing to keep and rows past the session's life
+	// (store.StoppedInterestRetention plus store.InterestRefreshAge). Each of these loops lists a
+	// bucket through watchers whose consumers nats.go creates and deletes, so the shutdown stops
+	// them and waits for a pass in flight before it drains NATS (kvLoopsDone).
+	//
+	// The live window is what the role claim reaper weighs a claim against twice, because the
+	// two grants it makes are both that long. A restored claim's holder gets one live window
+	// from this listener's start to register again, not one bucket maximum age: the window is
+	// what makes a session live to every other reader, and with a maximum age raised past the
+	// gone horizon the age would hold a dead holder's claim for an hour after the reaper had
+	// already found it gone. A claim the hand-back marked takes none of that grace: the grace
+	// is for a holder to register again, no registration renews a marked claim, and so over
+	// such a claim it could only hold the role past the window its own renewal is weighed
+	// against. And every claim, restored or not, is kept while its own holder answered for it
+	// inside one live window, so a holder that goes on renewing its claim keeps its role even
+	// where the session id it registered under has left the bucket - which is what a second
+	// process that resumes that id and then deregisters it leaves behind
+	// (store.Registry.ReapRoleClaims).
+	//
+	// The role claim reaper runs at ENVOY_ROLE_CLAIM_REAP_INTERVAL, its own period and not the
+	// session reaper's: what it waits for is what that reaper decides, but a pass of it is what
+	// takes a gone holder's role away, and an operator who shortens the session reaper's period
+	// to settle the bucket's maximum age sooner is not asking for that (the two defaults say
+	// why). Each pass is judged against this listener's own live window, not counted, so the
+	// period moves when a gone holder's role is freed and nothing else.
+	kvLoopsCtx, kvLoopsCancel := context.WithCancel(context.Background())
+	kvLoopsDone := []<-chan struct{}{
+		registry.StartReaper(kvLoopsCtx, func(sessionID string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, sessionID) }, sessionLastHeartbeat(sessions), 5*time.Minute, store.InterestReapGrace),
+		registry.StartRoleClaimReaper(kvLoopsCtx, func(sessionID string) bool { return roleHolderMayBeLive(logger, clock.Real(), sessions, sessionID) }, roleClaimReapInterval, sessionLive, sessionLive),
+		sessions.StartSessionReaper(kvLoopsCtx, sessionReapInterval, session.SessionReaper{
+			Client:              client,
+			Reaped:              sessionsReaped,
+			StoredAfterLastSeen: sessionStoredAfterLastSeen,
+			Known:               known,
+			KnownWrites:         checkCounters.KnownSessionReapWrites,
+			DeleteConsumer: func(ctx context.Context, sessionID string) {
+				delivery.deleteConsumer(ctx, ready, sessionID, nil)
+			},
+		}),
+	}
+
+	kvLoopsDone = append(kvLoopsDone, startKeptRoleSweep(kvLoopsCtx, deliveryConfig, roleWakeInterval,
+		sweepPhase(sweepPhaseSeed("kept role sweep"), roleWakeInterval)))
+
+	if repositories != nil {
+		edgeDone := make(chan struct{})
+		go func() {
+			defer close(edgeDone)
+			ticker := time.NewTicker(edgeRepositoryRefresh)
+			defer ticker.Stop()
+			runEdgeRepositories(kvLoopsCtx, ready, cfg.MachineID, ticker.C)
+		}()
+		kvLoopsDone = append(kvLoopsDone, edgeDone)
 	loops := &holderLoops{
 		deps:                         ready,
 		sweep:                        newSessionConsumerSweep(edge, delivery, sessions, ready, relays, logger),
@@ -1585,6 +1678,7 @@ type listenerParts struct {
 	profile     *http.Server
 	client      *bus.Client
 	lane        roleLane
+	rolePass    *rolePass
 	delivery    *sessionDelivery
 	relays      *sessionRelays
 	sockets     *relaySockets
@@ -1615,6 +1709,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	if loops.stop != nil {
 		loops.stop()
 	}
+	parts.rolePass.drain()
 	parts.rewrites.stopping()
 	if parts.stopWakes != nil {
 		parts.stopWakes()
@@ -1635,6 +1730,9 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 	if err := parts.server.Shutdown(shutdownCtx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
+	}
+	if !parts.rolePass.await(shutdownCtx) {
+		logger.Warn("role sends handed over still running at shutdown")
 	}
 	parts.delivery.awaitDeletes(shutdownCtx)
 	parts.delivery.drain(shutdownCtx)
