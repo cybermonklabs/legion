@@ -477,12 +477,18 @@ type renderMeasure struct {
 	paths   renderPaths
 	updates int
 	aligned int
+	// rooms holds each room's count of logged updates when the measure began.
+	rooms []int
 }
 
 func (sh *renderShadow) measure() renderMeasure {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
-	return renderMeasure{sh: sh, paths: readRenderPaths(sh.service), updates: sh.loggedLocked(), aligned: sh.aligned}
+	rooms := make([]int, len(sh.rooms))
+	for index, room := range sh.rooms {
+		rooms[index] = len(room.updates)
+	}
+	return renderMeasure{sh: sh, paths: readRenderPaths(sh.service), updates: sh.loggedLocked(), aligned: sh.aligned, rooms: rooms}
 }
 
 func (sh *renderShadow) loggedLocked() int {
@@ -514,18 +520,22 @@ func (m renderMeasure) since() renderPaths {
 	return readRenderPaths(m.sh.service).minus(m.paths)
 }
 
-// largestUpdate is the size of the largest update the rooms logged since m. check holds each
-// logged write's update to one queued class of the same bytes, so this is that class's size too.
+// largestUpdate is the size of the largest update the rooms logged since m: in each room, the
+// updates past the count it held when m began, and every update of a room opened since. check
+// holds each logged write's update to one queued class of the same bytes, so this is that class's
+// size too.
 func (m renderMeasure) largestUpdate() int {
 	m.sh.mu.Lock()
 	defer m.sh.mu.Unlock()
-	var logged []*shadowUpdate
-	for _, room := range m.sh.rooms {
-		logged = append(logged, room.updates...)
-	}
 	largest := 0
-	for _, update := range logged[m.updates:] {
-		largest = max(largest, len(update.update))
+	for index, room := range m.sh.rooms {
+		since := 0
+		if index < len(m.rooms) {
+			since = m.rooms[index]
+		}
+		for _, update := range room.updates[since:] {
+			largest = max(largest, len(update.update))
+		}
 	}
 	return largest
 }

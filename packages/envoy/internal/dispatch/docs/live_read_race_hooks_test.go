@@ -160,7 +160,11 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 		sideBySide(t)
 		service, artifactID, serverURL := newPeeredService(t, seeded)
 		peer := typeIntoDocument(t, service, serverURL, artifactID, 2*time.Millisecond)
-		for typed, ended := peerApplied(service, artifactID, peer)+200, testwait.Context(t); peerApplied(service, artifactID, peer) < typed; {
+		// The first sweep runs whatever the peer's progress, so the case sweeps the live document at
+		// least once while the peer types, even if this goroutine pauses beside its siblings before
+		// its first check; then it sweeps until the peer has typed 200 clocks more.
+		ended := testwait.Context(t)
+		for typed, swept := peerApplied(service, artifactID, peer)+200, false; !swept || peerApplied(service, artifactID, peer) < typed; swept = true {
 			if err := service.unmarkExpired(artifactID, []pmdoc.MarkRef{{Type: string(MarkComment), ID: "absent"}}); err != nil || ended.Err() != nil {
 				t.Fatalf("sweep the live document while the peer types: %v (the test's give-up: %v)", err, ended.Err())
 			}

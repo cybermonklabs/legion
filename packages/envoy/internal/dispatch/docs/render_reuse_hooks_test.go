@@ -17,7 +17,7 @@ import (
 // seeded spec is 208 KiB. It still holds the sections the edits name, a callout and an ask, and
 // more than the 64 KiB past which the store marks a query's argument large. The warm repair still
 // publishes an update of at least the room's append batch bytes, as the real-size spec's does, so
-// the room appends it as a full batch, without the linger.
+// queueing its class wakes the room's append linger (queueUpdateClass).
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 	t.Parallel()
