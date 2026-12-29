@@ -106,20 +106,16 @@ func runVerdictJob(jobs []job, actions mergebot.StagingConfig) (string, bool) {
 	return "", false
 }
 
-// stagingReportJob is the one job that may run beside the single job in a merge bot staging run.
-// The publisher adds report to the pull-request workflow, and GitHub lists it even where its
-// condition skips it. The run's verdict is the single job's; report's conclusion never gives it.
-const stagingReportJob = "report"
-
-// extraStagingJobs names the jobs of a one-job staging run that are neither the single job nor
-// stagingReportJob. A staging run lists no such job.
+// extraStagingJobs names the jobs of a one-job staging run that are neither the single job nor the
+// one configured report job. A staging run lists no such job. GitHub lists the report job even
+// where its condition skips it, and a run lists it at most once.
 func extraStagingJobs(jobs []job, actions mergebot.StagingConfig) []string {
 	var extra []string
 	reports := 0
 	for _, j := range jobs {
-		switch j.Name {
-		case actions.SingleJob:
-		case stagingReportJob:
+		switch {
+		case j.Name == actions.SingleJob:
+		case actions.ReportJob != "" && j.Name == actions.ReportJob:
 			if reports++; reports > 1 {
 				extra = append(extra, j.Name)
 			}
@@ -130,13 +126,19 @@ func extraStagingJobs(jobs []job, actions mergebot.StagingConfig) []string {
 	return extra
 }
 
-// checkStagingRunJobs fails for every job of a one-job staging run beside the single job and
-// stagingReportJob.
+// checkStagingRunJobs fails for every job of a one-job staging run beside the single job and the
+// configured report job.
 func checkStagingRunJobs(out *result, id int64, jobs []job, actions mergebot.StagingConfig) {
-	if extra := extraStagingJobs(jobs, actions); len(extra) > 0 {
-		out.fail("run %d lists the jobs %v beside %s; a staging run lists %s, and may list %s, and no other job",
-			id, extra, actions.SingleJob, actions.SingleJob, stagingReportJob)
+	extra := extraStagingJobs(jobs, actions)
+	if len(extra) == 0 {
+		return
 	}
+	if actions.ReportJob == "" {
+		out.fail("run %d lists the jobs %v beside %s; a staging run lists %s and no other job", id, extra, actions.SingleJob, actions.SingleJob)
+		return
+	}
+	out.fail("run %d lists the jobs %v beside %s; a staging run lists %s, and may list %s, and no other job",
+		id, extra, actions.SingleJob, actions.SingleJob, actions.ReportJob)
 }
 
 func wrongStagingJob(name, forbid string, actions mergebot.StagingConfig) bool {

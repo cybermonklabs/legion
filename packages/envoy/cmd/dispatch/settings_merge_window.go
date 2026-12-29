@@ -16,6 +16,7 @@ const (
 	stagingVerdict           = "ENVOY_MERGE_BOT_STAGING_VERDICT_JOB"
 	stagingSingle            = "ENVOY_MERGE_BOT_STAGING_SINGLE_JOB"
 	stagingExempt            = "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB"
+	stagingReport            = "ENVOY_MERGE_BOT_STAGING_REPORT_JOB"
 	stagingFailedTargetsStep = "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP"
 	stagingBuildStep         = "ENVOY_MERGE_BOT_STAGING_BUILD_STEP"
 	stagingSetupSteps        = "ENVOY_MERGE_BOT_STAGING_SETUP_STEPS"
@@ -48,6 +49,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "Exact display name of the job that reports the verdict of a one-job run: a run that lists it once and no verdict job. Other jobs may run beside it."},
 		{Name: stagingExempt, Required: "no",
 			Description: "Exact display name of a job exempt from ordinary job-level judgment and restart classification. It must complete and the workflow must still succeed."},
+		{Name: stagingReport, Required: "no",
+			Description: "Exact display name of the one job the pull-request workflow may hold beside the single job. A staging run may list it, and GitHub lists it even where its condition skips it. It gives no verdict."},
 		{Name: stagingFailedTargetsStep, Required: "no",
 			Description: "Exact step name whose failure the failed-target artifact of a multi-job run can explain."},
 		{Name: stagingBuildStep, Required: "no",
@@ -121,6 +124,7 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 	staging := mergebot.StagingConfig{
 		Workflow:   workflow(stagingWorkflow),
 		VerdictJob: text(stagingVerdict, false), SingleJob: text(stagingSingle, false), ExemptJob: text(stagingExempt, false),
+		ReportJob:         text(stagingReport, false),
 		FailedTargetsStep: text(stagingFailedTargetsStep, false), BuildStep: text(stagingBuildStep, false),
 		SetupSteps: stepList(stagingSetupSteps), SingleSetupSteps: stepList(stagingSingleSetupSteps),
 	}
@@ -129,6 +133,9 @@ func readMergeBotActions(env settingValues, modes mergebot.Modes, problems *sett
 	}
 	if staging.ExemptJob != "" && (staging.ExemptJob == staging.VerdictJob || staging.ExemptJob == staging.SingleJob) {
 		problems.invalid(stagingExempt, fmt.Errorf("%s cannot name a verdict job", stagingExempt))
+	}
+	if staging.ReportJob != "" && (staging.ReportJob == staging.VerdictJob || staging.ReportJob == staging.SingleJob) {
+		problems.invalid(stagingReport, fmt.Errorf("%s cannot name a verdict job", stagingReport))
 	}
 	own := mergebot.OwnCIConfig{Workflow: workflow(ownCIWorkflow), Job: text(ownCIJob, enabled), BuildStep: text(ownCIBuildStep, enabled)}
 	return staging, own

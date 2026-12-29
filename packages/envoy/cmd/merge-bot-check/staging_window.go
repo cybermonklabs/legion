@@ -648,10 +648,7 @@ func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.Stagin
 		case !exempt && (c.Class() == cievidence.ClassCancelled || lost(j)):
 			cancelled = cmp.Or(cancelled, j)
 		}
-		// report's conclusion never gives the verdict (the approved staging rule), so a failure of
-		// it makes the run no redder than the exempt job's does. The run's own conclusion below
-		// still reads every job's, report's too.
-		if j == ci || exempt || j.Name == stagingReportJob {
+		if j == ci || exempt {
 			continue
 		}
 		switch c.Class() {

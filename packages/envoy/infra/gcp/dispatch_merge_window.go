@@ -166,6 +166,7 @@ type DispatchMergeBotStagingArgs struct {
 	VerdictJob        string   `pulumi:"verdictJob,optional"`
 	SingleJob         string   `pulumi:"singleJob,optional"`
 	ExemptJob         string   `pulumi:"exemptJob,optional"`
+	ReportJob         string   `pulumi:"reportJob,optional"`
 	FailedTargetsStep string   `pulumi:"failedTargetsStep,optional"`
 	BuildStep         string   `pulumi:"buildStep,optional"`
 	SetupSteps        []string `pulumi:"setupSteps,optional"`
@@ -199,6 +200,7 @@ func dispatchMergeBotActions(args *DispatchArgs) []mergeBotActionSetting {
 			mergeBotActionSetting{"mergeBotStaging.verdictJob", "ENVOY_MERGE_BOT_STAGING_VERDICT_JOB", a.VerdictJob},
 			mergeBotActionSetting{"mergeBotStaging.singleJob", "ENVOY_MERGE_BOT_STAGING_SINGLE_JOB", a.SingleJob},
 			mergeBotActionSetting{"mergeBotStaging.exemptJob", "ENVOY_MERGE_BOT_STAGING_EXEMPT_JOB", a.ExemptJob},
+			mergeBotActionSetting{"mergeBotStaging.reportJob", "ENVOY_MERGE_BOT_STAGING_REPORT_JOB", a.ReportJob},
 			mergeBotActionSetting{"mergeBotStaging.failedTargetsStep", "ENVOY_MERGE_BOT_STAGING_FAILED_TARGETS_STEP", a.FailedTargetsStep},
 			mergeBotActionSetting{"mergeBotStaging.buildStep", "ENVOY_MERGE_BOT_STAGING_BUILD_STEP", a.BuildStep},
 			mergeBotActionSetting{"mergeBotStaging.setupSteps", "ENVOY_MERGE_BOT_STAGING_SETUP_STEPS", actionStepsJSON(a.SetupSteps)},

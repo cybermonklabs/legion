@@ -305,6 +305,15 @@ func TestRequiredSetProfiles(t *testing.T) {
 		{"trigger-removed-main-still-requires-ci", removed, addMainCheck("ci", githubActionsAppID), nil, 1, "main has extra required check ci"},
 		{"trigger-removed-main-lacks-merge-bot", removed, dropMainCheck("merge-bot"), nil, 3, "required_status_checks"},
 
+		{"cutover-with-the-report-job", cutover, withCI(triggered + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
+		{"trigger-removed-with-the-report-job", removed, withCI(untriggerd + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
+		{"cutover-rollback-with-the-report-job", rollback, withCI(triggered + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
+		{"cutover-rollback-unwritten-with-the-report-job", unwritten, withCI(triggered + "  report: {runs-on: ubuntu-24.04}\n"), nil, 0, ""},
+		{"cutover-with-another-job", cutover, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"trigger-removed-with-another-job", removed, withCI(untriggerd + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"cutover-rollback-with-another-job", rollback, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
+		{"cutover-rollback-unwritten-with-another-job", unwritten, withCI(triggered + "  publish: {runs-on: ubuntu-24.04}\n"), nil, 1, `has the job "publish"; a staging push's run lists ci, and may list "report", and no other job`},
+
 		{"cutover-with-the-trigger-absent", cutover, withCI(untriggerd), nil, 1, "has no push trigger for automation/merge-bot/**"},
 		{"trigger-removed-with-the-trigger-present", removed, withCI(triggered), nil, 1, "has a push trigger, but under the profile trigger-removed it has none"},
 		{"cutover-rollback-with-the-trigger-absent", rollback, withCI(untriggerd), nil, 1, "has no push trigger for automation/merge-bot/**"},

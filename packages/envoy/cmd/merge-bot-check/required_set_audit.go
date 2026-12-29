@@ -44,7 +44,8 @@ func (a *requiredSetAudit) bind(root evidence.Value) error {
 	t := root.Field("target")
 	a.target = requiredSetTarget{
 		RulesetID: t.Field("ruleset_id").Positive(), Branch: t.Field("branch").Text(),
-		Workflow: t.Field("workflow").Text(), CIAppID: t.Field("ci_app_id").Positive(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
+		Workflow: t.Field("workflow").Text(), ReportJob: t.Field("report_job").OptionalText(),
+		CIAppID: t.Field("ci_app_id").Positive(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
 	}
 	if err := a.target.checkInputs(); err != nil {
 		return err
@@ -526,6 +527,7 @@ func (a requiredSetAudit) checkReplayFlags(supplied map[string]string) error {
 	t := a.target
 	for _, flag := range []struct{ name, recorded string }{
 		{"ruleset-id", strconv.FormatInt(t.RulesetID, 10)}, {"branch", t.Branch}, {"workflow", t.Workflow},
+		{"report-job", t.ReportJob},
 		{"ci-app-id", strconv.FormatInt(t.CIAppID, 10)}, {"merge-bot-app-id", strconv.FormatInt(t.MergeBotAppID, 10)},
 	} {
 		if value, explicit := supplied[flag.name]; explicit && value != flag.recorded {
