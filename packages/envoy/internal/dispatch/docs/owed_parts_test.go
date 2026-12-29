@@ -36,7 +36,7 @@ func appendOne(t *testing.T, p *PgVersioned, room string, update BrowserUpdate) 
 	return version
 }
 
-func requireOwed(t *testing.T, p *PgVersioned, room, when string, ranges, deletes []guardedRange) {
+func requireSenderHeldRanges(t *testing.T, p *PgVersioned, room, when string, ranges, deletes []guardedRange) {
 	t.Helper()
 	loaded, err := loadRoomHistory(context.Background(), p, room)
 	if err != nil {
@@ -99,12 +99,12 @@ func TestAPartThatItsSenderKeepsStaysWithItsMessage(t *testing.T) {
 	ctx := context.Background()
 	s := storeSavedStart(t)
 	requireStoredMessages(t, s.p, s.room, "after the start is saved,", s.stored)
-	requireOwed(t, s.p, s.room, "after the start is saved,", s.stored.ranges, s.stored.deletes)
+	requireSenderHeldRanges(t, s.p, s.room, "after the start is saved,", s.stored.ranges, s.stored.deletes)
 
 	later, after := s.laterPartWaits(t)
 	row := appendOne(t, s.p, s.room, later)
 	requireStoredMessages(t, s.p, s.room, "after a later part waits,", after)
-	requireOwed(t, s.p, s.room, "after a later part waits,", s.second, s.stored.deletes)
+	requireSenderHeldRanges(t, s.p, s.room, "after a later part waits,", s.second, s.stored.deletes)
 
 	stale := NewPgVersioned(storetest.SecondProcess(t, s.db))
 	if _, err := stale.AppendUpdatesWithCredit(ctx, s.room, []BrowserUpdate{later}); !errors.Is(err, ErrRoomBehindHead) {
@@ -117,7 +117,7 @@ func TestAPartThatItsSenderKeepsStaysWithItsMessage(t *testing.T) {
 		t.Fatalf("the compaction left %d rows, want one above version %d", len(rows), row)
 	}
 	requireStoredMessages(t, s.p, s.room, "after the compaction,", after)
-	requireOwed(t, s.p, s.room, "after the compaction,", s.second, s.stored.deletes)
+	requireSenderHeldRanges(t, s.p, s.room, "after the compaction,", s.second, s.stored.deletes)
 
 	done := after
 	done.ranges, done.before = nil, &after
@@ -150,7 +150,7 @@ func TestALaterPartThatARollbackRemovesIsItsSendersAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireStoredMessages(t, s.p, s.room, "after the rollback,", s.stored)
-	requireOwed(t, s.p, s.room, "after the rollback,", s.stored.ranges, s.stored.deletes)
+	requireSenderHeldRanges(t, s.p, s.room, "after the rollback,", s.stored.ranges, s.stored.deletes)
 }
 
 func TestAPartThatItsSenderKeepsIsNotReadWithoutSizes(t *testing.T) {

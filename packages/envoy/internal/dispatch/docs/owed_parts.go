@@ -388,11 +388,13 @@ func (s *Service) refuseMessages(room string, judge *roomRendering, messages []*
 		}
 	}
 	judge.messages.mu.Unlock()
+	// A frame that finds one of these clients refused has to find the write that it waits for too.
+	write := judge.instance.beginRefusal(slices.Concat(decision.items, rest))
 	judge.knowRefused(decision.items, decision.cause)
 	pairs := refusedClientClocks(decision.items)
 	judge.knowRefused(rest, &refusedSuffixError{pairs: pairs, tooLarge: judge.refusedForSize(pairs)})
 	judge.dropRefused(slices.Concat(decision.items, rest))
-	return s.storeRefusal(room, decision)
+	return s.storeRefusal(room, write, decision)
 }
 
 // landingLosses is what the attempts of one landing refuse beside the items that each names. The

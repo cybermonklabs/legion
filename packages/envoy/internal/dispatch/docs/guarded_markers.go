@@ -648,7 +648,7 @@ func stateWithGuarded(state []byte, guarded guardedPart, maxPending int) ([]byte
 	return crdt.EncodeStateAsUpdateV1(doc, nil), nil
 }
 
-// The append reads refusals only after acquiring the same durable room lock as RefuseGuarded. It
+// The append reads refusals only after acquiring the same durable room lock as refuseDecided. It
 // answers, beside the version, the refused suffixes that read found the update holds a struct of,
 // each client with the first clock of its refused suffix, sorted by client, which the append cut
 // out (cutRefusedGuards): a version of 0 with suffixes is an update the cut left nothing of. The
@@ -1130,11 +1130,6 @@ type storedRefusal struct {
 	// ones among them that it holds for size.
 	refused  []crdt.ID
 	tooLarge []crdt.ClientID
-}
-
-func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) (won, refused []crdt.ID, err error) {
-	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
-	return stored.won, stored.refused, err
 }
 
 // refuseDecided stores decision in one transaction, under the same advisory lock as the appends. With

@@ -305,8 +305,6 @@ func (s *Service) refusePageUpdate(info websocket.PeerUpdateInfo, answer error) 
 	var decided *decidedRefusal
 	if errors.As(err, &decided) {
 		if err := <-decided.stored; err != nil {
-			// Nothing stored shows this refusal, so the page keeps its edit and the room starts again.
-			s.failInstance(info.Room, s.instanceOf(info.Doc), err)
 			return fmt.Errorf("store the refusal of a page's document update: %w", err)
 		}
 	}
@@ -370,15 +368,69 @@ func refusalLogFields(err error, client uint64) (block, typ, inserted, rule stri
 	return "", "", "", ""
 }
 
-func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
-	s.storeRefusal(room, refusalDecision{items: slices.Clone(items), cause: cause})
+type refusalWrite struct {
+	instance *roomInstance
+	clients  map[crdt.ClientID]uint64
+	ended    chan struct{}
 }
 
-// storeRefusal stores decision, and what it returns answers once that has ended.
-func (s *Service) storeRefusal(room string, decision refusalDecision) <-chan error {
+func (instance *roomInstance) beginRefusal(items []crdt.ID) *refusalWrite {
+	write := &refusalWrite{instance: instance, clients: refusedClocks(items), ended: make(chan struct{})}
+	if instance != nil {
+		instance.refusedMu.Lock()
+		defer instance.refusedMu.Unlock()
+		instance.refusing = append(instance.refusing, write)
+	}
+	return write
+}
+
+func (write *refusalWrite) end() {
+	if instance := write.instance; instance != nil {
+		instance.refusedMu.Lock()
+		instance.refusing = slices.DeleteFunc(instance.refusing, func(other *refusalWrite) bool { return other == write })
+		instance.refusedMu.Unlock()
+	}
+	close(write.ended)
+}
+
+func (instance *roomInstance) awaitRefusals(pairs [][2]uint64) error {
+	if instance == nil {
+		return nil
+	}
+	instance.refusedMu.Lock()
+	writes := slices.Clone(instance.refusing)
+	instance.refusedMu.Unlock()
+	for _, write := range writes {
+		if slices.ContainsFunc(pairs, func(pair [2]uint64) bool {
+			_, refuses := write.clients[crdt.ClientID(pair[0])]
+			return refuses
+		}) {
+			<-write.ended
+		}
+	}
+	return instance.deliveryFailure()
+}
+
+func (s *Service) failRefusal(room string, instance *roomInstance, cause error) {
+	if instance == nil {
+		return
+	}
+	// A load can refuse a part before its room is ready, and failInstance fails only a ready room. The
+	// hold is only the wait for that, so its error changes nothing here.
+	_ = s.srv.LookupRoom(room).WithHold(context.Background(), func(*websocket.RoomHold) error { return nil })
+	s.failInstance(room, instance, cause)
+}
+
+// storeRefusal stores decision, and what it returns answers once that has ended. A refusal that is
+// not stored fails the instance before write ends, so a frame that waits for write finds the failure.
+func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusalDecision) <-chan error {
 	done := make(chan error, 1)
 	if !s.admit(&s.refusals) {
-		done <- fmt.Errorf("%w: the document service is closing", ErrServiceUnavailable)
+		err := fmt.Errorf("%w: the document service is closing", ErrServiceUnavailable)
+		// The caller can hold the document's lock, under which failRefusal could wait for ever.
+		write.instance.failDelivery(err)
+		write.end()
+		done <- err
 		return done
 	}
 	go func() {
@@ -387,10 +439,12 @@ func (s *Service) storeRefusal(room string, decision refusalDecision) <-chan err
 			s.beforeGuardedRefusal(room)
 		}
 		stored, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision)
-		done <- err
 		if err != nil {
+			s.failRefusal(room, write.instance, err)
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
+		write.end()
+		done <- err
 		cause, direct := decision.cause, refusedClocks(decision.items)
 		var again *refusedSuffixError
 		withAnother := errors.As(cause, &again)
@@ -532,6 +586,11 @@ func (s *Service) refuseRefusedSuffixes(info websocket.PeerUpdateInfo) error {
 }
 
 func (s *Service) refusedSuffixClose(info websocket.PeerUpdateInfo, pairs [][2]uint64) *websocket.PeerClose {
+	// A page deletes the edit that it is told is refused, so it is told only of a stored refusal.
+	if s.instanceOf(info.Doc).awaitRefusals(pairs) != nil {
+		code, reason := storeHoldClose{}.CloseCode()
+		return &websocket.PeerClose{Code: code, Reason: reason}
+	}
 	payload, _ := json.Marshal(pairs)
 	s.log().Info("dispatch: refused a page's document update of a suffix the document refused",
 		"room", info.Room, "client", pairs[0][0], "from_clock", pairs[0][1])

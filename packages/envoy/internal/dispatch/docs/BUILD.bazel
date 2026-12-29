@@ -400,6 +400,7 @@ go_test(
         "guarded_cut_receipt_test.go",
         "guarded_markers_test.go",
         "guarded_message_size_test.go",
+        "guarded_refusal_preservation_test.go",
         "history_fold_test.go",
         "hold_timings_test.go",
         "indexed_document_write_test.go",

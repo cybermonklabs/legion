@@ -120,11 +120,42 @@ func (p factsPair) openDocument(t *testing.T, through factsProcess, title string
 		spec.WriteString(paragraph)
 	}
 	spec.WriteString(strings.Repeat("w", size-spec.Len()-1) + "\n")
-	_, id = through.createIssueIn(t, p.project, title, spec.String())
+	paragraphs := strings.Split(strings.TrimSuffix(spec.String(), "\n"), "\n\n")
+	_, id = through.createIssueIn(t, p.project, title, paragraphs[0]+"\n")
+	page := checkedPageRoom(t, through.dispatchProcess, id)
+	const fixtureClient crdt.ClientID = 1000
+	writer := checkedPageCopy(t, crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, page), nil), fixtureClient)
+	other := p.off
+	if !through.records {
+		other = p.on
+	}
+	observer := checkedPageRoom(t, other.dispatchProcess, id)
+	fragment := writer.GetXmlFragment("prosemirror")
+	for start := 1; start < len(paragraphs); start += 64 {
+		update := docspeer.Transact(writer, func(txn *crdt.Transaction) {
+			for _, text := range paragraphs[start:min(start+64, len(paragraphs))] {
+				paragraph, run := crdt.NewYXmlElement("paragraph"), crdt.NewYXmlText()
+				fragment.InsertElement(txn, fragment.Len(), paragraph)
+				paragraph.InsertText(txn, 0, run)
+				run.Insert(txn, 0, text, nil)
+			}
+		})
+		sendFactsUpdate(t, page, "the fixture's next paragraphs", update)
+		want := writer.StateVector()[fixtureClient]
+		testwait.Until(t, "the other process to hold the fixture's next paragraphs", func() (uint64, bool) {
+			clock := observer.Doc.StateVector()[fixtureClient]
+			return clock, clock == want
+		})
+	}
+	final := checkedPageRoomDoc(t, observer)
+	requireCheckedPageSame(t, final, writer, "the other process's completed fixture")
+	if got := other.documentText(t, id); got != spec.String() {
+		t.Fatalf("the completed fixture's Markdown differs from the intended %d-byte document: got %d bytes", spec.Len(), len(got))
+	}
 	if got := len(through.documentText(t, id)); got < size-100 || got > size+100 {
 		t.Fatalf("the document's text is %d bytes, want about %d", got, size)
 	}
-	return id, crdt.EncodeStateAsUpdateV1(checkedPageRoomDoc(t, checkedPageRoom(t, through.dispatchProcess, id)), nil)
+	return id, crdt.EncodeStateAsUpdateV1(final, nil)
 }
 
 func factsParagraph(t *testing.T, state []byte, client crdt.ClientID, text string) []byte {

@@ -27,6 +27,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func (p *PgVersioned) RefuseGuarded(ctx context.Context, room string, items []crdt.ID, cause error) (won, refused []crdt.ID, err error) {
+	stored, err := p.refuseDecided(ctx, room, refusalDecision{items: items, cause: cause})
+	return stored.won, stored.refused, err
+}
+
+func (s *Service) refuseGuardedLater(room string, items []crdt.ID, cause error) {
+	s.storeRefusal(room, s.liveInstance(room).beginRefusal(items), refusalDecision{items: slices.Clone(items), cause: cause})
+}
+
 type guardedHistory struct {
 	base, predecessor, update, later []byte
 	client                           crdt.ClientID
@@ -749,11 +758,6 @@ func TestARefusalRemovesTheRefusedPartFromEveryRowCheckpointAndSnapshot(t *testi
 	}
 }
 
-// Two processes judge one guarded part, and the one whose insert of
-// the refusal loses still learns the refusal the winner committed (RefuseGuarded's refused, which
-// refuseGuardedLater adds to the room's instance won or not). Its room then refuses a later frame
-// of the refused client at once, with the refusal message, rather than take it as guarded, cut it
-// at its append and close the page with no message.
 func TestTheProcessThatLosesARefusalRefusesALaterFrameOfTheClientAtOnce(t *testing.T) {
 	t.Parallel()
 	db, _, room, f := storeGuardedHistory(t, true, false)

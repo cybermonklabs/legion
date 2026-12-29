@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -171,24 +172,60 @@ func openRoomRefusedElsewhere(t *testing.T, f guardedHistory, before bool, serve
 	return database, room, service, server.URL
 }
 
-// A refusal another process committed is one the room's instance
-// does not know, so a frame of the refused client's later suffix is guarded and its append cuts
-// it: to nothing, or in part where the frame also carries another client's valid V, which the
-// append stores. The page's frame just before it integrates, so ygo's own wait holds the cut
-// frame's answer for that frame's lingering store when the appender returns. The cut frame gets no
-// 1 either way; sent alone, its answer waits for nothing else. Each row runs in
-// both of parkedAnswerModes.
+type heldRefusalWrite struct {
+	reached <-chan struct{}
+	written <-chan error
+	release func()
+}
+
+func holdRefusalWrite(t *testing.T, service *Service) heldRefusalWrite {
+	t.Helper()
+	reached, let, written := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	reach, release := sync.OnceFunc(func() { close(reached) }), sync.OnceFunc(func() { close(let) })
+	testcleanup.Add(t, release)
+	service.beforeGuardedRefusal = func(string) {
+		reach()
+		<-let
+	}
+	service.afterGuardedRefusal = func(_ string, _ []crdt.ID, err error) { written <- err }
+	return heldRefusalWrite{reached: reached, written: written, release: release}
+}
+
+func (w heldRefusalWrite) requireEndOnlyAfter(t *testing.T, page *statusFramePage) {
+	t.Helper()
+	testwait.Receive(t, "the refusal to reach its durable write", w.reached)
+	ended := make(chan struct{}, 1)
+	go func() {
+		defer func() { ended <- struct{}{} }()
+		page.readToTheEnd("the end of the socket whose refusal is written")
+	}()
+	testwait.Quiet(t, "the end of the socket before its refusal is stored", ended, time.Second,
+		"a socket that waits for the write changes nothing that a test can read")
+	w.release()
+	testwait.Receive(t, "the end of the socket after the write", ended)
+}
+
+func requireRefusedClients(t *testing.T, database *store.Store, room string, want map[crdt.ClientID]uint64) {
+	t.Helper()
+	refused, _, err := readRefusedSuffixes(context.Background(), database.Pool, room)
+	if err != nil || !maps.Equal(refused, want) {
+		t.Fatalf("the database holds the refused clients %v (%v), want %v", refused, err, want)
+	}
+}
+
 func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
 	t.Parallel()
 	type cutRow struct {
-		name               string
-		lingering, partial bool
+		name                            string
+		lingering, partial, held, fails bool
 	}
 	for _, mode := range parkedAnswerModes {
 		for _, row := range []cutRow{
-			{"a frame cut to nothing sent alone", false, false},
-			{"a frame cut to nothing behind a lingering frame", true, false},
-			{"a frame cut in part behind a lingering frame", true, true},
+			{name: "a frame cut to nothing sent alone"},
+			{name: "a frame cut to nothing behind a lingering frame", lingering: true},
+			{name: "a frame cut in part behind a lingering frame", lingering: true, partial: true},
+			{name: "a frame cut in part while the refusal of its rest is written", partial: true, held: true},
+			{name: "a frame cut in part whose refusal of its rest is not stored", partial: true, held: true, fails: true},
 		} {
 			t.Run(row.name+", "+mode.name, func(t *testing.T) {
 				t.Parallel()
@@ -207,6 +244,14 @@ func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				var write heldRefusalWrite
+				if row.held {
+					write = holdRefusalWrite(t, service)
+				}
+				if row.fails {
+					failTheFirstRefusalWrite(t, sizeRoom{service: service, room: room})
+				}
+				live := service.srv.GetDoc(room)
 				page := dialWritableStatusFramePage(t, url, room)
 				page.handshake()
 				cut := len(page.statuses)
@@ -217,8 +262,38 @@ func TestACutFrameBehindALingeringFrameGetsNoOne(t *testing.T) {
 					cut++ // the lingering frame's own answer may be 1: its edit is stored
 				}
 				page.sendSync(ygsync.EncodeUpdate(frame))
+				if row.held {
+					write.requireEndOnlyAfter(t, page)
+				}
+				if row.fails {
+					if err := testwait.Receive(t, "the failed refusal of the rest", write.written); err == nil {
+						t.Fatal("the refusal of the rest was stored, want its write to fail")
+					}
+					requireEditKept(t, page, cut)
+					if closed, _ := page.closeFrame(); closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
+						t.Fatalf("the page whose refusal was not stored ended with %v, want the store-hold close", page.ended)
+					}
+					requireRefusedClients(t, database, room, map[crdt.ClientID]uint64{f.client: f.clock})
+					awaitRecovered(t, service, room)
+					if service.srv.GetDoc(room) == live {
+						t.Fatal("the room stays open after a refusal that no store holds")
+					}
+					return
+				}
 				ended := page.readUntilEndWithin(20 * time.Second)
 				requireNoOneFor(t, page, cut, ended, "the frame of the refused suffix")
+				if row.held {
+					if err := testwait.Receive(t, "the refusal of the rest", write.written); err != nil {
+						t.Fatal(err)
+					}
+					requireRefusedClients(t, database, room, map[crdt.ClientID]uint64{f.client: f.clock, 74: 0})
+					again := dialWritableStatusFramePage(t, url, room)
+					again.handshake()
+					again.sendSync(ygsync.EncodeUpdate(frame))
+					again.readToTheEnd("the cut frame sent again")
+					requireSizeClose(t, again, "the cut frame again", contracts.DocumentUpdateRefusedCloseReason,
+						[][2]uint64{{uint64(f.client), f.clock}, {74, 0}})
+				}
 				waitForLandedAppends(t, service, room)
 				for _, stored := range storedRows(t, database, room) {
 					requireGuardedClient(t, stored.update, f.client, f.clock, false)

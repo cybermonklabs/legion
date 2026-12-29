@@ -141,6 +141,7 @@ func (s *Service) refuseCutSenders(flush *RoomFlush) {
 
 func (s *Service) refuseCutSender(room string, instance *roomInstance, admission *schemaAdmission, origin any, record *messageRecord, cut [][2]uint64) {
 	rendering := s.renderingOf(s.srv.GetDoc(room))
+	var stored <-chan error
 	if rendering != nil {
 		_, tooLarge, err := readRefusedSuffixes(context.Background(), s.store.Pool, room)
 		if err != nil {
@@ -153,7 +154,7 @@ func (s *Service) refuseCutSender(room string, instance *roomInstance, admission
 		}
 		message, rest := rendering.cutMessage(record, cut)
 		if messages := rendering.refusedBy(items, message); len(messages) > 0 {
-			s.refuseMessages(room, rendering, messages,
+			stored = s.refuseMessages(room, rendering, messages,
 				refusalDecision{items: items, cause: &refusedSuffixError{pairs: cut, tooLarge: rendering.refusedForSize(cut)}, rest: rest})
 		}
 	}
@@ -161,6 +162,9 @@ func (s *Service) refuseCutSender(room string, instance *roomInstance, admission
 		instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
 	}
 	instance.refuseSender(admission)
+	if stored != nil && <-stored != nil {
+		return
+	}
 	s.srv.ClosePeer(origin, contracts.DocumentTooLargeCloseCode, refusalReason(admission, rendering.refusedForSize(cut)))
 }
 

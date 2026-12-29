@@ -598,6 +598,8 @@ func TestARefusedWaitingMessageCannotReturnBeforeItsRefusalIsStored(t *testing.T
 	supplier.sendOwnEdit(predecessor)
 	testwait.Receive(t, "the refusal waiting before its database write", blocked)
 	replay.sendOwnEdit(first)
+	testwait.Span(t, time.Second, "a frame that waits for the refusal's write changes nothing that a test can read")
+	unblock()
 	if !replay.readUntilWithin(resyncWait, func() bool { return replay.ended != nil }) {
 		t.Fatal("a piece of the refused message was admitted while its database marker waited")
 	}
@@ -605,7 +607,6 @@ func TestARefusedWaitingMessageCannotReturnBeforeItsRefusalIsStored(t *testing.T
 	if got := r.text(t); got != "before\n\nEarlier.\n" {
 		t.Fatalf("the refused message returned before its marker was stored: %q", got)
 	}
-	unblock()
 }
 
 func TestAMessageRefusedForAnEarlierSizeRefusalKeepsThatReasonForItsOtherClients(t *testing.T) {

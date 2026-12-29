@@ -22,6 +22,7 @@ type roomInstance struct {
 	retired   map[crdt.ClientID]struct{}
 	refusedMu sync.Mutex
 	refused   map[crdt.ClientID]uint64
+	refusing  []*refusalWrite
 
 	refusedAppendClose atomic.Uint32
 

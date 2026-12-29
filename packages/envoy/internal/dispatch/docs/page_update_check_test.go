@@ -1447,39 +1447,153 @@ func (r refusalBeforeItsWrite) requireNothingRefusedStored(t *testing.T) {
 	}
 }
 
+func (r refusalBeforeItsWrite) requireRefusalWritten(t *testing.T, what string) {
+	t.Helper()
+	result := testwait.Receive(t, what, r.written)
+	if got := refusedClientClocks(result.won); result.err != nil || !reflect.DeepEqual(got, r.want) {
+		t.Fatalf("%s is %v, %v, want %v", what, got, result.err, r.want)
+	}
+}
+
+func (r refusalBeforeItsWrite) failTheWrite(t *testing.T) {
+	t.Helper()
+	failTheFirstRefusalWrite(t, sizeRoom{service: r.service, room: r.room})
+}
+
+func (r refusalBeforeItsWrite) load(t *testing.T) {
+	t.Helper()
+	if err := r.service.warmLiveDocument(context.Background(), r.room); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r refusalBeforeItsWrite) inAnotherProcess(t *testing.T) refusalBeforeItsWrite {
+	t.Helper()
+	service, written := newTestServiceOn(t, storetest.SecondProcess(t, r.database)), make(chan guardedRefusalResult, 1)
+	service.settle = time.Hour
+	service.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { written <- guardedRefusalResult{won, err} }
+	r.service, r.url, r.written = service, newTestServer(t, service).URL, written
+	return r
+}
+
 func TestAFrameBetweenARefusalAndItsDurableWriteIsRefused(t *testing.T) {
 	t.Parallel()
-	r := holdARefusalsWrite(t)
-	if !reflect.DeepEqual(r.observed, r.want) {
-		t.Fatalf("the refused landing's observer found the room refusing %v, want %v", r.observed, r.want)
-	}
-	r.requireStoredRefusals(t, "before the durable write", 0)
+	for _, fails := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the durable write fails=%t", fails), func(t *testing.T) {
+			t.Parallel()
+			r := holdARefusalsWrite(t)
+			if !reflect.DeepEqual(r.observed, r.want) {
+				t.Fatalf("the refused landing's observer found the room refusing %v, want %v", r.observed, r.want)
+			}
+			if fails {
+				r.failTheWrite(t)
+			}
 
-	again := dialWritableStatusFramePage(t, r.url, r.room)
-	again.handshake()
-	answered := len(again.statuses)
-	again.sendSync(ygsync.EncodeUpdate(r.history.update))
-	again.readToTheEnd("the refused edit sent again before the durable write")
-	requireRefusedUpdateClose(t, again, answered)
-	requireRefusalMessage(t, again, r.history.client, r.history.clock)
+			var pages [2]*statusFramePage
+			var answered [len(pages)]int
+			ended := make(chan struct{}, len(pages))
+			for index := range pages {
+				page := dialWritableStatusFramePage(t, r.url, r.room)
+				page.handshake()
+				pages[index], answered[index] = page, len(page.statuses)
+				page.sendSync(ygsync.EncodeUpdate(r.history.update))
+				go func() {
+					defer func() { ended <- struct{}{} }()
+					page.readToTheEnd("the refused edit sent again before the durable write")
+				}()
+			}
+			testwait.Quiet(t, "the end of a page that sent the refused edit again before the durable write", ended, time.Second,
+				"a frame that waits for the write changes nothing that a test can read")
+			other := dialWritableStatusFramePage(t, r.url, r.room)
+			other.handshake()
+			requireSaved(t, other, "an edit of a client that nothing refused", insertedByAnotherClient(t, r.history, 73, " again"))
+			r.requireStoredRefusals(t, "before the durable write was let go", 0)
 
-	other := dialWritableStatusFramePage(t, r.url, r.room)
-	other.handshake()
-	answered = len(other.statuses)
-	other.sendSync(ygsync.EncodeUpdate(insertedByAnotherClient(t, r.history, 73, " again")))
-	other.readUntil("the other client's answer", func() bool { return len(other.statuses) == answered+1 })
-	if other.statuses[answered] != 1 {
-		t.Fatalf("an edit of a client that nothing refused was answered %d, want 1", other.statuses[answered])
+			r.release()
+			if fails {
+				if result := testwait.Receive(t, "the failed durable refusal", r.written); result.err == nil {
+					t.Fatalf("the durable refusal won %v, want its write to fail", result.won)
+				}
+			} else {
+				r.requireRefusalWritten(t, "the durable refusal")
+			}
+			for range pages {
+				testwait.Receive(t, "the end of each page that sent the refused edit again", ended)
+			}
+			for index, page := range pages {
+				if fails {
+					requireEditKept(t, page, answered[index])
+					continue
+				}
+				requireRefusedUpdateClose(t, page, answered[index])
+				requireRefusalMessage(t, page, r.history.client, r.history.clock)
+			}
+			if fails {
+				r.requireStoredRefusals(t, "after the failed write", 0)
+				awaitRecovered(t, r.service, r.room)
+				r.load(t)
+				r.requireRefusalWritten(t, "the next load's durable refusal")
+			}
+			waitForLandedAppends(t, r.service, r.room)
+			r.requireNothingRefusedStored(t)
+		})
 	}
+}
 
-	r.requireStoredRefusals(t, "before the durable write was let go", 0)
-	r.release()
-	result := testwait.Receive(t, "the durable refusal", r.written)
-	if got := refusedClientClocks(result.won); result.err != nil || !reflect.DeepEqual(got, r.want) {
-		t.Fatalf("the durable refusal is %v, %v, want %v", got, result.err, r.want)
+func TestALandingsRefusalThatIsNotStoredStartsItsRoomAgain(t *testing.T) {
+	t.Parallel()
+	const earlier crdt.ClientID = 75
+	for _, loading := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the write fails while the room loads=%t", loading), func(t *testing.T) {
+			t.Parallel()
+			r := holdARefusalsWrite(t)
+			waitForLandedAppends(t, r.service, r.room)
+			if _, err := r.database.Pool.Exec(context.Background(), `
+				insert into doc_refused_clients (artifact_id, client, from_clock, cause) values ($1, $2, 0, 'membership')
+			`, r.room, int64(earlier)); err != nil {
+				t.Fatal(err)
+			}
+			r.failTheWrite(t)
+			var decided *crdt.Doc
+			if loading {
+				r = r.inAnotherProcess(t)
+				ready := r.service.srv.OnRoomReady
+				r.service.srv.OnRoomReady = func(room string, live *crdt.Doc) {
+					if decided == nil {
+						decided = live
+					}
+					ready(room, live)
+					// The room is not ready before this returns, so the write ends first.
+					testwait.Pause(time.Second)
+				}
+				r.load(t)
+			} else {
+				decided = r.service.srv.GetDoc(r.room)
+				r.release()
+			}
+			if result := testwait.Receive(t, "the failed refusal of the landing", r.written); result.err == nil {
+				t.Fatalf("the landing's refusal won %v, want its write to fail", result.won)
+			}
+			awaitRecovered(t, r.service, r.room)
+			if r.service.srv.GetDoc(r.room) == decided {
+				t.Fatal("the room stays open after a refusal that no store holds")
+			}
+			r.requireStoredRefusals(t, "after the failed write", 1)
+
+			r.load(t)
+			r.requireRefusalWritten(t, "the next load's durable refusal")
+			waitForLandedAppends(t, r.service, r.room)
+			r.requireNothingRefusedStored(t)
+			r.requireStoredRefusals(t, "after the next load", 1+len(r.want))
+			page := dialWritableStatusFramePage(t, r.url, r.room)
+			page.handshake()
+			answered := len(page.statuses)
+			page.sendSync(ygsync.EncodeUpdate(insertedByAnotherClient(t, r.history, earlier, " earlier")))
+			page.readToTheEnd("the edit that an earlier refusal refuses")
+			requireRefusedUpdateClose(t, page, answered)
+			requireRefusalMessage(t, page, earlier, 0)
+		})
 	}
-	waitForLandedAppends(t, r.service, r.room)
-	r.requireNothingRefusedStored(t)
 }
 
 func TestARefusalLostBeforeItsDurableWriteIsMadeAgainByTheNextLoad(t *testing.T) {
@@ -1488,17 +1602,9 @@ func TestARefusalLostBeforeItsDurableWriteIsMadeAgainByTheNextLoad(t *testing.T)
 	waitForLandedAppends(t, r.service, r.room)
 	r.requireStoredRefusals(t, "before the next load", 0)
 
-	next := newTestServiceOn(t, storetest.SecondProcess(t, r.database))
-	next.settle = time.Hour
-	written := make(chan guardedRefusalResult, 1)
-	next.afterGuardedRefusal = func(_ string, won []crdt.ID, err error) { written <- guardedRefusalResult{won, err} }
-	if err := next.warmLiveDocument(context.Background(), r.room); err != nil {
-		t.Fatal(err)
-	}
-	result := testwait.Receive(t, "the next load's durable refusal", written)
-	if got := refusedClientClocks(result.won); result.err != nil || !reflect.DeepEqual(got, r.want) {
-		t.Fatalf("the next load's durable refusal is %v, %v, want %v", got, result.err, r.want)
-	}
+	next := r.inAnotherProcess(t)
+	next.load(t)
+	next.requireRefusalWritten(t, "the next load's durable refusal")
 	r.requireNothingRefusedStored(t)
 
 	r.release()
