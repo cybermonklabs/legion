@@ -5,15 +5,6 @@ see `scored-runs-contracts.ts`, `parseManifest`).
 This file names the commits each committed patch and each drop text was read from.
 A path in a manifest is relative to the label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
 
-## Forward control labels
-
-Every cut of `forward-accept-return.txt` but one uses bytes that occur once in its target at `f7705423a455c87742034d80b5b62f0f02a56b96`, the first `main` commit after the role rebuild deleted `go/architect-common.md` and `skills/legion-architect`.
-That one, `forward-accept-tool-move.txt`, holds the backward-move tool's sentences as `packages/pi-shared/src/legion-phase-ops.ts` words them since contract entry `20261214162916`, under which the daemon refuses an architect's move that names no task where two or more tasks have a step open.
-Each input contains the exact bytes to remove once from the manifest's target.
-Inline cuts preserve their boundary spaces.
-Line cuts include their newline where needed.
-Code cuts also remove string concatenation or format arguments that belong to the removed text.
-
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
 - The change's head: the merge of approved head `e5f2c713310099832fbf73e2d2c3c138c355491b`
@@ -92,32 +83,11 @@ and the Job would stop building E's tree.
 
 ## The owner-cases arms of v-guidance-walk (`controls/owner-cases-D.txt`, `controls/owner-cases-E.txt`)
 
-The E text was read at `f7705423a455c87742034d80b5b62f0f02a56b96`, and the D text where its bullet names `dispatch plans --project <PROJECT>`; each occurs once there, and each line number is the text's line there.
+The role rebuild deleted `skills/legion-architect` and `packages/daemon/internal/prompts/go/architect-common.md`, which these arms took their texts from.
+Its owner's role text, `packages/daemon/internal/prompts/roles/architect.md`, carries both behaviors in one bullet each, and each arm takes that bullet out.
+The E text was read from that file at `f7705423a455c87742034d80b5b62f0f02a56b96`, and the D text where its bullet names `dispatch plans --project <PROJECT>`; each occurs once there, and each line number is the text's line there.
 
 | Drop text | Its file | What it takes out | Arms that take it | Count |
 | --- | --- | --- | --- | --- |
 | `owner-cases-D-lessons.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**Lessons from earlier plans.** Read how the plans of similar issues went (`dispatch plans --project <PROJECT>`) before you choose the steps. …" (line 44) | D | 1 |
 | `owner-cases-E-agent-choice.txt` | `packages/daemon/internal/prompts/roles/architect.md` | the bullet "**An agent for every step.** Write each choice and its reason in the task's text. …" (line 42) | E | 1 |
-
-## Controller step 3 (`controls/controller-p0-base-step3.txt`)
-
-`replace` requires the #6622 text to occur exactly once; a checkout without that text cannot produce the control.
-
-| Frozen file | Commit | Git blob |
-| --- | --- | --- |
-| `controls/pr-6622-head/backlog-stewardship.md` | `ce99be98dcbd2ceae36e76297026805755e6283b` | `0b46eb5467602384408becfd67cdad5a6dca2fc7` |
-| `controls/pr-6622-base/backlog-stewardship.md` | `1862d4ccadf1c47abff48f41908be40651582d89` | `4e183bcf8912b75780634fee5814ab103e874277` |
-
-In a repository holding those commits, read the full files and extract step 3 up to, but not including, step 4.
-Keep the final newline of step 3.
-
-```bash
-file=skills/legion-controller/references/backlog-stewardship.md
-git show "ce99be98dcbd2ceae36e76297026805755e6283b:$file"
-git show "1862d4ccadf1c47abff48f41908be40651582d89:$file"
-```
-
-| Replacement text under `controls/replaces/` | SHA-256 |
-| --- | --- |
-| `controller-p0-step3-6622.md` | `83f9e6c5bacdf801b11698a1a224275000e188a7ce3f5d7bf4e125cab3652fa6` |
-| `controller-p0-step3-base.md` | `b12e9eb772b9d38335ed79711631a30e5bb91563026fdd1e74d712aeb2cdb6ad` |

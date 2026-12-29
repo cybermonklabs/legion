@@ -32,12 +32,15 @@ bun run build
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
 binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; the
 tmux place test's row in a pane (`extensions/tmux-place-omp.test.ts`) also needs `LEGION_TEST_TMUX`,
-the tmux it runs and reads the layout of. On GitHub
+the tmux it runs and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the
+old form). On GitHub
 Actions they never skip. `bun run test:omp` runs them in one process, under the one
 `--timeout 50000` and the row-deadline preload.
 `bun run test:omp-long` keeps the full acceptance windows: 90 s after the turn and 10 s after Stop.
 It is a plain script (`test/live-stop-long-session-full.ts`), not a test file: it runs the same case
-and checks, and exits 0 on a pass, 1 on a failure, and 2 when either variable is unset.
+and checks, and exits 0 on a pass, 1 on a failure, and 2 when either variable is unset. Its waits
+and its own timer share one deadline, 266 s: a wait running at that deadline usually ends the case
+first, as a failure (exit 1), and the timer's exit 124 ends a run stuck outside any wait.
 
 ```sh
 LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun run test:omp
@@ -64,7 +67,8 @@ omp plugin install @sjawhar/pi-envoy
 ```
 
 A Legion deployment installs
-`@sjawhar/pi-legion` as well (`packages/pi-legion/README.md`).
+`@sjawhar/pi-legion` as well (`packages/pi-legion/README.md`); the daemon's boot gate refuses a
+pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
@@ -77,7 +81,8 @@ package's one entry, writes the notices, stages this package's skills into `dist
 and takes group and other write from every
 path the pack ships (each `files` entry, the manifest and the root's README and licence files),
 so the tarball's modes do not depend on the packer's umask. The published manifest exposes
-`dist/envoy.js` for `omp.extensions`, while the committed
+`dist/envoy.js` for `omp.extensions` (only `omp.skills` ships as committed, since `dist/skills` is
+its path in both a repo checkout after the prepack and the published tarball), while the committed
 manifest keeps the TypeScript entry for repo checkouts. In `.github/workflows/release.yaml`, the
 `pi_envoy_build` job rewrites the manifest before `bun pm pack` and uploads the tarball (its tree
 is discarded, nothing is restored); the `publish` job publishes that tarball, and nothing commits
