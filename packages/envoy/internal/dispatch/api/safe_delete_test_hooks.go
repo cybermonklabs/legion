@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -197,20 +198,18 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	err = refuseMissingIssue(ctx, tx, key)
-	if err == nil {
-		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
-	}
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		err := refuseMissingIssue(ctx, tx, key)
+		if err == nil {
+			_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
+		}
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return
 	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	event, err := s.appendEvent(ctx, tx, issueOwner(key).event(eventType, actor, payload))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
