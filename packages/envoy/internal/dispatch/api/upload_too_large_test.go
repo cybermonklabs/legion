@@ -27,7 +27,6 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			memory := filestest.NewMemory()
 			handler, database, _ := newTestServer(t, testServerOptions{files: memory, largeFileStorage: setting.value})
 			issue := createArtifactIssue(t, handler)
-			refused := ""
 			for _, version := range []struct{ prefix, code string }{
 				{"/api/v1", "CAP_EXCEEDED"},
 				{"/api/v2", "REQUEST_TOO_LARGE"},
@@ -45,7 +44,6 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 					before := issueArtifactCount(t, database, issue.Key)
 					response := oversizeUpload(t, handler, target, upload.size, upload.keyed)
 					body := decodeBody[struct{ Code, Error string }](t, response)
-					refused = body.Error
 					if response.Code != http.StatusRequestEntityTooLarge || body.Code != version.code || body.Error != setting.want {
 						t.Errorf("%s, %s: status=%d code=%q error=%q, want 413 %s %q", version.prefix, upload.name, response.Code, body.Code, body.Error, version.code, setting.want)
 					}
@@ -61,15 +59,15 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			if stored.Code != http.StatusCreated {
 				t.Fatalf("a file of exactly 25 MiB: status=%d body=%.300s, want 201", stored.Code, stored.Body.String())
 			}
-			limitSet := getAs(t, handler, "/api/v2/limit-set")
+			limitSet := dispatchRequest(t, handler, http.MethodGet, "/api/v2/limit-set", nil, "alice")
 			set := decodeBody[struct {
 				FileBytes    *int64  `json:"file_bytes"`
 				FileTooLarge *string `json:"file_too_large"`
 			}](t, limitSet)
-			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != maxArtifactBlobSize || set.FileTooLarge == nil || *set.FileTooLarge != refused {
-				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), maxArtifactBlobSize, refused)
+			if limitSet.Code != http.StatusOK || set.FileBytes == nil || *set.FileBytes != maxArtifactBlobSize || set.FileTooLarge == nil || *set.FileTooLarge != setting.want {
+				t.Errorf("GET /api/v2/limit-set: status=%d body=%s, want 200 with file_bytes %d and file_too_large %q", limitSet.Code, limitSet.Body.String(), maxArtifactBlobSize, setting.want)
 			}
-			limits := decodeBody[map[string]json.RawMessage](t, getAs(t, handler, "/api/v1/limits"))
+			limits := decodeBody[map[string]json.RawMessage](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/limits", nil, "alice"))
 			for _, member := range []string{"file_bytes", "file_too_large"} {
 				if _, named := limits[member]; named {
 					t.Errorf("GET /api/v1/limits answers %s, which the limit set alone names", member)
@@ -91,15 +89,6 @@ func oversizeUpload(t *testing.T, handler http.Handler, target string, size int,
 	if keyed {
 		request.Header.Set("Idempotency-Key", uuid.NewString())
 	}
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	return response
-}
-
-func getAs(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
-	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, target, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response

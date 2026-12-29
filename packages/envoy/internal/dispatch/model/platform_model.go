@@ -1,9 +1,8 @@
 package model
 
-// DispatchLimits is what GET /api/v1/limits answers, and what GET /api/v2/limit-set answers beside
-// an upload's file cap (DispatchLimitSet): the bounds the server holds a write to, each read from
-// the constant that enforces it. Fields named Units count UTF-16 code units; fields named Bytes
-// count UTF-8 bytes.
+// DispatchLimits is what GET /api/v1/limits answers: the bounds the server holds a write to, each
+// read from the constant that enforces it. Fields named Units count UTF-16 code units; fields named
+// Bytes count UTF-8 bytes.
 type DispatchLimits struct {
 	BlockUnits           int   `json:"block_units"`
 	ItemBlocks           int   `json:"item_blocks"`
