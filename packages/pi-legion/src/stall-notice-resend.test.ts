@@ -894,9 +894,6 @@ test("an overdue notice whose call returns while it is sent again is sent no mor
     },
   ]);
 
-  // Only a token-file identity refuses to send without its credential, so its
-  // failure is the one before which beforeSend never runs; the check after the
-  // wait is then all that sees that the call returned during it.
   const keyDir = brokerFixtures.tempDir();
   writeFileSync(
     path.join(keyDir, "key.pem"),

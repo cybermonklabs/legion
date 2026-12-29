@@ -838,8 +838,6 @@ async function claimPane(options: {
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: "no route" }, { status: 404 });
     }
-    // An answer the client cannot read as stored makes the stall teller send again on real timers,
-    // and that re-send runs into whichever test of this file comes next.
     if (url.pathname === "/v1/messages/publish") {
       const key = String(body?.idempotency_key ?? "");
       return Response.json({

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -450,8 +451,9 @@ func WithLogger(logger *slog.Logger) Option {
 
 // New returns a client for an Envoy listener's HTTP control API. Unless WithHTTPClient names an
 // HTTP client, it builds its own, on a transport of its own (listenerTransport) that keeps
-// listenerIdleConnections idle connections to the listener. That transport is built once every
-// option has run, so its timeouts read the final window, clock and call deadline.
+// listenerIdleConnections idle connections to the listener, each for listenerconn.ClientIdleLimit.
+// That transport is built once every option has run, so its timeouts read the final window, clock and
+// call deadline.
 func New(baseURL string, options ...Option) *Client {
 	client := &Client{
 		baseURL: strings.TrimSuffix(baseURL, "/"),
@@ -477,6 +479,7 @@ const defaultDialKeepAlive = 30 * time.Second
 func (c *Client) listenerTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = listenerIdleConnections
+	transport.IdleConnTimeout = listenerconn.ClientIdleLimit
 	if c.clock != clock.Real() || !c.callDeadline.IsZero() {
 		return transport
 	}
