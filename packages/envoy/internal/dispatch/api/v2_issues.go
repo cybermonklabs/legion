@@ -969,33 +969,37 @@ func (s *server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[issueDecisionsV2Query](r)
-	spec, specFound, err := s.issueSpecDocument(r.Context(), key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	_, decisions, err := s.decisionEntries(r.Context(), s.requestReader(r), key, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	document, err := s.standingDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	reader.resolve()
-	answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
-	if slices.Contains(query.Include, "open_questions") {
-		questions := []askV2{}
-		if specFound {
-			if questions, err = s.openIssueAsksV2(r.Context(), r, key, spec.ID); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
+	answer, _, err := prepareDisplayResponse(r.Context(), func(ctx context.Context, _ pmdoc.Schema) (issueDecisionsV2, error) {
+		attempt := r.WithContext(ctx)
+		spec, specFound, err := s.issueSpecDocument(ctx, key)
+		if err != nil {
+			return issueDecisionsV2{}, err
 		}
-		answer.OpenQuestions = &questions
+		reader := s.readDisplayTrees(ctx, wantsDisplayTrees(attempt))
+		_, decisions, err := s.decisionEntries(ctx, s.requestReader(attempt), key, reader)
+		if err != nil {
+			return issueDecisionsV2{}, err
+		}
+		document, err := s.standingDecisionsDocument(ctx, key)
+		if err != nil {
+			return issueDecisionsV2{}, err
+		}
+		reader.resolve()
+		answer := issueDecisionsV2{page: pageOf(decisions, query.pageQuery), Document: document}
+		if slices.Contains(query.Include, "open_questions") {
+			questions := []askV2{}
+			if specFound {
+				if questions, err = s.openIssueAsksV2(ctx, attempt, key, spec.ID); err != nil {
+					return issueDecisionsV2{}, err
+				}
+			}
+			answer.OpenQuestions = &questions
+		}
+		return answer, nil
+	})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
