@@ -13,8 +13,6 @@ body: |-
   Of the documents with the most versions it copies each one whose text fits within `--max-text-bytes` (32 GiB) beside the ones before it, leaves out one too large on its own, and prints how many it copied and left out for size.
   It reads the source in short statements outside any transaction, in batches of at most `--batch-bytes` (16 MiB), sets nothing on the source's session, prints its longest source statement, and waits 30 seconds between tries while the login's connections are all in use, for at most `--connect-for` (30 minutes).
   The repack copy counts every variable-size column of the copied version rows toward its batch limit, including summaries, authors and stored task-run maps when present, and still reads a row larger than the limit alone.
-  At its start the repack check names generated directories of earlier runs without deleting them, warns that they can hold document text, and asks the operator to inspect them before removal.
-  It resolves its temporary directory to an absolute physical path before creating its cluster, so creation and cleanup use the same directory even through symbolic links.
   Before the pass the repack check reads the copy's byte totals after a plain `VACUUM` of its three tables, which hold only the rows it inserted.
   Its one rewrite of those tables, which needs disk room for a second copy of each, is the `VACUUM FULL` before it reads the byte totals after the pass.
   A 409 `DOC_NEWER_CONTENT` that refuses a stored version by the newer schema version it declares names the element this build cannot read, as the refusal of an undeclared version does, and then the two schema versions; a version that holds no such element is refused naming the two schema versions alone.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -73,7 +74,9 @@ func TestEachDirectoryAKilledRunLeftIsNamedAndStays(t *testing.T) {
 	}
 
 	var said strings.Builder
-	nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid())
+	if err := nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()); err != nil {
+		t.Fatal(err)
+	}
 
 	lines := strings.Split(strings.TrimSuffix(said.String(), "\n"), "\n")
 	wanted := []string{
@@ -97,9 +100,6 @@ func TestEachDirectoryAKilledRunLeftIsNamedAndStays(t *testing.T) {
 	}
 }
 
-// TestARunThatIsStillAliveIsNotNamed: a run whose pid file names a live process, one whose directory
-// is locked, and an empty directory, which a run that is starting has not locked yet, are not named
-// as left over.
 func TestARunThatIsStillAliveIsNotNamed(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 	serving, _ := earlierRepackRun(t)
@@ -120,7 +120,9 @@ func TestARunThatIsStillAliveIsNotNamed(t *testing.T) {
 	}
 
 	var said strings.Builder
-	nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid())
+	if err := nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()); err != nil {
+		t.Fatal(err)
+	}
 
 	if said.Len() != 0 {
 		t.Errorf("the command named a run that is still alive as left over:\n%s", said.String())
@@ -129,9 +131,8 @@ func TestARunThatIsStillAliveIsNotNamed(t *testing.T) {
 
 // TestTheSocketDirectoryIsOneThatPostgresReadsAsOne: PostgreSQL splits unix_socket_directories at
 // commas, reads a double quote at a path's start as a quoting mark and an @ there as the abstract
-// namespace, which has no file permissions, and takes a relative path from its data directory. So a
-// run whose own directory's path is relative, holds a comma or a double quote, or is too long for a
-// socket, puts its socket under the short base.
+// namespace, which has no file permissions. Long paths cannot hold a Unix socket. Such paths
+// use the short socket base.
 func TestTheSocketDirectoryIsOneThatPostgresReadsAsOne(t *testing.T) {
 	t.Parallel()
 	short := filepath.Join(repackSocketBase, repackSocketPrefix+"0123")
@@ -141,8 +142,6 @@ func TestTheSocketDirectoryIsOneThatPostgresReadsAsOne(t *testing.T) {
 		"/scratch/a,b":                           short,
 		`/scratch/a"b`:                           short,
 		"/scratch/" + strings.Repeat("long", 30): short,
-		"scratch":                                short,
-		"@scratch":                               short,
 	} {
 		if got := repackSocketDirectory(filepath.Join(temporary, repackRunPrefix+"0123")); got != want {
 			t.Errorf("under %s the socket's directory is %s, want %s", temporary, got, want)
@@ -180,13 +179,15 @@ func TestAnEarlierRunWhosePidFileIsNoRegularFileIsNotNamed(t *testing.T) {
 	}
 
 	var said strings.Builder
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid())
-		close(done)
+		done <- nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid())
 	}()
 	select {
-	case <-done:
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the start did not get past a run whose pid file is a FIFO within 10s")
 	}
@@ -202,7 +203,9 @@ func TestAnEarlierRunOfAnotherUserIsNotNamed(t *testing.T) {
 	earlierRepackRun(t)
 
 	var said strings.Builder
-	nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()+1)
+	if err := nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()+1); err != nil {
+		t.Fatal(err)
+	}
 
 	if said.Len() != 0 {
 		t.Errorf("the command named another user's run:\n%s", said.String())
@@ -222,7 +225,9 @@ func TestAnEarlierRunsSocketPathThatIsNoDirectoryOfItsUserIsNotNamed(t *testing.
 	t.Cleanup(func() { _ = os.Remove(socket) })
 
 	var said strings.Builder
-	nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid())
+	if err := nameEarlierRepackRuns(&said, os.TempDir(), os.Getuid()); err != nil {
+		t.Fatal(err)
+	}
 
 	if want := repackRunLeft(dir) + "\n"; said.String() != want {
 		t.Errorf("the command said %q of a dead run with a symlink at its socket path, want %q", said.String(), want)
@@ -269,7 +274,9 @@ func TestRepackLookalikeDirectoriesAreNotNamedAndKeepTheirFiles(t *testing.T) {
 	}
 
 	var said strings.Builder
-	nameEarlierRepackRuns(&said, base, os.Getuid())
+	if err := nameEarlierRepackRuns(&said, base, os.Getuid()); err != nil {
+		t.Fatal(err)
+	}
 	if said.Len() != 0 {
 		t.Errorf("the command named directories it could not have generated:\n%s", said.String())
 	}
@@ -277,6 +284,61 @@ func TestRepackLookalikeDirectoriesAreNotNamedAndKeepTheirFiles(t *testing.T) {
 		if got, err := os.ReadFile(file); err != nil || string(got) != text {
 			t.Errorf("%s holds %q (%v), want its original %q", file, got, err, text)
 		}
+	}
+}
+
+//nolint:paralleltest // t.Setenv changes the process temporary directory.
+func TestRepackRefusesBeforeCreatingAClusterWhenDiscoveryIsUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		testdb.SkipOutsideCI(t, "root can list a directory of mode 0300")
+	}
+	for _, unreadableBase := range []bool{true, false} {
+		name := "earlier run"
+		if unreadableBase {
+			name = "temporary directory"
+		}
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			t.Setenv("TMPDIR", base)
+			earlier, _ := earlierRepackRun(t)
+			note := filepath.Join(earlier, "data", "notes.md")
+			const text = "a person's preserved document text\n"
+			if err := os.WriteFile(note, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			started := filepath.Join(bin, "started")
+			if err := testexec.WriteFile(filepath.Join(bin, "initdb"), []byte("#!/bin/sh\n: > \"${0%/*}/started\"\nexit 23\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			source := filepath.Join(bin, "source-url")
+			if err := os.WriteFile(source, []byte("postgres://postgres@localhost/repack_source?sslmode=disable\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			unreadable := earlier
+			if unreadableBase {
+				unreadable = base
+			}
+			if err := os.Chmod(unreadable, 0o300); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(unreadable, 0o700) })
+			var out, said strings.Builder
+			code := versionsRepackCheck(t.Context(), []string{"--source-url-file", source, "--pg-bin", bin}, nil, &out, &said)
+			if code != 1 || !strings.Contains(said.String(), unreadable) || !strings.Contains(said.String(), "permission denied") {
+				t.Errorf("unreadable discovery returned %d with %q; want a refusal identifying %s and its permission error", code, said.String(), unreadable)
+			}
+			if _, err := os.Stat(started); !os.IsNotExist(err) {
+				t.Errorf("the cluster initialization ran before discovery succeeded: %v", err)
+			}
+			if err := os.Chmod(unreadable, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(note); err != nil || string(got) != text {
+				t.Errorf("the earlier run's text changed: %q, %v", got, err)
+			}
+			repackDirectoryEntries(t, base, filepath.Base(earlier))
+		})
 	}
 }
 

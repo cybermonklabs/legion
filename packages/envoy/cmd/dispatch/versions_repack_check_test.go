@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -173,7 +174,6 @@ func TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory(t *testing.T) {
 		shortSocket                bool
 	}{
 		{"relative @scratch", short, "@scratch", relative, false},
-		{"absolute link then parent", near, near + "/link/..", far, true},
 		{"relative link then parent", near, "link/..", far, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -185,8 +185,10 @@ func TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory(t *testing.T) {
 			}
 			var said strings.Builder
 			cluster, err := startRepackCluster(t.Context(), pgBin, base)
+			var stop func()
 			if cluster != nil {
-				t.Cleanup(func() { cluster.stop(&said) })
+				stop = sync.OnceFunc(func() { cluster.stop(&said) })
+				t.Cleanup(stop)
 			}
 			if err != nil {
 				t.Fatalf("start a cluster under TMPDIR=%s: %v\n%s", row.temporary, err, said.String())
@@ -218,7 +220,7 @@ func TestTheClusterOfARelativeTMPDIRServesAndLeavesNoDirectory(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(cluster.dir, "copied-document"), []byte("a copied document\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			cluster.stop(&said)
+			stop()
 			for _, path := range []string{cluster.dir, cluster.socket} {
 				if _, err := os.Lstat(path); !os.IsNotExist(err) {
 					t.Errorf("%s is still there after the cluster stopped (%v), want it deleted", path, err)

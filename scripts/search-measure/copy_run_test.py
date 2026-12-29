@@ -2225,7 +2225,7 @@ class ScoringJoinTest(CommandTest):
                                      "export_night": "2026-01-01", "job": "example-copy-run-abcde", "tool_commit": HEAD})
         older = [row for row in restore_records()
                  if row.get("report", {}).get("part") != "version_texts"]
-        with patch("copy_run_test.restore_records", return_value=older):
+        with patch(f"{__name__}.restore_records", return_value=older):
             self.assertEqual(self.invoke(spec("export")), 0, self.error)
         historic = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"][-1]
         self.assertNotIn("version_texts", historic["parts"])

@@ -416,18 +416,18 @@ CREATE TEMP TABLE corpus_copy_version_reads ON COMMIT DROP AS
 WITH newest AS (
   SELECT artifact_id, max(number) AS number FROM public.artifact_versions
   WHERE markdown IS NOT NULL GROUP BY artifact_id
+), repaired AS (
+  UPDATE public.artifact_version_forms f SET delta_base = newest.number
+    FROM public.artifact_versions v JOIN newest USING (artifact_id)
+   WHERE v.id = f.version_id AND v.markdown IS NULL AND f.delta_base > newest.number
+  RETURNING v.artifact_id
 )
-SELECT DISTINCT v.artifact_id
+SELECT artifact_id FROM repaired
+UNION
+SELECT v.artifact_id
 FROM public.artifact_versions v
 JOIN public.artifact_version_forms f ON f.version_id = v.id
-LEFT JOIN newest USING (artifact_id)
-WHERE (v.markdown IS NOT NULL AND f.text_form = 2)
-   OR (v.markdown IS NULL AND f.delta_base > newest.number);
-UPDATE public.artifact_version_forms f SET delta_base = newest.number
-  FROM public.artifact_versions v
-  JOIN (SELECT artifact_id, max(number) AS number FROM public.artifact_versions
-         WHERE markdown IS NOT NULL GROUP BY artifact_id) newest USING (artifact_id)
- WHERE v.id = f.version_id AND v.markdown IS NULL AND f.delta_base > newest.number;
+WHERE v.markdown IS NOT NULL AND f.text_form = 2;
 DO $$
 DECLARE
   unreadable record;

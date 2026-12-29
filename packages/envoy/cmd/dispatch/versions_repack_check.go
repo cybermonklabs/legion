@@ -50,6 +50,8 @@ error directories that a killed run of this user may have left: versions-repack-
 by one or more decimal digits in the temporary directory, and /tmp/vrc- with the same digits where
 that run had its socket there. The first can hold document text. Inspect each named directory
 before deleting anything.
+If either the temporary directory or an earlier-run directory cannot be searched, it refuses with
+the path and error before making its cluster.
 
   --source-url-file  a file holding the source database's URL, which no command line carries
   --pg-bin           the directory of PostgreSQL 18's initdb and postgres, whose library holds
@@ -135,7 +137,10 @@ func versionsRepackCheck(ctx context.Context, args []string, _ settingValues, ou
 		repackSay(errOut, "versions-repack-check: %v\n", err)
 		return 1
 	}
-	nameEarlierRepackRuns(errOut, base, os.Getuid())
+	if err := nameEarlierRepackRuns(errOut, base, os.Getuid()); err != nil {
+		repackSay(errOut, "versions-repack-check: %v\n", err)
+		return 1
+	}
 	cluster, err := startRepackCluster(ctx, *pgBin, base)
 	if cluster != nil {
 		defer cluster.stop(errOut)
@@ -387,7 +392,7 @@ func startRepackCluster(ctx context.Context, pgBin, base string) (*repackCluster
 
 func repackSocketDirectory(dir string) string {
 	socket := filepath.Join(dir, "socket")
-	if filepath.IsAbs(socket) && len(filepath.Join(socket, repackSocketName)) <= repackSocketPathMax && !strings.ContainsAny(socket, `,"`) {
+	if len(filepath.Join(socket, repackSocketName)) <= repackSocketPathMax && !strings.ContainsAny(socket, `,"`) {
 		return socket
 	}
 	return filepath.Join(repackSocketBase, repackSocketPrefix+strings.TrimPrefix(filepath.Base(dir), repackRunPrefix))
@@ -440,10 +445,10 @@ func (c *repackCluster) stop(errOut io.Writer) {
 	}
 }
 
-func nameEarlierRepackRuns(errOut io.Writer, base string, uid int) {
+func nameEarlierRepackRuns(errOut io.Writer, base string, uid int) error {
 	entries, err := os.ReadDir(base)
 	if err != nil {
-		return
+		return fmt.Errorf("search for earlier runs in %s: %w", base, err)
 	}
 	for _, entry := range entries {
 		suffix, ok := strings.CutPrefix(entry.Name(), repackRunPrefix)
@@ -455,7 +460,13 @@ func nameEarlierRepackRuns(errOut io.Writer, base string, uid int) {
 			continue
 		}
 		held, err := os.ReadDir(dir)
-		if err != nil || len(held) == 0 || !repackRunGone(dir) {
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("search an earlier run's directory %s, which can hold document text: %w", dir, err)
+		}
+		if len(held) == 0 || !repackRunGone(dir) {
 			continue
 		}
 		repackSay(errOut, "versions-repack-check: an earlier run may have left %s, which can hold document text; inspect it before deleting anything\n", dir)
@@ -463,6 +474,7 @@ func nameEarlierRepackRuns(errOut io.Writer, base string, uid int) {
 			repackSay(errOut, "versions-repack-check: an earlier run may have left its socket's directory %s; inspect it before deleting anything\n", socket)
 		}
 	}
+	return nil
 }
 
 func ownDirectory(path string, uid int) bool {

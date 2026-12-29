@@ -2152,7 +2152,7 @@ For its own tests, it can also restore a local directory that holds a dump of a 
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
 The `version_texts` stage runs after `load` and repoints a delta whose base is newer than the document's newest copied whole version onto that whole version.
-In the same transaction, it first records documents with a copied whole Markdown row beside a delta form, plus documents whose bases need repair.
+In the same transaction, it records documents with a copied whole Markdown row beside a delta form, plus every document returned by the base repair.
 These sets cover saves between the separate exports: a save can demote the copied newest whole row against an absent newer version, or repoint equal-text members beyond the copied rows.
 One bounded structural query checks that every true delta (`markdown IS NULL AND text_form = 2`) reaches a copied whole version through increasing bases in at most 15 steps, without reading Markdown or delta bodies.
 Only the recorded documents get full `artifact_version_text` reads and reconstruction, length and SHA-256 checks, in document UUID and version-number order.
@@ -2166,9 +2166,6 @@ The shipped table list does not restore `priority_tuples`, so the rebuilt `prior
 It refuses a night with a vector whose `project_key` is null while `embeddings_owner_project_key(kind, id)` resolves a project; a vector whose owner is gone stays unchanged.
 A night that lacks the file of a listed table is partial: the restore names the missing table and takes the newest whole night, and it fails where `--night` names a partial night or no night is whole.
 So no night without `artifact_version_forms` is restored: a delta row restored without its form row would read as a file and lose its text.
-
-The shell fixture uses `CORPUS_COPY_TEST_TEMPLATE` when set and requires that database to exist, reject connections and not be invalid (`datconnlimit <> -2`).
-Without it, the service catalog must contain exactly one valid sealed template named `dispatch_shared_v1_<16 hex>_<12 hex>`; zero or multiple matches fail with a request to set `CORPUS_COPY_TEST_TEMPLATE`.
 
 Run `search-smoke.sh` inside the same Job with `--no-snippets`.
 For each query in `--queries` (for example, `search-smoke-queries.txt`), it prints totals, a `took_ms` line, and one `pos kind owner id` line per hit.
