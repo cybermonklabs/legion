@@ -36,6 +36,7 @@ type followerSource struct {
 	mu     sync.Mutex
 	body   []byte
 	number int64
+	wait   time.Duration
 	asked  atomic.Int64
 }
 
@@ -57,7 +58,7 @@ func newFollowerSource(t *testing.T) *followerSource {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &followerSource{keys: keys, public: base64.StdEncoding.EncodeToString(der)}
+	s := &followerSource{keys: keys, public: base64.StdEncoding.EncodeToString(der), wait: 20 * time.Millisecond}
 	s.set(t, 10, accesswire.Public)
 	s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/v2/access/list" {
@@ -76,9 +77,9 @@ func newFollowerSource(t *testing.T) *followerSource {
 		}
 		s.asked.Add(1)
 		s.mu.Lock()
-		number, body := s.number, slices.Clone(s.body)
+		number, body, wait := s.number, slices.Clone(s.body), s.wait
 		s.mu.Unlock()
-		answer, err := signer.Answer(question, number, body, 20*time.Millisecond)
+		answer, err := signer.Answer(question, number, body, wait)
 		if err != nil {
 			t.Error(err)
 			w.WriteHeader(http.StatusInternalServerError)
