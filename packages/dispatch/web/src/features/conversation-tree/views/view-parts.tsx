@@ -8,6 +8,7 @@ import { textSourceKind, textSourceOf } from "../../refs/text-references";
 import { type AssembledTree, firstLine, isProposalKind, type TreeRow } from "../assemble";
 import { BULLET, rowDomId } from "../TreeRow";
 import { NodeActor } from "../tree-names";
+import { stands } from "./tree-views";
 import { VIEW_WORDS } from "./view-words";
 
 export interface ViewHands {
@@ -162,7 +163,10 @@ const WORD_SIZE = {
   source: "text-xs @min-[960px]/view:text-sm @min-[960px]/view:leading-prose",
 } as const;
 
-/** A node's words whole, drawn as the outline draws them. */
+/** The words of a node that no longer stands, rejected, withdrawn, overtaken, gone or deleted, struck through as the outline strikes them. */
+export const STRUCK = "text-page-quiet line-through decoration-page-quiet";
+
+/** A node's words whole, drawn as the outline draws them, struck through where the node no longer stands. */
 export function Words({
   row,
   tone,
@@ -172,14 +176,16 @@ export function Words({
   readonly tone: string;
   readonly size?: keyof typeof WORD_SIZE;
 }): ReactNode {
-  const { issueKey } = useView();
+  const { issueKey, tree } = useView();
   if (row.text === "") return null;
   const source =
     row.kind === "answer"
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
-    <div className={`min-w-0 [overflow-wrap:anywhere] ${WORD_SIZE[size]} ${tone}`}>
+    <div
+      className={`min-w-0 [overflow-wrap:anywhere] ${WORD_SIZE[size]} ${stands(tree, row) ? tone : STRUCK}`}
+    >
       <MarkdownBody markdown={row.text} source={source} taskComments={WHOLE_TEXT} tree={row.tree} />
     </div>
   );

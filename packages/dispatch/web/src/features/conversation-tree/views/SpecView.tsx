@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { firstLine, type TreeRow } from "../assemble";
-import { furtherSources, specGroups } from "./tree-views";
+import { furtherSources, specGroups, stands } from "./tree-views";
 import {
   Byline,
   Empty,
@@ -10,6 +10,7 @@ import {
   OpenLink,
   PAIR_WIDE_FIRST,
   SaidWords,
+  STRUCK,
   useView,
   WaitLine,
   Words,
@@ -22,7 +23,7 @@ function askedOf(row: TreeRow, rows: ReadonlyMap<string, TreeRow>): TreeRow | un
   return rows.get(row.parent);
 }
 
-/** The words that caused requirements, quiet: what they answer, the choice, the words whole, and who and when as the link to their place. Small under the requirements in one column, body size beside them. */
+/** The words that caused requirements, quiet: what they answer, struck through where that no longer stands, the choice, the words whole, and who and when as the link to their place. Small under the requirements in one column, body size beside them. */
 function Source({ row }: { readonly row: TreeRow }): ReactNode {
   const { tree } = useView();
   const asked = askedOf(row, tree.rows);
@@ -32,7 +33,12 @@ function Source({ row }: { readonly row: TreeRow }): ReactNode {
       row={row.kind === "answer" && asked !== undefined ? asked : row}
     >
       {asked === undefined ? null : (
-        <div className="mb-1 text-xs text-page-quiet">{firstLine(asked.text, 200)}</div>
+        <div
+          className={`mb-1 text-xs ${stands(tree, asked) ? "text-page-quiet" : STRUCK}`}
+          data-view-asked={asked.id}
+        >
+          {firstLine(asked.text, 200)}
+        </div>
       )}
       <SaidWords quiet row={row} size="source" />
       <Byline row={row} />

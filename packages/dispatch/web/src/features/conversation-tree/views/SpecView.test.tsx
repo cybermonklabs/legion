@@ -3,10 +3,13 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { rowIdOf } from "../assemble";
+import { READER, treeNode } from "../tree-fixtures";
 import {
   drawView,
   LONG_REQUIREMENT,
   refuseReads,
+  VIEW_IDS,
   VIEW_ROWS,
   viewNodes,
   wordsOf as words,
@@ -69,6 +72,70 @@ test("beside a requirement stand the person's words that caused it, with a link 
     if (link === null) throw new Error("the source has no link to its place");
     await userEvent.setup().click(link);
     expect(view.opened).toEqual([VIEW_ROWS.answer1]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("what a source answers is struck through when nobody holds it any more, and so are a source's own words", () => {
+  const nodes = viewNodes();
+  const question = nodes.find((node) => node.id === VIEW_IDS.q1);
+  if (question === undefined) throw new Error("the fixture holds no first question");
+  const rejected = treeNode(
+    {
+      id: "6f2d8b14-9a37-4c05-b8e1-2d7c4a9f3e60",
+      kind: "requirement",
+      made_at: "2026-12-20T13:00:00Z",
+      state: "rejected",
+      text: "A reader gets one reminder at most in any hour.",
+    },
+    question
+  );
+  const reason = treeNode(
+    {
+      author: [READER],
+      id: "c-view-reason",
+      kind: "comment",
+      made_at: "2026-12-20T13:10:00Z",
+      text: "One an hour is too many for a reader who is away.",
+    },
+    rejected
+  );
+  const fromReason = treeNode(
+    {
+      id: "3c8e1a57-6b92-4d40-a7f3-9e5b2d1c8f06",
+      kind: "requirement",
+      made_at: "2026-12-20T13:20:00Z",
+      state: "settled",
+      text: "A reader who is away gets no reminder until they are back.",
+    },
+    reason
+  );
+  const underRejected = treeNode(
+    {
+      id: "a4d7f2c9-1e58-4b36-9c0a-5f8e3b7d2a14",
+      kind: "requirement",
+      made_at: "2026-12-20T13:30:00Z",
+      state: "settled",
+      text: "A reminder names the question it is about.",
+    },
+    rejected
+  );
+  const view = drawView("spec", { nodes: [...nodes, rejected, reason, fromReason, underRejected] });
+  try {
+    const source = view.part("data-view-source", rowIdOf("comment", reason.id));
+    const asked = source.querySelector<HTMLElement>(
+      `[data-view-asked="${rowIdOf("requirement", rejected.id)}"]`
+    );
+    if (asked === null) throw new Error("the source draws no line of what it answers");
+    expect(words(asked)).toContain("A reader gets one reminder at most in any hour.");
+    expect(asked.className).toContain("line-through");
+    const said = view.part("data-view-source", rowIdOf("requirement", rejected.id));
+    expect(words(said)).toContain("A reader gets one reminder at most in any hour.");
+    expect(said.querySelector(".line-through")).not.toBeNull();
+    const standing = view.part("data-view-source", VIEW_ROWS.answer1);
+    expect(standing.querySelector(".line-through")).toBeNull();
+    expect(source.querySelector("[data-view-asked] ~ * .line-through")).toBeNull();
   } finally {
     view.unmount();
   }
