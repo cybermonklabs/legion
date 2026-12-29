@@ -466,8 +466,8 @@ func TestBucketDrainContinuesDuringControls(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &result); err != nil {
 			t.Fatal(err)
 		}
-		if result.Row == "tokens.bucket.drained" && (result.Pass || result.Detail["burst"] != float64(28936)) {
-			t.Errorf("drain threshold followed broker configuration: pass %t, burst %v; want failure against literal 28936", result.Pass, result.Detail["burst"])
+		if result.Row == "tokens.bucket.drained" && (result.Pass || result.Detail["burst"] != float64(22400)) {
+			t.Errorf("drain threshold followed broker configuration: pass %t, burst %v; want failure against literal 22400", result.Pass, result.Detail["burst"])
 		}
 	}
 	if flowing.Load() != 4 {

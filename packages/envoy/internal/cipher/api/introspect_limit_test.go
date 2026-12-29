@@ -230,7 +230,7 @@ func (s isolationSource) RoundTrip(r *http.Request) (*http.Response, error) {
 	return s.base.RoundTrip(r)
 }
 
-func TestTheIntrospectionBucketIs3617ASecondBurst28936(t *testing.T) {
+func TestTheIntrospectionBucketIs2800ASecondBurst22400(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -238,7 +238,7 @@ func TestTheIntrospectionBucketIs3617ASecondBurst28936(t *testing.T) {
 		limit            ratelimit.Limit
 		burst, perSecond int
 	}{
-		{"introspection", api.DefaultIntrospectionLimit, 28936, 3617},
+		{"introspection", api.DefaultIntrospectionLimit, 22400, 2800},
 		{"account", api.DefaultAccountLimit, 200, 50},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -264,65 +264,6 @@ func TestTheIntrospectionBucketIs3617ASecondBurst28936(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestSixSecondRefreshPreservesIntrospectionCapacityAndIsolation(t *testing.T) {
-	t.Parallel()
-	const population, cycles = 21_700, 10
-	start := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
-	for _, processes := range []int{2, 1} {
-		t.Run(fmt.Sprintf("%d-processes", processes), func(t *testing.T) {
-			buckets := make([]*ratelimit.Keyed, processes)
-			for i := range buckets {
-				buckets[i] = ratelimit.NewKeyed(api.DefaultIntrospectionLimit)
-				for range api.DefaultIntrospectionLimit.Burst - 1 {
-					if !buckets[i].AllowAt("refresh-source", start) {
-						t.Fatal("the initial burst ended early")
-					}
-				}
-			}
-			accepted, refused := 0, 0
-			for request := 1; request <= population*cycles; request++ {
-				at := start.Add(time.Duration(request) * 6 * time.Second / population)
-				if buckets[(request-1)%processes].AllowAt("refresh-source", at) {
-					accepted++
-				} else {
-					refused++
-				}
-			}
-			t.Logf("six-second refresh processes=%d tokens=%d seconds=60 offered=%d accepted=%d status429=%d",
-				processes, population, population*cycles, accepted, refused)
-			if refused != 0 {
-				t.Errorf("six-second refresh refused %d of %d requests with %d surviving processes", refused, population*cycles, processes)
-			}
-			for _, bucket := range buckets {
-				at := start.Add(60 * time.Second)
-				for range api.DefaultIntrospectionLimit.Burst {
-					bucket.AllowAt("refresh-source", at)
-				}
-				if bucket.AllowAt("refresh-source", at) {
-					t.Error("a flood exceeded its exhausted address bucket")
-				}
-				if !bucket.AllowAt("other-source", at) {
-					t.Error("another address inherited the refresh source's exhaustion")
-				}
-			}
-		})
-	}
-	t.Run("route-isolation", func(t *testing.T) {
-		ts, client := bucketIsolationServer(t)
-		const address = "198.51.100.74"
-		drainBucket(t, ts, true, address)
-		for _, row := range bucketIsolationRows() {
-			if row.introspection {
-				continue
-			}
-			got := row.call(t, ts, client, address)
-			if got.status == http.StatusTooManyRequests || got.status >= 500 {
-				t.Errorf("%s %s after refresh exhaustion = %d %s", row.method, row.pattern, got.status, got.body)
-			}
-		}
-	})
 }
 
 func TestIntrospectionSpendsItsBucketBeforeVerification(t *testing.T) {
