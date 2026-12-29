@@ -53,11 +53,12 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   It takes the exclusive project barrier after the transaction's opening batch establishes its identity and reads the leader epoch under the leader gate's shared key.
   The exclusive barrier also takes the older database-wide lock to exclude older daemons during an upgrade.
 
-- A transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier before its first row.
-  A pass over several trees locks these rows and the claims in an order of its own, so a write outside the barrier could wait for the pass while the pass waits for it.
-  One write needs no barrier: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
-  A task write of the supervisor takes the barrier only where its task names some of them or its claim holds some (`store.TransactTask`).
-  Such a task write can join a transaction only where that transaction took the barrier itself, as those do that write owed worker events and the launch that a pause owes.
+- Outside a fact and a pass of admission, a transaction that writes a person's kept decisions or the approval kept for a root takes the exclusive project barrier and then the lock of admission before its first row (`store.TransactKept`).
+  A fact and a project-wide pass hold the first of the two locks, and a pass of admission holds the second alone.
+  Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
+  One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
+  A task write of the supervisor takes them only where its task names some of these rows or its claim holds some (`store.TransactTask`).
+  Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
 
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.

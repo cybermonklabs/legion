@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// One pass admits LEGION-300 again, moves its status and asks what it and a second tree are owed. The start of the
-// earlier run writes its task at that moment, and one of its decisions has moved to the second tree. A third
-// transaction holds the approval until both wait.
+// One pass admits LEGION-300 again, moves its status and asks what it and a second tree are owed. It holds the tree lock
+// or, as the daemon's admission does, the lock of admission alone. The start of the earlier run writes its task at that
+// moment, and one of its decisions has moved to the second tree. A third transaction holds the approval until both wait.
 func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T) {
 	t.Parallel()
 	const tree, child, other = "LEGION-300", "LEGION-301", "LEGION-302"
@@ -55,76 +55,83 @@ func TestATaskThatHoldsADecisionIsWrittenApartFromAPassOverItsRows(t *testing.T)
 			return err
 		}},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newKeptRig(t)
-			r.issue(tree, tree)
-			r.issue(other, other)
-			r.issue(child, tree)
-			r.exec(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($1, 'spec', $2, $3, $4)`,
-				tree, approval.Artifact, approval.Approved, approval.Latest)
-			kept := record.KeptDecisions{KeptApproval: approval}
-			if !tc.approvalAlone {
-				r.keep(tree, named, 0)
-				r.keep(child, moved, 0)
-				kept.Decisions = []record.DecisionMark{{Issue: tree, Ref: named, At: r.at}, {Issue: child, Ref: moved, At: r.at}}
-			}
-			encoded, err := json.Marshal(kept)
-			if err != nil {
-				t.Fatal(err)
-			}
-			architect := r.architect(tree)
-			task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: r.at, Kept: encoded}
-			if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
-				t.Fatalf("queue the start's task: %v", err)
-			}
-			r.issue(child, other)
+		for held, pass := range map[string]func(context.Context, TxPool, func(context.Context, pgx.Tx) error) error{
+			"under the tree lock": func(ctx context.Context, pool TxPool, write func(context.Context, pgx.Tx) error) error {
+				return TransactScoped(ctx, pool, "admit one tree again and read two", treelock.Exclusive(), write)
+			},
+			"of admission": TransactAdmission,
+		} {
+			t.Run(name+", against a pass "+held, func(t *testing.T) {
+				t.Parallel()
+				r := newKeptRig(t)
+				r.issue(tree, tree)
+				r.issue(other, other)
+				r.issue(child, tree)
+				r.exec(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($1, 'spec', $2, $3, $4)`,
+					tree, approval.Artifact, approval.Approved, approval.Latest)
+				kept := record.KeptDecisions{KeptApproval: approval}
+				if !tc.approvalAlone {
+					r.keep(tree, named, 0)
+					r.keep(child, moved, 0)
+					kept.Decisions = []record.DecisionMark{{Issue: tree, Ref: named, At: r.at}, {Issue: child, Ref: moved, At: r.at}}
+				}
+				encoded, err := json.Marshal(kept)
+				if err != nil {
+					t.Fatal(err)
+				}
+				architect := r.architect(tree)
+				task := supervise.Delivery{ID: "outbox:1", Task: "a person decided", Generation: 1, QueuedAt: r.at, Kept: encoded}
+				if _, err := r.store.PutClaimAndDelivery(r.ctx, architect, task); err != nil {
+					t.Fatalf("queue the start's task: %v", err)
+				}
+				r.issue(child, other)
 
-			stop, err := r.store.Pool().BeginTx(r.ctx, pgx.TxOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = stop.Rollback(r.ctx) }()
-			if _, err := stop.Exec(r.ctx, "select 1 from readmitted_approvals where issue = $1 for update", tree); err != nil {
-				t.Fatalf("hold the approval: %v", err)
-			}
-			done := make(chan error, 2)
-			for i, run := range []func() error{
-				func() error {
-					return TransactScoped(r.ctx, r.store.Pool(), "admit one tree again and read two", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-						records := record.NewStore()
-						if err := records.KeepReadmittedApproval(ctx, tx, tree, approval); err != nil {
-							return err
-						}
-						if _, err := tx.Exec(ctx, "update issues set status = 'todo' where key = $1", tree); err != nil {
-							return err
-						}
-						for _, owed := range []string{tree, other} {
-							if _, _, err := records.UnclaimedKept(ctx, tx, owed); err != nil {
+				stop, err := r.store.Pool().BeginTx(r.ctx, pgx.TxOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = stop.Rollback(r.ctx) }()
+				if _, err := stop.Exec(r.ctx, "select 1 from readmitted_approvals where issue = $1 for update", tree); err != nil {
+					t.Fatalf("hold the approval: %v", err)
+				}
+				done := make(chan error, 2)
+				for i, run := range []func() error{
+					func() error {
+						return pass(r.ctx, r.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+							records := record.NewStore()
+							if err := records.KeepReadmittedApproval(ctx, tx, tree, approval); err != nil {
 								return err
 							}
-						}
-						return nil
+							if _, err := tx.Exec(ctx, "update issues set status = 'todo' where key = $1", tree); err != nil {
+								return err
+							}
+							for _, owed := range []string{tree, other} {
+								if _, _, err := records.UnclaimedKept(ctx, tx, owed); err != nil {
+									return err
+								}
+							}
+							return nil
+						})
+					},
+					func() error { return tc.write(r, architect, task) },
+				} {
+					go func() { done <- run() }()
+					testwait.Eventually(t, []string{"the pass to wait", "the task write to wait"}[i], func() bool {
+						var blocked int
+						err := r.store.Pool().QueryRow(r.ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+						return err == nil && blocked+r.store.Pool().FactGateWaiting() == i+1
 					})
-				},
-				func() error { return tc.write(r, architect, task) },
-			} {
-				go func() { done <- run() }()
-				testwait.Eventually(t, []string{"the pass to wait", "the task write to wait"}[i], func() bool {
-					var blocked int
-					err := r.store.Pool().QueryRow(r.ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
-					return err == nil && blocked+r.store.Pool().FactGateWaiting() == i+1
-				})
-			}
-			if err := stop.Commit(r.ctx); err != nil {
-				t.Fatalf("let the approval go: %v", err)
-			}
-			for range 2 {
-				if err := testwait.Receive(t, "the pass and the task write to end", done); err != nil {
-					t.Error(err)
 				}
-			}
-		})
+				if err := stop.Commit(r.ctx); err != nil {
+					t.Fatalf("let the approval go: %v", err)
+				}
+				for range 2 {
+					if err := testwait.Receive(t, "the pass and the task write to end", done); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -134,7 +141,7 @@ func TestATaskThatHoldsNothingDoesNotWaitForAPass(t *testing.T) {
 	r.issue("LEGION-300", "LEGION-300")
 	architect := r.architect("LEGION-300")
 	task := supervise.Delivery{ID: "outbox:1", Task: "go on", Generation: 1, QueuedAt: r.at}
-	if err := TransactScoped(r.ctx, r.store.Pool(), "a long pass", treelock.Exclusive(), func(context.Context, pgx.Tx) error {
+	if err := TransactKept(r.ctx, r.store.Pool(), "a long pass", func(context.Context, pgx.Tx) error {
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		defer cancel()
 		if err := r.store.PutDelivery(ctx, architect.Token, task); err != nil {
