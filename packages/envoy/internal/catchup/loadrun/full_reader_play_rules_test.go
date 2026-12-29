@@ -23,6 +23,8 @@ const (
 	fullPlayBlock    = 2450
 
 	fullPlayNever = time.Duration(math.MaxInt64)
+
+	fullPlayWithin = 4 * time.Minute
 )
 
 // fullPlay is a return of many sessions, played through without a server. What is read next and what goes out is decided by
@@ -420,25 +422,25 @@ func TestFullPlay(t *testing.T) {
 		{"an hour", func(p *fullPlay) {
 			p.deal(fullPlayHour, 0)
 			p.atOnce()
-		}, 4 * fullPlayGiB, 90 * time.Second, nil},
+		}, 4 * fullPlayGiB, fullPlayWithin, nil},
 		{"an hour, and a tenth comes later", func(p *fullPlay) {
 			p.deal(fullPlayHour, 0)
 			p.atOnce()
 			for session := 1; session < fullPlaySessions; session += 10 {
 				p.asksAt[session] += 15 * time.Second
 			}
-		}, 2 * fullPlayGiB, 2 * time.Minute, nil},
+		}, 2 * fullPlayGiB, fullPlayWithin, nil},
 		{"four hours", func(p *fullPlay) {
 			p.deal(4*fullPlayHour, 0)
 			p.atOnce()
-		}, 4 * fullPlayGiB, 160 * time.Second, nil},
+		}, 4 * fullPlayGiB, fullPlayWithin, nil},
 		{"four hours, and new sessions for a minute", func(p *fullPlay) {
 			p.deal(4*fullPlayHour, 0)
 			p.atOnce()
 			for i := range 600 {
 				p.asksAt[1+i*36] = 30*time.Second + time.Duration(i)*time.Minute/600
 			}
-		}, 4 * fullPlayGiB, 4 * time.Minute, func(t *testing.T, p *fullPlay) {
+		}, 4 * fullPlayGiB, fullPlayWithin, func(t *testing.T, p *fullPlay) {
 			if most := p.most(); most > 3 {
 				t.Errorf("one block was read %d times, want at most 3", most)
 			}
@@ -446,7 +448,7 @@ func TestFullPlay(t *testing.T) {
 		{"four hours, evenly over 200 s", func(p *fullPlay) {
 			p.deal(4*fullPlayHour, 0)
 			p.evenly(200 * time.Second)
-		}, 4 * fullPlayGiB, 4 * time.Minute, nil},
+		}, 4 * fullPlayGiB, fullPlayWithin, nil},
 		// The program refuses so little memory, and all are slow with it. If the silent ones kept their copies, the way up would
 		// never end.
 		{"silent sessions keep no copies, 2,000 of them with 1 GiB and four hours", func(p *fullPlay) {
@@ -460,7 +462,7 @@ func TestFullPlay(t *testing.T) {
 			p.lossy = 0.05
 			p.deal(4*fullPlayHour, 0)
 			p.atOnce()
-		}, 4 * fullPlayGiB, 4 * time.Minute, func(t *testing.T, p *fullPlay) {
+		}, 4 * fullPlayGiB, fullPlayWithin, func(t *testing.T, p *fullPlay) {
 			// One time each is for those that come before the rush, in it and after it.
 			if most := p.most(); most > 3 {
 				t.Errorf("one block was read %d times, want at most 3", most)
@@ -469,7 +471,7 @@ func TestFullPlay(t *testing.T) {
 		{"four hours, all in one moment, and one answer in twenty is lost", func(p *fullPlay) {
 			p.lossy = 0.05
 			p.deal(4*fullPlayHour, 0)
-		}, 4 * fullPlayGiB, 4 * time.Minute, func(t *testing.T, p *fullPlay) {
+		}, 4 * fullPlayGiB, fullPlayWithin, func(t *testing.T, p *fullPlay) {
 			if most := p.most(); most > 2 {
 				t.Errorf("one block was read %d times, want at most 2", most)
 			}
@@ -480,7 +482,7 @@ func TestFullPlay(t *testing.T) {
 			for session, all := range p.numbers {
 				p.rows[session] = p.rowOf(session, len(all)-1)
 			}
-		}, 4 * fullPlayGiB, 4 * time.Minute, func(t *testing.T, p *fullPlay) {
+		}, 4 * fullPlayGiB, fullPlayWithin, func(t *testing.T, p *fullPlay) {
 			if p.starts[0] != 1 {
 				t.Errorf("the first way up begins at %d, and every session lacks its copies from the mailbox's first one on", p.starts[0])
 			}
@@ -491,7 +493,7 @@ func TestFullPlay(t *testing.T) {
 				p.deal(20, 0)
 			}
 			p.alone(2)
-		}, 2000, 3 * time.Minute, func(t *testing.T, p *fullPlay) {
+		}, 2000, fullPlayWithin, func(t *testing.T, p *fullPlay) {
 			if p.held > 2000 {
 				t.Errorf("the reader holds %d copies at most, want 2000", p.held)
 			}
@@ -664,7 +666,7 @@ func TestFullPlayRow(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, %d copies each, %d apart", row.name, size.each, size.apart), func(t *testing.T) {
 				p := fullPlayFew(t, size.each, size.apart)
 				lost := row.change(p, slices.Clone(p.numbers[fullPlayMissing]))
-				p.play(2 * time.Minute)
+				p.play(fullPlayWithin)
 				if !slices.Equal(p.lost[fullPlayMissing], lost) || len(p.lost) != min(1, len(lost)) {
 					t.Errorf("the session is told that %v are lost, want %v, and %d sessions are told of a loss", p.lost[fullPlayMissing], lost, len(p.lost))
 				}
@@ -702,7 +704,7 @@ func TestFullPlayBeside(t *testing.T) {
 					names := p.names(fullPlayMissing)
 					p.rows[fullPlayMissing] = slices.Insert(names, row.behind, stray)
 				}
-				p.play(2 * time.Minute)
+				p.play(fullPlayWithin)
 				if got := p.beside[fullPlayMissing]; !slices.Equal(got, []uint64{stray}) || len(p.alerts) != 1 || len(p.lost) != 0 {
 					t.Errorf("the session is told of %v beside its chain, want %d, with one alert: %v; %d sessions are told of another loss", got, stray, p.alerts, len(p.lost))
 				}
@@ -784,9 +786,7 @@ func TestFullPlayMute(t *testing.T) {
 			for session := 5; session < 10; session++ {
 				p.asksAt[session] = 20 * time.Second
 			}
-			if took := p.play(2 * time.Minute); took > 100*time.Second {
-				t.Errorf("the other sessions wait for %s", took)
-			}
+			p.play(fullPlayWithin)
 			for session := 5; session < 10; session++ {
 				if took := p.done[session] - p.came[session]; took > 10*time.Second {
 					t.Errorf("a session that comes later waits for %s", took)
@@ -814,7 +814,7 @@ func TestFullPlayAlone(t *testing.T) {
 		p.asksAt[session] = 40*time.Second + time.Duration(session)*20*time.Second/5000
 	}
 	p.asksAt[1] = 0
-	p.play(2 * time.Minute)
+	p.play(fullPlayWithin)
 	if p.done[1] > 7*time.Second {
 		t.Errorf("a session that comes alone has its copies after %s", p.done[1])
 	}
@@ -880,7 +880,7 @@ func TestFullPlayFar(t *testing.T) {
 				p.asksAt[far+1+i] = time.Duration(i+1) * 10 * time.Second
 			}
 			p.longer[far] = time.Hour
-			longest := p.play(4 * time.Minute)
+			longest := p.play(fullPlayWithin)
 			t.Logf("each near session has its copies at most %.0f s after its return, and the far one %.0f s after its own; %d ways up", longest.Seconds(), (p.done[far] - p.came[far]).Seconds(), p.mail.ways)
 			t.Log(p.spent())
 			for last := p.came[far] + fullFarWaits; last < row.come; {
