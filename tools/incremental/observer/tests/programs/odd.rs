@@ -678,6 +678,23 @@ pub fn main() {
             println!("{:?}", std::os::unix::net::UnixStream::connect(path).map(drop));
         },
         "bind" => println!("{:?}", std::net::TcpListener::bind(s(1)).map(drop)),
+        "bind-udp" => println!("{:?}", std::net::UdpSocket::bind(s(1)).map(drop)),
+        // `-again`: its own server there has closed before, and whoever has the address now is a stranger.
+        "again" => {
+            drop(std::net::TcpListener::bind(s(1)).unwrap());
+            println!("{:?}", std::net::TcpStream::connect(s(1)).map(drop));
+        }
+        "again-udp" => {
+            drop(std::net::UdpSocket::bind(s(1)).unwrap());
+            println!("{:?}", std::net::UdpSocket::bind("127.0.0.1:0").unwrap().send_to(b"x", s(1)));
+        }
+        "bind-abstract" | "again-abstract" => {
+            use std::os::linux::net::SocketAddrExt;
+            use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+            let at = SocketAddr::from_abstract_name(s(1)).unwrap();
+            let bound = UnixListener::bind_addr(&at).map(drop);
+            println!("{:?}", if s(0) == "bind-abstract" { bound } else { UnixStream::connect_addr(&at).map(drop) });
+        }
         "tcp-shared" => unsafe {
             let to: std::net::SocketAddrV4 = s(1).parse().unwrap();
             let l = socket(AF_INET, SOCK_STREAM, 0);

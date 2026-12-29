@@ -3,10 +3,13 @@
 //! Not over netlink (sock_diag): a kernel without that module says "no such socket" for every
 //! question, in the same words as for a port that nobody has. The Kata kernel is one.
 
-use libc::{EIO, ENOENT, IPPROTO_TCP, IPPROTO_UDP};
-use std::collections::HashMap;
+use libc::{EAGAIN, EIO, ENOENT, IPPROTO_TCP, IPPROTO_UDP};
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::hash::Hash;
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::path::Path;
 use std::sync::Mutex;
 
 /// Whether the address is one of this machine's. The kernel lets a socket take no other.
@@ -30,102 +33,237 @@ pub fn is_here(ip: IpAddr) -> bool {
 /// Whether this is Linux itself. gVisor can not hold a call for somebody else.
 static LISTENERS_FIRST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(crate::notify::works);
 
+/// Why there is no answer to the question who listens at an address.
+pub fn why(error: i32) -> String {
+    match error {
+        EAGAIN => "the list of who listens changed at each look, so somebody can be missing in it".to_owned(),
+        error => format!("error {error} at the question who listens there"),
+    }
+}
+
 /// The kernel's numbers of the sockets that a connection to this address can reach: the one that
-/// has the very address, else each one that takes any address. Empty where nobody listens. `who`
-/// is the process that connects: its network may be one of its own.
-pub fn listeners(who: &str, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i32> {
+/// has the very address, else each one that takes any address. Empty where nobody listens.
+/// `tables` is where the process that connects has the tables: its network may be one of its own.
+pub fn listeners(tables: &Path, protocol: i32, to: SocketAddr) -> Result<Vec<u64>, i32> {
     let ip = match to.ip() {
         // A connection to the empty address goes to this machine.
         IpAddr::V4(i) if i.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
         IpAddr::V6(i) if i.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
         i => i,
     };
+    // An IPv6 socket for any address also takes IPv4 connections.
+    let mut there = on_port(tables, protocol, to.port(), ip.is_ipv4())?;
+    there.retain(|one| one.takes_calls);
+    // Several can share an address, and the kernel picks one of them for each call.
+    let at = |is_it: &dyn Fn(IpAddr) -> bool| -> Vec<u64> {
+        there.iter().filter(|one| is_it(one.address.ip())).map(|one| one.inode).collect()
+    };
+    let exact = at(&|other| other == ip);
+    Ok(if exact.is_empty() { at(&|other| other.is_unspecified()) } else { exact })
+}
+
+/// The kernel's numbers of the sockets that keep this address from another one. Of TCP the kernel shows only those that
+/// listen.
+pub fn holders(tables: &Path, protocol: i32, at: SocketAddr) -> Result<Vec<u64>, i32> {
+    // `[::]` is every address, those of IPv4 too, and `0.0.0.0` is each one of IPv4.
+    let has = |one: IpAddr, other: IpAddr| one.is_unspecified() && (one.is_ipv6() || other.is_ipv4());
+    let mut there = on_port(tables, protocol, at.port(), true)?;
+    there.retain(|one| {
+        let (one, other) = (one.address.ip(), at.ip());
+        one == other || has(one, other) || has(other, one)
+    });
+    Ok(there.iter().map(|one| one.inode).collect())
+}
+
+/// The sockets with this port. Those of IPv4 are left out where nobody asks for them.
+fn on_port(tables: &Path, protocol: i32, port: u16, with_four: bool) -> Result<Vec<Socket<SocketAddr>>, i32> {
     let (four, six, waits) = match protocol {
         IPPROTO_TCP => ("tcp", "tcp6", 0x0a),
         IPPROTO_UDP => ("udp", "udp6", 0x07),
         _ => return Err(EIO),
     };
-    let (mut exact, mut any) = (Vec::new(), Vec::new());
-    // An IPv6 socket for any address also takes IPv4 connections.
-    for table in [four, six].into_iter().skip(ip.is_ipv6() as usize) {
-        let f = match std::fs::File::open(format!("/proc/{who}/net/{table}")) {
-            Ok(f) => f,
-            Err(e) if e.raw_os_error() == Some(ENOENT) && table == six => continue, // no IPv6 here
-            Err(e) => return Err(e.raw_os_error().unwrap_or(EIO)),
+    let is_tcp = protocol == IPPROTO_TCP;
+    let read = |row: &[u8]| {
+        let row = String::from_utf8_lossy(row);
+        let c: Vec<&str> = row.split_ascii_whitespace().collect();
+        let state = c.get(3).and_then(|state| u8::from_str_radix(state, 16).ok());
+        let inode = c.get(9).and_then(|inode| inode.parse().ok());
+        let (Some(address), Some(state), Some(inode)) = (c.get(1).and_then(|a| address(a)), state, inode) else {
+            return Err(EIO); // a table of another shape says nothing
         };
-        let mut rows = Rows { f, buf: Vec::new() };
-        rows.next()?; // the heading
-        while let Some(row) = rows.next()? {
-            let c: Vec<&str> = row.split_ascii_whitespace().collect();
-            let (Some(local), Some(state), Some(inode)) = (c.get(1).and_then(|a| address(a)), c.get(3), c.get(9))
-            else {
-                return Err(EIO); // a table of another shape says nothing
-            };
-            if u8::from_str_radix(state, 16) != Ok(waits) {
-                // Linux gives the listeners first, and the open connections can be many. gVisor has no order.
-                if protocol == IPPROTO_TCP && *LISTENERS_FIRST {
-                    break;
-                }
-                continue;
-            }
-            let inode = inode.parse().map_err(|_| EIO)?;
-            if local.port() != to.port() {
-                continue;
-            }
-            if local.ip() == ip {
-                exact.push(inode); // several can share an address, and the kernel picks one of them for each call
-            } else if local.ip().is_unspecified() {
-                any.push(inode);
-            }
+        Ok(match state == waits {
+            // Linux gives the listeners first, and the open connections can be many. gVisor has no order.
+            false if is_tcp && *LISTENERS_FIRST => Row::End,
+            false if is_tcp => Row::Other,
+            takes_calls => Row::Socket(Socket { inode, address, takes_calls }),
+        })
+    };
+    // The rows of open connections cost a walk through all of the kernel's table, so one row at a time.
+    let piece = if is_tcp && *LISTENERS_FIRST { 150 } else { ALL };
+    let mut all = Vec::new();
+    for table in [four, six].into_iter().skip(usize::from(!with_four)) {
+        match sockets(|| Rows::open(&tables.join(table), piece), read) {
+            Err(ENOENT) if table == six => {} // no IPv6 here
+            there => all.extend(there?.into_iter().filter(|one| one.address.port() == port)),
         }
     }
-    Ok(if exact.is_empty() { any } else { exact })
+    Ok(all)
 }
 
 /// The kernel's numbers of the sockets that have this abstract Unix address, and whether each takes calls.
-pub fn abstracts(who: &str, name: &[u8]) -> Result<Vec<(u64, bool)>, i32> {
-    let table = std::fs::read(format!("/proc/{who}/net/unix")).map_err(|error| error.raw_os_error().unwrap_or(EIO))?;
+pub fn abstracts(tables: &Path, name: &[u8]) -> Result<Vec<(u64, bool)>, i32> {
+    if name.contains(&b'\n') {
+        return Err(EIO); // the table can not show it
+    }
     // The kernel writes each zero byte of the name as `@`, the first of them too.
     let name: Vec<u8> = [0].iter().chain(name).map(|byte| if *byte == 0 { b'@' } else { *byte }).collect();
-    let mut found = Vec::new();
-    for row in table.split(|byte| *byte == b'\n').skip(1) {
-        // Num: RefCount Protocol Flags Type St Inode Path
-        let mut words = row.splitn(8, |byte| *byte == b' ').collect::<Vec<_>>();
-        if words.len() < 8 {
-            // The number of the inode is written with spaces before it.
-            words = row.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).collect();
+    let read = |row: &[u8]| {
+        // Num: RefCount Protocol Flags Type St Inode Path. Spaces fill up the number of the inode, and a path can have some.
+        let (mut words, mut rest) = ([&b""[..]; 7], row);
+        for word in &mut words {
+            rest = rest.trim_ascii_start();
+            (*word, rest) = rest.split_at(rest.iter().position(|byte| *byte == b' ').unwrap_or(rest.len()));
         }
-        let words: Vec<&[u8]> = row.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).collect();
-        let Some(inode) = words.get(6).and_then(|word| std::str::from_utf8(word).ok()?.parse().ok()) else { continue };
-        if row.ends_with(&name) && words.get(7).is_some_and(|word| name.starts_with(word)) {
-            let is_listening = words[3] == b"00010000" || words[4] == b"0002";
-            found.push((inode, is_listening));
-        }
+        // The rest of a name with a line's end in it is no row.
+        let Some(inode) = std::str::from_utf8(words[6]).ok().and_then(|word| word.parse().ok()) else {
+            return Ok(Row::Other);
+        };
+        let address = rest.strip_prefix(b" ").unwrap_or(rest).to_vec();
+        Ok(Row::Socket(Socket { inode, address, takes_calls: words[3] == b"00010000" || words[4] == b"0002" }))
+    };
+    let there = sockets(|| Rows::open(&tables.join("unix"), ALL), read)?;
+    Ok(there.into_iter().filter(|one| one.address == name).map(|one| (one.inode, one.takes_calls)).collect())
+}
+
+/// A socket as a table shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Socket<A> {
+    /// The kernel's number for it.
+    inode: u64,
+    /// The address that it has.
+    address: A,
+    /// Whether it takes a call from everybody.
+    takes_calls: bool,
+}
+
+impl<A: Clone> Socket<A> {
+    /// What tells it from every other one, and from itself with another address.
+    fn key(&self) -> (u64, A) {
+        (self.inode, self.address.clone())
     }
-    Ok(found)
 }
 
-/// The rows of a table, read a row's length at a time: the kernel makes only what is asked for, and
-/// the rows of open connections cost a walk through all of its table.
-struct Rows {
-    f: std::fs::File,
-    buf: Vec<u8>,
+/// What a row of a table is.
+enum Row<A> {
+    Socket(Socket<A>),
+    Other,
+    /// No socket comes any more that matters.
+    End,
 }
 
-impl Rows {
-    fn next(&mut self) -> Result<Option<String>, i32> {
+/// How often to look at a table that changes all the time.
+const LOOKS: usize = 10;
+
+/// The sockets of a table, and each one that stays open meanwhile is among them. `EAGAIN` where nobody can say so.
+///
+/// The kernel makes the text of a table anew at each read, and finds its place again by a count of the sockets that it has
+/// shown: of the whole table (`udp_seq_start`), or of one part of it (`tcp_seek_last_pos`, `unix_from_bucket`). When one of
+/// those has closed since, it passes over another one that stays. It promises nothing for a table that took several reads,
+/// so a table counts only in one of two cases:
+///
+/// - The kernel gave all of it in one read. It then goes through each part once, and nobody can close or open one there
+///   meanwhile.
+/// - No socket is in it twice, and a second look still shows each of them. For the kernel passes over no more sockets than it
+///   has shown. If one that it did not show was among those, then one that it did show was gone, and the second look lacks
+///   that one. (Not where a socket stops to listen and listens again between the looks.)
+fn sockets<F: Read, A: Clone + Eq + Hash>(
+    open: impl Fn() -> Result<Rows<F>, i32>,
+    read: impl Fn(&[u8]) -> Result<Row<A>, i32>,
+) -> Result<Vec<Socket<A>>, i32> {
+    let mut before: Vec<Socket<A>> = Vec::new();
+    for _ in 0..LOOKS {
+        let mut rows = open()?;
+        let mut now = Vec::new();
+        let mut unseen: HashSet<(u64, A)> = before.iter().map(Socket::key).collect();
+        let is_twice = unseen.len() < before.len();
+        rows.next()?.ok_or(EIO)?; // the heading
+        while let Some(row) = rows.next()? {
+            match read(&row)? {
+                Row::Socket(one) => {
+                    if unseen.remove(&one.key()) && unseen.is_empty() && !is_twice {
+                        return Ok(before);
+                    }
+                    now.push(one);
+                }
+                Row::Other => {}
+                Row::End => break,
+            }
+        }
+        // Where it has shown none, it has passed over none.
+        if rows.is_whole || now.is_empty() {
+            return Ok(now);
+        }
+        before = now;
+    }
+    Err(EAGAIN)
+}
+
+/// More than the kernel gives in one read.
+const ALL: usize = 1 << 16;
+
+/// The rows of a table, read a piece at a time.
+struct Rows<F> {
+    file: F,
+    /// How many bytes to ask for at once.
+    piece: usize,
+    text: Vec<u8>,
+    /// Where the next row begins in the text.
+    next: usize,
+    /// The first read gave the whole table.
+    is_whole: bool,
+}
+
+impl Rows<File> {
+    fn open(at: &Path, piece: usize) -> Result<Self, i32> {
+        File::open(at).map(|file| Rows::of(file, piece)).map_err(|error| error.raw_os_error().unwrap_or(EIO))
+    }
+}
+
+impl<F: Read> Rows<F> {
+    fn of(file: F, piece: usize) -> Self {
+        Self { file, piece, text: Vec::new(), next: 0, is_whole: false }
+    }
+
+    fn next(&mut self) -> Result<Option<Vec<u8>>, i32> {
         loop {
-            if let Some(i) = self.buf.iter().position(|b| *b == b'\n') {
-                let row: Vec<u8> = self.buf.drain(..=i).collect();
-                return Ok(Some(String::from_utf8_lossy(&row).into_owned()));
+            let rest = &self.text[self.next..];
+            if let Some(length) = rest.iter().position(|byte| *byte == b'\n') {
+                let row = rest[..length].to_vec();
+                self.next += length + 1;
+                return Ok(Some(row));
             }
-            let mut b = [0u8; 150];
-            match self.f.read(&mut b).map_err(|e| e.raw_os_error().unwrap_or(EIO))? {
-                0 => return Ok(None),
-                n => self.buf.extend_from_slice(&b[..n]),
+            if self.is_whole {
+                return Ok(None);
             }
+            let had = self.text.len();
+            self.text.resize(had + self.piece, 0);
+            let got = self.file.read(&mut self.text[had..]).map_err(|error| error.raw_os_error().unwrap_or(EIO))?;
+            self.text.truncate(had + got);
+            if got == 0 {
+                return Ok(None);
+            }
+            self.is_whole = had == 0 && got < self.piece && has_room(got);
         }
     }
+}
+
+/// Whether a read that gave so many bytes ended because no row was left. Linux stops also where the next row does not fit
+/// into a page (`seq_read_iter`), and no row of these tables has more than 256 bytes. gVisor makes the whole table at once
+/// and gives as much as was asked for, so there more than a page is no stop either.
+fn has_room(got: usize) -> bool {
+    static PAGE: std::sync::LazyLock<usize> =
+        std::sync::LazyLock::new(|| usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096));
+    got < *PAGE - 256 || (got > *PAGE && !*LISTENERS_FIRST)
 }
 
 /// `0100007F:1F90`: the address in 32-bit words of this machine's order, then the port.
@@ -145,6 +283,7 @@ fn address(s: &str) -> Option<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::{Cell, RefCell};
     use std::net::{TcpListener, TcpStream};
     use std::os::fd::AsRawFd;
 
@@ -160,7 +299,11 @@ mod tests {
         let port = any.local_addr().unwrap().port();
         let to = SocketAddr::from(([127, 0, 0, 1], port));
         let mine = vec![inode(any.as_raw_fd())];
-        let listeners = |p, a| super::listeners("self", p, a);
+        // Where others come and go all the time there is no answer, so it asks again.
+        let listeners = |p, a| {
+            let mut asked = std::iter::repeat_with(|| super::listeners(Path::new("/proc/self/net"), p, a));
+            asked.by_ref().take(1000).find(|found| *found != Err(EAGAIN)).unwrap_or(Err(EAGAIN))
+        };
         assert_eq!(listeners(IPPROTO_TCP, to), Ok(mine.clone()));
         // An open connection to it changes nothing.
         let _c = TcpStream::connect(to).unwrap();
@@ -180,5 +323,85 @@ mod tests {
             assert_eq!(listeners(IPPROTO_TCP, at), Ok(vec![inode(six.as_raw_fd())]));
         }
         assert!(is_here([127, 0, 0, 1].into()) && !is_here([192, 0, 2, 1].into()));
+    }
+
+    /// A table as the kernel gives it. At each read it finds its place by the count of what it has shown, and it gives no
+    /// more than a page. After each read `goes_on` lets others come and go.
+    struct Table<'a> {
+        there: &'a RefCell<Vec<u64>>,
+        goes_on: &'a dyn Fn(&mut Vec<u64>),
+        place: usize,
+    }
+
+    impl Read for Table<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            let mut got = 0;
+            while got < into.len() && got + 128 < 4096 {
+                let row = match self.place {
+                    0 => "the heading".to_owned(),
+                    place => match self.there.borrow().get(place - 1) {
+                        Some(inode) => inode.to_string(),
+                        None => break,
+                    },
+                };
+                into[got..got + 128].copy_from_slice(format!("{row:127}\n").as_bytes());
+                (got, self.place) = (got + 128, self.place + 1);
+            }
+            (self.goes_on)(&mut self.there.borrow_mut());
+            Ok(got)
+        }
+    }
+
+    #[test]
+    fn one_that_stays_is_in_each_list_that_counts() {
+        const STAYS: u64 = 1_000_000;
+        let read = |row: &[u8]| {
+            let inode = std::str::from_utf8(row).unwrap().trim().parse().unwrap();
+            Ok(Row::Socket(Socket { inode, address: (), takes_calls: true }))
+        };
+        let (mut lists, mut without, mut first_lacks) = (0, 0, 0);
+        for seed in 0..600_u64 {
+            // The same numbers in each run.
+            let state = Cell::new(seed * 2 + 1);
+            let below = |end: usize| {
+                state.set(state.get().wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+                usize::try_from(state.get() >> 33).unwrap() % end
+            };
+            let seldom = [1, 10, 100][below(3)];
+            let piece = [128, ALL][below(2)];
+            let mut all: Vec<u64> = (1..=1 + below(70) as u64).collect();
+            all.insert(below(all.len() + 1), STAYS);
+            let (there, new) = (RefCell::new(all), Cell::new(1000));
+            let goes_on = |there: &mut Vec<u64>| {
+                if below(seldom) == 0 {
+                    let gone = below(there.len());
+                    if there[gone] != STAYS {
+                        there.remove(gone);
+                    }
+                    new.set(new.get() + 1);
+                    there.insert(below(there.len() + 1), new.get());
+                }
+            };
+            let open = || Ok(Rows::of(Table { there: &there, goes_on: &goes_on, place: 0 }, piece));
+            // One look alone, to show that this table can lack the one that stays.
+            let (mut rows, mut is_shown) = (open().unwrap(), false);
+            rows.next().unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                is_shown |= matches!(read(&row), Ok(Row::Socket(one)) if one.inode == STAYS);
+            }
+            first_lacks += usize::from(!is_shown);
+            match sockets(open, read) {
+                Ok(found) => {
+                    let times = found.iter().filter(|one| one.inode == STAYS).count();
+                    assert_eq!(times, 1, "seed {seed}, pieces of {piece}, a change at one read in {seldom}");
+                    lists += 1;
+                }
+                Err(error) => {
+                    assert_eq!(error, EAGAIN);
+                    without += 1;
+                }
+            }
+        }
+        assert!(first_lacks > 20 && lists > 200 && without > 20, "{first_lacks} {lists} {without}");
     }
 }

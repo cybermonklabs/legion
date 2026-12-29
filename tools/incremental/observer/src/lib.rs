@@ -157,6 +157,8 @@ pub struct Settings {
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
+    /// Another planted fault: the tables of sockets are read from this directory and not from `/proc/<number>/net`.
+    pub sockets: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -173,6 +175,7 @@ impl Default for Settings {
             cache: None,
             known: Arc::default(),
             blind: Vec::new(),
+            sockets: None,
         }
     }
 }
