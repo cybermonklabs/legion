@@ -3237,11 +3237,13 @@ describe("real server process", () => {
       } catch {}
     })
 
+    const raceStart = performance.now()
     const raceResult = await waitUntil("one process exits", () => {
       if (procC.exitCode !== null) return { exited: procC, running: procD } as const
       if (procD.exitCode !== null) return { exited: procD, running: procC } as const
       return undefined
     })
+    expect(performance.now() - raceStart).toBeLessThan(5000)
 
     expect(raceResult.exited.exitCode).toBe(5)
     expect(raceResult.running.exitCode).toBeNull()
@@ -4307,8 +4309,10 @@ describe("built binary with scripted relay", () => {
       const countBeforeSignal = subscribeCount
       expect(countBeforeSignal).toBeGreaterThan(0)
 
+      const signalAt = performance.now()
       proc.kill("SIGTERM")
       const exitCode = await settled("process exits after SIGTERM", proc.exited)
+      expect(performance.now() - signalAt).toBeLessThan(2000)
 
       for (;;) {
         const { value, done } = await stderrReader.read()
@@ -4378,21 +4382,27 @@ describe("built binary with scripted relay", () => {
       cwd: "/work",
     })
 
+    const arrivalStart = performance.now()
     await settled("subscribe arrives", arrived.promise)
+    expect(performance.now() - arrivalStart).toBeLessThan(3500)
     expect(subscribeCount).toBe(1)
 
     const sockets = [...launcher.sockets]
     expect(sockets.length).toBeGreaterThan(0)
     const disconnected = Promise.all(sockets.map((s) => once(s, "close")))
 
+    const signalAt = performance.now()
     proc.kill("SIGTERM")
 
     await settled("sockets disconnect", disconnected)
+    expect(performance.now() - signalAt).toBeLessThan(1500)
 
     const countBeforeRelease = subscribeCount
     release.resolve()
 
+    const releaseAt = performance.now()
     const exitCode = await settled("process exits after release", proc.exited)
+    expect(performance.now() - releaseAt).toBeLessThan(2000)
 
     const stderrReader = proc.stderr.getReader()
     const dec = new TextDecoder()
