@@ -38,6 +38,7 @@ const (
 	jobCommentListWarm
 	jobSchemaAdmission
 	jobGitHubRateReading
+	jobHorizonObserver
 	jobKeywordFill
 	jobOutboxPublisher
 	jobEmbeddingQueue
@@ -120,6 +121,7 @@ var jobs = [...]struct {
 	jobCommentListWarm:                {"comment list warm-up", apiRole, nil, nil},
 	jobSchemaAdmission:                {"schema admission", roomsRole, nil, nil},
 	jobGitHubRateReading:              {"GitHub rate reading", apiRole | workerRole, nil, nil},
+	jobHorizonObserver:                {"event horizon observer", apiRole | workerRole, nil, nil},
 	jobKeywordFill:                    {"keyword fill", workerRole, textversions.LeaseCallers(), []string{"search-text-versions-fill"}},
 	jobOutboxPublisher:                {"outbox publisher", workerRole, nil, []string{"dispatch-outbox"}},
 	jobEmbeddingQueue:                 {"embedding queue", workerRole, embedqueue.LeaseCallers(), []string{embedqueue.HoldName}},
