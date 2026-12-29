@@ -172,6 +172,50 @@ fn an_output_that_is_put_back_and_is_a_program_keeps_no_unit_by_the_old_look() {
     }
 }
 
+/// The same for a file that the engine takes away, because an older result of the unit made it and the one that is put back did
+/// not. `c` says whether it is there, by a link to it or as a program. A program is in no path that the engine follows, so `c`
+/// is decided together with `a` then, by a look from before.
+#[test]
+fn a_file_that_is_taken_away_keeps_no_unit_by_the_old_look() {
+    let more = |scratch: &Scratch| scratch.path("out/more").display().to_string();
+    let kinds: [&dyn Fn(&Scratch) -> Question; 3] =
+        [&|_| file("link"), &|scratch| Question::Program(more(scratch)), &|scratch| Question::OnPath(more(scratch))];
+    for kind in kinds {
+        let scratch = Scratch::new();
+        scratch.write("out/a", "none");
+        std::os::unix::fs::symlink("out/more", scratch.path("link")).unwrap();
+        let question = kind(&scratch);
+        let is_there = || if scratch.path("link").exists() { "there" } else { "nothing" };
+        let run = |name: &str| {
+            if name == "c" {
+                scratch.write("c.out", is_there());
+                return with_path(done(name, vec![Asked::Alone(question.clone())]), "text", "c.out");
+            }
+            scratch.write("out/a", &scratch.read("in"));
+            let made = with_path(done(name, vec![Asked::Alone(file("in"))]), "text", "out/a");
+            if scratch.read("in") == "2" {
+                fs::remove_file(scratch.path("out/more")).unwrap();
+                return made;
+            }
+            scratch.write("out/more", "more");
+            fs::set_permissions(scratch.path("out/more"), fs::Permissions::from_mode(0o755)).unwrap();
+            with_path(made, "more", "out/more")
+        };
+        let mut plugin = Closures::new(vec![unit("a"), unit("c")], |_, asked| yes(asked), run);
+        for (text, is) in [("1", "there"), ("2", "nothing"), ("1", "there")] {
+            scratch.write("in", text);
+            (0..3).for_each(|_| drop(scratch.drive(&mut plugin)));
+            assert_eq!((is_there(), scratch.read("c.out").as_str()), (is, is), "{question:?}: in is {text}");
+            later();
+        }
+        scratch.write("in", "2");
+        later();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!((is_there(), scratch.read("c.out").as_str()), ("nothing", "nothing"), "{question:?}: {ends:?}");
+        assert!(ends.values().all(|end| !matches!(end, End::Ran(..))), "{question:?}: each has a result: {ends:?}");
+    }
+}
+
 /// A unit writes into the file, which has two names, and the engine puts another file in its place. So the other name keeps
 /// what the unit wrote, and the look at it stays right.
 #[test]
@@ -648,7 +692,7 @@ fn a_run_ends_with_an_error_where_a_unit_made_anew_what_the_load_of_the_host_had
     let scratch = Scratch::new();
     scratch.write("in", "1");
     let run_with = |edit: &dyn Fn()| {
-        later();
+        before_a_load();
         let since = (Instant::now(), SystemTime::now());
         let read = |path: &str| std::fs::read_to_string(scratch.path(path)).unwrap_or_default();
         let (given, other) = (read("given"), read("other"));
@@ -707,7 +751,7 @@ fn what_the_load_of_the_host_did_not_find_and_a_unit_then_made_ends_the_run_with
         let scratch = Scratch::new();
         scratch.write("in", "1");
         let run_again = || {
-            later();
+            before_a_load();
             let since = (Instant::now(), SystemTime::now());
             let answer = |_: Option<&str>, asked: &Question| match asked {
                 Question::Asks(_) => value(json!({"asks": [file("in")]})),
@@ -821,7 +865,7 @@ fn a_directory_that_the_load_changed_itself_is_made_anew_only_by_a_unit_that_cha
         runs_then_keeps(&scratch, &mut plugin);
         std::fs::remove_dir_all(scratch.path("made")).unwrap();
         scratch.write(there, "");
-        later();
+        before_a_load();
         let since = (Instant::now(), SystemTime::now());
         // What the load reads, it reads here. Then it writes.
         later();
@@ -839,7 +883,7 @@ fn a_directory_that_the_load_changed_itself_is_made_anew_only_by_a_unit_that_cha
             Err(error) => assert!(is_early && error.early().is_some(), "{there}, {asked:?}: {error}"),
         }
         // The next load finds all in its place, and the run ends well.
-        later();
+        before_a_load();
         plugin.loaded = Some((Instant::now(), SystemTime::now(), vec![asked]));
         let ends = scratch.drive(&mut plugin);
         assert_eq!(ends["u"], KEPT);
