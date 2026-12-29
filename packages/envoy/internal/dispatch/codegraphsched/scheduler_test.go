@@ -41,7 +41,7 @@ type fakePorts struct {
 	results           map[string]*Result
 	indexes           map[string]*[2][]Entry
 	retired           [2][]Entry
-	seedReceipts      map[string]string
+	seedReceipts      SeedReceipts
 	withdrawn         map[string]*[2][]string
 	missing           map[string]bool
 	created           []JobRequest
@@ -74,8 +74,14 @@ func (f *fakePorts) Head(_ context.Context, _ Source) (string, error) {
 	return head, nil
 }
 
-func (f *fakePorts) ReadSeedReceipts(context.Context, Chain) (map[string]string, error) {
-	return f.seedReceipts, nil
+func (f *fakePorts) ReadSeedReceipts(context.Context, Chain) (SeedReceipts, error) {
+	receipts := f.seedReceipts
+	for i := range receipts {
+		if receipts[i] == nil {
+			receipts[i] = make(map[string]string)
+		}
+	}
+	return receipts, nil
 }
 
 func (f *fakePorts) ReadState(_ context.Context, chain Chain) ([2]BucketState, error) {
@@ -1209,7 +1215,7 @@ func TestSeededChainWaitsForAnUnjoinedReceipt(t *testing.T) {
 	requireOK(t, f.db.QueryRow(f.ctx, `select chain_id::text from codegraph_chains where test`).Scan(&chainID))
 	const seed = "8c4476c4-c498-450e-ae26-900d2a755e5b"
 	receipt := "gs://test-west/seed-receipts/" + seed + ".json"
-	f.ports.seedReceipts = map[string]string{receipt: seed}
+	f.ports.seedReceipts[0] = map[string]string{receipt: seed}
 	f.ports.indexes[chainID] = &[2][]Entry{
 		{{Generation: "west-parent", Commit: commitB, RunSequence: 40}},
 		{},

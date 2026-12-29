@@ -374,15 +374,15 @@ func TestCodegraphSeedReceiptInventoryRequiresBothRegions(t *testing.T) {
 	chain := codegraphsched.Chain{Source: request.Source, Engine: request.Engine}
 	f.refuseCentralSeedPage = true
 	receipts, err := f.backend.ReadSeedReceipts(t.Context(), chain)
-	if err == nil || !strings.Contains(err.Error(), "seed receipt page refused") || receipts != nil {
+	if err == nil || !strings.Contains(err.Error(), "seed receipt page refused") || receipts[0] != nil || receipts[1] != nil {
 		t.Fatalf("failed second page yielded a partial seed inventory: %+v, %v", receipts, err)
 	}
 
 	f.refuseCentralSeedPage = false
 	receipts, err = f.backend.ReadSeedReceipts(t.Context(), chain)
-	want := map[string]string{
-		"gs://" + receiptWest + "/" + receiptIndexRoot + "seed-receipts/" + receiptGenWest + ".json":     receiptGenWest,
-		"gs://" + receiptCenter + "/" + receiptIndexRoot + "seed-receipts/" + receiptGenCenter + ".json": receiptGenCenter,
+	want := codegraphsched.SeedReceipts{
+		{"gs://" + receiptWest + "/" + receiptIndexRoot + "seed-receipts/" + receiptGenWest + ".json": receiptGenWest},
+		{"gs://" + receiptCenter + "/" + receiptIndexRoot + "seed-receipts/" + receiptGenCenter + ".json": receiptGenCenter},
 	}
 	if err != nil || !reflect.DeepEqual(receipts, want) {
 		t.Fatalf("seed receipt inventory = %+v, %v; want both exact receipts %+v", receipts, err, want)
@@ -403,7 +403,7 @@ func TestCodegraphTestBucketMarkerPrecedesInventoryReads(t *testing.T) {
 					return states[0].Readable && states[1].Readable, err
 				case "seed_receipts":
 					receipts, err := f.backend.ReadSeedReceipts(t.Context(), chain)
-					return len(receipts) == 2, err
+					return len(receipts[0]) == 1 && len(receipts[1]) == 1, err
 				default:
 					result, err := f.backend.RunResult(t.Context(), request)
 					return result != nil && len(result.Buckets) == 2, err

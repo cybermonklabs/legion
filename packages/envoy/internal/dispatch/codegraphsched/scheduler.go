@@ -166,15 +166,17 @@ func bestPredecessor(state [2]BucketState) *Entry {
 
 const seedReceiptUnjoined = "seed-receipt-unjoined"
 
-func checkSeedReceiptJoins(receipts map[string]string, state [2]BucketState) error {
+func checkSeedReceiptJoins(receipts SeedReceipts, state [2]BucketState) error {
 	var errs []error
-	for receipt, generation := range receipts {
-		west, central := state[0].RunSequences[generation], state[1].RunSequences[generation]
-		switch {
-		case west > 0 && central > 0 && west != central:
-			errs = append(errs, fmt.Errorf("%s: %s names generation %s with conflicting index sequences %d and %d", seedReceiptUnjoined, receipt, generation, west, central))
-		case west == 0 && central == 0:
-			errs = append(errs, fmt.Errorf("%s: %s names generation %s with no listed or retired index entry", seedReceiptUnjoined, receipt, generation))
+	for i, region := range [...]string{"us-west1", "us-central1"} {
+		for receipt, generation := range receipts[i] {
+			own, other := state[i].RunSequences[generation], state[1-i].RunSequences[generation]
+			switch {
+			case own == 0:
+				errs = append(errs, fmt.Errorf("%s: %s names generation %s with no listed or retired index entry in %s", seedReceiptUnjoined, receipt, generation, region))
+			case other > 0 && own != other:
+				errs = append(errs, fmt.Errorf("%s: %s names generation %s with conflicting index sequences %d in %s and %d in the other region", seedReceiptUnjoined, receipt, generation, own, region, other))
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -201,12 +203,16 @@ func (s *Scheduler) startDue(ctx context.Context, now time.Time) error {
 		var unjoined error
 		if initializing {
 			if readErr != nil || !state[0].Readable || !state[1].Readable {
-				errs = append(errs, fmt.Errorf("initialize chain %s: regional index inventory incomplete", snapshot.ID))
+				errs = append(errs, fmt.Errorf("initialize chain %s: UNKNOWN: regional index inventory incomplete", snapshot.ID))
 				continue
 			}
 			receipts, err := s.ports.ReadSeedReceipts(ctx, snapshot.Chain)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("read seed receipts for chain %s: %w", snapshot.ID, err))
+				continue
+			}
+			if receipts[0] == nil || receipts[1] == nil {
+				errs = append(errs, fmt.Errorf("initialize chain %s: UNKNOWN: seed receipt inventory incomplete", snapshot.ID))
 				continue
 			}
 			unjoined = checkSeedReceiptJoins(receipts, state)

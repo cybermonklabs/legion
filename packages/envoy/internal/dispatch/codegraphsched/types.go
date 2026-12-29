@@ -131,6 +131,10 @@ type BucketState struct {
 	HighestRunSequence int64
 }
 
+// SeedReceipts holds receipt names and generations from West and Central in that order.
+// An empty map certifies a complete listing. A nil map supplies no evidence.
+type SeedReceipts [2]map[string]string
+
 type JobKind string
 
 const (
@@ -223,7 +227,7 @@ type Result struct {
 type Ports interface {
 	Head(context.Context, Source) (string, error)
 	ReadState(context.Context, Chain) ([2]BucketState, error)
-	ReadSeedReceipts(context.Context, Chain) (map[string]string, error)
+	ReadSeedReceipts(context.Context, Chain) (SeedReceipts, error)
 	ListJobs(context.Context) (map[string]struct{}, error)
 	PrepareProbe(context.Context, JobRequest) (JobRequest, error)
 	RenderJob(JobRequest) (json.RawMessage, error)
