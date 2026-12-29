@@ -3,6 +3,7 @@ import {
   readDispatchAskFeedback,
   readDispatchFeedback,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-feedback.ts";
+import type { DispatchRead } from "../../../skills/owner-proxy/scripts/lib/dispatch-feedback-read.ts";
 
 const askId = "01930000-0000-7000-8000-000000000001";
 const threadId = "01930000-0000-7000-8000-000000000002";
@@ -399,6 +400,44 @@ test("delegated same-value events carry a later owner correction back to the ori
         original: { actor: "proxy" },
         supersededAgreement: { at: at(4), actor: "owner" },
       },
+    ]);
+  }
+});
+
+test("the owner's first same-value save counts once with or without a plus one", async () => {
+  const original = answer(1, proxyAct);
+  const delegated = changeEvent(24, 2, original);
+  delegated.actor.act = proxyAct;
+  delegated.payload.answer = { ...answer(2, proxyAct), text: "\uFEFF" };
+  const first = changeEvent(26, 3, delegated.payload.answer);
+  first.payload.answer = answer(3);
+  const second = changeEvent(27, 4, first.payload.answer);
+  second.payload.answer = answer(4);
+  const answers = [
+    answerRow(11, original),
+    answerRow(24, delegated.payload.answer),
+    answerRow(26, first.payload.answer),
+    answerRow(27, second.payload.answer),
+  ];
+  const events = [delegated, first, second];
+  for (const getFeedback of [
+    (read: DispatchRead) => readDispatchFeedback(read, sources),
+    (read: DispatchRead) => readDispatchAskFeedback(read, sources, [askId]),
+  ]) {
+    expect(await getFeedback(reader({ answers: answers.slice(0, 2), events }))).toEqual([]);
+    expect(await getFeedback(reader({ answers, events }))).toMatchObject([
+      { kind: "agreement", originalAnswerEventId: 11, original: { actor: "proxy" }, at: at(3) },
+    ]);
+    expect(
+      await getFeedback(
+        reader({
+          answers,
+          events,
+          agreements: [{ ask_id: askId, answer_event_id: 11, agreed_at: at(5) }],
+        })
+      )
+    ).toMatchObject([
+      { kind: "agreement", originalAnswerEventId: 11, original: { actor: "proxy" }, at: at(5) },
     ]);
   }
 });

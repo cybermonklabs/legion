@@ -64,35 +64,57 @@ func (s *server) putAnswerAgreement(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, agreement)
 }
 
+// These are the WhiteSpace and LineTerminator code points used by String.trim
+// in Inbox and the feedback readers.
+const agreementBlankChars = `U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF'`
+
 const agreementSameValue = `
 	e.payload->'previous_answer'->>'at' is not null
 	and coalesce(nullif(e.payload#>'{answer,selected}', 'null'::jsonb), '[]'::jsonb)
 	    @> coalesce(nullif(e.payload#>'{previous_answer,selected}', 'null'::jsonb), '[]'::jsonb)
 	and coalesce(nullif(e.payload#>'{previous_answer,selected}', 'null'::jsonb), '[]'::jsonb)
 	    @> coalesce(nullif(e.payload#>'{answer,selected}', 'null'::jsonb), '[]'::jsonb)
-	and nullif(regexp_replace(e.payload#>>'{answer,text}', '^[[:space:]]*$', ''), '')
+	and (case when btrim(e.payload#>>'{answer,text}', ` + agreementBlankChars + `) <> ''
+	          then e.payload#>>'{answer,text}' end)
 	    is not distinct from
-	    nullif(regexp_replace(e.payload#>>'{previous_answer,text}', '^[[:space:]]*$', ''), '')`
+	    (case when btrim(e.payload#>>'{previous_answer,text}', ` + agreementBlankChars + `) <> ''
+	          then e.payload#>>'{previous_answer,text}' end)`
 
-func agreementAnswerHistory(filter string) string {
-	return answerEventsQuery(`e.id as event_id, (e.payload#>>'{answer,at}')::timestamptz as at,
-		e.actor, e.payload#>>'{answer,user}' as login,
+func agreementAnswerLineage(filter string) string {
+	history := answerEventsQuery(`e.payload->>'id' as ask_id, e.id as event_id,
+		(e.payload#>>'{answer,at}')::timestamptz as at, e.actor, e.payload#>>'{answer,user}' as login,
 		(e.payload#>>'{previous_answer,at}')::timestamptz as previous_at,
 		e.payload#>>'{previous_answer,user}' as previous_login,
 		(`+agreementSameValue+`) as same_value`, `events e`, filter)
+	return `
+		with ordered as (
+			select history.*, row_number() over chronology as step,
+			       not same_value or previous_at is distinct from (lag(at) over chronology)
+			           or previous_login is distinct from (lag(login) over chronology) as starts_answer
+			from (` + history + `) history
+			window chronology as (partition by ask_id order by at, event_id)
+		), lineage as (
+			select ordered.*,
+			       max(step) filter (where starts_answer) over
+			           (partition by ask_id order by step rows unbounded preceding) as original_step,
+			       min(step) filter (where starts_answer) over
+			           (partition by ask_id order by step rows between 1 following and unbounded following) as change_step
+			from ordered
+		)
+		select l.ask_id, l.event_id, l.at, l.login, original.event_id as original_event_id, original.at as original_at,
+		       change.event_id as change_id, change.at as change_at, change.actor as change_actor
+		from lineage l
+		join ordered original on original.ask_id = l.ask_id and original.step = l.original_step
+		left join ordered change on change.ask_id = l.ask_id and change.step = l.change_step`
 }
 
 var agreementLineage = `
-	with recursive history as materialized (
-		` + agreementAnswerHistory(`e.payload->>'id' = $1`) + `
-	), equivalent as (
-		select * from history where at = $2 and login = $3
-		union all
-		select prior.* from equivalent newer join history prior
-		    on prior.at = newer.previous_at and prior.login = newer.previous_login
-		where newer.same_value and prior.at < newer.at
+	with lineage as materialized (
+		` + agreementAnswerLineage(`e.payload->>'id' = $1`) + `
 	)
-	select array_agg(event_id order by at, event_id), min(at) from equivalent`
+	select array_agg(l.event_id order by l.at, l.event_id), min(l.at)
+	from lineage l join lineage current_answer using (original_event_id)
+	where current_answer.at = $2 and current_answer.login = $3 and l.at <= current_answer.at`
 
 func (s *server) writeAnswerAgreement(ctx context.Context, login string, act *model.ActorAct, askID string, eventID int64, agreed bool) (answerAgreement, error) {
 	if hidesID(ctx, askID) {
@@ -316,34 +338,32 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, `
-		with page as (
-			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
-			from answer_agreements g
+		with marks as materialized (
+			select g.* from answer_agreements g
 			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
-			order by g.agreed_at desc, g.answer_event_id desc
+		), lineage as (
+			`+agreementAnswerLineage(`e.payload->>'id' in (select ask_id::text from marks)`)+`
+		), canonical as (
+			select distinct on (m.ask_id, coalesce(l.original_event_id, m.answer_event_id))
+			       m.ask_id, coalesce(l.original_event_id, m.answer_event_id) as answer_event_id,
+			       coalesce(l.original_at, m.answer_at) as answer_at, m.agreed_at, m.token_id, m.session,
+			       l.change_id, l.change_at, l.change_actor
+			from marks m
+			left join lineage l on l.ask_id = m.ask_id::text and l.event_id = m.answer_event_id
+			order by m.ask_id, coalesce(l.original_event_id, m.answer_event_id),
+			         (m.token_id is not null or m.session is not null), m.agreed_at, m.answer_event_id
+		), page as (
+			select *, count(*) over () as total from canonical
+			order by agreed_at desc, answer_event_id desc
 			limit $3 offset $4
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
-		       change.event_id, change.at, change.actor, g.token_id, g.session, token.name, g.total
+		       g.change_id, g.change_at, g.change_actor, g.token_id, g.session, token.name, g.total
 		from page g
 		join asks a on a.id = g.ask_id
 		left join events marked on marked.id = g.answer_event_id
 		left join agent_tokens token on token.id::text = g.token_id
-		left join lateral (
-			select x.event_id, x.at, x.actor
-			from (
-				select history.*, lag(at) over ordered as prior_at, lag(login) over ordered as prior_login
-				from (`+agreementAnswerHistory(`e.payload->>'id' = g.ask_id::text`)+`) history
-				window ordered as (order by at, event_id)
-			) x
-			where x.at > g.answer_at and (
-				not x.same_value or x.previous_at is distinct from x.prior_at
-				or x.previous_login is distinct from x.prior_login
-			)
-			order by x.at, x.event_id
-			limit 1
-		) change on true
 		order by g.agreed_at desc, g.answer_event_id desc
 	`, login, askIDs, limit, offset)
 	if err != nil {

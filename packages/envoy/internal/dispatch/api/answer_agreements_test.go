@@ -39,6 +39,7 @@ type doneRow struct {
 	Answer          *struct {
 		At       time.Time       `json:"at"`
 		Selected []string        `json:"selected"`
+		Text     *string         `json:"text"`
 		Act      *model.ActorAct `json:"act"`
 	} `json:"answer"`
 	Reply *struct {
@@ -707,17 +708,28 @@ func TestAgreementFollowsSameValueWritesToTheOriginalReceipt(t *testing.T) {
 		return rows[index]
 	}
 	delegated := answerAsToken(t, handler, askID, token.Token, "session-delegated", map[string]any{
-		"selected": []string{"Yes"}, "expected_answer_at": first.Answer.At,
+		"selected": []string{"Yes"}, "text": "\uFEFF", "expected_answer_at": first.Answer.At,
 	})
 	if delegated.Code != http.StatusOK {
 		t.Fatalf("repeat through a token: status=%d body=%s", delegated.Code, delegated.Body.String())
 	}
 	second := current()
+	if second.Answer.Text == nil || *second.Answer.Text != "\uFEFF" {
+		t.Fatalf("the native same-value write must store the Unicode blank, got %+v", second.Answer)
+	}
 	browserAnswer(t, handler, askID, "alice", "Yes", &second.Answer.At)
 	third := current()
 	events := answerEventIDsOf(t, database, askID)
 	if len(events) != 3 || third.EventID == nil || *third.EventID != events[2] {
 		t.Fatalf("answer events = %v, want the original and two distinct same-value writes", events)
+	}
+	seedExec(t, database, "record a mark from an older client on the latest same-value event", `
+		insert into answer_agreements (login, ask_id, answer_event_id, answer_at, token_id, session)
+		values ('alice', $1, $2, $3, $4, 'legacy-agent')
+	`, askID, events[2], third.Answer.At, token.ID)
+	page := agreementsOf(t, handler, "alice", "?ask="+askID+"&limit=1")
+	if page.Total != 1 || len(page.Rows) != 1 || page.Rows[0].AnswerEventID != original || page.Rows[0].ThroughToken != nil {
+		t.Fatalf("canonical agreement page = %+v, want one browser mark on event %d", page, original)
 	}
 	marks := agreementsOf(t, handler, "alice", "?ask="+askID).Rows
 	if len(marks) != 1 || !marks[0].Current || marks[0].Change != nil || marks[0].AnswerEventID != original {

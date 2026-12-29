@@ -159,6 +159,7 @@ export async function readAnswerFeedback(
 
   const replacements: { changed: AnswerRow; original: AnswerRow }[] = [];
   const unchangedFrom = new Map<number, AnswerRow>();
+  const ownerRepeats = new Map<number, DispatchFeedbackStamp>();
   const events = await readAnswerEvents(read, needEvents);
   for (const changed of needEvents) {
     const event = object(events.get(changed.eventId), "answer event");
@@ -194,6 +195,9 @@ export async function readAnswerFeedback(
     const original = unchangedFrom.get(prior.eventId) ?? prior;
     if (sameAnswer(changed.answer, prior.answer)) {
       unchangedFrom.set(changed.eventId, original);
+      if (changed.stamp.actor === "owner" && !ownerRepeats.has(original.eventId)) {
+        ownerRepeats.set(original.eventId, changed.stamp);
+      }
       continue;
     }
     if (changed.stamp.actor === "owner") replacements.push({ changed, original });
@@ -212,6 +216,9 @@ export async function readAnswerFeedback(
     ) {
       agreements.set(original.eventId, stamp);
     }
+  }
+  for (const [id, stamp] of ownerRepeats) {
+    if (agreements.get(id)?.actor !== "owner") agreements.set(id, stamp);
   }
 
   const feedback: (DispatchAgreement | DispatchDisagreement)[] = [];
