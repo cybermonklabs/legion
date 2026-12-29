@@ -3,6 +3,7 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -814,6 +815,7 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		return verdicts
 	}
 	answered := len(answers())
+	live := l.service.srv.GetDoc(l.document)
 	typed := make(chan struct{})
 	l.service.afterSettleReconcile = func(string) {
 		defer close(typed)
@@ -821,11 +823,12 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 			t.Errorf("keep the database from answering: %v", err)
 		}
 		send("unanswered")
-		if !testwait.HeldBeforeGiveUp(t, func() bool { return len(answers()) > answered }) {
-			t.Errorf("no answer to the browser's edit is due: %+v, %d before it", answers(), answered)
+		if !testwait.HeldBeforeGiveUp(t, func() bool {
+			return bytes.Contains(crdt.EncodeStateAsUpdateV1(live, nil), []byte("unanswered"))
+		}) {
+			t.Error("the browser's edit never reached the document that the settlement had changed")
 		}
 	}
-	live := l.service.srv.GetDoc(l.document)
 	settled := make(chan struct{})
 	go func() {
 		defer close(settled)
@@ -850,9 +853,11 @@ func TestADocumentWhoseDatabaseStopsAnsweringLoadsAgainWithEachEditOnce(t *testi
 		same := l.service.srv.GetDoc(l.document) == live
 		return same, !same
 	})
-	for _, verdict := range answers()[answered:] {
-		if verdict.Verdict == HoldVerdictReleased {
-			t.Errorf("the browser was told that its edit is stored, and the store does not hold it: %+v", verdict)
+	if stored := storedMarkdown(t, l.database, l.document); !strings.Contains(stored, "unanswered") {
+		for _, verdict := range answers()[answered:] {
+			if verdict.Verdict == HoldVerdictReleased {
+				t.Errorf("the browser was told that its edit is stored, and the store holds %q: %+v", stored, verdict)
+			}
 		}
 	}
 	if got := l.row(t); !got.owed || got.stops != 0 {
