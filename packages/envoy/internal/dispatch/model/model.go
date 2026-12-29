@@ -73,8 +73,6 @@ const (
 // string.
 const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
-//carry:part identity_model.go
-
 // ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami and GET /api/v2/me
 // list it among such a credential's scopes, and a read-only personal token's set holds it: POST
 // /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens take it as a mint word and keep it in
@@ -167,8 +165,6 @@ func (c *Credential) IsPerson() bool {
 	return c.Holds(ScopePerson) && !c.PersonPod
 }
 
-//carry:part identity_model.go
-
 // Actor identifies the user or agent session that caused a change. Service is
 // the verified Kubernetes subject of the projected service-account token a
 // session authenticated with ("system:serviceaccount:<namespace>:<name>"), set
@@ -238,8 +234,6 @@ func SocketReader(ctx context.Context) (Actor, bool) {
 // the one rule and a process of the release before, which ranked each project by its own setting,
 // answers no decision.
 var DeliveryRankCutoverActor = Actor{Kind: "system", ID: "delivery-rank-cutover"}
-
-//carry:part projects_model.go
 
 // Viewer is what one caller may see, resolved once a request (access.Resolve). Sees is every
 // project it sees, sorted. Open is a viewer that is not a restricted member: it reads every row
@@ -342,8 +336,6 @@ type ActorOrigin struct {
 	SessionTitle string `json:"session_title,omitempty"`
 }
 
-//carry:part identity_model.go
-
 // Anchor identifies a document mark at a particular named version.
 type Anchor struct {
 	ArtifactID string  `json:"artifact_id"`
@@ -432,8 +424,6 @@ type AnchorInput struct {
 	MarkID     *string `json:"mark_id,omitempty"`
 }
 
-//carry:part projects_model.go
-
 // AccessGroupEventPayload is `access_group.changed`: one group was made, had its members or owner
 // written, or was deleted. A group belongs to no project, so it names no owner: the outbox
 // publishes it nowhere and it never notifies (events.Quiet), as a priority's write.
@@ -441,8 +431,6 @@ type AccessGroupEventPayload struct {
 	Name   string `json:"name"`
 	Change string `json:"change"`
 }
-
-//carry:part projects_model.go
 
 // GitHubRepositoryInvalidatedEvent is the type of the event that Dispatch's delivery intake
 // appends when a verified GitHub event ends the authority of one or more repositories
@@ -476,10 +464,6 @@ const (
 
 var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 
-//carry:part priorities_model.go
-
-//carry:part architecture_model.go
-
 // ExternalLink connects a native issue to an external tracker item.
 type ExternalLink struct {
 	URL  string `json:"url"`
@@ -501,8 +485,6 @@ type IssueComponents struct {
 	Reason        *string  `json:"reason"`
 	InheritedFrom *string  `json:"inherited_from"`
 }
-
-//carry:part issues_model.go
 
 // IssueEligibility records whether any blocked_by target still holds the issue.
 // A response that did not read eligibility omits both fields.
@@ -559,8 +541,6 @@ type Issue struct {
 	RankRevision        *int64 `json:"rank_revision,omitempty"`
 }
 
-//carry:part issues_model.go
-
 // Route status reasons: why a route reads RouteUnknown.
 const (
 	// RouteReasonRefilling is a listener that answered its refilling 503: its copy of the agent
@@ -582,20 +562,6 @@ type IssueRouteReach struct {
 	RouteHolder       *string `json:"route_holder"`
 	RouteStatusReason *string `json:"route_status_reason"`
 }
-
-//carry:part issues_model.go
-
-//carry:part search_model.go
-
-//carry:part platform_model.go
-
-//carry:part issues_model.go
-
-//carry:part asks_model.go
-
-//carry:part issues_model.go
-
-//carry:part architecture_model.go
 
 // Artifact is an issue-attached document or binary blob, an unlinked project document, or a
 // file an agent's conversation owns (SessionID set; IssueKey nil and Project empty, its RefKey
@@ -619,8 +585,6 @@ type Artifact struct {
 	Versions  []Version         `json:"versions"`
 	Approval  *ArtifactApproval `json:"approval,omitempty"`
 }
-
-//carry:part documents_model.go
 
 // ArtifactSlug is the slug Dispatch gives an artifact named name, the word its reference key and
 // every `dispatch://.../artifact/<slug>` reference to it name: the name lower-cased, each run of
@@ -658,8 +622,6 @@ var RoleDocumentSlugs = map[string]string{
 	ArtifactRolePlan:         "plan-md",
 }
 
-//carry:part documents_model.go
-
 // ArtifactReview approves or requests changes to one version of a document. EventSeq is the
 // sequence of the artifact.* event the review appended on its document's owner, nil
 // for a review recorded before Dispatch kept it; the approval read returns it as
@@ -681,8 +643,6 @@ type ArtifactReview struct {
 	EventSeq            *int64    `json:"-"`
 }
 
-//carry:part documents_model.go
-
 // ReferencesPublishedEventPayload records a late index's publication position separately from
 // the event that recorded its document version. It has no event owner and never notifies.
 type ReferencesPublishedEventPayload struct {
@@ -691,15 +651,9 @@ type ReferencesPublishedEventPayload struct {
 	VersionEventID *int64 `json:"version_event_id"`
 }
 
-//carry:part documents_model.go
-
 // DocumentRetiredEventType is the event docs.RetireDocument appends once per retirement, for the
 // document it retires, on the document's owner.
 const DocumentRetiredEventType = "document.retired"
-
-//carry:part documents_model.go
-
-//carry:part checks_model.go
 
 // SpecCheckTest is the test part of a check: the runner and the selector that pick one test, and
 // the job whose reports alone count for the check.
@@ -708,10 +662,6 @@ type SpecCheckTest struct {
 	Selector string `json:"selector"`
 	Job      string `json:"job"`
 }
-
-//carry:part checks_model.go
-
-//carry:part documents_model.go
 
 // CheckBranchSet is the parsed branch entries a results comparison matches heads against.
 type CheckBranchSet map[CheckBranch]struct{}
@@ -740,14 +690,10 @@ const (
 	CIStateUnread   = "unread"
 )
 
-//carry:part checks_model.go
-
 // CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
 // of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
 // changes.
 const CheckStateChangedEventType = "check.state_changed"
-
-//carry:part checks_model.go
 
 // CheckStateChangedEventPayload is the payload of check.state_changed, appended on the check's
 // issue: the state of one before_merge check at one head, as passStandsOf computed it. The head is
@@ -791,10 +737,6 @@ func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	return json.Marshal(shape)
 }
 
-//carry:part posts_model.go
-
-//carry:part documents_model.go
-
 // ArtifactBlock is an addressable document block and its byte range in canonical markdown. Table
 // lists a table block's rows and cells; nil for every other block. Attributes is a typed block's
 // attributes in the order its type declares them, which is the order its opening line writes
@@ -815,8 +757,6 @@ type ArtifactBlock struct {
 	DescendantIDs []string                        `json:"-"`
 }
 
-//carry:part documents_model.go
-
 // Version is an immutable artifact version.
 type Version struct {
 	Number    int       `json:"number"`
@@ -829,8 +769,6 @@ type Version struct {
 	SHA256    *string   `json:"sha256,omitempty"`
 	Token     *string   `json:"token,omitempty"`
 }
-
-//carry:part documents_model.go
 
 // StateFileTokens sets each version's Token from its SHA256 where kind, the artifact's, is a
 // file or an image, for versions read from their rows. A document's versions get none whatever
@@ -848,8 +786,6 @@ func StateFileTokens(kind string, versions []Version) {
 		}
 	}
 }
-
-//carry:part documents_model.go
 
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
@@ -962,8 +898,6 @@ func (approval *AskApproval) Document(artifactID string) *AskApprovalDocument {
 	return nil
 }
 
-//carry:part documents_model.go
-
 // AskEditPrevious is the mutable content of an ask before an edit.
 type AskEditPrevious struct {
 	Question string      `json:"question"`
@@ -1003,8 +937,6 @@ type AskFollowerEventPayload struct {
 	By              Actor  `json:"by"`
 	ScopeArtifactID string `json:"scope_artifact_id,omitempty"`
 }
-
-//carry:part posts_model.go
 
 // AskLastReply is the newest comment in an ask's thread, carried on inbox rows and on the issue
 // detail's open asks so a human can see who spoke last. Its Turn decides an ordinary ask's
@@ -1138,8 +1070,6 @@ type IssueCloseMark struct {
 // equal neighbours appended on an issue of their run.
 const IssueEventCauseRank = "rank"
 
-//carry:part issues_model.go
-
 // NormalizeIssueDependencies derives both response spellings from the stored blocked_by list.
 // An issue with no stored dependencies answers two empty arrays, never null.
 func NormalizeIssueDependencies(blockedBy, needs *[]string) {
@@ -1148,8 +1078,6 @@ func NormalizeIssueDependencies(blockedBy, needs *[]string) {
 	}
 	*needs = *blockedBy
 }
-
-//carry:part issues_model.go
 
 // WithOwnerLastSeq is the payload carrying seq as the issue's last_seq. An issue event's payload
 // holds the issue row as the event leaves it, and the event's own sequence is what that row's
@@ -1205,8 +1133,6 @@ type AskEditEventPayload struct {
 	ScopeArtifactID string          `json:"scope_artifact_id,omitempty"`
 }
 
-//carry:part asks_model.go
-
 // TextWording is a text's wording in its kind's fields: an issue's title and spec (Body), an
 // ask's question (Body), options and choice, and any other kind's body.
 type TextWording struct {
@@ -1215,8 +1141,6 @@ type TextWording struct {
 	Options  []AskOption `json:"options,omitempty"`
 	Multiple bool        `json:"multiple,omitempty"`
 }
-
-//carry:part asks_model.go
 
 // NewAskEditEventPayload builds the payload of an `ask.edited` event; scopeArtifactID is the ask's
 // scope at the write (AskEventPayload.ScopeArtifactID).
@@ -1235,8 +1159,6 @@ func NewAskEditEventPayload(
 		ScopeArtifactID:         scopeArtifactID,
 	}
 }
-
-//carry:part documents_model.go
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
@@ -1308,8 +1230,6 @@ func (a AskAnswer) Line() string {
 	}
 }
 
-//carry:part agents_model.go
-
 // OpenAskIssue is the issue shape an ask-owned list row needs.
 type OpenAskIssue struct {
 	Key   string `json:"key"`
@@ -1322,18 +1242,6 @@ type OpenAskDocument struct {
 	Slug    string `json:"slug"`
 	Name    string `json:"name"`
 }
-
-//carry:part asks_model.go
-
-//carry:part documents_model.go
-
-//carry:part posts_model.go
-
-//carry:part agents_model.go
-
-//carry:part posts_model.go
-
-//carry:part agents_model.go
 
 // AskResolution records why a question no longer needs a human answer. Reason holds the
 // person's own note alone and DispatchWords the words Dispatch writes beside it, so no reader
@@ -1354,8 +1262,6 @@ type AskResolution struct {
 // (sessionanswers) - and api imports the other two, so neither can import api.
 const AskResolutionDeclined = "declined"
 
-//carry:part asks_model.go
-
 // Comment is a collaboration comment, optionally with an edit suggestion. A comment
 // replies to at most one of another comment (ReplyTo) or an ask (AskID). Comment
 // threads store their root ID in ReplyTo, and ask threads store their ask ID in
@@ -1366,8 +1272,6 @@ type Mention struct {
 	Delivery  string  `json:"delivery"`
 	SessionID *string `json:"session_id"`
 }
-
-//carry:part posts_model.go
 
 // DeliveryTakenStatesSQL is the two states that mean the listener took the message, as the SQL
 // list an `in` test over a comment_deliveries or message_deliveries state column takes, so every
@@ -1415,8 +1319,6 @@ func PersonWordsEvent(actorKind, eventType string) bool {
 	return false
 }
 
-//carry:part posts_model.go
-
 // CommentDelivery records one attempt to deliver a mention to its resolved session.
 type CommentDelivery struct {
 	CommentID    string    `json:"comment_id"`
@@ -1435,8 +1337,6 @@ type CommentDelivery struct {
 	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
 	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
-
-//carry:part posts_model.go
 
 // TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
 // text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
@@ -1575,8 +1475,6 @@ type ReplyBlock struct {
 	Scope      TextScope  `json:"-"`
 }
 
-//carry:part graph_model.go
-
 // Suggestion carries a proposed document replacement and its resolution.
 type Suggestion struct {
 	ReplaceWith string `json:"replace_with"`
@@ -1704,8 +1602,6 @@ type CommentEventPayload struct {
 	RenamedVersion *RenamedVersion `json:"renamed_version,omitempty"`
 }
 
-//carry:part posts_model.go
-
 // Message is a short update, optionally linked to an issue and threaded under another message.
 type Message struct {
 	ID             string            `json:"id"`
@@ -1724,8 +1620,6 @@ type Message struct {
 	RepliesToBlock *string           `json:"-"`
 	Scope          TextScope         `json:"-"`
 }
-
-//carry:part posts_model.go
 
 // MessageEventPayload wraps a Message with the reply target's body preview (first 160
 // characters, ReplyBody), or the preview of the block it names (ReplyBlock), so a reply can
@@ -1762,11 +1656,7 @@ type PriorityEventPayload struct {
 	Change string `json:"change"`
 }
 
-//carry:part priorities_model.go
-
 const ControllerFeedEventType = "controller.feed"
-
-//carry:part posts_model.go
 
 // UserThreadStateEventPayload is `user_thread_state.updated`: one viewer's read of the Inbox's
 // threads moved. It names the viewer so their other open tabs and devices drop the row, and the
@@ -1816,8 +1706,6 @@ type MessageWithdrawnEventPayload struct {
 	TurnID    string `json:"turn_id"`
 }
 
-//carry:part legion_model.go
-
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
 // append for each write of a step record or a run's plan that sets a field (api/steps.go,
 // commitRecordWrite). RecordEventTypes lists both, the list a server.started announcement carries
@@ -1857,8 +1745,6 @@ type StepRecordedEventPayload struct {
 	Changed []string `json:"changed"`
 }
 
-//carry:part legion_model.go
-
 // PlanRecordedEventPayload is `plan.recorded`: one write of the plan of one run of an issue. It
 // carries the recorded plan fields (PlanRecord), and Changed, each field of the
 // plan that write set, named as the plan names it and in the order the store states them; the
@@ -1868,10 +1754,6 @@ type PlanRecordedEventPayload struct {
 	PlanRecord
 	Changed []string `json:"changed"`
 }
-
-//carry:part legion_model.go
-
-//carry:part graph_model.go
 
 // ReferenceLink is one node at the other end of a link of an issue's references read: the node as
 // the graph read names it; its name, the words the graph read shows for it (a document's name, an
@@ -1883,8 +1765,6 @@ type ReferenceLink struct {
 	Kinds []string     `json:"kinds"`
 	Via   ReferenceVia `json:"via"`
 }
-
-//carry:part graph_model.go
 
 // GraphNode is one end of a reference-graph edge. IssueKey and Project locate it; an artifact an
 // agent's conversation owns has neither and is located by Ref alone
@@ -1967,16 +1847,12 @@ type GraphNode struct {
 	Frames []GraphFrame `json:"frames,omitempty"`
 }
 
-//carry:part graph_model.go
-
 // GraphExcerpt is the text shown for an edge: the block containing a document mention (with its
 // block id), or the head of the other node's own text.
 type GraphExcerpt struct {
 	BlockID string `json:"block_id,omitempty"`
 	Text    string `json:"text"`
 }
-
-//carry:part graph_model.go
 
 // GraphReferences is the read of one node's edges, newest first. UnknownKinds lists the edge kinds
 // the read named that this build does not emit (a newer build's, during a release); it has no
@@ -1986,8 +1862,6 @@ type GraphReferences struct {
 	Edges        []GraphEdge `json:"edges"`
 	UnknownKinds []string    `json:"unknown_kinds,omitempty"`
 }
-
-//carry:part graph_model.go
 
 // DocumentRead is one person's last read version of a document: null when they have read none.
 type DocumentRead struct {
@@ -2014,8 +1888,6 @@ type Event struct {
 	QuotedAskScope TextScope                  `json:"-"`
 }
 
-//carry:part documents_model.go
-
 // Route is a validated issue delivery route.
 type Route struct {
 	Kind string
@@ -2039,8 +1911,6 @@ var IssueStatuses = []string{
 	"retro",
 	"done",
 }
-
-//carry:part priorities_model.go
 
 var issueStatusSet = func() map[string]struct{} {
 	statuses := make(map[string]struct{}, len(IssueStatuses))

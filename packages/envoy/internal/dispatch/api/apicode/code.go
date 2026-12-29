@@ -60,7 +60,7 @@ func (c Code) String() string {
 
 var all []Code
 
-// All is the codes the API can answer, in declaration order.
+// All is the codes the API can answer, by the names of their files and then in declaration order.
 func All() []Code { return slices.Clone(all) }
 
 func declare(c Code) Code {

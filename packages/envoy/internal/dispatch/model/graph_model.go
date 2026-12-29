@@ -149,21 +149,6 @@ type BlockLinks struct {
 	Links []BlockLink `json:"links"`
 }
 
-// DecisionKeep is one person's agreement with a decision: the decision's heading block, the sum
-// of its whole text when they pressed Keep, the version it then stood at, and who did when. The
-// sum, not the version, is what tells a kept decision from one waiting for review again: a
-// decision's ChangedVersion is the greatest of the blocks it holds now, so it does not move when
-// a block is removed from the decision or moved into or out of it, where the text changes and
-// every remaining block keeps its version.
-type DecisionKeep struct {
-	ArtifactID     string    `json:"artifact_id"`
-	BlockID        string    `json:"block_id"`
-	ChangedVersion int       `json:"changed_version"`
-	KeptBy         string    `json:"kept_by"`
-	KeptAt         time.Time `json:"kept_at"`
-	TextSHA256     string    `json:"-"`
-}
-
 // DecisionLink is one link from a decision to a spec node it shaped: its `shaped` tuple
 // (internal/dispatch/decisionread). FromBlock is the decision's own block, To the node it names,
 // CreatedVersion and CreatedAt when the tuple was written, Event the event that wrote it, and
