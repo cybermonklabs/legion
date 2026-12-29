@@ -367,8 +367,13 @@ func TestAWriteBetweenTheCountAndThePageChangesNeither(t *testing.T) {
 	}
 }
 
-// TestASearchOfThePresentReadsOneReadOnlySnapshot checks both the Snapshot's statement refusal
-// and PostgreSQL's read-only enforcement for a sequence write whose text is a Read.
+// Every transaction a search opens, keyword or meaning, at the present or at a cut, and a
+// related-item check's, is REPEATABLE READ and read only (beginSearchScan): its statements share one
+// snapshot. One of the present is a store Snapshot: it refuses a write that its text shows before it
+// sends it, and Postgres refuses one that its text does not show (SQLSTATE 25006). The cut decorator
+// itself makes a transaction at a cut read only. The control is a transaction the pool opens with no options,
+// which the same reads must see as READ COMMITTED and writable.
+// If this test fails because it is brittle, delete it.
 func TestASearchOfThePresentReadsOneReadOnlySnapshot(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
