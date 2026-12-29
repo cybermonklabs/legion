@@ -50,6 +50,8 @@ python3 tools/inventory/cli.py compare --inventory out/reference-a/inventory.jso
 A reference is judged before it is believed: one that enumerated nothing, that came from a cache, that names an unread item, that is of another commit, that left tests out by name, that does not call itself a reference, that carries no id, that did not pass, or that is the very run under test holds the inventory to nothing, and the comparison says which.
 What left tests out by name is read from the options the run's own events record as well as from the configuration it was given, and covers every spelling this repository can produce: `-test.run` and `-test.skip` in either dash form, `--test_filter`, a `--test_env` or an `--action_env` that sets `TESTBRIDGE_TEST_ONLY`, and Bun's `-t` and `--test-name-pattern`.
 
+`--subset` is the caller's statement that the inventory covers the targets it names and not every public test target: without it an inventory a `--target` selection narrowed is incomplete, naming how many public test targets it leaves out, and with it the verdict records what that waived.
+
 ## Gathering the evidence of a run
 
 `collect.sh` gathers everything the inventory needs from one uncached run, at the repository root.
