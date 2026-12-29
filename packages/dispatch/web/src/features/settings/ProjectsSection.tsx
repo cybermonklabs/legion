@@ -1,17 +1,12 @@
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
-import type { Mutation, QueryKey, QueryStatus } from "@tanstack/react-query";
+import type { Mutation, QueryKey } from "@tanstack/react-query";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api, apiErrorMessage, type WriteBounds } from "../../api/client";
 import { findMutations, useKeyedMutationState } from "../../api/pending-writes";
-import {
-  projectDefaultAssigneesQuery,
-  projectsQuery,
-  usersQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { projectDefaultAssigneesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   CreateProjectInput,
@@ -21,7 +16,7 @@ import type {
 } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
-import { MultiSelect } from "../../components/MultiSelect";
+import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -77,10 +72,7 @@ export function ProjectsSection(): ReactNode {
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
-  const [wantUsers, setWantUsers] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wantUsers });
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
-  const logins = (users.data ?? []).map((user) => user.login);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const newProjectAssignee = projectAssignee ?? viewer ?? "";
   const submitProject = (event: FormEvent<HTMLFormElement>) => {
@@ -136,9 +128,6 @@ export function ProjectsSection(): ReactNode {
                     <TableCell tone="secondary">{candidate.name}</TableCell>
                     <TableCell>
                       <DefaultAssigneeCell
-                        logins={logins}
-                        onReach={() => setWantUsers(true)}
-                        people={users.status}
                         project={candidate.key}
                         readFailed={defaults.isError}
                         stored={defaultAssignees.get(candidate.key)}
@@ -220,12 +209,6 @@ export function ProjectsSection(): ReactNode {
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
-                onReach={() => setWantUsers(true)}
-                options={assigneeOptions(
-                  newProjectAssignee === "" ? undefined : newProjectAssignee,
-                  logins
-                )}
-                people={users.status}
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
@@ -260,24 +243,11 @@ export function ProjectsSection(): ReactNode {
   );
 }
 
-function assigneeOptions(
-  selected: string | undefined,
-  logins: readonly string[]
-): readonly string[] {
-  return selected === undefined || logins.includes(selected) ? logins : [selected, ...logins];
-}
-
 function DefaultAssigneeCell({
-  logins,
-  onReach,
-  people,
   project,
   readFailed,
   stored,
 }: {
-  logins: readonly string[];
-  onReach: () => void;
-  people: QueryStatus;
   project: string;
   readFailed: boolean;
   stored: string | undefined;
@@ -288,10 +258,7 @@ function DefaultAssigneeCell({
     <>
       <DefaultAssigneeSelect
         assignee={write.shown?.value ?? stored}
-        logins={logins}
         onPick={write.submit}
-        onReach={onReach}
-        people={people}
         project={project}
         unread={unread}
       />
@@ -432,18 +399,12 @@ function useDefaultAssigneeWrite(project: string): ProjectSettingWrite<string> {
 
 function DefaultAssigneeSelect({
   assignee,
-  logins,
   onPick,
-  onReach,
-  people,
   project,
   unread,
 }: {
   assignee: string | undefined;
-  logins: readonly string[];
   onPick: (assignee: string) => void;
-  onReach: () => void;
-  people: QueryStatus;
   project: string;
   unread: string | null;
 }): ReactNode {
@@ -453,9 +414,6 @@ function DefaultAssigneeSelect({
       disabled={unread !== null}
       label={`Default assignee of ${project}`}
       onPick={onPick}
-      onReach={onReach}
-      options={unread === null ? assigneeOptions(assignee, logins) : [unread]}
-      people={people}
       value={unread ?? assignee}
     />
   );
@@ -466,28 +424,22 @@ function PersonSelect({
   disabled,
   label,
   onPick,
-  onReach,
-  options,
-  people,
   value,
 }: {
   className: string;
   disabled: boolean;
   label: string;
   onPick: (login: string) => void;
-  onReach: () => void;
-  options: readonly string[];
-  people: QueryStatus;
   value: string | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
+  const [wanted, setWanted] = useState(false);
+  const onReach = () => setWanted(true);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handlers only start the people list's read when a reader reaches for the list's trigger, which is the button inside, so the wrapper needs no role of its own.
     <span onFocus={onReach} onPointerEnter={onReach} onTouchStart={onReach}>
-      <MultiSelect
+      <PeoplePicker
         disabled={disabled}
-        emptyMessage={people === "pending" ? "Loading people…" : "Nobody matches that."}
-        error={people === "error" ? "Could not load the people list." : null}
         label={label}
         mode="single"
         onOpenChange={setOpen}
@@ -495,11 +447,11 @@ function PersonSelect({
           if (picked !== value) onPick(picked);
         }}
         open={open}
-        options={options}
-        searchLabel="Search people"
+        rows={(logins) => peopleWith(value, logins)}
         triggerClassName={className}
         triggerTextClassName={settingsListText}
         value={value}
+        wanted={wanted}
       />
     </span>
   );

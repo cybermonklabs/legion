@@ -1,42 +1,6 @@
--- 20261123174720_lens_catalogue_further_kinds.up.sql
---
--- The further lens kinds, each from a primary source (plan task T10;
--- spec requirement r-lens-catalogue). This change's research task read the primary
--- sources of the analyses practitioners report using to review a design or a spec, and this writes
--- each kind it found a source for into the catalogue 20261123174710 seeded, in the same shape: one
--- `lens_kind` node holding its words, and one `constrained_by` tuple to a `constraint` node holding
--- the kind's source (`standard`) and that source's `reference`. A kind no source it read supports
--- is not here. The pull request body gives the reading, kind by kind, with each source.
---
--- `chestertons-fence` is the kind that the lens research the catalogue is seeded from (a record
--- outside this repository) cited Chesterton's fence for under `second-order`: the passage is about
--- knowing why a thing is there before it is removed, which is a kind of its own, so `second-order`
--- took Bastiat (20261123174710) and Chesterton stands here.
---
--- Every catalogue constraint is the far end of exactly one constrained_by tuple from a lens_kind
--- node, and this writes no other constraint node, so refs.LensCatalogue reads every node here as
--- the catalogue, which every viewer sees. Every node is project-visible and live, in no project
--- and between no parties, made by the catalogue's writer, and each constraint's id is a uuid
--- fixed here.
---
--- It is numbered after 20261123174710, so it runs after that file on every store, and like that
--- file above backfillVersion (cmd/dispatch/supertag_nodes_test.go): a store of the releases that
--- may have run `backfill-graph-store` applies it after the backfill.
---
 -- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:e1474b1a257eb008600549e7f2b28377285edc978eb7594d38986418a5e4e11e
 -- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:40f00437594c50a503f36c8bf9a8c06189d55142fe86d5481759bd6722032446
--- Each statement inserts literal VALUES rows, written out whole, as 20261123174710 does, with a
--- fixed row count. No row is read back off another (no SELECT or CTE) and none is
--- skipped where the store already holds it (no `on conflict`, no `not exists`): the file runs
--- once, as the runner runs every migration, and a second run is refused on graph_nodes' primary
--- key and writes nothing. The nodes stand in ascending (kind, id), all before any tuple, and the
--- tuples in the order of their node, then their kind and far end. Every row is dated
--- '2026-11-16 12:33:55+00', a literal, for the reason 20261123174710's rows are: nothing else
--- states a tuple out of a node this file writes, so no later `at` has to win over one of these.
--- No event records it, so every row carries the sentinel 0. No type node moves, so the block
--- schema the server installs does not.
-
--- The nodes: each kind's lens_kind node and its constraint node.
+-- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:f35e1a963602cdd3824818464af6efe2773d6af0d94d1fabe774720c7ca8509c
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values
   ('constraint', '5eed0000-1e45-4000-8000-000000000011', 'constraint', 'project', 'live', '{"standard": "G. K. Chesterton, The Thing, 1929, chapter \"The Drift from Domesticity\"", "reference": "The Thing, London: Sheed & Ward, 1929, ch. 4 \"The Drift from Domesticity\"; p. 29 in the 1946 Sheed & Ward reprint. The US edition is The Thing: Why I Am a Catholic, New York: Dodd, Mead, 1930."}', '2026-11-16 12:33:55+00', '{"id": "lens-catalogue", "kind": "system"}', 0),

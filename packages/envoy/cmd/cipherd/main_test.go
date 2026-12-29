@@ -293,7 +293,7 @@ func TestBrokerSchedulersUseTheConfiguredTimeUnit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			sweeper := newBrokerSweeper(tc.cfg, nil, nil, nil, nil, nil)
+			sweeper := newBrokerSweeper(tc.cfg, nil, nil, nil, nil)
 			if sweeper.Interval != tc.wantSweep {
 				t.Errorf("newBrokerSweeper().Interval = %s, want %s", sweeper.Interval, tc.wantSweep)
 			}

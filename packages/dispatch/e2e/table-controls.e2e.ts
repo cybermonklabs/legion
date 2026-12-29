@@ -2001,11 +2001,8 @@ test("k-keep: the search bar keeps its narrowings, its groups, its count, its re
     ],
     [
       "Author",
-      filters.getByRole("searchbox", { name: "Author" }),
-      async () => {
-        await filters.getByRole("searchbox", { name: "Author" }).fill("bob");
-        await page.keyboard.press("Enter");
-      },
+      filters.getByRole("button", { exact: true, name: "Author" }),
+      () => pick("Author", "bob"),
       ["CORE-3: Harbour pilot", "OPS-1: Harbour crane"],
     ],
     [

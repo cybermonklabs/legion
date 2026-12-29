@@ -1,41 +1,6 @@
--- 20261113230000_graph_supertags_check_ci_check.up.sql
 -- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8
 -- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:0361e57efe296e4bb340adb9b25774e91d8f3539724d1fe0aeb2e468d306d69a
---
--- The block schema moves to version 4. `pmdoc/schema/blocks.json` on main gave the `check` type a
--- sixth attribute, `ci_check`, a string declared after `negative_control`, and raised the file's
--- version from 3 to 4 (#3972). A type is a node of the store, and the server installs the schema
--- it builds from those nodes, not the file, so the change reaches a store only as a migration: a
--- type changes by a migration, in the release of the binary that handles its version
--- (20261109051232). Without this one a binary built for version 4 installs version 3, whose
--- `check` declares no `ci_check`, so the attribute that binary's routes read and write is no
--- attribute of the schema it validates against.
---
--- The change is stated here as rows rather than read from the file, for the reason the seed
--- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 4, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
---
--- The runner applies a migration in one transaction, so the commit is the one moment the schema
--- changes: a server reads the new attribute and the new version together, or neither. The
--- triggers of 20261109051232 announce the change once, at that commit, however many rows it
--- writes, and every running server installs the schema the nodes then build.
---
--- Running this file again writes the same rows, as running the seed again does: the node upsert
--- moves every column but `made_at` and `made_by`, each tuple insert appends only a fact the node
--- does not already carry, and the version is set to the value it already holds. The migration
--- records no event, so every row it writes carries the `source_event` sentinel 0, and its rows
--- carry a writer of their own, so a reader of the store can tell them from the seed's.
---
--- This is the first type change after the seed (`20261109051232`), which must be applied first.
-
--- The attribute node. Its id is `<supertag>/<store name>`, and its attributes are what the seed
--- builds for an attribute of the file: the attribute's own JSON, `{"kind": "string"}`, with its
--- name, its store name and its position beside it. `ci_check` is the name of no base attribute,
--- so its store name is its own name (pmdoc/schemanodes.StoreName). The position is its place
--- among the type's attributes, counted from 0: serves, surface, run, when and negative_control
--- hold 0 to 4, so ci_check holds 5.
+-- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:f3b0a09ffa3a35fb9a98d8119fb6330ae7fd6393f26ef7c1fe8db8341f4bbdb4
 with change as (
   select now() as at, '{"kind": "system", "id": "block-schema-check-ci-check"}'::jsonb as writer
 )

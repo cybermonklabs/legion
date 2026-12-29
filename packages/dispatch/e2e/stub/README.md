@@ -62,28 +62,6 @@ file with no declaration, a declaration with no text, two declarations, or a cho
 not agree with, naming each file and its fault.
 `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON.
 
-A part's `page-words-<letter>.ts` holds the
-tables that the part adds, each a named export that it lists in `unasked` or `answers`. Under
-`add`, it holds the part's new keys for a table that `page-words.ts` declares. The open parts are
-J, L, M, N, S, T, U, W, X, Y and Z. Dashboard keeps its words the same way in
-`page-words-dashboard.ts`, which also takes in the ask body's list
-(`web/src/features/ask-body/ask-body-words.ts`) and the decision card's
-(`web/src/features/decision-card/decision-card-words.ts`).
-Threads keeps its words the same way in `page-words-threads.ts`.
-
-TypeScript reads the keys of a table where the table is declared. The tables
-`PRESET_NAMES`, `CHECK_WHEN_WORDS`, `RESULT_STANDS_WORDS`, `DELIVERY_STATE_WORDS` and
-`AUTHOR_KIND_WORDS` take keys only in `page-words.ts`, because a closed type fixes their keys. The
-type of a part's `add` gives each of them the type `never`, so the type check refuses words for
-one of them in a part's file whose `add` has a literal type, with or without `satisfies PartWords`.
-A case of `page-words.test.ts` refuses such a key, and a key for a table that `page-words.ts` does
-not declare, in any part's file whatever the type of its `add`, and names the file and the table
-(`page-words-parts.ts`, `PartWords.add`).
-
-The four
-tables of `page-structure.ts`, and code in `page-words.ts`, stay shared. A key that two files give
-fails `page-words.test.ts`, which names the key and both files.
-
 Normal stub runs need no environment variables. Playwright starts the static server on a port
 assigned by the operating system and passes that port to its workers. The server exits when
 Playwright closes its input pipe.

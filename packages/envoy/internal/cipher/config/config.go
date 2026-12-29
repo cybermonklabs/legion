@@ -50,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -1053,7 +1054,8 @@ type Config struct {
 	// or blank, no project is private.
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
-	// pending request expires undecided. Unset, the broker sends nothing. Needs
+	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
@@ -1062,6 +1064,20 @@ type Config struct {
 	// admits every caller's platform token, so no bearer is shared. Required with
 	// BROKER_ENVOY_URL, and read only then.
 	EnvoyAccountTokenFile string
+	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
+	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
+	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
+	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
+	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
+	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	EnvoyWakeOnLane bool
+	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
+	// the hub's audience (BROKER_NATS_K8S_AUDIENCE), read afresh at each login, with which it
+	// connects to BROKER_NATS_URLS as the user service to publish on the lane that
+	// BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is cleared, so the
+	// notices first published on the lane are sent again there. Needs BROKER_NATS_URLS.
+	EnvoyWakeTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
@@ -3016,6 +3032,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
@@ -3312,6 +3329,18 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
+	}
+	if cfg.EnvoyWakeTokenFile != "" && !cfg.NATS.Enabled() {
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+	}
+	switch lane := strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_LANE")); {
+	case lane == "":
+	case lane != string(native.LaneMessageIDBrokerWake):
+		return Config{}, fmt.Errorf("BROKER_ENVOY_WAKE_LANE must be %s, or unset for wakes through the listener", native.LaneMessageIDBrokerWake)
+	case cfg.EnvoyWakeTokenFile == "":
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_LANE needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+	default:
+		cfg.EnvoyWakeOnLane = true
 	}
 	if cfg.ActorPilot != nil {
 		for _, service := range cfg.NATS.Services {

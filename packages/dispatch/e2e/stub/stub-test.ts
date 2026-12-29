@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page } from "@playwright/test";
+import { test as base, type Page, type Route } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../live-socket-watch";
 import {
@@ -19,6 +19,7 @@ import {
   REPLAYED_ROUTES,
   readsBatchedAnotherWay,
   recordable,
+  recordedWrite,
   retargeted,
   written,
 } from "./recording";
@@ -106,15 +107,19 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         );
         await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
-        await page.route(REPLAYED_ROUTES, (route) => {
+        const refuse = (route: Route) => {
           const request = route.request();
-          if (!recordable(request.method(), request.url())) return route.continue();
           unanswered.push({
             body: request.postDataBuffer(),
             method: request.method(),
             url: request.url(),
           });
           return route.abort();
+        };
+        await page.route(REPLAYED_ROUTES, (route) => {
+          const request = route.request();
+          if (!recordable(request.method(), request.url())) return route.continue();
+          return refuse(route);
         });
         await page.routeFromHAR(retargetedHar, {
           notFound: "fallback",
@@ -139,6 +144,20 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
             });
           }
         );
+        await page.route(REPLAYED_ROUTES, (route) => {
+          const request = route.request();
+          const method = request.method();
+          if (method === "GET" || method === "POST" || !recordable(method, request.url())) {
+            return route.fallback();
+          }
+          const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
+          if (answer === undefined) return refuse(route);
+          return route.fulfill({
+            body: answer.body,
+            headers: Object.fromEntries(answer.headers.map(({ name, value }) => [name, value])),
+            status: answer.status,
+          });
+        });
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
         const row = test.titlePath.slice(1).join(" › ");
         const missed = unknownMisses(unanswered, abortsUnanswered, test.project.name, row);
