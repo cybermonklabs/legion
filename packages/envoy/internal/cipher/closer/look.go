@@ -29,6 +29,11 @@ const (
 	kickWait   = 5 * time.Second
 )
 
+type Connection struct {
+	User   string
+	Labels []string
+}
+
 // Row is one end whose connections have to go. Number and Cause are the caller's own: a Cut brings
 // them back, and the closer reads neither. Label is the ended record as natscallout.NewLabel spells it
 // on a connection. Age is the time since the row was found, read just before the look.
@@ -37,6 +42,7 @@ type Row struct {
 	Label  string
 	Cause  string
 	Age    time.Duration
+	Holds  func(Connection) bool
 }
 
 // Cut is one connection that the closer had its server end: the server's name and the number that the

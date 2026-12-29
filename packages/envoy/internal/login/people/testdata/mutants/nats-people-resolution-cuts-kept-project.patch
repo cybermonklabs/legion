@@ -1,0 +1,14 @@
+# nats-people-resolution-cuts-kept-project: every holder of the project is cut even when current rights retain it.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -148,7 +148,7 @@
+ 				return false
+ 			}
+ 			subject.Granted, subject.Member = []string{project}, rights.MemberUnknown
+-			return r.state.Source.Rights.Check(subject) != nil
++			return true
+ 		case KindContact:
+ 			return current == nil || r.state.Source.Rights.Dependent(current.Subject)
+ 		default:
