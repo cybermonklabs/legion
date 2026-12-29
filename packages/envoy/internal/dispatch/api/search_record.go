@@ -40,6 +40,7 @@ const (
 	searchStepSlowestExact    = "statement_slowest_exact"
 	searchStepRound2          = "statement_round_2"
 	searchStepPage            = "statement_page"
+	searchStepHelpers         = "statement_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
@@ -150,6 +151,7 @@ type searchStep struct {
 	Path    string            `json:"path,omitempty"`
 	Calls   []searchEmbedCall `json:"calls,omitempty"`
 	Dropped *searchColdDrops  `json:"dropped,omitempty"`
+	Helpers *searchHelpers    `json:"helpers,omitempty"`
 }
 
 type searchEmbedCall struct {
@@ -193,6 +195,11 @@ func (d *searchColdDrops) keepReadable(viewer model.Viewer) {
 	if d != nil {
 		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewerReads(viewer, slice[1]) })
 	}
+}
+
+type searchHelpers struct {
+	Asked  int `json:"asked"`
+	Opened int `json:"opened"`
 }
 
 type searchRecordFilters struct {
@@ -260,7 +267,7 @@ type searchTrace struct {
 }
 
 func newSearchTrace() *searchTrace {
-	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 15),
+	return &searchTrace{id: uuid.NewString(), started: time.Now(), steps: make([]searchStep, 0, 16),
 		resultKinds: []string{}, resultIDs: []string{}}
 }
 

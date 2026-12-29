@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -117,10 +118,10 @@ const busySlotWait = 50 * time.Millisecond
 func holdEverySlot(t *testing.T, srv *server) (release func()) {
 	t.Helper()
 	slots := srv.meaningSearchSlots().shared
-	if err := slots.Acquire(t.Context(), meaningSearchLimit); err != nil {
+	if err := slots.Acquire(t.Context(), DefaultMeaningSlots); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
-	release = sync.OnceFunc(func() { slots.Release(meaningSearchLimit) })
+	release = sync.OnceFunc(func() { slots.Release(DefaultMeaningSlots) })
 	testcleanup.Add(t, release)
 	return release
 }
@@ -301,7 +302,7 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 	createInteractionIssue(t, handler, "FREE", "Sextant calibration", "The sextant drifts by a degree.")
 	awaitBackgroundWrites(t, srv)
 	slots := srv.meaningSearchSlots().shared
-	if err := slots.Acquire(t.Context(), meaningSearchLimit); err != nil {
+	if err := slots.Acquire(t.Context(), DefaultMeaningSlots); err != nil {
 		t.Fatalf("hold every meaning slot: %v", err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -323,8 +324,67 @@ func TestSearchWaitingForASlotTakesOneThatComesFree(t *testing.T) {
 		t.Errorf("the record's steps are %+v and its shape %q, want a meaning_slot step ended ok before the embedding, and the shape %q",
 			record.Steps, record.Shape, searchShapeMeaningEvery)
 	}
-	slots.Release(meaningSearchLimit - 1)
+	slots.Release(DefaultMeaningSlots - 1)
 	requireMeaningSlotsFree(t, srv, "the search that took the freed slot had answered and the test gave back its three")
+}
+
+func TestTheConfiguredMeaningSlotsAreSharedAndOneIsLeftToSearches(t *testing.T) {
+	t.Parallel()
+	for _, slots := range []int{MinMeaningSlots, DefaultMeaningSlots + 2} {
+		t.Run(strconv.Itoa(slots), func(t *testing.T) {
+			t.Parallel()
+			e := newPassingSearchEmbedder()
+			hold := make(chan struct{})
+			e.gates = map[string]chan struct{}{"astrolabe": hold}
+			handler, _, _, srv := newRegisteredTestServer(t, testServerOptions{embedder: e, meaningSlots: slots, slotWait: busySlotWait})
+			createInteractionIssue(t, handler, "CONF", "Sextant calibration", "The sextant drifts by a degree.")
+			awaitBackgroundWrites(t, srv)
+			release := sync.OnceFunc(func() { close(hold) })
+			testcleanup.Add(t, release)
+			take := func(within time.Duration) (relatedMeaningSlot, error) {
+				ctx, cancel := context.WithTimeout(t.Context(), within)
+				defer cancel()
+				check := relatedMeaningSlot{slots: srv.meaningSearchSlots()}
+				return check, check.take(ctx)
+			}
+			for n := range slots - 1 {
+				if _, err := take(5 * time.Second); err != nil {
+					t.Fatalf("with %d slots, related check %d took none: %v", slots, n+1, err)
+				}
+			}
+			if _, err := take(busySlotWait); !errors.Is(err, errMeaningSlotWait) {
+				t.Fatalf("with %d slots, related check %d answered %v, want it to wait: the last slot is the searches'", slots, slots, err)
+			}
+			held := make(chan *httptest.ResponseRecorder, 1)
+			go func() { held <- searchRequest(t, handler, "q=astrolabe") }()
+			requireEmbedded(t, e, "the search on the last slot", "astrolabe")
+			if answer := searchResponse(t, handler, "q=sextant"); answer.Degraded != contracts.SearchDegradedEmbedderUnavailable {
+				t.Errorf("with all %d slots held, a search answered degraded %q, want %q", slots, answer.Degraded, contracts.SearchDegradedEmbedderUnavailable)
+			}
+			requireNoEmbedding(t, e, "a search with every slot held", "sextant")
+			release()
+			if response := testwait.Receive(t, "the search on the last slot", held); response.Code != http.StatusOK {
+				t.Errorf("the search on the last slot answered %d %s, want 200", response.Code, response.Body)
+			}
+		})
+	}
+}
+
+func TestTheSearchRouteDescribesTheConfiguredMeaningSlots(t *testing.T) {
+	t.Parallel()
+	described := func(slots int) string {
+		served := &server{}
+		served.deps.MeaningSlots = slots
+		at := slices.IndexFunc(served.routes(), func(route apiRoute) bool { return route.Method == http.MethodGet && route.Pattern == "/api/v1/search" })
+		return served.routes()[at].Description
+	}
+	unset := described(0)
+	if described(DefaultMeaningSlots) != unset {
+		t.Errorf("GET /api/v1/search describes %d configured slots otherwise than the default", DefaultMeaningSlots)
+	}
+	if described(DefaultMeaningSlots+3) == unset {
+		t.Errorf("GET /api/v1/search describes %d configured slots as it describes the default %d", DefaultMeaningSlots+3, DefaultMeaningSlots)
+	}
 }
 
 // A search whose client goes away while it waits in line for a slot leaves the line holding
@@ -393,7 +453,7 @@ func TestRelatedCheckHoldsNoSlotWhileItsTermsWait(t *testing.T) {
 		if len(answered) > 0 {
 			return true
 		}
-		return !allPlacesFree(srv.meaningSearchSlots().relatedWork, meaningSearchLimit-1)
+		return !allPlacesFree(srv.meaningSearchSlots().relatedWork, DefaultMeaningSlots-1)
 	})
 	select {
 	case stage := <-answered:
@@ -538,10 +598,10 @@ func allPlacesFree(places *semaphore.Weighted, capacity int64) bool {
 func requireMeaningSlotsFree(t *testing.T, srv *server, after string) {
 	t.Helper()
 	slots := srv.meaningSearchSlots()
-	if !allPlacesFree(slots.shared, meaningSearchLimit) {
+	if !allPlacesFree(slots.shared, DefaultMeaningSlots) {
 		t.Fatalf("a meaning slot was still held once %s", after)
 	}
-	if !allPlacesFree(slots.relatedWork, meaningSearchLimit-1) {
+	if !allPlacesFree(slots.relatedWork, DefaultMeaningSlots-1) {
 		t.Fatalf("a related place was still held once %s", after)
 	}
 }
@@ -640,7 +700,7 @@ func TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer(t *testing.T) {
 			stage.reason, stage.cross != nil)
 	}
 	testwait.Receive(t, "the leg to come to its read", reading)
-	if allPlacesFree(srv.meaningSearchSlots().relatedWork, meaningSearchLimit-1) {
+	if allPlacesFree(srv.meaningSearchSlots().relatedWork, DefaultMeaningSlots-1) {
 		t.Errorf("the leg held no internal place while it read, as a statement it stands for does")
 	}
 	results, outcome := srv.awaitCrossProject(meaning, stage.cross, stage.leg)
