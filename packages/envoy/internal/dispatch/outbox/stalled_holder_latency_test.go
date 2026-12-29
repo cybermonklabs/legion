@@ -6,8 +6,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *testing.T) {
@@ -18,8 +18,8 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	)
 	ack := clocktest.New(time.Time{})
 	rig := newRoleRigWithAckClock(t, ack)
-	rig.claim(t, stalledRole, stalledHolder, session.SessionEntry{SelfSubscribed: true})
-	rig.claim(t, liveRole, liveHolder, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, stalledRole, stalledHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, liveRole, liveHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.narrowAgentCapture(t, liveHolder)
 	stalled := rig.receiver(t, stalledHolder)
 	live := rig.receiver(t, liveHolder)

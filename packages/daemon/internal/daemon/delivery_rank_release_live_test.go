@@ -16,8 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -130,12 +132,16 @@ func (p *deliveryRankProof) mixed() {
 	a.newWinner(high)
 	a.wait("base OMP stand-in registered and readied "+high.Key+"'s architect", func(s api.State) bool {
 		architect := s.Issues[high.Key].Architect
-		return architect != nil && architect.Session != "" && supervise.SaidReady(supervise.ClaimState(architect.State))
+		return architect != nil && architect.Session != "" && baseSaidReady(architect.State)
 	})
 	a.stored("base daemon's later state message", func(b rankStoredBlock) bool {
 		return b.Admission != nil && slices.Equal(b.Admission.Active, []string{high.Key}) && len(b.Admission.Rank) == 0
 	})
 	b.line()
+}
+
+func baseSaidReady(state string) bool {
+	return state == string(api.ClaimRunning) || supervise.SaidReady(supervise.ClaimState(state))
 }
 
 func rankDecode(p *deliveryRankProof, body json.RawMessage) api.AdmissionRankView {
@@ -161,7 +167,11 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		b.line()
 		b.legionSetting(b.stateProxy(&atomic.Bool{}, &atomic.Int64{}))
 		b.stored("current reader block", func(block rankStoredBlock) bool {
-			return block.ObservedAt != nil && block.Admission != nil && rankDecode(p, block.Admission.Rank).ReadAt != nil
+			if block.ObservedAt == nil || block.Admission == nil {
+				return false
+			}
+			rank := rankDecode(p, block.Admission.Rank)
+			return rank.Setting == record.BoardRankAlone && rank.Unread == nil
 		})
 		return b
 	}

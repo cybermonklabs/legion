@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
@@ -80,6 +81,8 @@ func checkRepositoryStatus(status int, body []byte, repoFull, target string) err
 // ErrCompareNotFound is GitHub's answer that it cannot compare the pair CommitOnBranch asks about:
 // the compare's 404 that is no rate limit, always wrapped together with ErrRepositoryUnreadable,
 // and its 422 whose message begins `No commit found`, wrapped together with the error any 422 is.
+// The 404 whose message begins `No common ancestor between` is none: it is CommitOnBranch's answer
+// "does not hold".
 // GitHub answers the 404 for a commit or a comparison it does not have in a repository it can read
 // and for a repository the installation cannot see, so only a caller that knows the repository
 // readable may take it for an answer about the pair (delivery's attribution step). No other answer
@@ -107,7 +110,11 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 // and a caller stores that answer as it stores any other (delivery's commit_holds keeps it for
 // good).
 //
-// A 403 or 404 that is not a rate limit returns ErrRepositoryUnreadable, and a 404 returns
+// GitHub's 404 whose message begins `No common ancestor between` (measured on 2026-12-28) names two
+// commits it holds with unrelated histories, so branch does not contain sha, and answers false with
+// no error too.
+//
+// A 403 or any other 404 that is not a rate limit returns ErrRepositoryUnreadable, and that 404 returns
 // ErrCompareNotFound wrapped together with it, so a caller can tell the two apart while every
 // test of ErrRepositoryUnreadable still holds for both. A 403 says the installation may not read
 // the repository. GitHub also returns 404 for a missing commit, so a 404 proves neither that the
@@ -120,6 +127,10 @@ var ErrCompareNotFound = errors.New("GitHub cannot compare the pair")
 //
 // [GitHub's compare documentation]: https://docs.github.com/en/rest/commits/commits#compare-two-commits
 func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch, sha string) (bool, error) {
+	return c.commitOnBranch(ctx, token, owner, repo, branch, sha, false)
+}
+
+func (c *Client) commitOnBranch(ctx context.Context, token, owner, repo, branch, sha string, requireMergeBase bool) (bool, error) {
 	if c == nil {
 		return false, ErrNoAppKey
 	}
@@ -130,6 +141,9 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		return false, err
 	}
 	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
+		if status == http.StatusNotFound && strings.HasPrefix(responseMessage(body), "No common ancestor between ") {
+			return false, nil
+		}
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
 			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
 			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
@@ -145,7 +159,17 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	if err := json.Unmarshal(body, &comparison); err != nil {
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
+	switch comparison.Status {
+	case "behind", "identical", "ahead", "diverged":
+	default:
+		return false, fmt.Errorf("compare %s/%s %s...%s: GitHub named no recognized comparison status", owner, repo, branch, sha)
+	}
 	holds := comparison.Status == "behind" || comparison.Status == "identical"
+	if requireMergeBase {
+		if _, err := comparisonMergeBase(body, owner, repo, branch, sha, true); err != nil {
+			return false, err
+		}
+	}
 	if c.repositoryTokens != nil {
 		if id := accesslog.LogID(ctx); id != "" {
 			slog.InfoContext(ctx, "dispatch: broker-backed GitHub comparison answered",
@@ -153,6 +177,185 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 		}
 	}
 	return holds, nil
+}
+
+// MergeBase is the merge base of base and head in owner/repo, as GitHub's three-dot compare of
+// base...head names it (merge_base_commit), read from the compare's second page of one commit so
+// that the answer carries as few commits and files as GitHub sends. It answers an error where the
+// compare fails, and where GitHub names no whole commit as the merge base.
+func (c *Client) MergeBase(ctx context.Context, token, owner, repo, base, head string) (string, error) {
+	return c.mergeBase(ctx, token, owner, repo, base, head, false)
+}
+
+func (c *Client) mergeBase(ctx context.Context, token, owner, repo, base, head string, exact bool) (string, error) {
+	if c == nil {
+		return "", ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head) + "?per_page=1&page=2"
+	body, _, err := c.readRepositoryJSON(ctx, token, path, owner+"/"+repo)
+	if err != nil {
+		return "", err
+	}
+	return comparisonMergeBase(body, owner, repo, base, head, exact)
+}
+
+func comparisonMergeBase(body []byte, owner, repo, base, head string, exact bool) (string, error) {
+	var comparison struct {
+		Status    string `json:"status"`
+		MergeBase *struct {
+			SHA string `json:"sha"`
+		} `json:"merge_base_commit"`
+	}
+	if err := json.Unmarshal(body, &comparison); err != nil {
+		return "", fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, base, head, ShownErr(err))
+	}
+	if comparison.MergeBase == nil || !commitid.Valid(comparison.MergeBase.SHA) {
+		return "", fmt.Errorf("the comparison of %s/%s %s...%s names no whole merge base commit", owner, repo, base, head)
+	}
+	sha := comparison.MergeBase.SHA
+	if exact {
+		valid := false
+		switch comparison.Status {
+		case "identical":
+			valid = base == head && sha == head
+		case "behind":
+			valid = base != head && sha == head
+		case "ahead":
+			valid = base != head && sha == base
+		case "diverged":
+			valid = base != head && sha != base && sha != head
+		}
+		if !valid {
+			return "", fmt.Errorf("the comparison of %s/%s %s...%s has inconsistent status and merge base", owner, repo, base, head)
+		}
+	}
+	return sha, nil
+}
+
+func (c *Client) ProtectedMergeCandidate(ctx context.Context, token, owner, repo string, number int, base, head string) (string, error) {
+	containsBase, err := c.commitOnBranch(ctx, token, owner, repo, head, base, true)
+	if err != nil || containsBase {
+		return head, err
+	}
+	merge, err := c.Ref(ctx, token, owner, repo, fmt.Sprintf("refs/pull/%d/merge", number))
+	if err != nil {
+		return "", err
+	}
+	commit, err := c.GitCommit(ctx, token, owner, repo, merge)
+	if err != nil {
+		return "", err
+	}
+	if !slices.Equal(commit.Parents, []string{base, head}) {
+		return "", fmt.Errorf("the merge candidate of %s/%s#%d does not match protected base %s and pull head %s", owner, repo, number, base, head)
+	}
+	return merge, nil
+}
+
+func (c *Client) JoinedComponentPreserved(ctx context.Context, token, owner, repo, base, input, head string) (bool, error) {
+	if err := joinedCommitInputs(base, input, head); err != nil {
+		return false, err
+	}
+	contained, err := c.commitOnBranch(ctx, token, owner, repo, head, input, true)
+	if err != nil || !contained {
+		return false, err
+	}
+	return c.JoinedComponentContentPreserved(ctx, token, owner, repo, base, input, head)
+}
+
+func joinedCommitInputs(shas ...string) error {
+	for _, sha := range shas {
+		if !commitid.Valid(sha) || commitid.Zero(sha) {
+			return errors.New("joined component requires whole commit SHAs")
+		}
+	}
+	return nil
+}
+
+func (c *Client) JoinedComponentContentPreserved(ctx context.Context, token, owner, repo, base, input, head string) (bool, error) {
+	if c == nil {
+		return false, ErrNoAppKey
+	}
+	if err := joinedCommitInputs(base, input, head); err != nil {
+		return false, err
+	}
+	mergeBase, err := c.mergeBase(ctx, token, owner, repo, base, input, true)
+	if err != nil {
+		return false, err
+	}
+	if commitid.Zero(mergeBase) {
+		return false, fmt.Errorf("the comparison of %s/%s %s...%s names a zero merge base", owner, repo, base, input)
+	}
+	if mergeBase == input {
+		return base == input, nil
+	}
+	if head == input {
+		return true, nil
+	}
+
+	var roots [3]string
+	for i, sha := range []string{mergeBase, input, head} {
+		root, err := c.CommitTree(ctx, token, owner, repo, sha)
+		if err != nil {
+			return false, err
+		}
+		if commitid.Zero(root) {
+			return false, fmt.Errorf("commit %s: GitHub answered a zero root tree", sha)
+		}
+		roots[i] = root
+	}
+	trees := map[string]map[string]gitTreeObject{"": nil}
+	readTree := func(sha string) (map[string]gitTreeObject, error) {
+		if entries, ok := trees[sha]; ok {
+			return entries, nil
+		}
+		entries, err := c.gitTree(ctx, token, owner, repo, sha)
+		if err != nil {
+			return nil, err
+		}
+		trees[sha] = entries
+		return entries, nil
+	}
+	return joinedTreesPreserved(readTree, roots[0], roots[1], roots[2])
+}
+
+func joinedTreesPreserved(readTree func(string) (map[string]gitTreeObject, error), base, input, head string) (bool, error) {
+	if base == input || input == head {
+		return true, nil
+	}
+	before, err := readTree(base)
+	if err != nil {
+		return false, err
+	}
+	reviewed, err := readTree(input)
+	if err != nil {
+		return false, err
+	}
+	joined, err := readTree(head)
+	if err != nil {
+		return false, err
+	}
+
+	names := make(map[string]struct{}, len(before)+len(reviewed))
+	for name := range before {
+		names[name] = struct{}{}
+	}
+	for name := range reviewed {
+		names[name] = struct{}{}
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		old, want, got := before[name], reviewed[name], joined[name]
+		if old == want || want == got {
+			continue
+		}
+		if old.leaf() != want.leaf() && want.leaf() != got.leaf() {
+			return false, nil
+		}
+		preserved, err := joinedTreesPreserved(readTree, old.subtree(), want.subtree(), got.subtree())
+		if err != nil || !preserved {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func compareNotAvailable(body []byte) bool {
@@ -234,6 +437,7 @@ func responseMessage(body []byte) string {
 // RepositoryAnswer is the repository metadata Dispatch reads when it needs GitHub's
 // current default branch, including when a repository was renamed or transferred.
 type RepositoryAnswer struct {
+	ID            int64  `json:"id"`
 	DefaultBranch string `json:"default_branch"`
 	FullName      string `json:"full_name"`
 	Fork          bool   `json:"fork"`
@@ -326,6 +530,57 @@ func missingStatusMember(status *github.RepoStatus) string {
 		return "state"
 	}
 	return ""
+}
+
+// HeadWorkflowRun is one GitHub Actions workflow run of a head commit: its id, the id of the check
+// suite it runs as, the event that started it, lower case as GitHub spells it, its workflow file,
+// its attempt and when that attempt started, as GitHub gives it ("" where it gives none).
+type HeadWorkflowRun struct {
+	ID           int64  `json:"id"`
+	CheckSuiteID int64  `json:"check_suite_id"`
+	Event        string `json:"event"`
+	Path         string `json:"path"`
+	RunAttempt   int    `json:"run_attempt"`
+	RunStartedAt string `json:"run_started_at"`
+}
+
+// HeadWorkflowRuns lists GET /repos/{owner}/{repo}/actions/runs?head_sha={sha} within
+// PollResponseLimit, since each run carries its repository and its head repository whole, which
+// puts a full page past responseLimit. It takes of each run its id, its check suite's id, its
+// event, its workflow file and its attempt with that attempt's start. A check run and a check suite
+// name no workflow event; this listing is where GitHub pairs a suite with the event that started
+// its workflow. It gives each run's newest attempt alone. A token without Actions read is answered
+// 403, which is ErrRepositoryUnreadable as every 403 here is.
+func (c *Client) HeadWorkflowRuns(ctx context.Context, token, owner, repo, sha string, maxPages int, before func()) ([]HeadWorkflowRun, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	path := RepoPath(owner, repo) + "/actions/runs?head_sha=" + url.QueryEscape(sha)
+	repoFull := owner + "/" + repo
+	var runs []HeadWorkflowRun
+	err := c.walkPages(path, pageWalk{perPage: objectsPerPage, maxPages: maxPages, capped: PageLimitError(maxPages)}, func(target string, _ int) (*github.Response, bool, error) {
+		if before != nil {
+			before()
+		}
+		page, response, err := readCommitPage(ctx, c, token, target, repoFull, "workflow runs", decodeHeadWorkflowRuns, func(*HeadWorkflowRun) string { return "" })
+		if err != nil {
+			return nil, false, err
+		}
+		runs = append(runs, page...)
+		return response, false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return runs, nil
+}
+
+func decodeHeadWorkflowRuns(body []byte) ([]HeadWorkflowRun, error) {
+	var answer struct {
+		Runs []HeadWorkflowRun `json:"workflow_runs"`
+	}
+	err := json.Unmarshal(body, &answer)
+	return answer.Runs, err
 }
 
 func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {

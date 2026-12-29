@@ -1099,6 +1099,11 @@ type AirlockSecret struct {
 	// Channels, under Limited, are the Slack channel ids every private project the credential
 	// names allows: the intersection of their owners' lists, sorted, never nil.
 	Channels []string
+	// ChannelsOnly says the secret serves the Legion Slack bot token
+	// (policy.Secret.ServesLegionSlackBotToken), whoever's grant it is: Legion posts only in Slack
+	// channels, so the proxy carries only a short list of reads, a post to a channel and a file's
+	// download of it (proxy's slackChannelsOnly).
+	ChannelsOnly bool
 	// Azure is the tenant and the application an azure-login name's own document names, which
 	// the proxy holds every exchange of its federated token to, and zero for every other type.
 	// The two travel as fields of their own rather than as slots or as the document whole. Not
@@ -1211,6 +1216,7 @@ func (m *Machine) airlockValuesUnder(ctx context.Context, set *policy.Set, grant
 			Slots: released.split.values, Expires: expires, Type: released.secretType,
 			GitHubValue: released.gitHubValue, Azure: released.split.azure, Installations: released.split.installations,
 			GitHubScopes: gitHubScopesBySlot(released.gitHubValue, released.scopes),
+			ChannelsOnly: checked.set.Secrets[released.name].ServesLegionSlackBotToken(),
 		}
 		if checked.set.Secrets[released.name].ProjectChannels == policy.ProjectChannelsSlack {
 			if limited {

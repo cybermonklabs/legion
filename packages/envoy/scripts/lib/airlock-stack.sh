@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 
 airlock_stands_start() {
-  local binary="$1" work_dir="$2" host="$3" image="$4" container="$5"
-  local stands_dir="$work_dir/stands" stands_json="$work_dir/stands.json" stands_log="$work_dir/stands.log"
+  local binary="$1" work_dir="$2" host="$3" image="$4" container="$5" stands_log="$6"
+  local stands_dir="$work_dir/stands" stands_json="$work_dir/stands.json"
   mkdir -p "$stands_dir"
   : >"$stands_log"
   AIRLOCK_STANDS_CONTAINER=""

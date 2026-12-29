@@ -266,18 +266,27 @@ func TestTheClientReadsKindAndCarriesVersionOfEachReview(t *testing.T) {
 			}
 		})
 	}
+	const invalidCarry = "example-review-credential"
 	for _, tc := range []struct {
 		name    string
 		carries json.RawMessage
 	}{
-		{name: "a carries_version that is no number", carries: json.RawMessage(`"x"`)},
+		{name: "a carries_version that is no number", carries: json.RawMessage(`"` + invalidCarry + `"`)},
 		{name: "a carries_version of 0", carries: json.RawMessage(`0`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, id := capturedDocument(t, changedCapture(t, reviews, firstReview, "carries_version", tc.carries),
 				changedCapture(t, artifact, capturedApproval, "carries_version", tc.carries))
-			if read, err := client.Reviews(context.Background(), id); err == nil || !strings.Contains(err.Error(), id) {
-				t.Errorf("the reviews with the carries_version %s read %v, %v; want an error that names the document %s", tc.carries, recordsOfReviews(read), err, id)
+			read, err := client.Reviews(context.Background(), id)
+			if err == nil || !strings.Contains(err.Error(), id) {
+				t.Fatalf("the reviews with the carries_version %s read %v, %v; want an error that names the document %s", tc.carries, recordsOfReviews(read), err, id)
+			}
+			detail := ReadFailureDetail(err)
+			if !strings.Contains(detail, "GET /api/v1/artifacts/"+id+"/reviews") || !strings.Contains(detail, "carries_version") {
+				t.Errorf("review failure detail = %q, want the request and the invalid carried version", detail)
+			}
+			if strings.Contains(detail, invalidCarry) {
+				t.Error("the review failure detail disclosed the value from Dispatch's response")
 			}
 			if approval, err := client.Approval(context.Background(), id); err == nil || !strings.Contains(err.Error(), id) {
 				t.Errorf("the approval with the carries_version %s reads %v, %v; want an error that names the document %s", tc.carries, recordOfApproval(approval), err, id)

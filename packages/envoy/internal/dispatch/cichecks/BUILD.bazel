@@ -30,7 +30,7 @@ go_test(
         "//:.dispatch/ci-checks.yaml",  # keep
     ],
     embed = [":cichecks"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",

@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
@@ -25,6 +27,7 @@ func (w *Watcher) Stop() {
 	w.clearScheduledArm()
 	w.clearProbeArm()
 	w.clearIdleArm()
+	w.waitSince = time.Time{}
 	w.generation++
 	w.wakeComplete()
 	w.mu.Unlock()
@@ -166,6 +169,7 @@ type subscription struct {
 
 func (s *subscription) stop() error {
 	err := s.watcher.Stop()
+	eventline.APIError("subscription.stop", "CONSUMER.DELETE", err)
 	s.cancel()
 	return err
 }

@@ -40,9 +40,6 @@ type documentSummary struct {
 const summaryLatestVersion = `(select max(v.number) from artifact_versions v where v.artifact_id = a.id)`
 
 func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx := r.Context()
 	var summary issueSummary
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
@@ -70,9 +67,6 @@ func (s *server) getIssueSummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) getProjectDocumentSummary(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	ctx := r.Context()
 	q := s.deps.Store.Pool
 	read := func(predicate string, args ...any) (documentSummary, error) {

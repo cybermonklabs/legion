@@ -3,7 +3,9 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import type { Artifact } from "../../api/types";
+import { listAllProjectDocuments } from "../../api/queries";
+import type { Artifact, ArtifactV2 } from "../../api/types";
+import { exactTimeLabel } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -11,16 +13,16 @@ import { UnsavedInput } from "../doc/UnsavedInput";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { AgentName } from "../refs/AgentName";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
-import { exactTimeLabel } from "../refs/Timestamp";
 
 export type DeletedDocumentOwner = { readonly issue: string } | { readonly project: string };
 
 const RESTORE_HELD = "This Dispatch does not restore documents yet.";
 
-/**
- *
- */
-export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
+export function DeletedDocument({
+  artifact,
+}: {
+  readonly artifact: Pick<Artifact, "id" | "name" | "deleted_at" | "deleted_by">;
+}): ReactNode {
   const deleted = postDeletion(artifact);
   return (
     <section aria-label={artifact.name} className="space-y-4" data-testid="deleted-document">
@@ -60,7 +62,7 @@ export function DeletedDocumentRoute({
   readonly owner: DeletedDocumentOwner;
   readonly slug: string;
 }): ReactNode {
-  const documents = useQuery({
+  const documents = useQuery<readonly (Artifact | ArtifactV2)[]>({
     queryKey:
       "issue" in owner
         ? ["artifacts", owner.issue, "include_deleted"]
@@ -68,7 +70,7 @@ export function DeletedDocumentRoute({
     queryFn: () =>
       "issue" in owner
         ? api.listArtifacts(owner.issue, { include_deleted: true })
-        : api.listProjectArtifacts(owner.project, { include_deleted: true, unlinked: true }),
+        : listAllProjectDocuments(owner.project, true),
   });
   if (documents.isPending) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;

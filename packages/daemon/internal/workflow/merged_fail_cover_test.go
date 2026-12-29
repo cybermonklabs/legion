@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"maps"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -55,20 +54,12 @@ func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFix
 		if err != nil {
 			return err
 		}
-		evidence, err := store.Attestations(ctx, tx, f.issue.Key, 1)
-		if err != nil {
-			return err
-		}
 		for _, id := range []string{"b", "c"} {
-			inputs, ready := stored.ReadInputs(id, evidence)
+			inputs, ready := stored.JoinInputs(id)
 			if !ready {
-				return fmt.Errorf("the read inputs of %s are not ready", id)
+				return fmt.Errorf("the join inputs of %s are not ready", id)
 			}
-			covered := map[string]string{}
-			maps.Copy(covered, inputs)
-			covered[record.HeadReadKey(id)] = "head-" + id
-			covered[record.ReadInputsKey(id)] = record.ReadInputsDigest(inputs)
-			if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, id, "head-"+id, covered); err != nil {
+			if err := store.SetJoinedHeads(ctx, tx, f.issue.Key, 1, id, "head-"+id, inputs); err != nil {
 				return err
 			}
 		}
@@ -116,7 +107,6 @@ func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 			if c.Place == stepPlace(2) || c.Place == stepPlace(1) || c.Counts.Pass != 0 {
 				t.Fatalf("C, merged, with A on main and B done, = %+v; want it past the merge's gate, not returned", c)
 			}
-			issueStandsIn(t, f.pool, f.issue.Key, phase.Verifying)
 		})
 	}
 }

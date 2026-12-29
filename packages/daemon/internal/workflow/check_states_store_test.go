@@ -1,19 +1,13 @@
 package workflow
 
 import (
-	"bytes"
 	"context"
-	"log/slog"
-	"reflect"
-	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -22,91 +16,56 @@ import (
 
 const statesRepo = "sjawhar/legion"
 
-func heldStates(t *testing.T, pool *pgxpool.Pool, issue, head, eventID string) (record.HeadStates, int) {
-	t.Helper()
-	var held record.HeadStates
-	var processed int
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var records record.Store = record.NewStore()
-		var err error
-		if held, err = records.HeadStates(t.Context(), tx, issue, statesRepo, head); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), `select count(*) from processed_events where source = 'dispatch' and event_id = $1`, eventID).Scan(&processed)
-	})
-	return held, processed
-}
-
-const heldLine = "workflow: a check state is held"
-
-func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
+func TestTheEngineTakesAStateEventAndChangesNothing(t *testing.T) {
 	t.Parallel()
+	const issue = "LEGION-208"
 	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo,
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
-	var logged bytes.Buffer
-	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
-	at := time.Date(2026, 9, 23, 0, 0, 0, 0, time.UTC)
-	apply := func(eventID string, fact intake.DispatchCheckState) {
-		t.Helper()
-		if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", eventID, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
-			t.Fatalf("apply the state event %s: %+v, %v", eventID, result.Refusal, err)
-		}
+	seedAt(t, pool, record.Issue{Key: issue, Repo: statesRepo, DefaultBranch: "main", GitHubRepo: statesRepo,
+		Tree: issue, Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: PhaseStatus(phase.Testing), Rank: "U"}, phase.Testing)
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue, Repo: statesRepo,
+		Number: 42, Branch: "legion/" + issue, HeadSHA: headOne})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue, Role: claim.RoleTester, Claim: "tester-claim"})
+	engine := mergingEngine()
+	failed := intake.DispatchCheckState{Key: issue, Mark: record.EventMark{Seq: 1003, At: stepClock}, Repo: statesRepo, Head: headOne,
+		PullRequests: []int{42}, Checks: []string{"k1", "k2"}, Check: "k1", State: "unknown", Reason: "read_failed", Roles: []string{"implementer"},
+		CICase: "failure", Results: []string{"ci-run:7"}, FailedCIRunIDs: []int64{7}}
+	const eventID = "dispatch-event:LEGION-208:1003"
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "dispatch", eventID, failed, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the state event: %+v, %v", result.Refusal, err)
 	}
 
-	const first = "dispatch-event:LEGION-208:1003"
-	firstFact := intake.DispatchCheckState{Key: "LEGION-208", Mark: record.EventMark{Seq: 1003, At: at}, Repo: statesRepo, Head: headOne,
-		Checks: []string{"k1", "k2"}, Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed"}
-	apply(first, firstFact)
-	want := record.HeadStates{Checks: []string{"k1", "k2"}, States: map[string]record.HeldCheckState{"k1": {Issue: "LEGION-208", Repo: statesRepo,
-		Head: headOne, Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed", Seq: 1003}}}
-	if held, processed := heldStates(t, pool, "LEGION-208", headOne, first); !reflect.DeepEqual(held, want) || processed != 1 {
-		t.Fatalf("after the event the record holds %#v and %d processed records; want %#v and the record", held, processed, want)
-	}
-	if got := strings.Count(logged.String(), heldLine); got != 1 {
-		t.Fatalf("after the first event the engine logged %q %d times, want once:\n%s", heldLine, got, logged.String())
-	}
-
-	const late = "dispatch-event:LEGION-208:1002"
-	apply(late, intake.DispatchCheckState{Key: "LEGION-208", Mark: record.EventMark{Seq: 1002, At: at}, Repo: statesRepo, Head: headOne,
-		Checks: []string{"k1"}, Check: "k1", State: "yes", Roles: []string{"tester"}})
-	if held, processed := heldStates(t, pool, "LEGION-208", headOne, late); !reflect.DeepEqual(held, want) || processed != 1 {
-		t.Fatalf("after the late event of sequence 1002 the record holds %#v and %d processed records of it; want %#v kept and the record",
-			held, processed, want)
-	}
-	if got := strings.Count(logged.String(), heldLine); got != 1 {
-		t.Fatalf("after the late event the engine logged %q %d times, want once: the late event changed no row:\n%s", heldLine, got, logged.String())
-	}
-
+	var processed int
 	var got *record.Issue
 	seedRecord(t, pool, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(), `select count(*) from processed_events where source = 'dispatch' and event_id = $1`, eventID).Scan(&processed); err != nil {
+			return err
+		}
 		var err error
-		got, err = record.NewStore().Issue(t.Context(), tx, "LEGION-208")
+		got, err = record.NewStore().Issue(t.Context(), tx, issue)
 		return err
 	})
+	if processed != 1 {
+		t.Fatalf("the state event left %d processed records, want its record", processed)
+	}
 	if got == nil || got.Phase != phase.Testing {
-		t.Fatalf("LEGION-208 after its state events = %+v, want it still in testing: a state moves nothing", got)
+		t.Fatalf("%s after the state event = %+v, want it still in testing: a state moves nothing", issue, got)
+	}
+	if messages := roleMessagesOf(t, pool, issue); len(messages) != 0 {
+		t.Fatalf("the state event of a failed CI run sent %+v, want no message: the task workflow's read tells a failure", messages)
 	}
 
-	reader := testEngine(config.DesignGateRootIssues, nil)
+	reader := mergingEngine()
 	totals := 0
 	reader.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) {
 		totals++
 		return nil, nil
 	}
 	counted := &beginCounter{Pool: pool}
-	reader.ReadFact(t.Context(), counted, firstFact)
+	reader.ReadFact(t.Context(), counted, failed)
 	if counted.begun != 0 || totals != 0 {
 		t.Fatalf("before the state event's transaction ReadFact began %d transactions and read totals %d times, want neither: it starts and ends no step",
 			counted.begun, totals)
-	}
-
-	const stranger = "dispatch-event:LEGION-999:1004"
-	apply(stranger, intake.DispatchCheckState{Key: "LEGION-999", Mark: record.EventMark{Seq: 1004, At: at}, Repo: statesRepo, Head: headOne,
-		Checks: []string{"k1"}, Check: "k1", State: "yes", Roles: []string{"tester"}})
-	if held, processed := heldStates(t, pool, "LEGION-999", headOne, stranger); held.Checks != nil || len(held.States) != 0 || processed != 1 {
-		t.Fatalf("an event of LEGION-999, which the workflow does not record, left %#v and %d processed records; want nothing held and the record",
-			held, processed)
 	}
 }
 

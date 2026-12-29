@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
-	"strconv"
 	"testing"
 	"time"
 
@@ -17,8 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -77,7 +74,16 @@ func newLiveProofWith(t *testing.T, natsURL string, createStream, migrate bool) 
 
 func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migrate bool) liveProof {
 	t.Helper()
-	p := liveProof{t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
+	js := workflowJetStream(t, cfg.NatsURLs[0])
+	if createStream {
+		testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	}
+	return newLiveProofThrough(t, cfg, js, migrate)
+}
+
+func newLiveProofThrough(t *testing.T, cfg config.Config, js jetstream.JetStream, migrate bool) liveProof {
+	t.Helper()
+	p := liveProof{t: t, cfg: cfg, js: js, board: newLiveDispatch(t, cfg.Project), notices: newNoticeListener(), records: record.NewStore()}
 	p.cfg.DispatchURL = p.board.url
 	envoyServer := httptest.NewServer(p.notices)
 	t.Cleanup(envoyServer.Close)
@@ -86,10 +92,6 @@ func newLiveProofWithConfig(t *testing.T, cfg config.Config, createStream, migra
 	var err error
 	if p.project, err = claim.ProjectToken(cfg.Project); err != nil {
 		t.Fatal(err)
-	}
-	p.js = workflowJetStream(t, cfg.NatsURLs[0])
-	if createStream {
-		testnats.CreateStream(t, p.js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	}
 	ctx := context.Background()
 	if p.st, err = testpg.OpenStore(ctx, p.cfg.PostgresDSN); err != nil {
@@ -146,10 +148,6 @@ func (p *liveProof) issue(key string) api.Issue {
 		p.t.Fatalf("the state records no issue %s", key)
 	}
 	return issue
-}
-
-func (p *liveProof) githubSubjectPrefix() string {
-	return intake.GitHubRepositoryPrefix(ghrepo.MustParse(liveRepo))
 }
 
 func (p *liveProof) publish(subject, source, eventID, payload string) string {
@@ -210,56 +208,6 @@ func putEnvelopeOn(js jetstream.JetStream, subject, source, eventID, payload str
 	return nil
 }
 
-func (p *liveProof) publishMergeOf(number int, issue, head, base string) string {
-	p.t.Helper()
-	payload, err := json.Marshal(map[string]string{
-		"action": "closed", "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(number), "merged": "true",
-		"merge_commit_sha": "merge-" + head, "head_sha": head, "base_ref": base, "head_ref": claim.IssueBranch(issue), "head_repo": liveRepo,
-		"updated_at": time.Now().UTC().Format(time.RFC3339),
-	})
-	if err != nil {
-		p.t.Fatalf("encode the merge payload: %v", err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), number)
-	return p.publish(subject, "github", fmt.Sprintf("pr-%d-merged", number), string(payload))
-}
-
-type livePullRequestEvent struct {
-	action                   string
-	number                   int
-	issue, head, base, title string
-	updated                  time.Time
-	merge                    string
-	mergedAt                 time.Time
-	before, sender           string
-}
-
-func (p *liveProof) publishPullRequest(event livePullRequestEvent, eventID string) string {
-	p.t.Helper()
-	fields := map[string]string{
-		"action": event.action, "kind": "pr", "repo": liveRepo, "number": strconv.Itoa(event.number),
-		"head_sha": event.head, "base_ref": event.base, "head_ref": claim.IssueBranch(event.issue), "head_repo": liveRepo,
-		"title":      event.title,
-		"url":        "https://github.com/" + liveRepo + "/pull/" + strconv.Itoa(event.number),
-		"updated_at": event.updated.Format(time.RFC3339),
-	}
-	if event.merge != "" {
-		fields["merged"], fields["merge_commit_sha"] = "true", event.merge
-	}
-	if !event.mergedAt.IsZero() {
-		fields["merged_at"] = event.mergedAt.Format(time.RFC3339)
-	}
-	if event.sender != "" {
-		fields["before"], fields["sender"] = event.before, event.sender
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		p.t.Fatalf("encode the %s payload of pull request #%d: %v", event.action, event.number, err)
-	}
-	subject := fmt.Sprintf("%s.pr.%d", p.githubSubjectPrefix(), event.number)
-	return p.publish(subject, "github", eventID, string(payload))
-}
-
 func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) error {
 	taken, err := p.records.Slots(ctx, tx)
 	if err != nil {
@@ -278,15 +226,15 @@ func (p *liveProof) admit(ctx context.Context, tx pgx.Tx, issues ...string) erro
 	return nil
 }
 
-func (p *liveProof) admitReleased(token claim.Token, issue string, role claim.Role, session string) {
+func (p *liveProof) admitSuspended(token claim.Token, issue string, role claim.Role, session string) {
 	p.t.Helper()
 	if _, err := p.st.AdmitClaim(context.Background(), supervise.Claim{
 		Token: token, Project: p.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		Generation: 1, State: supervise.StateQueued,
 		Session: session, SessionFile: p.t.TempDir() + "/" + session + ".jsonl",
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(p.t)), ServingGeneration: 1,
 	}); err != nil {
-		p.t.Fatalf("record the %s's released claim %s: %v", role, token, err)
+		p.t.Fatalf("record the %s's suspended claim %s: %v", role, token, err)
 	}
 }
 

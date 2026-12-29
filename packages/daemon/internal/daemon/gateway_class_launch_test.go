@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -23,6 +24,7 @@ var errMarkRefused = errors.New("Kubernetes refused the launch's write of the ga
 
 type refusedLaunches struct {
 	*timedMarks
+	pool         *store.Pool
 	uid          string
 	mu           sync.Mutex
 	refused      func(context.Context, runtime.GatewayClassTarget)
@@ -57,18 +59,41 @@ func (r *refusedLaunches) refuse(ctx context.Context, spec runtime.SpawnSpec) er
 	}
 	r.mu.Lock()
 	r.launches = append(r.launches, target)
-	first := len(r.launches) == 1
+	launched := len(r.launches)
 	refused := r.refused
 	r.mu.Unlock()
 	refused(ctx, target)
-	if first {
+	if launched == 1 {
 		select {
 		case <-r.writeStarted:
 		case <-ctx.Done():
 			return ctx.Err()
 		}
 	}
-	return errMarkRefused
+	poll := time.NewTicker(lockPoll)
+	defer poll.Stop()
+	for {
+		if triggers, _, err := launchTriggers(ctx, r.pool, target); err != nil {
+			return err
+		} else if triggers >= launched {
+			return errMarkRefused
+		}
+		select {
+		case <-poll.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func launchTriggers(ctx context.Context, pool *store.Pool, target runtime.GatewayClassTarget) (count int, earliest *time.Time, err error) {
+	payload, err := json.Marshal(record.GatewayClass(target))
+	if err != nil {
+		return 0, nil, err
+	}
+	err = pool.QueryRow(ctx, `select count(*), min(next_at) from gateway_launch_triggers where payload = $1::jsonb`,
+		string(payload)).Scan(&count, &earliest)
+	return count, earliest, err
 }
 
 func (r *refusedLaunches) told() int {
@@ -90,7 +115,7 @@ func newLaunchMarkRig(t *testing.T, uid string, controller bool) *launchMarkRig 
 		boot.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	}
 	r := &launchMarkRig{markBoot: boot, launches: &refusedLaunches{
-		timedMarks: boot.rt, uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
+		timedMarks: boot.rt, pool: boot.st.Pool(), uid: uid, writeStarted: make(chan struct{}), allowWrites: make(chan struct{}),
 	}}
 	r.releaseWrites = sync.OnceFunc(func() { close(r.launches.allowWrites) })
 	t.Cleanup(r.releaseWrites)
@@ -126,7 +151,7 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 		r.t.Fatal(err)
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims",
-		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true)
+		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true)
 	if status != http.StatusInternalServerError || !strings.Contains(string(body), errMarkRefused.Error()) {
 		r.t.Fatalf("spawn = %d %s, want the launch's failure on the refused mark", status, body)
 	}
@@ -139,7 +164,7 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.State == string(api.ClaimFailedToStart)
 			}
 		}
 		return false
@@ -166,17 +191,11 @@ func (r *launchMarkRig) requireQueuedLaunchRows() {
 	if len(rows) != 1 || runtime.GatewayClassTarget(rows[0].target) != want {
 		r.t.Fatalf("the %d launch callbacks left %+v, want exactly one queued row of %+v", len(targets), rows, want)
 	}
-	payload, err := json.Marshal(record.GatewayClass(want))
+	triggers, earliest, err := launchTriggers(context.Background(), r.st.Pool(), want)
 	if err != nil {
-		r.t.Fatal(err)
-	}
-	var triggers int
-	var earliest time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*), min(next_at)
-		from gateway_launch_triggers where payload = $1::jsonb`, string(payload)).Scan(&triggers, &earliest); err != nil {
 		r.t.Fatalf("read the launch triggers of %+v: %v", want, err)
 	}
-	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(earliest) {
+	if triggers != r.cfg.LaunchFailureLimit || !rows[0].nextAt.Equal(*earliest) {
 		r.t.Fatalf("queued row %+v follows %d triggers, want %d triggers and the earliest next_at %s",
 			rows[0], triggers, r.cfg.LaunchFailureLimit, earliest)
 	}
@@ -232,9 +251,8 @@ func (r *launchMarkRig) awaitSettled(target runtime.GatewayClassTarget) int {
 	r.t.Helper()
 	testwait.Eventually(r.t, "no gateway_class row left", func() bool { return len(gatewayRows(r.t, r.st.Pool())) == 0 })
 	asked := len(r.writesTo(target))
-	time.Sleep(liveSettle)
-	if again := len(r.writesTo(target)); again != asked {
-		r.t.Fatalf("%d writes of %+v after the rows ended, want none", again-asked, target)
+	if testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.writesTo(target)) != asked }) {
+		r.t.Fatalf("%d writes of %+v after the rows ended, want none", len(r.writesTo(target))-asked, target)
 	}
 	return asked
 }

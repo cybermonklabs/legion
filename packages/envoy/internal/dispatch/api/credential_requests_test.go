@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -155,12 +156,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 			if route.notesActingAgent {
 				want = []string{"caller_kind=session", "caller=" + actingSession, "credential=token:alice"}
 			}
-			for i, line := range lines {
-				for _, field := range want {
-					if !strings.Contains(line+" ", " "+field+" ") {
-						t.Fatalf("request %d: access line %q does not carry %q", i+1, line, field)
-					}
-				}
+			for _, line := range lines {
+				carries(t, line, want...)
 			}
 		})
 	}
@@ -586,6 +583,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	handler := newCredentialTestHandlerReading(t, rig.server.URL, missing)
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	testcleanup.Add(t, accesslog.SetOutput(logs))
 
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/credential-grants?approver=me", nil, "alice")
 	if response.Code != http.StatusInternalServerError {
@@ -602,7 +600,7 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	}
 	var lines []string
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
-		if !strings.Contains(line, `msg="`+accesslog.Message+`"`) {
+		if len(accesslogtest.Lines(line)) == 0 {
 			lines = append(lines, line)
 		}
 	}

@@ -273,7 +273,7 @@ def helpers_of_this_user(ops):
     wanted = {op.encode() for op in ops}
     me, my_uid = os.getpid(), os.getuid()
     found = []
-    for entry in os.listdir("/proc"):
+    for entry in dict.fromkeys(os.listdir("/proc")):
         if not entry.isdigit():
             continue
         pid = int(entry)

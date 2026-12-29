@@ -85,7 +85,7 @@ func TestAnUnconfirmedRetirementMakesTheGivenEntryOwedAgain(t *testing.T) {
 	if c := h.claim(); c.GivenEntry != 2 {
 		t.Fatalf("the claim was given entry %d, want the queued 2", c.GivenEntry)
 	}
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "the tree of LEGION-208 lingers"})
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspension left %+v pending, want entry 2's task retired with the phase it was queued for", p)
@@ -121,7 +121,7 @@ func TestAnUnconfirmedRetirementBelowTheGivenEntryLowersNothing(t *testing.T) {
 		t.Fatalf("seed the restored delivery: %v", err)
 	}
 
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "the tree of LEGION-208 lingers"})
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspension left %+v pending, want the phase's task retired", p)
@@ -152,7 +152,7 @@ func TestADeliveryOfNoEntryLeavesTheGivenEntryAndTheServedEntryAlone(t *testing.
 			c.GivenEntry, c.ServedEntry)
 	}
 
-	h.must(RequestSuspend{Claim: testToken, Reason: "the tree of LEGION-208 lingers", By: SuspendedByDaemon})
+	h.must(RequestEnd{Claim: testToken, Reason: "the tree of LEGION-208 lingers"})
 
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspension left %+v pending, want the resume's task retired with the phase it was queued for", p)

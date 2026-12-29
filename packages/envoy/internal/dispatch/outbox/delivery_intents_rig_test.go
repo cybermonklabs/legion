@@ -23,7 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -36,11 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // The rig of dispatch://INFRA-7343's outbox tests of the delivery intents (plan v9, W1, "In
@@ -140,7 +138,7 @@ func (rig *relayRig) requireRelay(t *testing.T) {
 func (rig *relayRig) deps(t *testing.T) Deps {
 	t.Helper()
 	rig.requireRelay(t)
-	holders := standInRoles{Windows: roles.Windows{Now: roleRigNow}, listener: rig.listener}
+	holders := standInRoles{Windows: roleresolution.Windows{Now: roleRigNow}, listener: rig.listener}
 	return Deps{
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, Intents: rig.relay,
@@ -310,6 +308,15 @@ func requireCommittedIntents(t *testing.T, database *store.Store, post string, c
 		}
 	}
 	return intents
+}
+
+func ageIntent(t *testing.T, database *store.Store, id string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		update delivery_intents set created_at = created_at - interval '1 day' where id = $1
+	`, id); err != nil {
+		t.Fatalf("move the commit of the delivery intent %s a day back: %v", id, err)
+	}
 }
 
 // intentByID is the delivery intent id as the database holds it now.
@@ -545,14 +552,14 @@ type lanePublisher struct {
 	note   func(session string, item contracts.Envelope) string
 }
 
-func (p *lanePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *lanePublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
 // PublishAsync answers a topic the stream does not capture as a window does (bus.ErrNotCaptured).
 func (p *lanePublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	if !bus.StreamCaptures(item.Topic) {
-		return answered(fmt.Errorf("%w: %q", bus.ErrNotCaptured, item.Topic))
+	if !envoybustest.StreamCaptures(item.Topic) {
+		return answered(fmt.Errorf("%w: %q", envoybustest.ErrNotCaptured, item.Topic))
 	}
 	p.mu.Lock()
 	refuse, note := p.refuse, p.note
@@ -961,16 +968,16 @@ func sendsAnsweredOtherThan(sends []standInSend, answered string) []standInSend 
 // resolution through the listener names. It judges that session on the package's own windows, as
 // heldRoles does.
 type standInRoles struct {
-	roles.Windows
+	roleresolution.Windows
 	listener *standInListener
 }
 
-func (r standInRoles) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
+func (r standInRoles) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: r.listener.holderOf(role)}, nil
 }
 
-func (r standInRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
+func (r standInRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: r.Now().UnixMilli()}, nil
 }
 
 func (standInRoles) LastSeen(string) int64 { return 0 }

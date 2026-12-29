@@ -1,8 +1,9 @@
 import type { Table } from "@tanstack/react-table";
 import { type ReactNode, useState } from "react";
 import type { BarActionProps } from "../../components/BarAction";
-import { ControlRow } from "../../components/ControlRow";
+import { ColumnsMenu } from "../../components/ColumnsMenu";
 import { columnFilterChips } from "../../components/filter-chips";
+import { ControlRow } from "../../components/list/ControlRow";
 
 export function TableToolbar<Row>({
   actions,
@@ -21,7 +22,7 @@ export function TableToolbar<Row>({
     <ControlRow
       actions={actions}
       chips={columnFilterChips(table.getAllLeafColumns())}
-      columns={compact ? undefined : { columns: table.getAllLeafColumns() }}
+      columns={compact ? undefined : { columns: table.getAllLeafColumns(), Menu: ColumnsMenu }}
       display={{
         label: "View",
         onOpenChange: setViewOpen,

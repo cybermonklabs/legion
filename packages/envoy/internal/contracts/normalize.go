@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/checknames"
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // LegionDaemonSessionPrefix mirrors oauthwire for packages that cannot import Cipher.
@@ -29,8 +30,8 @@ func IsLegionDaemonSession(id string) bool {
 }
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
-// body decoded, and the ids its envelopes take. BodyProjection is the JSON text the listener
-// retains for Dispatch's merge window. Empty means that the envelope carries no github_body.
+// body decoded, and the ids its envelopes take. BodyProjection is the JSON text of GitHub's body the
+// listener keeps (githubbody.Project). Empty means that no envelope carries a github_body.
 type GithubEnvelopeInput struct {
 	Event          string
 	Delivery       string
@@ -100,7 +101,9 @@ const (
 )
 
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
-// publishes them, and none for a delivery it publishes nowhere.
+// publishes them, and none for a delivery it publishes nowhere. A delivery whose envelopes carry
+// GitHub's body ends with one more: the copy of its own envelope on its repository's body subject
+// (GithubBodyKind).
 //
 // Check settlements carry runs of pull requests. CI-results runs and runs on the repository's
 // own default branch also need the workflow envelope, even when GitHub associates an open
@@ -132,11 +135,11 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
-		return []Envelope{item}
+		return withGithubBodyCopy([]Envelope{item}, item, input)
 	}
 	body := githubCommentBody(input.Event, input.Body)
 	if !ContainsMention(body, trigger) {
-		return []Envelope{item}
+		return withGithubBodyCopy([]Envelope{item}, item, input)
 	}
 	owner, repo := githubRepo(input.Body)
 	num := githubNumber(input.Event, input.Body)
@@ -150,7 +153,16 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	mention := item
 	mention.Topic = GithubSubject(owner, repo, githubMentionKind)
 	mentions = append(mentions, mention)
-	return append(mentions, item)
+	return withGithubBodyCopy(append(mentions, item), item, input)
+}
+
+func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
+	if item.GithubBody == "" {
+		return items
+	}
+	owner, repo := githubRepo(input.Body)
+	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
+	return append(items, item)
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
@@ -895,6 +907,14 @@ const githubJobKind = "job"
 
 const githubMentionKind = "mention"
 
+// IsGithubMentionSubject reports whether subject is a repository's mention subject,
+// notifications.github.<owner>.<repo>.mention, to which GithubEnvelopes routes a copy of each
+// comment or review that mentions the trigger.
+func IsGithubMentionSubject(subject string) bool {
+	kind, more, ok := githubKindToken(subject)
+	return ok && !more && kind == githubMentionKind
+}
+
 const githubDefaultBranchKind = "default_branch"
 
 // GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
@@ -904,7 +924,7 @@ const GithubEventStreamsKind = "stream"
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, GithubEventStreamsKind, GithubReadinessKind, GithubBodyKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -922,7 +942,7 @@ func GithubFiltersWithoutCI(prefix string) []string {
 }
 
 // GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without raw CI
-// copies, Event Streams events, or merge window readiness deliveries.
+// copies, Event Streams events, merge window readiness deliveries or the copies of GitHub's bodies.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
 	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
@@ -958,6 +978,8 @@ func GithubPRNumber(value any) string {
 		return strconv.FormatInt(number, 10)
 	case uint64:
 		return strconv.FormatUint(number, 10)
+	case json.Number:
+		return GithubPRNumber(number.String())
 	case string:
 		if number == "" {
 			return ""
@@ -1327,6 +1349,7 @@ func githubPayload(event string, body map[string]any) string {
 			"head_ref":         nestedString(body, "pull_request", "head", "ref"),
 			"head_repo":        nestedString(body, "pull_request", "head", "repo", "full_name"),
 			"base_ref":         nestedString(body, "pull_request", "base", "ref"),
+			"base_sha":         nestedString(body, "pull_request", "base", "sha"),
 			"state":            nestedString(body, "pull_request", "state"),
 			"draft":            strconv.FormatBool(boolValue(nested(body, "pull_request", "draft"))),
 			"stack_read":       "true",
@@ -1337,7 +1360,18 @@ func githubPayload(event string, body map[string]any) string {
 			"updated_at":       nestedString(body, "pull_request", "updated_at"),
 			"reason":           stringValue(body["reason"]),
 		}
-		addCappedBody(data, nestedString(body, "pull_request", "body"), maxEnvelopeTextRunes)
+		if repositoryID := githubAuthorityID(nested(body, "pull_request", "base", "repo", "id")); repositoryID != "" {
+			data["pull_repository_id"] = repositoryID
+		}
+		if pullID := githubAuthorityID(nested(body, "pull_request", "id")); pullID != "" {
+			data["pull_request_id"] = pullID
+		}
+		addPullRequestBody(data, repo, nestedString(body, "pull_request", "body"))
+		if head := mapValue(nested(body, "pull_request", "head")); head != nil {
+			if repository, present := head["repo"]; present && repository == nil {
+				data["head_repo_deleted"] = "true"
+			}
+		}
 		if _, ok := nested(body, "pull_request", "stack").(map[string]any); ok {
 			data["stack_number"] = nestedNumberString(body, "pull_request", "stack", "number")
 			data["stack_base_ref"] = nestedString(body, "pull_request", "stack", "base", "ref")
@@ -1473,6 +1507,16 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	data["body"] = capped
 	if truncated {
 		data["body_truncated"] = "true"
+	}
+}
+
+func addPullRequestBody(data map[string]string, repo, body string) {
+	addCappedBody(data, body, maxEnvelopeTextRunes)
+	if data["body_truncated"] != "true" {
+		return
+	}
+	if inputs := prtext.ReadBody(repo, body).Encode(); utf8.RuneCountInString(inputs) <= maxEnvelopeInputsRunes {
+		data["body_inputs"] = inputs
 	}
 }
 
@@ -1855,8 +1899,11 @@ func payloadJSON(data map[string]string) string {
 			continue
 		}
 		limit := maxEnvelopeTextRunes
-		if key == "body" {
+		switch key {
+		case "body":
 			limit = maxEnvelopeBodyRunes
+		case "body_inputs":
+			limit = maxEnvelopeInputsRunes
 		}
 		data[key] = truncateWithEllipsis(value, limit)
 	}
@@ -1951,6 +1998,8 @@ func truncateWithEllipsis(s string, maxRunes int) string {
 const maxEnvelopeTextRunes = 2048
 
 const maxEnvelopeBodyRunes = 48 << 10
+
+const maxEnvelopeInputsRunes = maxEnvelopeBodyRunes
 
 func capBody(s string, maxRunes int) (string, bool) {
 	runes := []rune(s)

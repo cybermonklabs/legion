@@ -12,18 +12,6 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	return func() { coverageStatementTimeout = healthy }
 }
 
-func ShortenCoverageFillTimeoutForTest(timeout time.Duration) {
-	coverageFillTimeout = timeout
-}
-
-func ShortenCoverageBackoffForTest(d time.Duration) {
-	coverageFirstBackoff = d
-}
-
-func FailCoverageFillsForTest(failures int) {
-	coverageFillFailures.Store(int64(failures))
-}
-
 func (d Deps) PaceIntervalForTest() time.Duration {
 	if d.pace == nil {
 		return 0

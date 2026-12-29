@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  readNoHistory,
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
@@ -17,11 +17,20 @@ var _ = declareRow(func(s *server) routeRow {
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents. It carries " + issuePriorityFields +
 			". include= adds, each as a member of its " +
-			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none; " +
+			"name: blocks, the keys of the issues whose blocked_by names it, sorted, [] when none, and beside it " +
+			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
+			"selected task-form plan that needs this issue or a task of it, as {issue, task, reference}, the waiting " +
+			"issue, the waiting task's key and the need as that plan stores it, sorted by issue then task, [] when none; " +
+			"plan_needs, the stored qualified plan needs of this issue's selected task-form plan into other issues, as " +
+			"{issue, task, reference}, the issue needed, the waiting task's key and the need as stored, sorted by issue " +
+			"then task, [] when none. blocked_by holds issue links alone: a plan need is in neither blocked_by nor " +
+			"blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, its spec's task-list items and its direct " +
 			"children, each null when it has none; open_asks, its open asks, oldest first, each as GET " +
-			"/api/v2/asks answers it; children, its direct children, each with a rollup of its subtree; design_gates, the " +
+			"/api/v2/asks answers it; children, its direct children, each with a rollup of its subtree and with " +
+			"plan_needs, the child's stored qualified plan needs as plan_needs names them, left out when it holds none " +
+			"the caller can see; design_gates, the " +
 			"document each design-gate step records and whether the deployment's gate holds the issue's tree on it, null " +
 			"where the daemon said " +
 			"nothing, in step order; reach, where its route reaches now and what state the session holding its " +
@@ -41,14 +50,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"It lists generation starts in generation order, using the earlier of Dispatch's first observation " +
 			"of that generation and its first step start. It lists every plan version, " +
 			"started merge steps with pull requests, and current dependents with their link times. " +
+			"A dependent whose selected task-form plan needs the issue, or a task of it, carries via plan_needs, its waiting " +
+			"task's key in task, the need as stored in reference, and as linked_at when the newest version of that plan " +
+			"was written; one the caller cannot see is left out. A dependent whose blocked_by names the issue carries no via. " +
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +
 			" A plan task's needs is null if the plan did not record its dependencies." +
 			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
-			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
-			"handler batches two statements in one round trip: the issue row and its external links. This read " +
-			"does not query documents, versions, asks, comments, events or children. If Dispatch-Trees: 1 is set " +
+			"/api/v2/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
+			"handler batches two statements in one round trip: the issue row and its external links. A cancelled issue " +
+			"includes cancelled_close_seq from its latest close event. This read does not query documents, versions, asks, " +
+			"comments or children. If Dispatch-Trees: 1 is set " +
 			"and the components attachment has mode none, the response also has the stored reason tree in " +
 			"components_reason_tree. The Legion daemon uses exclude=artifacts for its IssueRow read. This route " +
 			"does not read at a past cut. A read-only token that carries a cut receives 403 " +

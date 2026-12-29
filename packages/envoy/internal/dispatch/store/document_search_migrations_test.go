@@ -21,9 +21,13 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261101182501, the fill's progress row", "20261101182501_document_search_backfill.up.sql", []string{"document_search_backfill"}},
 		{"20261117100015, the function and the trigger", "20261117100015_events_session_titles.up.sql", []string{"events"}},
 		{"20261117100016, the fill's progress row", "20261117100016_session_titles_backfill.up.sql", []string{"session_titles_backfill"}},
+		{"20261203094524, the issue_last_event table and its indexes", "20261203094524_issue_last_event.up.sql", []string{"issue_last_event", "issues"}},
+		{"20261203094525, the functions and the triggers", "20261203094525_events_issue_last_event.up.sql", []string{"events"}},
 		{"20261204124950, the issue_sessions table", "20261204124950_issue_sessions.up.sql", nil},
 		{"20261204124951, the issue_sessions functions and triggers", "20261204124951_events_issue_sessions.up.sql", []string{"events"}},
 		{"20261204124952, the issue_sessions fill's progress row", "20261204124952_issue_sessions_fill.up.sql", []string{"issue_sessions_fill"}},
+		{"20261224090108, the issue_folds table, its triggers and its fill", "20261224090108_issue_folds.up.sql", []string{"issue_folds", "issues"}},
+		{"20261224163837, the issues_never_appended table, its triggers and its fill", "20261224163837_issues_never_appended.up.sql", []string{"issues", "issues_never_appended"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)

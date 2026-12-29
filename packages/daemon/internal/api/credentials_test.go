@@ -62,7 +62,7 @@ func controllerGrant(t *testing.T, h *harness) GrantResponse {
 
 func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
 	t.Parallel()
-	for _, exit := range []string{"died", "suspended", "stopped"} {
+	for _, exit := range []string{"died", "ended", "stopped"} {
 		t.Run(exit, func(t *testing.T) {
 			h := newCredentialHarness(t, &tokenSource{})
 			token, boot := h.launch("LEGION-208", claim.RoleImplementer)
@@ -84,17 +84,17 @@ func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
 			switch exit {
 			case "died":
 				h.relaunch(token)
-			case "suspended":
-				if err := machine.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("suspend: %v", err)
+			case "ended":
+				if err := machine.Handle(h.ctx, supervise.RequestEnd{Claim: token, Reason: "the daemon ended the session"}); err != nil {
+					t.Fatalf("end the session: %v", err)
 				}
 			case "stopped":
-				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+				if err := machine.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
 					t.Fatalf("stop: %v", err)
 				}
 			}
 			refused(t, mint(), http.StatusForbidden, "INVALID_SESSION_SECRET")
-			refused(t, h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{GrantID: grant.GrantID, Issue: "LEGION-208", Status: "todo", ExpectedSequence: 7}, nil),
+			refused(t, h.request(http.MethodPost, "/legion/v1/issues/pod-update", PodUpdateRequest{GrantID: grant.GrantID, Issue: "LEGION-208"}, nil),
 				http.StatusForbidden, "GRANT_REVOKED")
 			if stored := h.stored(token); len(stored.CapabilityHash) != 0 {
 				t.Fatalf("stored claim after %s keeps capability hash %x", exit, stored.CapabilityHash)

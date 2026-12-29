@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -105,9 +106,6 @@ type listUsersResponse struct {
 }
 
 func (s *server) listUsers(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	users, err := s.signedInUsers(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -138,9 +136,6 @@ type directoryPerson struct {
 }
 
 func (s *server) listPeople(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), `select name, email from people order by email`)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -184,9 +179,8 @@ type whoamiAgent struct {
 }
 
 func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	r, viewer, resolved, err := s.requestViewerOf(r)
@@ -217,7 +211,11 @@ func (s *server) whoami(w http.ResponseWriter, r *http.Request) {
 	if credential := actor.Credential; credential != nil && !credential.Cut.IsZero() {
 		cut = new(cutText(credential.Cut))
 	}
-	_, signInRequired := s.signInRequired(r)
+	_, signInRequired, err := s.signInRequired(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, whoamiAgent{
 		Cut:            cut,
 		Kind:           "agent",
@@ -237,6 +235,8 @@ func whoamiScopes(credential *model.Credential) []string {
 	switch {
 	case credential == nil:
 		return []string{}
+	case credential.DeploysOnly:
+		return []string{ciphertoken.ScopeDeploys}
 	case credential.ReadOnly:
 		return append(slices.Clip(credential.Scopes), model.ScopeRead)
 	case len(credential.Scopes) == 0:

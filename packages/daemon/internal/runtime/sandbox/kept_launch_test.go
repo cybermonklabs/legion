@@ -77,6 +77,36 @@ func agentSecretsFlags(start shimwire.LauncherStart, r *Runtime) bool {
 	return strings.Contains(strings.Join(start.Argv, "\x00"), strings.Join(want, "\x00"))
 }
 
+func requireIssueBrokerMounts(t *testing.T, pod corev1.PodSpec) {
+	t.Helper()
+	worker := containerNamed(t, pod, workerContainer)
+	at := func(path string, readOnly bool) corev1.Volume {
+		t.Helper()
+		for _, mount := range worker.VolumeMounts {
+			if mount.MountPath == path && mount.ReadOnly == readOnly {
+				for _, volume := range pod.Volumes {
+					if volume.Name == mount.Name {
+						return volume
+					}
+				}
+			}
+		}
+		t.Fatalf("worker has no volume mounted at %s with readOnly=%t", path, readOnly)
+		return corev1.Volume{}
+	}
+	token := at(AgentSecretsTokenDir, true)
+	if token.Projected == nil || !slices.ContainsFunc(token.Projected.Sources, func(source corev1.VolumeProjection) bool {
+		return source.ServiceAccountToken != nil && source.ServiceAccountToken.Path == AgentSecretsTokenFile
+	}) {
+		t.Fatalf("broker token mount has no service account token projected as %s", AgentSecretsTokenFile)
+	}
+	const keyPath = "/var/run/legion/roles/.broker-keys"
+	keys := at(keyPath, false)
+	if keys.EmptyDir == nil || keys.EmptyDir.Medium != corev1.StorageMediumMemory {
+		t.Fatalf("broker key storage at %s is not a memory-backed emptyDir: %+v", keyPath, keys.VolumeSource)
+	}
+}
+
 func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -90,11 +120,7 @@ func TestALaunchThatReplacesTheDriftedPodStartsItsRoleOnTheConfigurationNow(t *t
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
 	pod := g.pod(loc.Sandbox.Name)
-	for _, volume := range []string{agentSecretsTokenVolume, roleVolume(claim.SlotVolumeAgentSecretsKey, claim.RoleTester)} {
-		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
-			t.Errorf("the replaced pod carries no %s, which the configuration enrols every pod it builds with", volume)
-		}
-	}
+	requireIssueBrokerMounts(t, pod.Spec)
 	if !slices.ContainsFunc(containerNamed(t, pod.Spec, workerContainer).VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == keptRolesVolume.Name }) {
 		t.Errorf("the replaced pod does not mount %s, which holds the tester's overlay", keptRolesVolume.Name)
 	}

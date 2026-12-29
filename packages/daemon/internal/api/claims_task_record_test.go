@@ -56,6 +56,7 @@ func resumeTaskOf(t *testing.T, h *harness, engine *workflow.Engine, key string)
 // Its control (red-run.sh): the route's call of PhaseWorkerTask taken out, under which the worker
 // is answered nothing.
 func TestClaimTaskIsTheResumeTaskOfALevelPhaseWorkerWithNoTask(t *testing.T) {
+	t.Parallel()
 	h, engine, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
@@ -101,6 +102,7 @@ func ownerStepReasons(t *testing.T, h *harness) []string {
 // is answered nothing. That an owner-step on its way leaves the owner answered nothing is the
 // workflow's own test of OwnersStepTask (TestAnOwnerOwingItsAcceptanceIsAnsweredItsOwnerStep).
 func TestClaimTaskIsTheOwnerStepOfAnOwnerOwingItsAcceptance(t *testing.T) {
+	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Accepting)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)

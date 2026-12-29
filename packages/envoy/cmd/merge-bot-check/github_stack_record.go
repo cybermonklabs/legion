@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const stackProfileCutover = "cutover"
+
 const (
 	caseNoMergeMethod  = "no-merge-method"
 	caseLowerUnchecked = "lower-layer-unchecked"
@@ -198,14 +200,15 @@ type rulesetBypass struct {
 }
 
 type githubStackRecord struct {
-	Repo          string          `json:"repo"`
-	Layers        int             `json:"layers"`
-	Fault         string          `json:"fault,omitempty"`
-	MainRules     *[]branchRule   `json:"main_rules"`
-	RulesetBypass []rulesetBypass `json:"ruleset_bypass"`
-	CodeOwners    *codeOwnersRead `json:"code_owners,omitempty"`
-	App           *appIdentity    `json:"app"`
-	Group         *stackGroup     `json:"group"`
-	Negatives     []negativeCase  `json:"negatives"`
-	Writes        []writeRequest  `json:"writes"`
+	Repo           string            `json:"repo"`
+	Layers         int               `json:"layers"`
+	Fault          string            `json:"fault,omitempty"`
+	MainRules      *[]branchRule     `json:"main_rules"`
+	MainProtection *branchProtection `json:"main_protection"`
+	RulesetBypass  []rulesetBypass   `json:"ruleset_bypass"`
+	CodeOwners     *codeOwnersRead   `json:"code_owners,omitempty"`
+	App            *appIdentity      `json:"app"`
+	Group          *stackGroup       `json:"group"`
+	Negatives      []negativeCase    `json:"negatives"`
+	Writes         []writeRequest    `json:"writes"`
 }
