@@ -590,6 +590,24 @@ func (r *restartRig) passes(t *testing.T, interval time.Duration, timers, n int)
 	r.fake.AwaitArmedCountAt(t, "the timers to wait again once their last pass returned", at.Add(interval), timers)
 }
 
+func (r *restartRig) endsAndReturnsUnderItsDelete(t *testing.T, beforeRepair func()) {
+	t.Helper()
+	entry := r.recordNow(t)
+	r.ends(t)
+	r.awaitEnded(t)
+	r.deps.consumers.beforeDeleteRepair = func(sessionID string) {
+		if sessionID != landedCreateSession {
+			return
+		}
+		r.deps.consumers.beforeDeleteRepair = nil
+		beforeRepair()
+		r.returnsElsewhere(t, entry)
+		r.reads(t, byRepair)
+	}
+}
+
+func (r *restartRig) pruneLate() { r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour)) }
+
 func (r *restartRig) losesTheLease(t *testing.T) {
 	t.Helper()
 	r.relays.setOwned(false)
@@ -789,7 +807,7 @@ func restartRows() []restartRow {
 			r.vanishes(t)
 			r.registers(t)
 			r.losesTheSessionBucket(t)
-			r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour))
+			r.pruneLate()
 		}},
 		{name: "a relay that ends before its first start writes the record of the last run", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {
 			r.relays.runExited(r.run, relayCancelTermEnded)
@@ -921,16 +939,36 @@ func restartRows() []restartRow {
 			r.deletes(t)
 		}},
 		{name: "a repair after a delete makes the consumer, and the ended session is due to be forgotten between the two", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
-			entry := r.recordNow(t)
-			r.ends(t)
-			r.deps.consumers.beforeDeleteRepair = func(string) {
-				r.deps.consumers.beforeDeleteRepair = nil
-				r.awaitEnded(t)
-				r.relays.looks.prune(r.fake.Now().Add(24 * time.Hour))
-				r.returnsElsewhere(t, entry)
-				r.reads(t, byRepair)
-			}
+			r.endsAndReturnsUnderItsDelete(t, r.pruneLate)
 			r.deletes(t)
+		}},
+		{name: "a repair after a delete makes the consumer, and the ended session is due to be forgotten while that delete waits for the session's lock", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.endsAndReturnsUnderItsDelete(t, func() {})
+			locks := &r.deps.consumers.locks
+			unlock := locks.lock(landedCreateSession)
+			deleted := make(chan consumerDelete, 1)
+			ctx := testwait.Context(t)
+			go func() { deleted <- r.deps.consumers.tryDelete(ctx, r.deps, landedCreateSession, nil) }()
+			testwait.Eventually(t, "the delete to wait for the session's lock", func() bool {
+				locks.mu.Lock()
+				defer locks.mu.Unlock()
+				return locks.locks[landedCreateSession].users == 2
+			})
+			r.pruneLate()
+			unlock()
+			if done := testwait.Receive(t, "the delete to end", deleted); done != consumerDeleted {
+				t.Fatalf("the delete ended %v, want the consumer deleted", done)
+			}
+		}},
+		{name: "a repair after a repeated delete makes the consumer, and the ended session is due to be forgotten while others are deleted before it", want: []countedRestart{{reason: repair, from: byRepair}}, play: func(t *testing.T, r *restartRig) {
+			r.endsAndReturnsUnderItsDelete(t, func() {})
+			r.deps.consumers.beforeConsumerDelete = func(string) { r.pruneLate() }
+			for i := range 20 {
+				r.deps.consumers.failed.keep(fmt.Sprintf("%s_other_%d", landedCreateSession, i))
+			}
+			r.deps.consumers.failed.keep(landedCreateSession)
+			r.deps.consumers.retryFailedDeletes(testwait.Context(t), r.deps)
+			r.deps.consumers.beforeConsumerDelete = nil
 		}},
 		{name: "a delete finds the consumer that another process made", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) { r.replacedElsewhere(t); r.ends(t); r.deletes(t) }},
 		{name: "a delete reads the consumer and fails, and its retry finds none", want: []countedRestart{{reason: other, from: beforeRow}}, play: func(t *testing.T, r *restartRig) {

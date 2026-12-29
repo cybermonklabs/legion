@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type leaseAnswerEntry struct {
@@ -1632,6 +1633,76 @@ func TestALeaseNamesTheHolderBetweenAcrossAnOutage(t *testing.T) {
 				t.Fatalf("pod-a never held again: %+v", r.a.Status())
 			})
 		}
+	}
+}
+
+func TestAMarkMadeOnceTheLeaseKnowsItsTakeStands(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_marked_after_the_take"
+	for _, row := range []struct {
+		knownBy string
+		take    func(through func() leaseAnswer) leaseAnswer
+	}{
+		{knownBy: "the take's answer", take: func(through func() leaseAnswer) leaseAnswer { return through() }},
+		{knownBy: "the read after the take's conflict", take: func(through func() leaseAnswer) leaseAnswer {
+			through()
+			return through()
+		}},
+		{knownBy: "a poll after the take's lost answer", take: func(through func() leaseAnswer) leaseAnswer {
+			through()
+			return leaseAnswer{err: natsgo.ErrTimeout}
+		}},
+	} {
+		t.Run(row.knownBy, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.begin("released")
+			holder, met := &bindEvidenceHolder{}, metrics.New()
+			marks := &relayMoveMarks{epoch: holder.holderEpoch}
+			gaps := &gapNotices{epoch: holder.holderEpoch, delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
+			r.a.heldBetween = holder.heldBetween
+			known := func() bool {
+				r.a.mu.Lock()
+				defer r.a.mu.Unlock()
+				return r.a.claim != nil && r.a.claim.landed
+			}
+			taken, marked := false, false
+			r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+				if !marked && known() {
+					marked = true
+					if r.a.Holding() {
+						t.Error("UNKNOWN: the lease is held before the first call that follows its take")
+					}
+					marks.cacheChanged(sessionID)
+					gaps.registrationBegins(sessionID)
+					gaps.registrationEnds(sessionID, true, 1)
+				}
+				if call.write && !taken {
+					taken = true
+					return row.take(through)
+				}
+				return through()
+			}
+			for range 30 {
+				if r.step(r.a); r.a.Holding() {
+					break
+				}
+				r.advance(leaseStandbyPoll)
+			}
+			if status := r.a.Status(); !marked || !status.Holding || status.Between == nil || status.Between.deliverSubject != "deliver-to-former" {
+				t.Fatalf("the lease = %+v (a mark made: %t), want it held after the former pod, with a mark made on the way", status, marked)
+			}
+			if epoch := holder.holderEpoch(); epoch != 1 {
+				t.Errorf("one take advanced the bind epoch %d times, want once", epoch)
+			}
+			if !marks.take(sessionID, holder.holderEpoch()) {
+				t.Error("the mark of a session that came once the take was known no longer stands")
+			}
+			gaps.frameSent(sessionID, true)
+			if got := seriesValue(t, met, gapSeries); got != 1 {
+				t.Errorf("a gap answered once the take was known, and told by the next frame, counts %g notices, want 1", got)
+			}
+		})
 	}
 }
 

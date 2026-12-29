@@ -67,6 +67,7 @@ func (m *sessionDelivery) retryFailedDeletes(ctx context.Context, d *listenerDep
 		return
 	}
 	names := m.failed.take(sessionConsumerSweepCap)
+	defer m.looks.keepThroughDelete(names...)()
 	for i, sessionID := range names {
 		if ctx.Err() != nil || m.tryDelete(ctx, d, sessionID, nil) == consumerNotTried {
 			for _, left := range names[i:] {
@@ -210,9 +211,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 	if m == nil || m.consumers == nil || m.grantRefused() {
 		return consumerNotTried
 	}
+	defer m.looks.keepThroughDelete(sessionID)()
 	unlock := m.locks.lock(sessionID)
 	defer func() { unlock() }()
-	defer m.looks.keepThroughDelete(sessionID)()
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sessionConsumerCallTimeout)
 	defer cancel()
 	locked := bus.WithLockHeld(ctx)

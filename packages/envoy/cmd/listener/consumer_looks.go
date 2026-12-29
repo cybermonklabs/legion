@@ -443,7 +443,7 @@ func (l *consumerLooks) prune(now time.Time) {
 	})
 }
 
-func (l *consumerLooks) keepThroughDelete(sessionID string) (done func()) {
+func (l *consumerLooks) keepThroughDelete(sessionIDs ...string) (done func()) {
 	if l == nil {
 		return func() {}
 	}
@@ -452,12 +452,16 @@ func (l *consumerLooks) keepThroughDelete(sessionID string) (done func()) {
 	if l.deleting == nil {
 		l.deleting = map[string]int{}
 	}
-	l.deleting[sessionID]++
+	for _, sessionID := range sessionIDs {
+		l.deleting[sessionID]++
+	}
 	return func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		if l.deleting[sessionID]--; l.deleting[sessionID] == 0 {
-			delete(l.deleting, sessionID)
+		for _, sessionID := range sessionIDs {
+			if l.deleting[sessionID]--; l.deleting[sessionID] == 0 {
+				delete(l.deleting, sessionID)
+			}
 		}
 	}
 }

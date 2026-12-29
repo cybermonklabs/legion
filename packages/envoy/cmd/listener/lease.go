@@ -186,6 +186,7 @@ type lease struct {
 	deliverSubject string
 	between        *leaseBetween
 	noted          string
+	raisedFor      string
 	heldBetween    func()
 	giveUpTerm     uint64
 	receiveUp      func() bool
@@ -312,7 +313,18 @@ func (l *lease) Subscribed(term uint64) {
 	}
 }
 
+func (l *lease) takenLocked(claim *leaseClaim) {
+	if claim.record.AcquisitionID == l.raisedFor {
+		return
+	}
+	l.raisedFor = claim.record.AcquisitionID
+	if boot := claim.replaced.boot; boot != "" && boot != l.boot && l.heldBetween != nil {
+		l.heldBetween()
+	}
+}
+
 func (l *lease) noteBetweenLocked(claim *leaseClaim, replacedAt time.Time) {
+	l.takenLocked(claim)
 	if claim.record.AcquisitionID == l.noted {
 		return
 	}
@@ -325,9 +337,6 @@ func (l *lease) noteBetweenLocked(claim *leaseClaim, replacedAt time.Time) {
 		}
 	default:
 		l.between = &leaseBetween{deliverSubject: claim.replaced.deliverSubject, readAt: replacedAt}
-		if l.heldBetween != nil {
-			l.heldBetween()
-		}
 	}
 }
 
@@ -876,7 +885,7 @@ func (l *lease) locate(ctx context.Context) (leasePlace, uint64, error) {
 	case behind || older && !claim.lost:
 		return leaseUnproven, rev, errLeaseUnproven
 	case l.owns(record):
-		l.adoptLocked(claim, record, rev)
+		l.adoptLocked(claim, record, entry)
 		return leaseOurs, rev, nil
 	case record.Released && record.id() == claim.record.id():
 		l.released, l.releasedRev = record, rev
@@ -890,7 +899,7 @@ func (l *lease) owns(record leaseRecord) bool {
 	return record.Boot == l.boot && !record.Released
 }
 
-func (l *lease) adoptLocked(claim *leaseClaim, record leaseRecord, rev uint64) {
+func (l *lease) adoptLocked(claim *leaseClaim, record leaseRecord, entry nats.KeyValueEntry) {
 	if record.AcquisitionID != claim.record.AcquisitionID {
 		if l.forsaken == claim.record.AcquisitionID {
 			l.forsaken = record.AcquisitionID
@@ -900,7 +909,8 @@ func (l *lease) adoptLocked(claim *leaseClaim, record leaseRecord, rev uint64) {
 		claim.record.Subscribed, claim.record.Unsettled = false, true
 		claim.replaced.id = ""
 	}
-	claim.rev, claim.landed, claim.doubtful, claim.lost = rev, true, false, false
+	claim.rev, claim.landed, claim.doubtful, claim.lost = entry.Revision(), true, false, false
+	l.noteBetweenLocked(claim, entry.Created())
 }
 
 func (l *lease) dropClaimLocked() {
@@ -1052,8 +1062,7 @@ func (l *lease) pollOwn(entry nats.KeyValueEntry, record leaseRecord, down bool,
 		l.claim.record.StaleBinding = record.bound()
 		l.claim.record.Subscribed, l.claim.record.Unsettled = false, true
 	}
-	l.adoptLocked(l.claim, record, entry.Revision())
-	l.noteBetweenLocked(l.claim, entry.Created())
+	l.adoptLocked(l.claim, record, entry)
 	forsaken := record.AcquisitionID == l.forsaken
 	l.mu.Unlock()
 	switch {
@@ -1142,6 +1151,7 @@ func (l *lease) acquire(previous nats.KeyValueEntry, record leaseRecord, how lea
 	l.absentLost, l.absentSince = true, time.Time{}
 	l.mu.Lock()
 	claim.rev, claim.landed, claim.lost = rev, true, false
+	l.takenLocked(claim)
 	l.knownRev, l.releasedRev = rev, 0
 	if how == leaseTakenAbsent {
 		l.bucketCreated = time.Time{}

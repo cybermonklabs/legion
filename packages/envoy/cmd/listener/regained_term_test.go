@@ -125,11 +125,7 @@ func TestARegainedTermKnowsWhetherAnotherPodHeldTheLeaseBetween(t *testing.T) {
 			name: "the record before is gone, and the server still shows a subscription on the pod's own subject", branch: bindBranchHolder, source: bindReadConsumerInfo,
 			loses: func(t *testing.T, r *regainedTermRig) *natsgo.ConsumerInfo {
 				_, held := r.takesBackAfter(t, func() {
-					kv, err := r.client.JS().KeyValue(bus.ListenerStateBucket)
-					if err != nil {
-						t.Fatalf("open the listener state bucket: %v", err)
-					}
-					if err := kv.Purge(bus.ListenerLeaseKey(regainedTermBox)); err != nil {
+					if err := r.leases(t).Purge(bus.ListenerLeaseKey(regainedTermBox)); err != nil {
 						t.Fatalf("remove the lease record: %v", err)
 					}
 				})
@@ -462,6 +458,20 @@ func (r *regainedTermRig) givesUp(t *testing.T) {
 	t.Helper()
 	r.lease.GiveUp(r.lease.Status().Term)
 	r.awaitState(t, receiveStandby, 10*time.Second)
+	leases := r.leases(t)
+	testwait.Eventually(t, "pod-a's lease record to say that it is released", func() bool {
+		entry, err := leases.Get(bus.ListenerLeaseKey(regainedTermBox))
+		return err == nil && recordOf(entry).Released
+	})
+}
+
+func (r *regainedTermRig) leases(t *testing.T) natsgo.KeyValue {
+	t.Helper()
+	kv, err := r.client.JS().KeyValue(bus.ListenerStateBucket)
+	if err != nil {
+		t.Fatalf("open the listener state bucket: %v", err)
+	}
+	return kv
 }
 
 func (r *regainedTermRig) givesUpTo(t *testing.T, take func(*releasedBuild) error) *releasedBuild {

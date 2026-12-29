@@ -287,7 +287,11 @@ envoy_session_delivery_refusals_total{reason="too_large"}
 envoy_session_relay_moves_total{kind="binding"}
 envoy_session_relay_moves_total{kind="machine"}
 envoy_session_relay_moves_total{kind="other"}
+envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="handover_record"}
 envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_role"}
 envoy_unreadable_subject_total{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}
+envoy_unreadable_subject_total{stream="KV_envoy_roles",writer="role_claim"}
+envoy_unreadable_subjects{stream="ENVOY_NOTIFICATIONS",writer="handover_record"}
 envoy_unreadable_subjects{stream="ENVOY_NOTIFICATIONS",writer="listener_role"}
 envoy_unreadable_subjects{stream="ENVOY_NOTIFICATIONS",writer="listener_session"}
+envoy_unreadable_subjects{stream="KV_envoy_roles",writer="role_claim"}
