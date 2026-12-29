@@ -241,11 +241,8 @@ func (s *Server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 		return nil, err
 	}
 	if viewer, held := ViewerFrom(ctx); held && !access.SeesEveryRow(viewer) {
-		seesUnknownReplySource := s.EventSeesUnknownReplySource(ctx, viewer)
-		for i := range events {
-			if _, err := s.ProjectEventRelationships(ctx, &events[i], viewer, seesUnknownReplySource); err != nil {
-				return nil, err
-			}
+		if err := s.projectEventPage(ctx, events, viewer); err != nil {
+			return nil, err
 		}
 	}
 	return events, nil

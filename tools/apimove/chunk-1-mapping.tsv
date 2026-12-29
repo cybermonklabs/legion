@@ -7775,10 +7775,21 @@ github.com/sjawhar/envoy/internal/dispatch/api	event_trees.go	eventPayloadScanne
 github.com/sjawhar/envoy/internal/dispatch/api	event_trees.go	eventPayloadScanner.decoder	github.com/sjawhar/envoy/internal/dispatch/api/core	eventPayloadScanner	decoder	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	event_trees.go	eventPayloadScanners	github.com/sjawhar/envoy/internal/dispatch/api/core		eventPayloadScanners	private_var
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	server.eventSeesUnknownReplySource	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	EventSeesUnknownReplySource	method
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	server.projectEventPage	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	projectEventPage	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	server.projectEventRelationships	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	ProjectEventRelationships	method
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	server.projectRecordedPlan	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	projectRecordedPlan	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	server.projectRecordedPlans	github.com/sjawhar/envoy/internal/dispatch/api/core	Server	projectRecordedPlans	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan	github.com/sjawhar/envoy/internal/dispatch/api/core		recordedPlan	private_type
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.event	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	event	field
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.payload	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	payload	field
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.record	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	record	field
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.tasks	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	tasks	field
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.before	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	before	field
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.definitions	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	definitions	field
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	decodeRecordedPlan	github.com/sjawhar/envoy/internal/dispatch/api/core		decodeRecordedPlan	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	recordedPlan.writeBack	github.com/sjawhar/envoy/internal/dispatch/api/core	recordedPlan	writeBack	private_method
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	retainPlanEventList	github.com/sjawhar/envoy/internal/dispatch/api/core		retainPlanEventList	private_func
-github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	hidesWorkflowEventActor	github.com/sjawhar/envoy/internal/dispatch/api/core		hidesWorkflowEventActor	private_func
+github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	hideWorkflowEventActor	github.com/sjawhar/envoy/internal/dispatch/api/core		hideWorkflowEventActor	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	hidesDispatchActor	github.com/sjawhar/envoy/internal/dispatch/api/core		hidesDispatchActor	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	visibleArtifactActor	github.com/sjawhar/envoy/internal/dispatch/api/core		visibleArtifactActor	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	event_visibility.go	visibleVersionAuthors	github.com/sjawhar/envoy/internal/dispatch/api/core		VisibleVersionAuthors	func

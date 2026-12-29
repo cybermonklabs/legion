@@ -348,6 +348,7 @@ func TestAResultPullAttributedAfterAcceptanceReleasesItsDependent(t *testing.T) 
 }
 
 func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T) {
+	t.Parallel()
 	const repo, renamed, number = "acme/widgets", "acme/widgets-renamed", 70
 	repositoryID, pullID := apitest.TestPullIDs(repo, number)
 	merge, otherHead := strings.Repeat("c", 40), strings.Repeat("b", 40)
@@ -416,6 +417,7 @@ func TestAVerifiedCloseUsesConsistentObservationsOfTheReportedPull(t *testing.T)
 			{name: "after_attribution/reversed_order", attributedFirst: true, reversed: true},
 		} {
 			t.Run(tc.name+"/"+input.name, func(t *testing.T) {
+				t.Parallel()
 				wantDelivered := tc.delivered || (input.attributedFirst && tc.checkedDelivers)
 				rig := testserver.NewTaskWorkflowRig(t)
 				f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
