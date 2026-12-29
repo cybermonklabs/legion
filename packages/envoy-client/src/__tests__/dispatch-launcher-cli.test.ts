@@ -4749,7 +4749,9 @@ describe("broker credential loopback in startTask", () => {
 });
 
 describe("resend resolves credential from saved report session, not env", () => {
-  test("resend uses saved report session for credential resolution, ignoring env session", async () => {
+  const { podEnvironment, stubBroker } = brokerStandIns("resend-broker");
+
+  test("broker exchange uses the saved report session, not env DISPATCH_SESSION_ID", async () => {
     const dir = tempDir();
     const savedSession = "saved-report-session-abc";
     const envSession = "env-session-different-xyz";
@@ -4769,28 +4771,67 @@ describe("resend resolves credential from saved report session, not env", () => 
     };
     saveRequest(dir, fields);
 
-    let receivedAuth = "";
-    const { io, stdout } = collectIo();
+    const broker = stubBroker(300);
+    let sentBody = "";
+    let sentKey = "";
+    const { io } = collectIo();
     io.fetchImpl = async (_input, init) => {
-      receivedAuth = (init?.headers as Record<string, string>)?.Authorization ?? "";
+      sentBody = typeof init?.body === "string" ? init.body : "";
+      const headers = init?.headers;
+      if (headers && typeof headers === "object" && !Array.isArray(headers)) {
+        sentKey = (headers as Record<string, string>)["Idempotency-Key"] ?? "";
+      }
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     };
 
-    const code = await runResendCommand(
-      [join(dir, `${key}.json`)],
-      {
-        DISPATCH_URL: "http://localhost:9999",
-        DISPATCH_TOKEN: "tok",
-        DISPATCH_SESSION_ID: envSession,
-      },
-      io
-    );
+    const env = {
+      ...podEnvironment(broker.url, "http://localhost:9999"),
+      DISPATCH_SESSION_ID: envSession,
+    };
+
+    const code = await runResendCommand([join(dir, `${key}.json`)], env, io);
 
     expect(code).toBe(0);
-    expect(receivedAuth).not.toBe("");
+    expect(broker.trades.length).toBeGreaterThan(0);
+    expect(broker.trades[0]?.form.get("session")).toBe(savedSession);
+    expect(sentKey).toBe(key);
+    expect(sentBody).toBe(fields.body);
   });
 
-  test("resend without session in saved report refuses with session required", async () => {
+  test("broker exchange uses saved session even when env has no DISPATCH_SESSION_ID", async () => {
+    const dir = tempDir();
+    const savedSession = "saved-session-no-env";
+    const key = newIdempotencyKey();
+    const fields = {
+      key,
+      kind: "report" as const,
+      method: "PUT",
+      path: "/api/v2/issues/INFRA-100/runs/attempt-1/reports",
+      body: JSON.stringify({ status: "DONE" }),
+      issue: "INFRA-100",
+      attempt: "attempt-1",
+      launch: 1,
+      binding_id: "bind-1",
+      session: savedSession,
+      saved_at: new Date().toISOString(),
+    };
+    saveRequest(dir, fields);
+
+    const broker = stubBroker(300);
+    const { io } = collectIo();
+    io.fetchImpl = async () => new Response(JSON.stringify({ ok: true }), { status: 200 });
+
+    const env = podEnvironment(broker.url, "http://localhost:9999");
+    delete (env as Record<string, string | undefined>).DISPATCH_SESSION_ID;
+
+    const code = await runResendCommand([join(dir, `${key}.json`)], env, io);
+
+    expect(code).toBe(0);
+    expect(broker.trades.length).toBeGreaterThan(0);
+    expect(broker.trades[0]?.form.get("session")).toBe(savedSession);
+  });
+
+  test("empty session in saved report refuses without network or credential", async () => {
     const dir = tempDir();
     const key = newIdempotencyKey();
     const saved = {
@@ -4915,25 +4956,156 @@ describe("declare-wait 404/409 exits REFUSED", () => {
   });
 });
 
-describe("command rename: report replaces first-send", () => {
-  test("report command is recognized in COMMANDS_OUTSIDE_THE_SPECS", () => {
-    const { COMMANDS_OUTSIDE_THE_SPECS } = require("../dispatch-command");
-    const names = (COMMANDS_OUTSIDE_THE_SPECS as { name: string }[]).map((c) => c.name);
-    expect(names).toContain("report");
+describe("report command replaces first-send", () => {
+  test("dispatch report --help exits OK and prints report usage", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: DispatchCliIo = {
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+      readText: () => "",
+      cwd: "/tmp",
+    };
+
+    const code = await runDispatchCli(["report", "--help"], {}, io);
+
+    expect(code).toBe(0);
+    expect(stdout.join("")).toContain("dispatch report");
   });
 
-  test("report help text says dispatch report", () => {
-    const { COMMANDS_OUTSIDE_THE_SPECS } = require("../dispatch-command");
-    const reportCmd = (COMMANDS_OUTSIDE_THE_SPECS as { name: string; help: () => string }[]).find(
-      (c) => c.name === "report"
+  test("dispatch first-send is not routed as a known command", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: DispatchCliIo = {
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+      readText: () => "",
+      cwd: "/tmp",
+    };
+
+    const code = await runDispatchCli(["first-send", "--help"], {}, io);
+
+    expect(code).not.toBe(0);
+  });
+
+  test("dispatch --help lists report and does not list first-send", async () => {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const io: DispatchCliIo = {
+      stdout: (text) => stdout.push(text),
+      stderr: (text) => stderr.push(text),
+      readText: () => "",
+      cwd: "/tmp",
+    };
+
+    const code = await runDispatchCli(["--help"], {}, io);
+
+    expect(code).toBe(0);
+    const output = stdout.join("");
+    expect(output).toContain("report");
+    expect(output).not.toContain("first-send");
+  });
+
+  test("report saves body completed with launch and binding_id from launcher", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let sentBody = "";
+    const { io, stdout } = collectIo();
+    io.fetchImpl = async (_input, init) => {
+      sentBody = typeof init?.body === "string" ? init.body : "";
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+
+    const reportBody = JSON.stringify({ outcome: "completed", summary: "done" });
+    const code = await runFirstSendCommand(
+      ["--body", reportBody],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
     );
-    expect(reportCmd).toBeDefined();
-    expect(reportCmd!.help()).toContain("dispatch report");
+
+    expect(code).toBe(0);
+    const output = JSON.parse(stdout.join("").trim());
+    const savedFile = join(dir, `${output.key}.json`);
+    const saved = readSavedRequest(savedFile);
+    expect(saved.launch).toBe(IDENTITY.launch);
+    expect(saved.binding_id).toBe(IDENTITY.binding_id);
+    expect(saved.session).toBe(IDENTITY.session);
+    expect(JSON.parse(saved.body)).toEqual(JSON.parse(reportBody));
+    expect(sentBody).toBe(saved.body);
   });
 
-  test("first-send is no longer a recognized command", () => {
-    const { COMMANDS_OUTSIDE_THE_SPECS } = require("../dispatch-command");
-    const names = (COMMANDS_OUTSIDE_THE_SPECS as { name: string }[]).map((c) => c.name);
-    expect(names).not.toContain("first-send");
+  test("report rejects body with mismatched issue", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir, (kind) => {
+      if (kind === "agent") {
+        return {
+          id: "",
+          state: "ok",
+          ...IDENTITY,
+          task_issue: "INFRA-999",
+          saved: dir,
+        };
+      }
+      return { id: "", state: "ok", ...IDENTITY, saved: dir };
+    });
+
+    let fetchCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      ["--body", JSON.stringify({ outcome: "completed" })],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+
+    expect(code).toBe(0);
+    expect(savedFiles.length).toBe(1);
+    expect(fetchCalled).toBe(false);
+  });
+
+  test("report without --body returns USAGE and writes no file", async () => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+
+    let fetchCalled = false;
+    const { io, stderr } = collectIo();
+    io.fetchImpl = async () => {
+      fetchCalled = true;
+      return new Response("", { status: 200 });
+    };
+
+    const code = await runFirstSendCommand(
+      [],
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    const savedFiles = readdirSync(dir).filter(
+      (f) => f.endsWith(".json") && !f.endsWith(".lock") && f !== "launcher.sock"
+    );
+    expect(code).toBe(2);
+    expect(savedFiles.length).toBe(0);
+    expect(fetchCalled).toBe(false);
   });
 });
