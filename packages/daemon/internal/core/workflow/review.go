@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
@@ -216,17 +217,8 @@ func approvalSetAside(pr PullRequest, reviewed string) bool {
 
 func codeOnItsWay(pr PullRequest) bool {
 	return slices.ContainsFunc(pr.Pushes, func(p Push) bool {
-		if isHead(p.SHA) {
-			zero := true
-			for i := range len(p.SHA) {
-				if p.SHA[i] != '0' {
-					zero = false
-					break
-				}
-			}
-			if zero {
-				return false
-			}
+		if isHead(p.SHA) && strings.Trim(p.SHA, "0") == "" {
+			return false
 		}
 		return p.Before == "" || p.Before == pr.Head
 	})

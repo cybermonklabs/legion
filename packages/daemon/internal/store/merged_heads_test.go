@@ -125,6 +125,12 @@ func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 				r.pullRequest(issue, "legion/"+issue, 7, snapshot, record.PullRequestMerged)
 				r.pullRequest(issue, "legion/"+issue, 8, mergedHead("4"), record.PullRequestOpen)
 			}},
+		{name: "the snapshot's head and another merged pull request's, in order", issue: "LEGION-815", want: []string{task, snapshot},
+			seed: func(issue string) {
+				r.issue(issue, issue)
+				r.merged(issue, 10, snapshot)
+				r.pullRequest(issue, "legion/"+issue+"-a", 11, task, record.PullRequestMerged)
+			}},
 		{name: "a queued start authorizes no exclusion beside the confirmed snapshot", issue: "LEGION-803", want: []string{snapshot},
 			seed: func(issue string) {
 				r.issue(issue, issue)
@@ -164,8 +170,8 @@ func TestMergedHeadsAreConfirmedOwnRepositoryHeads(t *testing.T) {
 		{name: "each head once where every place names it", issue: "LEGION-808", want: []string{snapshot},
 			seed: func(issue string) {
 				r.issue(issue, issue)
-				r.pullRequest(issue, "legion/"+issue+"-a", 7, snapshot, record.PullRequestMerged)
-				r.merged(issue, 7, snapshot)
+				r.pullRequest(issue, "legion/"+issue+"-a", 9, snapshot, record.PullRequestMerged)
+				r.merged(issue, 9, snapshot)
 				r.queuedStart(issue, issue, snapshot)
 				r.delivery(issue, issue, claim.RoleImplementer, snapshot)
 			}},
@@ -221,6 +227,7 @@ func TestMergedHeadsRequireConfirmedOwnRepositoryEvidence(t *testing.T) {
 		{name: "linked pull", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/linked", pull: true, state: "merged", confirmed: true},
 		{name: "missing pull issue identity", head: strings.Repeat("a", 40), source: "acme/widgets", pull: true, state: "merged", confirmed: true},
 		{name: "reopened pull", head: strings.Repeat("a", 40), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "open", confirmed: true},
+		{name: "closed pull", head: strings.Repeat("c", 40), repo: "acme/widgets", source: "acme/widgets", pull: true, state: "closed", confirmed: true},
 		{name: "short id", head: strings.Repeat("a", 39), repo: "acme/widgets", source: "acme/widgets", confirmed: true},
 		{name: "long id", head: strings.Repeat("a", 65), repo: "acme/widgets", source: "acme/widgets", confirmed: true},
 		{name: "uppercase id", head: strings.Repeat("A", 64), repo: "acme/widgets", source: "acme/widgets", confirmed: true},

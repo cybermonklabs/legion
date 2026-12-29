@@ -379,8 +379,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 - A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.
   Unconfirmed history, linked repositories and start or delivery payloads authorize no exclusion.
   A head of another object format cannot consume the workspace's merged-head slots or reach its Git traversal.
-  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head, retaining 40-digit heads and the same reader and budget.
-  This does not change the project release's deletion policy when a read reports historical work as unsaved.
+  A first read retries an older reader once only on its exact refusal of a supported 64-digit merged head in the read's own result frame, retaining 40-digit heads and the same reader and budget.
 
 - A tmux pane's worker shim adopts its detached descendants and stops them before it reports the session ended.
   Under Kubernetes the role's process namespace or the launcher's role-specific user namespace provides the same boundary, without deleting the shared pod.

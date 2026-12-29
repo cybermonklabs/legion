@@ -140,7 +140,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 	if err != nil {
 		return "", err
 	}
-	if format, known := objectFormatOf(branches["refs/heads/"+fetch.defaultBranch]); known && format != commitid.SHA1 {
+	if format := commitid.FormatName(branches["refs/heads/"+fetch.defaultBranch]); format != "" && format != commitid.SHA1 {
 		return "virtual workspaces do not support the origin's object format " + format, nil
 	}
 	if err := configureIssueOrigin(ctx, run, dir, fetch.url, issuePodRefspecs(fetch.defaults[0], workspace.Bookmark)); err != nil {
@@ -267,7 +267,7 @@ func provisionVirtual(ctx context.Context, run Runner, request Request, vws *vws
 				return "", fmt.Errorf("remove the interrupted workspace registration in %s: %w", workspace.Dir, err)
 			}
 		}
-		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), env: opened.env}); err != nil {
+		if err := addWorkspace(ctx, run, workspace, request.Log, &virtualCopy{base: fork, record: vws.RecordSocket(), held: fetch.held}); err != nil {
 			return "", err
 		}
 	}

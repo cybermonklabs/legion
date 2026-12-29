@@ -910,6 +910,8 @@ func (f WorkspaceWorkResult) Validate() error {
 		return fmt.Errorf("%w: workspace-work-result carries no id", ErrMalformedFrame)
 	case !f.OK && f.Error == "":
 		return fmt.Errorf("%w: workspace-work-result refuses without a reason", ErrMalformedFrame)
+	case !f.OK && (f.Changed || f.Count != 0 || len(f.Commits) != 0):
+		return fmt.Errorf("%w: workspace-work-result refuses and still reports work", ErrMalformedFrame)
 	case f.OK && f.Head == "":
 		return fmt.Errorf("%w: workspace-work-result carries no head", ErrMalformedFrame)
 	case f.Head != "" && !commitid.Valid(f.Head):

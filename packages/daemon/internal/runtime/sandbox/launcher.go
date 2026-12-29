@@ -273,25 +273,27 @@ func (r *Runtime) PodWorkspaceWork(ctx context.Context, issue string, mergedHead
 }
 
 func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.launcherWorkspaceReadWithRetry(ctx, issue, pod, mergedHeads, true)
+	work, err := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
 	if err != nil {
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceReadWithRetry(ctx, issue, pod, heads, false)
+		return r.podLauncherRead(ctx, issue, pod, &requestHeads{sent: heads})
 	}), nil
 }
 
 func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	return r.launcherWorkspaceReadWithRetry(ctx, issue, pod, mergedHeads, true)
+	return firstWorkspaceRead(mergedHeads, func(heads *requestHeads) (runtime.WorkspaceWork, error) {
+		return r.podLauncherRead(ctx, issue, pod, heads)
+	})
 }
 
-func (r *Runtime) launcherWorkspaceReadWithRetry(ctx context.Context, issue, pod string, mergedHeads []string, first bool) (runtime.WorkspaceWork, error) {
+func (r *Runtime) podLauncherRead(ctx context.Context, issue, pod string, heads *requestHeads) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads, first)
+	return r.launcherRead(ctx, issue, pod, session, false, heads)
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
@@ -317,7 +319,27 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
 }
 
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string, first bool) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, heads *requestHeads) (runtime.WorkspaceWork, error) {
+	work, err := retryMergedHeadWidth(r, heads, workspaceWorkFrames, []any{"issue", issue, "pod", pod, "launcher", session.token},
+		func(sent []string) (runtime.WorkspaceWork, error) {
+			return r.launcherRequest(ctx, issue, pod, session, allHeads, sent)
+		})
+	if !allHeads && (errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) ||
+		refusedSideHeadWidth(runtime.ResultRefusal(err, shimwire.TypeWorkspaceWorkResult))) {
+		return r.launcherRead(ctx, issue, pod, session, true, heads)
+	}
+	return work, err
+}
+
+type launcherRefusal string
+
+func (e launcherRefusal) Error() string { return string(e) }
+
+func (e launcherRefusal) RefusalReason() string { return string(e) }
+
+func (launcherRefusal) RefusalFrame() string { return shimwire.TypeWorkspaceWorkResult }
+
+func (r *Runtime) launcherRequest(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
 	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
@@ -339,26 +361,11 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher answered clean without counting side heads and did not make the all-head read asked in its place: its reply did not affirm it (a launcher older than that read reads only the work under working copies and bookmarks)", issue, session.token)
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
-	if first && err == nil && mergedHeadWidthRefusal("workspace-work", refused, mergedHeads) {
-		heads := withoutSHA256Heads(mergedHeads)
-		again, err := r.launcherRead(ctx, issue, pod, session, allHeads, heads, false)
-		if err == nil {
-			again.MergedHeads = heads
-		}
-		r.log.Info("sandbox runtime: retried an older reader's merged-head width refusal",
-			"issue", issue, "pod", pod, "launcher", session.token, "read", "workspace-work",
-			"refusal", refused, "retryMergedHeads", heads, "retryWork", again, "retryError", err)
-		return again, err
-	}
 	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads, first)
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
-	case refused != "" && !allHeads && refusedSideHeadWidth(refused):
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads, first)
 	case refused != "":
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %w", issue, session.token, launcherRefusal(refused))
 	}
 	work.PodUID = pod
 	return work, nil

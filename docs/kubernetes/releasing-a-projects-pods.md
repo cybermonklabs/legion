@@ -62,10 +62,10 @@ The release does five things, in this order:
      A missing repository identity, a linked repository, a queued start, a pending delivery and a next-change start authorize no exclusion.
      The shim leaves out each confirmed head and its ancestors even if a squash merge and branch deletion left them visible locally.
      The request can carry 40-digit and 64-digit heads.
-     If a role's reader refuses exactly a 64-digit merged head by index, the daemon repeats that first read once to the same reader without 64-digit merged heads and keeps every 40-digit head.
+     If a role's reader refuses exactly a 64-digit merged head by index in the read's own result frame, the daemon repeats that first read once to the same reader without 64-digit merged heads and keeps every 40-digit head.
      A timeout, malformed answer, generic error or other refusal is not repeated.
-     Current daemon code sets neither `merge_head_confirmed` nor `head_confirmed`, so existing unconfirmed squash-merge heads no longer suppress work in the release's read.
-     The release can ask running roles to push and report `deleted_lost` for such historical work, while still deleting the pod under the existing project-release deletion policy; this does not turn omission into a preservation hold and does not repair historical confirmation or new-engine merge reporting.
+     Current daemon code sets neither `merge_head_confirmed` nor `head_confirmed`, so unconfirmed squash-merge heads do not suppress work in the release's read.
+     The release can ask running roles to push and report `deleted_lost` for such historical work, while still deleting the pod under the existing project-release deletion policy.
      A new commit on top of a merged head can still count.
      If the stored information cannot be read or exceeds the frame's bounds, the daemon treats the read as refused and asks the pod's roles.
      If the pod is deleted without a successful read, its outcome is `deleted_read_refused`.

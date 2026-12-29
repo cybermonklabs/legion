@@ -60,7 +60,7 @@ func (v verifiedHistory) check() error {
 
 func verifiedObjectFormat(hashSize int) (string, bool) {
 	for _, format := range []string{commitid.SHA1, commitid.SHA256} {
-		if width, ok := commitid.HexLength(format); ok && hashSize > 0 && hashSize == width/2 && width%2 == 0 {
+		if width, ok := commitid.HexLength(format); ok && 2*hashSize == width {
 			return format, true
 		}
 	}

@@ -311,7 +311,7 @@ A launcher that cannot affirm that scope makes the read fail.
 A nonbreaking round keeps the pod for a failed read; breaking drift follows the replacement rule below.
 The all-head read also counts commits a fetch left visible, so it can keep a pod for those commits.
 The read is sent the same confirmed own-repository merged heads as the read of the close of a left pod, and leaves each and its ancestors out ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)).
-A first read that carries 64-digit merged heads is repeated once without them only after that reader's exact merged-head-width refusal.
+A first read that carries 64-digit merged heads is repeated once without them only after that reader's exact merged-head-width refusal in the read's own result frame.
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 Which commits a branch or tag reaches is Git's answer, not jj's alone:
 jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.

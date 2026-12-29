@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -227,12 +228,15 @@ func TestOriginNotesAreReadInTheirRepositoriesFormat(t *testing.T) {
 
 func TestOriginTipsNeverReturnTheirCredentialInARefusal(t *testing.T) {
 	t.Parallel()
+	encoded := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + originTipsToken))
 	for _, stage := range []string{"discovery", "ls-refs"} {
 		for _, body := range []string{
 			pktLine("ERR " + originTipsToken + "\n"),
 			pktLine(originTipsToken + " refs/heads/main\n"),
 			pktLine(strings.Repeat("a", 40) + " refs/tags/v1 peeled:" + originTipsToken + "\n"),
 			pktLine("version 2\n") + pktLine("object-format="+originTipsToken+"\n") + "0000",
+			pktLine("ERR Authorization: Basic " + encoded + "\n"),
+			pktLine(encoded + " refs/heads/main\n"),
 		} {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && stage != "discovery" {
@@ -249,7 +253,7 @@ func TestOriginTipsNeverReturnTheirCredentialInARefusal(t *testing.T) {
 			}
 			_, err = read(t.Context(), ghrepo.MustParse("acme/widgets"))
 			server.Close()
-			if err == nil || strings.Contains(err.Error(), originTipsToken) {
+			if err == nil || strings.Contains(err.Error(), originTipsToken) || strings.Contains(err.Error(), encoded) {
 				t.Fatalf("%s credential-bearing refusal = %v; want a failure with no credential", stage, err)
 			}
 		}
@@ -259,12 +263,14 @@ func TestOriginTipsNeverReturnTheirCredentialInARefusal(t *testing.T) {
 func TestOriginTipsNegotiateTheOriginsObjectFormat(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, format string
-		width        int
+		name, format, preamble string
+		width                  int
 	}{
 		{name: "no advertised format defaults to SHA-1", width: 40},
 		{name: "advertised SHA-1", format: "sha1", width: 40},
 		{name: "advertised SHA-256", format: "sha256", width: 64},
+		{name: "GitHub advertised SHA-1", format: "sha1", width: 40, preamble: pktLine("# service=git-upload-pack\n") + "0000"},
+		{name: "GitHub advertised SHA-256", format: "sha256", width: 64, preamble: pktLine("# service=git-upload-pack\n") + "0000"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -283,7 +289,7 @@ func TestOriginTipsNegotiateTheOriginsObjectFormat(t *testing.T) {
 				}
 				requests <- r.Method + " " + r.URL.RequestURI()
 				if r.Method == http.MethodGet && r.URL.RequestURI() == "/acme/widgets/info/refs?service=git-upload-pack" {
-					_, _ = io.WriteString(w, pktLine("version 2\n")+pktLine("agent=example\n")+pktLine("ls-refs=unborn\n")+capability+"0000")
+					_, _ = io.WriteString(w, tc.preamble+pktLine("version 2\n")+pktLine("agent=example\n")+pktLine("ls-refs=unborn\n")+capability+"0000")
 					return
 				}
 				body, err := io.ReadAll(io.LimitReader(r.Body, 1024))
@@ -322,6 +328,9 @@ func TestOriginTipsRefuseUnsupportedOrIncompleteCapabilities(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, body string }{
 		{"protocol v0", pktLine("# service=git-upload-pack\n") + "0000"},
+		{"protocol v0 with refs", pktLine("# service=git-upload-pack\n") + "0000" + pktLine(strings.Repeat("a", 40)+" refs/heads/main\n") + "0000"},
+		{"protocol v0 without refs", pktLine("# service=git-upload-pack\n") + "00000000"},
+		{"service without its flush", pktLine("# service=git-upload-pack\n") + pktLine("version 2\n") + pktLine("ls-refs\n") + "0000"},
 		{"truncated capabilities", pktLine("version 2\n") + pktLine("ls-refs\n")},
 		{"unsupported format", pktLine("version 2\n") + pktLine("ls-refs\n") + pktLine("object-format=sha512\n") + "0000"},
 		{"empty format", pktLine("version 2\n") + pktLine("ls-refs\n") + pktLine("object-format=\n") + "0000"},
