@@ -573,7 +573,7 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 					}
 				}
 				if trial.settleClaims {
-					if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks($1, $2)`, unstoredRepository, unstoredPullRequest); err != nil {
+					if _, err := tx.Exec(ctx, `select public.settle_pull_request_item_claim_marks($1, $2)`, unstoredRepository, unstoredPullRequestNumber); err != nil {
 						return "", err
 					}
 				}
