@@ -19,6 +19,85 @@ filegroup(
     ],
 )
 
+bun_test(
+    name = "bun_test_module_reader_overlays",
+    size = "small",
+    srcs = ["module-reader-overlays.test.ts"],
+    bun_args = ["scripts/e2e/lib/module-reader-overlays.test.ts"],
+    data = [
+        "approved-version-news-control-contract.go.txt",
+        "approved-version-news-control-verifying.go.txt",
+        "broker-boot-recovery-preflight.go.txt",
+        "live-daemon-proof.sh",
+        "module-reader-fixture.ts",
+        "nats-server.sh",
+        "script-functions.ts",
+        "two-tree-completion.sh",
+        ":target_go",
+        "//packages/test-fixtures:srcs",
+        "//scripts:daemon-contract.sh",
+        "//scripts:daemon-contract-order.sh",
+        "//scripts:e2e/approved-version-news.sh",
+        "//scripts:e2e/broker-boot-recovery.sh",
+        "//scripts:e2e/composed-workflows.sh",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+        "jq",
+        "tar",
+    ],
+)
+
+bun_test(
+    name = "bun_test_broker_client_census",
+    size = "small",
+    srcs = ["broker-client-census.test.ts"],
+    bun_args = ["scripts/e2e/lib/broker-client-census.test.ts"],
+    data = [
+        "broker-boot-recovery-census.go.txt",
+        "module-reader-fixture.ts",
+        "script-functions.ts",
+        ":target_go",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e/broker-boot-recovery.sh",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+    ],
+)
+
+bun_test(
+    name = "bun_test_live_rig_grants_fold",
+    size = "small",
+    srcs = ["live-rig-grants-fold.test.ts"],
+    bun_args = ["scripts/e2e/lib/live-rig-grants-fold.test.ts"],
+    data = [
+        "live-rig-grants.go.txt",
+        "module-reader-fixture.ts",
+        "script-functions.ts",
+        "//packages/test-fixtures:srcs",
+        "//tools/moves/cmd/legion-carry",
+    ],
+    directory = "",
+    env = {"LEGION_TEST_MODULE_READER_CARRY": "$(rlocationpath //tools/moves/cmd/legion-carry)"},
+    script = None,
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_sdk",
+        "go_stdlib",
+    ],
+)
+
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
@@ -220,6 +299,18 @@ bun_test(
 )
 
 tool_harness_test(
+    name = "nats_server_test",
+    size = "small",
+    src = "nats-server.test.sh",
+    data = ["nats-server.sh"],
+    tags = ["block-network"],
+    tools = [
+        "go_sdk",
+        "go_stdlib",
+    ],
+)
+
+tool_harness_test(
     name = "daemon_go_job_credentials_test",
     size = "small",
     timeout = "short",
@@ -393,6 +484,7 @@ filegroup(
         "codex-host.sh",
         "held-port.py",
         "host-tools.sh",
+        "process-tree.sh",
         ":credential_guard",
     ],
     visibility = ["//scripts:__pkg__"],
@@ -422,6 +514,7 @@ filegroup(
         "held-port.py",
         "host-tools.sh",
         "port-file.sh",
+        ":target_go",
     ],
     visibility = ["//packages/envoy/scripts:__pkg__"],
 )
