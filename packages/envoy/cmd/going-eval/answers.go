@@ -28,14 +28,17 @@ var checksJSON []byte
 
 type answerCheck struct {
 	Words   string   `json:"words,omitempty"`
+	Person  string   `json:"person,omitempty"`
 	Must    []string `json:"must,omitempty"`
 	MustNot []string `json:"must_not,omitempty"`
+	Only    []string `json:"only,omitempty"`
 }
 
 type answerRun struct {
 	Task      string            `json:"task"`
 	Kind      eval.Kind         `json:"kind"`
 	Words     string            `json:"words"`
+	Person    string            `json:"person,omitempty"`
 	Page      string            `json:"page"`
 	Run       string            `json:"run"`
 	State     string            `json:"state"`
@@ -152,6 +155,10 @@ func (c answerClient) ask(ctx context.Context, task eval.Task, check answerCheck
 		words = check.Words
 	}
 	run := answerRun{Task: task.ID, Kind: task.Kind, Words: words, Page: task.Page}
+	if check.Person != "" && check.Person != c.person {
+		run.Person = check.Person
+		c.person = check.Person
+	}
 	started := time.Now()
 	if err := c.stream(ctx, &run, started); err != nil {
 		run.Failures = append(run.Failures, "the run did not end: "+err.Error())
@@ -274,21 +281,28 @@ func grade(task eval.Task, check answerCheck, answer string, blocks []json.RawMe
 		for _, row := range eval.MissingChartRows(task.Grade.Chart.Rows, answer, blocks) {
 			failures = append(failures, "no row "+row)
 		}
+		for _, row := range eval.ExtraChartRows(task.Grade.Chart.Rows, blocks) {
+			failures = append(failures, "draws the row "+row+", which the task's rows do not hold")
+		}
 	}
 	for _, row := range eval.RepeatedRows(answer, blocks) {
 		failures = append(failures, "writes the row "+row+" of its table or chart again")
 	}
+	failures = append(failures, outsideThings(answer, blocks)...)
 	plain := strings.ToLower(strings.ReplaceAll(answerLink.ReplaceAllString(answer, "$1"), "*", ""))
-	said := plain + "\n" + strings.ToLower(eval.TableText(blocks))
+	text := plain + "\n" + strings.ToLower(eval.TableText(blocks))
 	for _, must := range check.Must {
-		if !slices.ContainsFunc(strings.Split(must, "|"), func(form string) bool { return strings.Contains(said, strings.ToLower(form)) }) {
+		if !said(must, text) {
 			failures = append(failures, fmt.Sprintf("says nothing of %q", must))
 		}
 	}
 	for _, mustNot := range check.MustNot {
-		if strings.Contains(plain, strings.ToLower(mustNot)) {
+		if said(mustNot, plain) {
 			failures = append(failures, fmt.Sprintf("says %q", mustNot))
 		}
+	}
+	for _, key := range otherKeys(check.Only, text) {
+		failures = append(failures, "names "+key+", which is not one of "+strings.Join(check.Only, ", "))
 	}
 	return failures
 }
