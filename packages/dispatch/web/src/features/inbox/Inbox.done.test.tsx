@@ -1304,7 +1304,22 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
   }
 });
 
-test("the drawer's card of an answered ask draws the record, and with a dismissed thread the thread card's controls", async () => {
+function drawerCard(drawn: HTMLElement): HTMLElement {
+  const [done, ...outside] = [...drawn.children];
+  expect(outside).toHaveLength(0);
+  expect(done?.hasAttribute("data-done-card")).toBe(true);
+  const [card, ...beside] = [...(done as HTMLElement).children];
+  expect(beside).toHaveLength(0);
+  return card as HTMLElement;
+}
+
+function openLinks(drawn: HTMLElement): HTMLAnchorElement[] {
+  return [...drawn.querySelectorAll<HTMLAnchorElement>("a")].filter((link) =>
+    /^Open\b/.test(link.textContent ?? "")
+  );
+}
+
+test("the drawer's card of an answered ask is one card: its one head band holds the row's checkbox, Move to Inbox and the one Open page, and the card holds the act line and the record", async () => {
   const user = userEvent.setup();
   doneReads({
     answers: () =>
@@ -1331,31 +1346,43 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
   const { unmount } = renderInbox("/?show=done", { pane: false });
   try {
     await waitFor(() => expect(rowIds()).toEqual(["reply:ask-1", "ask-plain"]));
+    for (const [id, askId] of [
+      ["reply:ask-1", "ask-1"],
+      ["ask-plain", "ask-plain"],
+    ] as const) {
+      const drawn = row(id);
+      await waitFor(() =>
+        expect(drawn.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull()
+      );
+      await within(drawn).findByRole("button", { name: "Change answer" });
+      const card = drawerCard(drawn);
+      const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
+      expect(heads).toHaveLength(1);
+      const head = heads[0] as HTMLElement;
+      expect(head.querySelector('[data-issue-unit="CORE-1"]')).toHaveAttribute(
+        "href",
+        "/issues/CORE-1"
+      );
+      expect(card.querySelector("[data-done-act-line]")).not.toBeNull();
+      expect(card.querySelector(`[data-done-record="${askId}"]`)).not.toBeNull();
+      const opens = openLinks(drawn);
+      expect(opens.map((link) => link.getAttribute("href"))).toEqual([
+        `/issues/CORE-1/asks/${askId}`,
+      ]);
+      expect(head.contains(opens[0] as HTMLElement)).toBe(true);
+      expect(within(drawn).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
+      expect(drawn.querySelector("[data-done-change]")).toBeNull();
+    }
+
     const threaded = row("reply:ask-1");
-    await waitFor(() =>
-      expect(threaded.querySelector('[data-inbox-thread="ask-1"]')).not.toBeNull()
-    );
-    expect(threaded.querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
-    expect(threaded.querySelector("[data-answer-card]")).toBeNull();
-    expect(threaded.querySelector("[data-done-act-line]")).not.toBeNull();
-    expect(threaded.querySelector('[data-done-record="ask-1"]')).not.toBeNull();
-    await within(threaded.querySelector('[data-inbox-thread="ask-1"]') as HTMLElement).findByRole(
-      "button",
-      { name: "Change answer" }
-    );
-    expect(within(threaded).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(threaded.querySelector("[data-done-change]")).toBeNull();
-    expect(within(threaded).getByRole("link", { name: "Open" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/asks/ask-1"
-    );
+    const threadHead = threaded.querySelector("[data-ask-card-head]") as HTMLElement;
+    expect(threaded.querySelectorAll("[data-inbox-mark]")).toHaveLength(1);
+    expect(threadHead.querySelector("[data-inbox-mark]")).not.toBeNull();
     expect(threaded.querySelectorAll('[data-inbox-dismiss="reply:ask-1"]')).toHaveLength(1);
-    const identity = threaded.querySelector("[data-inbox-card-identity]") as HTMLElement;
-    expect(within(identity).getByRole("link", { name: /CORE-1/ })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1"
-    );
-    await user.click(within(threaded).getByRole("button", { name: "Mark read" }));
+    expect(
+      threadHead.querySelector('[data-inbox-dismiss="reply:ask-1"]')?.getAttribute("aria-label")
+    ).toBe("Move to Inbox: Which release path?");
+    await user.click(within(drawerCard(threaded)).getByRole("button", { name: "Mark read" }));
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
     expect(reads.mock.calls[0]?.slice(0, 2)).toEqual([
       "ask-1",
@@ -1363,21 +1390,9 @@ test("the drawer's card of an answered ask draws the record, and with a dismisse
     ]);
 
     const plain = row("ask-plain");
-    await waitFor(() =>
-      expect(plain.querySelector('[data-answer-card="ask-plain"]')).not.toBeNull()
-    );
-    expect(plain.querySelector('[data-done-record="ask-plain"]')).not.toBeNull();
-    expect(within(plain).getByRole("link", { name: "Open" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1/asks/ask-plain"
-    );
+    expect(plain.querySelector("[data-inbox-mark]")).toBeNull();
+    expect(plain.querySelector("[data-inbox-dismiss]")).toBeNull();
     expect(within(plain).queryByRole("button", { name: "Mark read" })).toBeNull();
-    await within(plain.querySelector('[data-answer-card="ask-plain"]') as HTMLElement).findByRole(
-      "button",
-      { name: "Change answer" }
-    );
-    expect(within(plain).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
-    expect(plain.querySelector("[data-done-change]")).toBeNull();
   } finally {
     unmount();
   }

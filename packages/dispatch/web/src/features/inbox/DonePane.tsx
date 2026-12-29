@@ -22,6 +22,7 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
+import type { ThreadHeadProps } from "../threads/ThreadHead";
 import { AskCard, type AskCardHead } from "./AskCard";
 import {
   DoneActLine,
@@ -35,15 +36,16 @@ import { DONE_WORDS } from "./done-words";
 import type { AnsweredAsk } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
 import { PANE_FILL, usePaneScroll } from "./pane-scroll";
-import { ThreadBody } from "./ThreadBody";
 import { AskThreadPane } from "./ThreadPane";
-import { CardOpenLink, ThreadCardControls } from "./ThreadRowCard";
+import { ThreadRowCard } from "./ThreadRowCard";
 
 const WORDS = DONE_WORDS.record;
 
 const PANE_LABEL = "Selected answered ask";
 
-function answeredHead(answered: AnsweredAsk): AskCardHead {
+type DoneMark = NonNullable<ThreadHeadProps["mark"]>;
+
+function answeredHead(answered: AnsweredAsk, mark: DoneMark | undefined): AskCardHead {
   const [newest] = answered.entries;
   return {
     actions: {
@@ -52,10 +54,19 @@ function answeredHead(answered: AnsweredAsk): AskCardHead {
       openPage: newest.ref,
     },
     issue: { elementTiming: "inbox-content" },
+    mark: mark === undefined ? undefined : { kind: "thread", ...mark },
   };
 }
 
-function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+function DoneAskCard({
+  answered,
+  children,
+  mark,
+}: {
+  answered: AnsweredAsk;
+  children?: ReactNode;
+  mark?: DoneMark;
+}): ReactNode {
   const pane = usePaneScroll();
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
@@ -74,11 +85,13 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
       <PressedCard
         ask={thread.data}
         changing={changing}
-        head={answeredHead(answered)}
+        head={answeredHead(answered, mark)}
         key={`${answered.id}:${changing?.press ?? 0}`}
         issue={answered.entries[0].owner.issue}
         owner={owner}
-      />
+      >
+        {children}
+      </PressedCard>
     </div>
   );
 }
@@ -86,12 +99,14 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
 function PressedCard({
   ask,
   changing,
+  children,
   head,
   issue,
   owner,
 }: {
   ask: AskRead;
   changing: DoneView["changing"];
+  children: ReactNode;
   head: AskCardHead;
   issue: OpenAskOwner["issue"];
   owner: OpenAskOwner["document"];
@@ -122,7 +137,9 @@ function PressedCard({
       owner={owner === undefined ? undefined : { project: owner.project, slug: owner.slug }}
       takeInitialChangeFocus={opens ? changing?.takeFocus : undefined}
       variant="full"
-    />
+    >
+      {children}
+    </AskCard>
   );
 }
 
@@ -311,31 +328,33 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
   );
 }
 
-export function AnsweredCard({ answered }: { answered: AnsweredAsk }): ReactNode {
+export function AnsweredCard({
+  answered,
+  mark,
+}: {
+  answered: AnsweredAsk;
+  mark?: DoneMark;
+}): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
   const thread = answered.thread;
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  return (
-    <div
-      className="flex flex-col gap-2"
-      data-done-card=""
-      data-inbox-pane-body="answered"
-      onClickCapture={keepPlace}
-    >
-      <DoneActLine answered={answered} change={false} className="" />
-      {thread === undefined || changeOn ? (
-        <DoneAskCard answered={answered} />
-      ) : (
-        <ThreadBody quote thread={thread} />
-      )}
+  const record = (
+    <>
+      <DoneActLine answered={answered} change={false} className="mt-3" />
       <DoneRecord answered={answered} />
-      {thread === undefined ? (
-        <div className="flex flex-wrap items-center gap-4 text-sm">
-          <CardOpenLink to={answered.entries[0].ref} />
-        </div>
+    </>
+  );
+  return (
+    <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
+      {thread === undefined || changeOn ? (
+        <DoneAskCard answered={answered} mark={mark}>
+          {record}
+        </DoneAskCard>
       ) : (
-        <ThreadCardControls thread={thread} />
+        <ThreadRowCard mark={mark} thread={thread}>
+          {record}
+        </ThreadRowCard>
       )}
     </div>
   );

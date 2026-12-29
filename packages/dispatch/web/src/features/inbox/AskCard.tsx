@@ -80,6 +80,7 @@ export interface AskCardProps {
   unread?: ReadonlySet<string>;
   currentReplyId?: string;
   threadOn?: OpenAskOwner | null;
+  children?: ReactNode;
 }
 
 export const AskCard = memo(function AskCard({
@@ -109,6 +110,7 @@ export const AskCard = memo(function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  children,
 }: AskCardProps): ReactNode {
   const [nearScreen, nearRef] = useQueriesOnScreen([askThreadQuery(ask.id).queryKey]);
   const form = useAskAnswerForm({
@@ -303,6 +305,7 @@ export const AskCard = memo(function AskCard({
           {readNotice}
           {referencedByNode}
           {threadInBody ? null : threadNode}
+          {children}
         </>
       );
     }
@@ -332,6 +335,7 @@ export const AskCard = memo(function AskCard({
             <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
           )}
           {referencedByNode}
+          {children}
         </article>
         {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
       </>
@@ -350,6 +354,7 @@ export const AskCard = memo(function AskCard({
       ) : null}
       {threadInBody ? null : threadNode}
       {referencedByNode}
+      {children}
     </>
   );
 

@@ -122,14 +122,14 @@ export function PriorityEditor({
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
-  const message = write.stopped ?? `Could not update the priority of ${issueKey}.`;
+  const message = write.error ?? `Could not update the priority of ${issueKey}.`;
   const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
     <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
   ) : (
     <KeptWriteNotice
       alert
+      compact
       message={message}
-      oneLine
       onDiscard={write.discard}
       onRetry={write.retry}
       retrying={write.pending}

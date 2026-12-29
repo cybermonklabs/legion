@@ -19,7 +19,7 @@ import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";
-import type { HeadIssue } from "./head-parts";
+import type { HeadIssue, HeadMark } from "./head-parts";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { isSnoozed } from "./snooze";
@@ -45,7 +45,9 @@ export interface AskCardHead {
     onSkipToAnswer?: () => void;
     oneQuestion?: boolean;
   };
-  mark?: { marked: boolean; onMark: (id: string, range: boolean) => void };
+  mark?:
+    | { marked: boolean; onMark: (id: string, range: boolean) => void }
+    | Extract<HeadMark, { kind: "thread" }>;
   ordinal?: AskOrdinal;
   replied?: { agentName: string };
 }
@@ -283,8 +285,8 @@ export function AskFrameHead({
           issue: issuePlace,
           kind: { compact: compactKind, compactInTightHead: !showIssue, kind },
           mark:
-            head.mark === undefined
-              ? undefined
+            head.mark === undefined || "kind" in head.mark
+              ? head.mark
               : {
                   id: ask.id,
                   kind: "ask",
@@ -305,7 +307,7 @@ export function AskFrameHead({
               priority === undefined || issueKey === null
                 ? undefined
                 : { chevron: state === "open", disabled: issueClosed, issueKey, priority },
-            word: state === "open" ? askUrgency(ask.urgency) : undefined,
+            word: askUrgency(ask.urgency),
           },
         }}
       />

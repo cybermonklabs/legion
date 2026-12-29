@@ -25,6 +25,7 @@ import {
   headControls,
   inboxList,
   inboxPane,
+  openAnswered,
   readingView,
   readingViewOf,
   selectRow,
@@ -108,6 +109,8 @@ interface SeededRecord {
   readonly state: "answered" | "resolved";
   readonly urgency: "high" | "blocking";
 }
+
+const URGENCY_WORDS = { blocking: "Blocking", high: "High" } as const;
 
 async function seedSide(
   side: Side,
@@ -350,12 +353,7 @@ async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promis
   return card;
 }
 
-async function expectRecordNotch(
-  record: Locator,
-  seeded: SeededRecord,
-  clock: number,
-  strip?: Locator
-): Promise<void> {
+async function expectRecordRead(record: Locator, seeded: SeededRecord): Promise<void> {
   await expect(record).toHaveCount(1);
   await expect(record).toBeVisible();
   await expect(record).toHaveRole("article");
@@ -363,6 +361,16 @@ async function expectRecordNotch(
   const header = record.locator("[data-ask-header]");
   await expect(header).toHaveAttribute("data-ask-state", seeded.state);
   await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
+}
+
+async function expectRecordHeadWord(
+  card: Locator,
+  record: Locator,
+  seeded: SeededRecord,
+  clock: number,
+  strip?: Locator
+): Promise<void> {
+  await expectRecordRead(record, seeded);
   await expectAge(
     listForm(
       record.locator("xpath=..").locator("[data-ask-byline] [data-byline-time]"),
@@ -373,24 +381,33 @@ async function expectRecordNotch(
     expectedAgeWords(seeded.ask.created_at, clock, "short"),
     true
   );
-  const notch = listForm(strip ?? record, "urgency", "notch");
+  const words = URGENCY_WORDS[seeded.urgency];
+  const word = listForm(card.locator("[data-ask-card-head]"), "urgency", "head");
+  await expect(word).toHaveCount(1);
+  await expect(word).toHaveAttribute("data-ask-urgency", seeded.urgency);
+  await expectExposed(word, [`- 'img "Urgency: ${words}"': ${words}`]);
+  await word.scrollIntoViewIfNeeded();
+  await expect(word, "the urgency word stands wholly in view").toBeInViewport({ ratio: 1 });
+  await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
+  if (strip !== undefined) await expect(listForm(strip, "urgency", "notch")).toHaveCount(0);
+}
+
+async function expectRecordNotch(record: Locator, seeded: SeededRecord): Promise<void> {
+  await expectRecordRead(record, seeded);
+  const notch = listForm(record, "urgency", "notch");
   await expect(notch).toHaveCount(1);
   await expect(notch).toHaveAttribute("data-ask-urgency-notch", "");
-  await expect(notch).toHaveText(seeded.urgency === "blocking" ? "Blocking" : "High");
+  await expect(notch).toHaveText(URGENCY_WORDS[seeded.urgency]);
   await expectDecorative(notch);
-  if (strip !== undefined) {
-    await expect(listForm(record, "urgency", "notch")).toHaveCount(0);
-  } else {
-    await expect
-      .poll(() =>
-        notch.evaluate((mark) => {
-          const frame = mark.closest("[data-ask-card]")?.getBoundingClientRect();
-          const bounds = mark.getBoundingClientRect();
-          return frame !== undefined && bounds.top < frame.top && bounds.bottom > frame.top;
-        })
-      )
-      .toBe(true);
-  }
+  await expect
+    .poll(() =>
+      notch.evaluate((mark) => {
+        const frame = mark.closest("[data-ask-record]")?.getBoundingClientRect();
+        const bounds = mark.getBoundingClientRect();
+        return frame !== undefined && bounds.top < frame.top && bounds.bottom > frame.top;
+      })
+    )
+    .toBe(true);
 }
 
 async function expectAskHeaderAge(
@@ -703,7 +720,7 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
 });
 
 // SLOW(>=2s): seeds four completed ask threads, then reads their records in the Inbox drawer.
-test("Inbox drawer completed high and blocking ask records draw decorative urgency notches above their frames @phone", async ({
+test("Inbox drawer completed high and blocking ask cards name their urgency in the head band, with no notch @phone", async ({
   browser,
 }) => {
   const seeded = await seedRecords();
@@ -715,8 +732,10 @@ test("Inbox drawer completed high and blocking ask records draw decorative urgen
     for (const record of seeded.records) {
       const row = rowFrame(inboxListFrame(inbox), replyRowId(record.ask.id));
       await expect(row).toHaveCount(1);
-      await expectRecordNotch(
-        row.locator(`[data-inbox-thread-card] [data-ask-record="${record.ask.id}"]`),
+      const card = row.locator("[data-inbox-thread-card]");
+      await expectRecordHeadWord(
+        card,
+        card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
         seeded.clock
       );
@@ -726,8 +745,8 @@ test("Inbox drawer completed high and blocking ask records draw decorative urgen
   }
 });
 
-// SLOW(>=2s): seeds four completed ask threads, then opens each in the Inbox pane or phone view.
-test("Inbox reading pane and phone strip draw decorative urgency notches for completed high and blocking ask records @phone", async ({
+// SLOW(>=2s): seeds four completed ask threads, then opens each in the Inbox pane or phone view, and the answered ones in Done.
+test("Inbox reading pane, phone reading view and Done name a completed high and blocking ask's urgency in the card's head band, with no notch on the card or the strip @phone", async ({
   browser,
 }) => {
   const seeded = await seedRecords();
@@ -740,18 +759,51 @@ test("Inbox reading pane and phone strip draw decorative urgency notches for com
       const id = replyRowId(record.ask.id);
       await expect(rowFrame(inboxListFrame(page), id)).toHaveCount(1);
       await selectRow(page, id);
-      const frame = inboxPane(page).locator(
-        `[data-inbox-thread="${record.ask.id}"] [data-ask-record="${record.ask.id}"]`
+      const card = inboxPane(page).locator(
+        `[data-inbox-thread="${record.ask.id}"] [data-ask-card="${record.ask.id}"]`
       );
       const strip = isPhone(page)
         ? readingViewOf(page, id).locator("[data-inbox-reading-bar]")
         : undefined;
       if (strip !== undefined) await expect(strip).toBeVisible();
-      await expectRecordNotch(frame, record, seeded.clock, strip);
-      await expect(
-        listForm(strip ?? frame, "urgency", "notch"),
-        "the urgency notch stands wholly in view, not cut off by the pane"
-      ).toBeInViewport({ ratio: 1 });
+      await expectRecordHeadWord(
+        card,
+        card.locator(`[data-ask-record="${record.ask.id}"]`),
+        record,
+        seeded.clock,
+        strip
+      );
+    }
+    for (const record of seeded.records.filter(({ state }) => state === "answered")) {
+      await openAnswered(page, record.ask.id);
+      const card = inboxPane(page).locator(`[data-ask-card="${record.ask.id}"]`);
+      await expectRecordHeadWord(
+        card,
+        card.locator(`[data-ask-record="${record.ask.id}"]`),
+        record,
+        seeded.clock,
+        isPhone(page) ? readingView(page).locator("[data-inbox-reading-bar]") : undefined
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds four completed ask threads, then reads their records on the issue's conversation.
+test("The issue page's conversation draws a completed high and blocking ask record's decorative urgency notch above the record's own frame @phone", async ({
+  browser,
+}) => {
+  const seeded = await seedRecords();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    await page.goto(`/issues/${seeded.records[0]?.ask.issue_key}/conversation`);
+    for (const record of seeded.records) {
+      const turn = page.locator(`[data-turn="ask:${record.ask.id}"]`);
+      await turn.scrollIntoViewIfNeeded();
+      await expectRecordNotch(turn.locator(`[data-ask-record="${record.ask.id}"]`), record);
+      await expect(turn.locator("[data-ask-card-head]")).toHaveCount(0);
     }
   } finally {
     await alice.close();

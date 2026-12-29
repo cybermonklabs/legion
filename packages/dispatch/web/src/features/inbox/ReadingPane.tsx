@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import {
   memo,
   type ReactNode,
@@ -40,11 +40,13 @@ import {
 } from "./ApprovalRequestReview";
 import { AskCard } from "./AskCard";
 import { isDecisionAsk } from "./ask-decision";
+import { useBlockQuestionHeld } from "./block-question";
 import { AnsweredPane } from "./DonePane";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
 import { type InboxListRow, rowApprovalGate, rowId } from "./list-row";
 import {
   artifactQueryOptions,
+  DocumentLoading,
   DocumentPane,
   PaneFrame,
   useSettledOnDocument,
@@ -246,7 +248,6 @@ function MarkingLine({
               : `${counted}, which ${agentText.label(approved.by)} approved`
           }`}
       {onNextChange === undefined ? null : (
-        // biome-ignore lint/plugin/native-control: Next change in the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch); the design Button draws a 12 px inset and a border and takes no className, so it cannot draw it unchanged
         <button className={dsGhostControl} onClick={onNextChange} type="button">
           Next change
         </button>
@@ -261,6 +262,39 @@ function documentToOpen(documents: readonly RequestDocument[], lead: string): st
     if (state !== "approved") return document.artifact_id;
   }
   return lead;
+}
+
+interface ShownDocument {
+  readonly artifact: Artifact;
+  readonly version: number;
+}
+
+interface DrawnDocument extends ShownDocument {
+  readonly askId: string;
+}
+
+function markOf(
+  approval: AskApproval,
+  artifactId: string,
+  artifact: Artifact | undefined
+): MarkedAgainst | null | undefined {
+  if (artifactId === approval.artifact_id) return approval.approved;
+  return artifact?.approval?.state === "approved" && typeof artifact.approval.version === "number"
+    ? { version: artifact.approval.version }
+    : undefined;
+}
+
+function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
+  return queryOptions({
+    enabled: enabled && version !== undefined,
+    queryFn: () => {
+      if (version === undefined) {
+        throw new Error("A version read needs the version to read.");
+      }
+      return api.getArtifactVersion(artifactId, version);
+    },
+    queryKey: ["artifact", artifactId, "version", version],
+  });
 }
 
 function ApprovalBody({
@@ -278,6 +312,8 @@ function ApprovalBody({
     { artifactId: string; askId: string; version?: number } | undefined
   >(undefined);
   const askedHere = asked?.askId === ask.id ? asked : undefined;
+  const [drawn, setDrawn] = useState<DrawnDocument | undefined>(undefined);
+  const drawnHere = drawn?.askId === ask.id ? drawn : undefined;
   const leadSettled = useSettledOnDocument(artifactId);
   const onPhone = useContext(ReadingViewSlotsContext) !== null;
 
@@ -287,32 +323,45 @@ function ApprovalBody({
   const documents = useRequestDocuments(approval, artifact !== undefined);
   const opensOn = askedHere === undefined ? documentToOpen(documents, artifactId) : undefined;
   if (opensOn !== undefined) setAsked({ artifactId: opensOn, askId: ask.id });
-  const shownId = askedHere?.artifactId ?? artifactId;
-  const settled = useSettledOnDocument(shownId) && askedHere !== undefined;
-  const shownQuery = useQuery({ ...artifactQueryOptions(shownId), enabled: settled });
-  const shownArtifact = shownQuery.data;
+  const pickedId = askedHere?.artifactId ?? artifactId;
+  const settled = useSettledOnDocument(pickedId) && askedHere !== undefined;
+  const pickedQuery = useQuery({ ...artifactQueryOptions(pickedId), enabled: settled });
+  const picked = pickedQuery.data;
+  const latestVersion =
+    picked === undefined ? undefined : versionsNewestFirst(picked.versions)[0]?.number;
+  const pickedVersion = askedHere?.version ?? latestVersion;
+  const pickedBaseline = markOf(approval, pickedId, picked)?.version;
+  const pickedBaselineQuery = useQuery(versionRead(pickedId, pickedBaseline, settled));
+  const pickedVersionQuery = useQuery(versionRead(pickedId, pickedVersion, settled));
+  const pickFailed =
+    pickedQuery.isError ||
+    pickedVersionQuery.isError ||
+    (picked !== undefined && latestVersion === undefined);
+  const pickReady =
+    settled &&
+    picked !== undefined &&
+    user !== undefined &&
+    pickedVersion !== undefined &&
+    (pickedBaseline === undefined || !pickedBaselineQuery.isPending);
+  const pickLanded = pickReady && isText(pickedVersionQuery.data);
+  if (pickLanded && (drawnHere?.artifact !== picked || drawnHere.version !== pickedVersion)) {
+    setDrawn({ artifact: picked, askId: ask.id, version: pickedVersion });
+  }
+  const shown: ShownDocument | undefined =
+    drawnHere ??
+    (picked === undefined || pickedVersion === undefined
+      ? undefined
+      : { artifact: picked, version: pickedVersion });
+  const drawsDocument = drawnHere !== undefined || (pickReady && !pickFailed);
+  const reads = drawnHere !== undefined || settled;
+  const shownId = shown?.artifact.id ?? pickedId;
+  const shownArtifact = shown?.artifact;
+  const shownVersion = shown?.version;
   const shownVersions =
     shownArtifact === undefined ? [] : versionsNewestFirst(shownArtifact.versions);
-  const latestVersion = shownVersions[0]?.number;
-  const shownVersion = askedHere?.version ?? latestVersion;
-  const shownMark: MarkedAgainst | null | undefined =
-    shownId === artifactId
-      ? approval.approved
-      : shownArtifact?.approval?.state === "approved" &&
-          typeof shownArtifact.approval.version === "number"
-        ? { version: shownArtifact.approval.version }
-        : undefined;
+  const shownMark = markOf(approval, shownId, shownArtifact);
   const approvedVersion = shownMark?.version;
-  const baselineQuery = useQuery({
-    enabled: settled && approvedVersion !== undefined,
-    queryFn: () => {
-      if (approvedVersion === undefined) {
-        throw new Error("A baseline read needs the approved version.");
-      }
-      return api.getArtifactVersion(shownId, approvedVersion);
-    },
-    queryKey: ["artifact", shownId, "version", approvedVersion],
-  });
+  const baselineQuery = useQuery(versionRead(shownId, approvedVersion, reads));
 
   const baselineText = isText(baselineQuery.data) ? baselineQuery.data : undefined;
   const changeBaseline =
@@ -322,23 +371,10 @@ function ApprovalBody({
   const leadVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
   const failed = artifact === undefined ? artifactQuery.isError : leadVersion === undefined;
-  const versionQuery = useQuery({
-    enabled: settled && shownVersion !== undefined,
-    queryFn: () => {
-      if (shownVersion === undefined) {
-        throw new Error("A version read needs the version to read.");
-      }
-      return api.getArtifactVersion(shownId, shownVersion);
-    },
-    queryKey: ["artifact", shownId, "version", shownVersion],
-  });
-  const documentFailed =
-    shownQuery.isError ||
-    versionQuery.isError ||
-    (shownArtifact !== undefined && latestVersion === undefined);
+  const versionQuery = useQuery(versionRead(shownId, shownVersion, reads));
   const issueKey = shownArtifact?.issue_key ?? null;
   const readsAsks =
-    settled &&
+    reads &&
     shownArtifact !== undefined &&
     isText(versionQuery.data) &&
     versionQuery.data.markdown.includes(":ask{");
@@ -396,15 +432,15 @@ function ApprovalBody({
 
   const offersNextChange = typeof changes === "number" && changes > 0 && marked > 0;
   const gate = rowApprovalGate({ ask, kind: "ask" });
-  const opening =
-    !settled ||
-    shownArtifact === undefined ||
-    user === undefined ||
-    shownVersion === undefined ||
-    (approvedVersion !== undefined && baselineQuery.isPending);
-  const drawn = !opening && isText(versionQuery.data);
+  const pickOut =
+    drawnHere !== undefined &&
+    !pickFailed &&
+    (drawnHere.artifact.id !== pickedId || drawnHere.version !== pickedVersion);
   const shownName =
     documents.find(({ document }) => document.artifact_id === shownId)?.document.name ??
+    approval.name;
+  const pickedName =
+    documents.find(({ document }) => document.artifact_id === pickedId)?.document.name ??
     approval.name;
   const head = columnHead({ ask, onAnswered, viewer });
   const awaitsDecision = documents.some(({ state }) => state !== "approved");
@@ -429,7 +465,7 @@ function ApprovalBody({
         documentLink={failed}
         documents={
           <div data-inbox-approval-content="">
-            <ApprovalDocumentFloor per={ask.id} settled={drawn || documentFailed}>
+            <ApprovalDocumentFloor per={ask.id} settled={pickLanded || pickFailed}>
               {onPhone && documents.length > 1 ? (
                 <div className="mb-3 flex flex-wrap empty:hidden">
                   <RequestAwaits documents={documents} />
@@ -440,61 +476,64 @@ function ApprovalBody({
                 onPick={(picking) => setAsked({ artifactId: picking, askId: ask.id })}
                 shown={shownId}
               />
-              {shownVersion === undefined ? null : (
+              {shown === undefined ? null : (
                 <VersionControl
-                  onPick={(picked) =>
-                    setAsked({ artifactId: shownId, askId: ask.id, version: picked })
+                  onPick={(version) =>
+                    setAsked({ artifactId: shown.artifact.id, askId: ask.id, version })
                   }
-                  shown={shownVersion}
+                  shown={shown.version}
                   versions={shownVersions}
                 />
               )}
-              {documentFailed ? (
+              {pickFailed ? (
                 <QueryError
                   message={DOCUMENT_READ_FAILED}
                   onRetry={() => {
-                    if (shownQuery.isError || latestVersion === undefined) {
-                      void shownQuery.refetch();
+                    if (pickedQuery.isError || latestVersion === undefined) {
+                      void pickedQuery.refetch();
                     }
-                    if (versionQuery.isError) void versionQuery.refetch();
+                    if (pickedVersionQuery.isError) void pickedVersionQuery.refetch();
                   }}
-                  retrying={shownQuery.isFetching || versionQuery.isFetching}
+                  retrying={pickedQuery.isFetching || pickedVersionQuery.isFetching}
                 />
               ) : null}
-              {documentFailed && !drawn ? null : opening ? (
-                <div className="min-h-[calc(24rem+3.5rem)]">
-                  <LoadingSkeleton label={`Opening ${shownName}`} />
-                </div>
+              {!drawsDocument || shown === undefined ? (
+                pickFailed ? null : (
+                  <div className="min-h-[calc(24rem+3.5rem)]">
+                    <LoadingSkeleton label={`Opening ${pickedName}`} />
+                  </div>
+                )
               ) : (
                 <>
+                  {pickOut ? <LoadingSkeleton label={`Opening ${pickedName}`} /> : null}
                   <MarkingLine
                     approved={shownMark}
                     changes={changes}
                     name={shownName}
                     onNextChange={offersNextChange ? nextChange : undefined}
-                    version={shownVersion}
+                    version={shown.version}
                   />
                   <VersionView
-                    artifactId={shownArtifact.id}
+                    artifactId={shown.artifact.id}
                     asks={[]}
                     changeBaseline={changeBaseline}
                     createdAt={
-                      (shownArtifact.versions ?? []).find(
-                        (version) => version.number === shownVersion
+                      (shown.artifact.versions ?? []).find(
+                        (version) => version.number === shown.version
                       )?.created_at
                     }
-                    definePlace={documentPlace(shownArtifact)}
+                    definePlace={documentPlace(shown.artifact)}
                     highlight={undefined}
-                    issueKey={shownArtifact.issue_key}
-                    key={`${shownArtifact.id}:${shownVersion}`}
+                    issueKey={shown.artifact.issue_key}
+                    key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
                     owner={
-                      shownArtifact.issue_key === null
-                        ? { project: shownArtifact.project, slug: shownArtifact.slug }
+                      shown.artifact.issue_key === null
+                        ? { project: shown.artifact.project, slug: shown.artifact.slug }
                         : undefined
                     }
                     servedAsk={servedAsk}
-                    version={shownVersion}
+                    version={shown.version}
                   />
                 </>
               )}
@@ -521,6 +560,8 @@ function DecisionBody({
   onAnswered,
   viewer,
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  const wordingHeld = useBlockQuestionHeld(ask);
+  const loadingName = ask.approval?.name ?? ask.document?.name ?? "the document";
   return (
     <DocumentPane
       anchoredThread={undefined}
@@ -530,8 +571,10 @@ function DecisionBody({
           <AskCard
             approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
             ask={ask}
-            documentLoading={!at.ready}
-            documentPanel={document}
+            documentLoading={!at.ready || wordingHeld}
+            documentPanel={
+              at.ready && wordingHeld ? <DocumentLoading name={loadingName} /> : document
+            }
             head={{
               ...head,
               actions: {
@@ -552,7 +595,7 @@ function DecisionBody({
       hostedBlockId={blockId}
       issueKey={ask.issue_key}
       item={ask.id}
-      loadingName={ask.approval?.name ?? ask.document?.name ?? "the document"}
+      loadingName={loadingName}
       onAskAnswered={onAnswered}
     />
   );

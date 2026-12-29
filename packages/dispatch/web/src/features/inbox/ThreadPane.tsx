@@ -21,7 +21,7 @@ import {
   ThreadFrameHead,
   type TurnActions,
 } from "./ThreadBody";
-import { ThreadPaneHead, threadPagePath } from "./ThreadPaneHead";
+import { ThreadPaneHead } from "./ThreadPaneHead";
 import { WithinIssueContext } from "./within-issue";
 
 type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
@@ -215,24 +215,7 @@ export function AskThreadPane({
             ask={thread.document === undefined ? ask : { ...ask, document: thread.document }}
             documentPanel={document}
             documentLoading={!at.ready}
-            head={{
-              ...head,
-              actions: {
-                ...head.actions,
-                openPage: threadPagePath({
-                  questionDocument:
-                    at.showsDocument && ask.issue_key !== null
-                      ? {
-                          blockId: ask.block_id,
-                          document: ask.block_artifact,
-                          issueKey: ask.issue_key,
-                        }
-                      : undefined,
-                  sectionBlockId: at.sectionBlockId,
-                  thread,
-                }),
-              },
-            }}
+            head={head}
             initialThread={read.data}
             key={ask.id}
             markRead

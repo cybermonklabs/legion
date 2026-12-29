@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { ApprovalGateLine, AskBlockArtifact, InboxRow } from "../../api/types";
+import type { ApprovalGateLine, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { gateStepLabel } from "../issue/gated-steps";
@@ -64,14 +64,6 @@ export function ApprovalLines({
 
 function looseRow(after: ReactNode, className: string): ReactNode {
   return after == null ? null : <div className={className}>{after}</div>;
-}
-
-type IssueDocument = Pick<AskBlockArtifact, "primary" | "slug">;
-
-export interface QuestionDocument {
-  blockId: string;
-  document: IssueDocument;
-  issueKey: string;
 }
 
 export function askPagePath(ask: InboxRow): string | undefined {

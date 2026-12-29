@@ -7,9 +7,10 @@ import { heldPress } from "./held-press";
 
 export interface QueryErrorProps {
   alert?: boolean;
+  children?: ReactNode;
+  compact?: boolean;
   error?: unknown;
   message: string;
-  oneLine?: boolean;
   onRetry?: () => void;
   retryLabel?: string;
   retrying?: boolean;
@@ -25,9 +26,10 @@ export function AgentListRefilling({ className }: { className?: string }): React
 
 export function QueryError({
   alert = true,
+  children,
+  compact = false,
   error,
   message,
-  oneLine = false,
   onRetry,
   retryLabel = "Retry",
   retrying = false,
@@ -37,31 +39,31 @@ export function QueryError({
   useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
   return (
     <div
-      className={`flex items-center gap-3 text-sm ${oneLine ? "min-w-0" : "flex-wrap"} ${refilling ? textSecondaryOnSurface : dangerText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : dangerText}`}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
       {refilling ? (
         <AgentListRefilling />
       ) : (
-        <p
-          className={oneLine ? "min-w-0 truncate" : "whitespace-pre-line"}
-          title={oneLine ? message : undefined}
-        >
-          {message}
-        </p>
+        <p className={`break-words whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
       )}
-      {onRetry === undefined ? null : (
-        <button
-          className="shrink-0 font-medium underline refused:cursor-not-allowed refused:opacity-50"
-          {...heldPress(retrying, () => {
-            retryPress.current = pressOfWrite();
-            onRetry();
-          })}
-          type="button"
-        >
-          {retryLabel}
-        </button>
+      {onRetry === undefined && children === undefined ? null : (
+        <span className="flex shrink-0 items-center gap-3">
+          {onRetry === undefined ? null : (
+            <button
+              className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
+              {...heldPress(retrying, () => {
+                retryPress.current = pressOfWrite();
+                onRetry();
+              })}
+              type="button"
+            >
+              {retryLabel}
+            </button>
+          )}
+          {children}
+        </span>
       )}
     </div>
   );

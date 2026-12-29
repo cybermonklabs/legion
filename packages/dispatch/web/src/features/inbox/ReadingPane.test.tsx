@@ -1757,6 +1757,9 @@ for (const press of ["click", "Enter"] as const) {
 
 test("a stopped approval says it may have been recorded", async () => {
   const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
@@ -1770,6 +1773,7 @@ test("a stopped approval says it may have been recorded", async () => {
   } finally {
     view.unmount();
     answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
   }
 });
 
@@ -2558,7 +2562,7 @@ for (const [shape, ask, href] of [
   });
 }
 
-test("Open page of a decision block's Reply thread in a second document opens that document at its section heading, as o does", async () => {
+test("Open page of a decision block's Reply thread in a second document opens the ask's own page once the document draws the block's section, as o does", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
   const { runtime, view } = renderThread(askThread(ask), {
@@ -2568,9 +2572,7 @@ test("Open page of a decision block's Reply thread in a second document opens th
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-rollout")
-    );
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
     expect(openPage()).toHaveAttribute("data-inbox-owner");
   } finally {
     view.unmount();
@@ -2578,7 +2580,7 @@ test("Open page of a decision block's Reply thread in a second document opens th
   }
 });
 
-test("Open page of a decision block's Reply thread in the spec opens the spec at its section heading", async () => {
+test("Open page of a decision block's Reply thread in the spec opens the ask's own page once the spec draws the block's section", async () => {
   const ask = decisionAsk();
   const getAsk = mockAskReads([ask]);
   const { runtime, view } = renderThread(askThread(ask), {
@@ -2588,16 +2590,14 @@ test("Open page of a decision block's Reply thread in the spec opens the spec at
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/spec#b-rollout")
-    );
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
 });
 
-test("Open page of a decision block's Reply thread with no heading above it in a second document opens that document at the block", async () => {
+test("Open page of a decision block's Reply thread with no heading above it in a second document opens the ask's own page", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
   const { runtime, view } = renderThread(askThread(ask), {
@@ -2607,14 +2607,14 @@ test("Open page of a decision block's Reply thread with no heading above it in a
 
   try {
     await drawnAt(runtime, "ship_it");
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
 });
 
-test("Open page of a decision block's Reply thread opens its document at the block once the document is read and before the editor draws it", async () => {
+test("Open page of a decision block's Reply thread opens the ask's own page once the document is read and before the editor draws it", async () => {
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
   const { runtime, view } = renderThread(askThread(ask), {
@@ -2624,14 +2624,14 @@ test("Open page of a decision block's Reply thread opens its document at the blo
 
   try {
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/artifacts/talk-md#b-ship%5Fit");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
 });
 
-test("Open page of a decision block's Reply thread whose document cannot be read opens the thread's own page", async () => {
+test("Open page of a decision block's Reply thread whose document cannot be read opens the ask's own page", async () => {
   getArtifact.mockRejectedValue(new Error("DOCUMENT_UNLOADABLE"));
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
@@ -2643,14 +2643,14 @@ test("Open page of a decision block's Reply thread whose document cannot be read
         screen.getByTestId("inbox-pane").querySelector("[data-inbox-pane-fallback]")
       ).not.toBeNull()
     );
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
 });
 
-test("Open page of a decision block's Reply thread opens the thread's own page while its document is being read", async () => {
+test("Open page of a decision block's Reply thread opens the ask's own page while its document is being read", async () => {
   getArtifact.mockImplementation(() => new Promise(() => {}));
   const ask = talkDecisionAsk();
   const getAsk = mockAskReads([ask]);
@@ -2658,27 +2658,27 @@ test("Open page of a decision block's Reply thread opens the thread's own page w
 
   try {
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-2"));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
 });
 
-test("Open page of a decision block's Reply thread opens the thread's own page while its ask is being read", async () => {
+test("Open page of a decision block's Reply thread opens the ask's own page while its ask is being read", async () => {
   const getAsk = spyOn(api, "getAsk").mockImplementation(() => new Promise(() => {}));
   const { view } = renderThread(askThread(talkDecisionAsk()));
 
   try {
     await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toContain("ask-a"));
-    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1/asks/ask-a");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
   }
 });
 
-test("Open page of a decision block's Reply thread in a project document opens the thread's own page at its section heading", async () => {
+test("Open page of a decision block's Reply thread in a project document opens the ask's own page once the document draws the block's section", async () => {
   const notes = document({
     issue_key: null,
     name: "Design notes",
@@ -2706,12 +2706,7 @@ test("Open page of a decision block's Reply thread in a project document opens t
 
   try {
     await drawnAt(runtime, "ship_it");
-    await waitFor(() =>
-      expect(openPage()).toHaveAttribute(
-        "href",
-        "/projects/CORE/documents/design-notes?ask=ask-a#b-rollout"
-      )
-    );
+    expect(openPage()).toHaveAttribute("href", PROJECT_ASK_PAGE);
   } finally {
     view.unmount();
     getAsk.mockRestore();
