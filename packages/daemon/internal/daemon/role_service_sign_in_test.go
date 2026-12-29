@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -167,17 +168,20 @@ func (r *signInRig) holds(t *testing.T, role string) string {
 	return session
 }
 
-func (r *signInRig) claims(t *testing.T, role string) (session string, epoch uint64) {
+func (r *signInRig) callerOf(t *testing.T, session string) (scope native.CanonicalScope, contextID string) {
 	t.Helper()
-	r.holders++
-	session = "ses_claims_" + strconv.Itoa(r.holders)
-	const process = "process-1"
-	scope := native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{r.project}, Owner: "owner-1", OnBehalfOf: "person:ada@example.com"}
+	scope = native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{r.project}, Owner: "owner-1", OnBehalfOf: "person:ada@example.com"}
 	contextID, err := scope.ContextID(session)
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject, err := native.RoleCallSubject(native.RoleCallVerbClaim, session, contextID)
+	return scope, contextID
+}
+
+func (r *signInRig) calls(t *testing.T, session, verb string, request []byte) []byte {
+	t.Helper()
+	scope, contextID := r.callerOf(t, session)
+	subject, err := native.RoleCallSubject(verb, session, contextID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,6 +193,31 @@ func (r *signInRig) claims(t *testing.T, role string) (session string, epoch uin
 	if err != nil {
 		t.Fatal(err)
 	}
+	answers, err := r.admin.SubscribeSync(replies + "." + verb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = answers.Unsubscribe() }()
+	var said []byte
+	testwait.Eventually(t, "the role service to answer the "+verb+" of "+session, func() bool {
+		if err := r.admin.PublishMsg(&nats.Msg{Subject: subject, Reply: answers.Subject, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}, Data: request}); err != nil {
+			t.Fatal(err)
+		}
+		message, err := answers.NextMsg(2 * time.Second)
+		if err != nil {
+			return false
+		}
+		said = message.Data
+		return true
+	})
+	return said
+}
+
+func (r *signInRig) claims(t *testing.T, role string) (session string, epoch uint64) {
+	t.Helper()
+	r.holders++
+	session = "ses_claims_" + strconv.Itoa(r.holders)
+	const process = "process-1"
 	request, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: role, Project: r.project, ClientInstanceID: process, Mode: native.RoleClaimModeSoft})
 	if err != nil {
 		t.Fatal(err)
@@ -197,21 +226,11 @@ func (r *signInRig) claims(t *testing.T, role string) (session string, epoch uin
 		Plugin: "example", PluginVersion: "1", MachineID: signInMachine, Host: "example", Dir: "/", Title: "example"}); err != nil {
 		t.Fatalf("say that %s is live: %v", session, err)
 	}
-	answers, err := r.admin.SubscribeSync(replies + ".claim")
-	if err != nil {
-		t.Fatal(err)
-	}
 	testwait.Eventually(t, "the role service to give "+role+" to "+session, func() bool {
-		if err := r.admin.PublishMsg(&nats.Msg{Subject: subject, Reply: answers.Subject, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}, Data: request}); err != nil {
-			t.Fatal(err)
-		}
-		message, err := answers.NextMsg(2 * time.Second)
-		if err != nil {
-			return false
-		}
-		answer, err := native.DecodeRoleClaimAnswer(message.Data)
+		said := r.calls(t, session, native.RoleCallVerbClaim, request)
+		answer, err := native.DecodeRoleClaimAnswer(said)
 		if err != nil || answer.Result == native.RoleClaimResultRefused {
-			t.Fatalf("%s claims %s and hears %q: %+v, %v", session, role, message.Data, answer, err)
+			t.Fatalf("%s claims %s and hears %q: %+v, %v", session, role, said, answer, err)
 		}
 		epoch = answer.HolderEpoch
 		return answer.Result == native.RoleClaimResultHeld
@@ -245,7 +264,12 @@ func (r *signInRig) silences(t *testing.T, session string) {
 
 func (r *signInRig) stored(t *testing.T, text string) int {
 	t.Helper()
-	stream, err := r.stream.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	return r.storedIn(t, "ENVOY_NOTIFICATIONS", text)
+}
+
+func (r *signInRig) storedIn(t *testing.T, name, text string) int {
+	t.Helper()
+	stream, err := r.stream.Stream(t.Context(), name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +278,7 @@ func (r *signInRig) stored(t *testing.T, text string) int {
 		t.Fatal(err)
 	}
 	count := 0
-	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq; sequence++ {
+	for sequence := max(info.State.FirstSeq, 1); sequence <= info.State.LastSeq; sequence++ {
 		message, err := stream.GetMsg(t.Context(), sequence)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			continue
@@ -353,7 +377,7 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 			t.Fatalf("the stream holds a refused message %d times", n)
 		}
 	})
-	t.Run("the question who holds a role that the service serves", func(t *testing.T) {
+	t.Run("a role that the service serves, from the question to the receipt", func(t *testing.T) {
 		asks := func() (holder notify.Holder) {
 			t.Helper()
 			testwait.Eventually(t, "the role service to say who holds "+signInServed, func() bool {
@@ -369,10 +393,67 @@ func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
 		if nobody := asks(); nobody.Session != "" || nobody.Epoch != 0 {
 			t.Fatalf("before any claim the holder = %+v, want nobody", nobody)
 		}
+		const first = "legion-outbox:1:1"
+		text := "words for " + signInServed
+		publish := func(key string) (notify.Published, error) {
+			return service.Publish(t.Context(), notify.RoleTopicPrefix+signInServed, text, map[string]string{"kind": "example"}, key)
+		}
+		wantCopies := func(when string, want int) {
+			t.Helper()
+			if mailbox, listener := r.storedIn(t, native.RoleMailboxStream, text), r.stored(t, text); mailbox != want || listener != 0 {
+				t.Fatalf("%s the role's mailbox holds the message %d times and the listener's stream %d times, want %d and 0", when, mailbox, listener, want)
+			}
+		}
+		if taken, err := publish(first); !errors.Is(err, notify.ErrNoHolder) {
+			t.Fatalf("the send before any claim = %+v, %v; want a refusal that nobody holds the role", taken, err)
+		}
+		wantCopies("after that refusal", 0)
 		session, epoch := r.claims(t, signInServed)
 		if holder := asks(); holder.Session != session || holder.Epoch != epoch || epoch == 0 || holder.State != notify.StateLive {
 			t.Fatalf("the holder = %+v; want %s live with the epoch %d of its claim", holder, session, epoch)
 		}
+		_, contextID := r.callerOf(t, session)
+		live, err := native.SessionLiveSubject(session, contextID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pushes, err := r.admin.SubscribeSync(live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.admin.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		for attempt := range 2 {
+			if taken, err := publish(record.AfterRefusals(first, 1)); err != nil || taken != (notify.Published{Holder: session, Epoch: epoch}) {
+				t.Fatalf("send %d under the next id = %+v, %v; want it delivered to %s with the epoch %d", attempt+1, taken, err, session, epoch)
+			}
+		}
+		wantCopies("after two sends under one id", 1)
+		push, err := pushes.NextMsg(5 * time.Second)
+		if err != nil {
+			t.Fatalf("%s hears of no message: %v", session, err)
+		}
+		if told, err := native.DecodeRolePush(push.Data); err != nil || told.Role != signInServed || told.HolderEpoch != epoch {
+			t.Fatalf("%s hears %+v, %v; want its role with the epoch %d", session, told, err, epoch)
+		}
+		held := native.HeldRole{Role: signInServed, Project: r.project, HolderEpoch: epoch}
+		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: held})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := native.DecodeRoleCatchupAnswer(r.calls(t, session, native.RoleCallVerbCatchup, request))
+		if err != nil || page.Result != native.RoleCatchupResultPage || len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, text) {
+			t.Fatalf("%s reads %+v, %v; want a page with the one message", session, page, err)
+		}
+		request, err = native.EncodeRoleReceiptRequest(native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if done, err := native.DecodeRoleEndAnswer(r.calls(t, session, native.RoleCallVerbReceipt, request)); err != nil || done.Result != native.RoleEndResultDone {
+			t.Fatalf("the receipt of %s is answered %+v, %v; want it done", session, done, err)
+		}
+		wantCopies("after the receipt", 0)
 	})
 	t.Run("the question who holds a role that the listener serves", func(t *testing.T) {
 		var undecided *notify.UndecidedError
