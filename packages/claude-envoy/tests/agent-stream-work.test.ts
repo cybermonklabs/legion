@@ -66,18 +66,31 @@ function isWork(frame: AgentStreamFrame): frame is WorkFrame {
   return frame.kind === "plan" || frame.kind === "subagents"
 }
 
-function workFrames(nats: FakeNats, session: string, after = -1): WorkFrame[] {
+function workFrames(
+  nats: FakeNats,
+  session: string,
+  after = -1,
+  upTo = Number.POSITIVE_INFINITY,
+): WorkFrame[] {
   return nats.published
-    .slice(after + 1)
+    .slice(after + 1, upTo)
     .filter((message) => message.subject === agentStreamFramesSubject(session))
     .map((message) => JSON.parse(decoder.decode(message.data)) as AgentStreamFrame)
     .filter(isWork)
 }
 
-function workAfterReply(nats: FakeNats, session: string, reply: string): WorkFrame[] {
+function repliedAt(nats: FakeNats, reply: string): number {
   const at = nats.published.findIndex((message) => message.subject === reply)
   if (at === -1) throw new Error(`nothing answered ${reply}`)
-  return workFrames(nats, session, at)
+  return at
+}
+
+function workAfterReply(nats: FakeNats, session: string, reply: string): WorkFrame[] {
+  return workFrames(nats, session, repliedAt(nats, reply))
+}
+
+function workBeforeReply(nats: FakeNats, session: string, reply: string, after = -1): WorkFrame[] {
+  return workFrames(nats, session, after, repliedAt(nats, reply))
 }
 
 function shown(frames: readonly WorkFrame[]) {
@@ -324,10 +337,9 @@ test("a Claude Code host that reads its transcript while a viewer watches sends 
         JSON.stringify(shown(workFrames(live.nats, SESSION, watched)).plan) ===
         JSON.stringify(FINISHED_PLAN),
     )
-    await Bun.sleep(200)
-    const read = workFrames(live.nats, SESSION, watched)
     await live.control(SESSION, replayRequest, "_INBOX.read")
     await until("the replay after the read", () => live.answered("_INBOX.read"))
+    const read = workBeforeReply(live.nats, SESSION, "_INBOX.read", watched)
     const after = shown(workAfterReply(live.nats, SESSION, "_INBOX.read"))
     expect(after.subagents?.map(({ id, state }) => [id, state])).toEqual([
       ["toolu_msg_007_1", "completed"],
@@ -631,14 +643,13 @@ test("a Codex host that reads its rollout while a viewer watches sends each list
   const follower = followRollout({ ...rollout, pollMs: 20, stream, warn: () => {} })
   try {
     await follower.read()
-    await Bun.sleep(100)
-    const read = workFrames(nats, CODEX_SESSION, watched)
     nats.emit(
       agentStreamControlSubject(CODEX_SESSION),
       JSON.stringify(replayRequest),
       "_INBOX.read",
     )
     await until("the replay after the read", () => nats.repliesOn("_INBOX.read")[0])
+    const read = workBeforeReply(nats, CODEX_SESSION, "_INBOX.read", watched)
     const after = shown(workAfterReply(nats, CODEX_SESSION, "_INBOX.read"))
     expect(after.subagents?.map(({ state, title }) => [title, state])).toEqual([
       ["checker_2_a", "completed"],
@@ -707,7 +718,8 @@ test("a Codex host whose first read fails, stops or moves half-way sends the lis
       await until(`the lists the read knows when it ${how}`, () =>
         workFrames(nats, session, after).find(({ kind }) => kind === "subagents"),
       )
-      await Bun.sleep(100)
+      await follower.read()
+      await next?.read()
       const read = workFrames(nats, session, after)
       expect(read.map(({ kind }) => kind)).toEqual(
         how === "moves" ? ["plan", "subagents"] : ["subagents"],
