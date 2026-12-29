@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // TextSettingError is a statement refused before it is sent, because the connection's Setting is
@@ -26,30 +28,59 @@ func refuseTextSettings(conn *pgx.Conn) error {
 	return nil
 }
 
-func refusePoolConn(ctx context.Context, conn *pgx.Conn) error {
-	err := refuseTextSettings(conn)
-	if err != nil {
-		closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRollbackTimeout)
-		defer cancel()
-		_ = conn.Close(closing)
+// refuseConn refuses a connection of a pool for a text that the store judges.
+func refuseConn(conn *pgx.Conn) error {
+	if keepsForeignStatement(conn) {
+		return &RefusedMethodError{Method: "a connection that keeps a statement prepared under another text"}
 	}
-	return err
+	return refuseTextSettings(conn)
 }
 
-const batchModeKey = "dispatch.store.batch_mode"
+func discard(ctx context.Context, conn *pgxpool.Conn) {
+	closing, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRollbackTimeout)
+	defer cancel()
+	_ = conn.Conn().Close(closing)
+	conn.Release()
+}
 
-func refuseBatchMode(conn *pgx.Conn, batch *pgx.Batch) error {
-	if batch.Len() < 2 {
-		return nil
-	}
+const queryModeKey = "dispatch.store.query_mode"
+
+func queryMode(conn *pgx.Conn) pgx.QueryExecMode {
 	data := conn.PgConn().CustomData()
-	mode, known := data[batchModeKey].(pgx.QueryExecMode)
+	mode, known := data[queryModeKey].(pgx.QueryExecMode)
 	if !known {
 		mode = conn.Config().DefaultQueryExecMode
-		data[batchModeKey] = mode
+		data[queryModeKey] = mode
 	}
-	if mode != pgx.QueryExecModeCacheStatement {
-		return &RefusedMethodError{Method: "a batch of several statements in the query mode " + mode.String()}
+	return mode
+}
+
+func refuseBatchMode(conn *pgx.Conn, batch *pgx.Batch) error {
+	mode := queryMode(conn)
+	if mode == pgx.QueryExecModeCacheStatement || batch.Len() == 0 {
+		return nil
+	}
+	if batch.Len() == 1 {
+		return refuseWrittenArguments(conn, batch.QueuedQueries[0].Arguments)
+	}
+	return &RefusedMethodError{Method: "a batch of several statements in the query mode " + mode.String()}
+}
+
+// refuseWrittenArguments refuses arguments that pgx would write into the text: it finds the parameters
+// with a lexer of its own, which takes the e of where'\' for the start of an escape string, so an
+// argument can end a string of the text and run.
+func refuseWrittenArguments(conn *pgx.Conn, args []any) error {
+	mode, first := queryMode(conn), 0
+	for ; first < len(args); first++ {
+		given, ok := args[first].(pgx.QueryExecMode)
+		if !ok {
+			break
+		}
+		mode = given
+	}
+	// A mode can also follow a result format, which Query reads as an option and Exec as an argument.
+	if first < len(args) && (mode == pgx.QueryExecModeSimpleProtocol || slices.Contains(args[first:], any(pgx.QueryExecModeSimpleProtocol))) {
+		return &RefusedMethodError{Method: "an argument in the query mode simple protocol, which pgx writes into the text (use WithLiterals)"}
 	}
 	return nil
 }

@@ -112,6 +112,7 @@ type transactionState struct {
 	release      func()
 	releaseConn  func()
 	readOnly     bool
+	sending      bool
 	savepoints   int
 	statements   []RecordedStatement
 }
@@ -160,15 +161,31 @@ func (s *transactionState) holdsWrite() bool {
 	return false
 }
 
+func (s *transactionState) sent() { s.sending = false }
+
 func (s *transactionState) end() {
 	s.root.closed = true
 	s.release()
 	s.releaseConn()
 }
 
+// open refuses a call on a transaction that has ended, a savepoint that is still open when its
+// transaction ends among them: the pool may have given the connection to another caller. It also refuses
+// one that an argument makes while pgx encodes it for a send: the send is judged and recorded by then, and
+// a savepoint rolled back or a setting changed in between would make its record wrong.
+func (t *classedTx) open() error {
+	switch {
+	case t.closed || t.state.root.closed:
+		return pgx.ErrTxClosed
+	case t.state.sending:
+		return &RefusedMethodError{Method: "a call on a transaction from an argument that it is sending"}
+	}
+	return nil
+}
+
 func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
-	if t.closed {
-		return nil, pgx.ErrTxClosed
+	if err := t.open(); err != nil {
+		return nil, err
 	}
 	t.state.savepoints++
 	name := "sp_" + strconv.Itoa(t.state.savepoints)
@@ -181,8 +198,8 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 }
 
 func (t *classedTx) Commit(ctx context.Context) error {
-	if t.closed {
-		return pgx.ErrTxClosed
+	if err := t.open(); err != nil {
+		return err
 	}
 	if t.parent != nil {
 		_, err := t.inner.Exec(ctx, "release savepoint "+t.savepoint)
@@ -208,8 +225,8 @@ func (t *classedTx) Commit(ctx context.Context) error {
 }
 
 func (t *classedTx) Rollback(ctx context.Context) error {
-	if t.closed {
-		return pgx.ErrTxClosed
+	if err := t.open(); err != nil {
+		return err
 	}
 	if t.parent != nil {
 		_, err := t.inner.Exec(ctx, "rollback to savepoint "+t.savepoint)
@@ -255,8 +272,8 @@ func (t *classedTx) RollbackAndRelease(ctx context.Context) error {
 	if t.parent == nil {
 		return ErrNotSavepoint
 	}
-	if t.closed {
-		return pgx.ErrTxClosed
+	if err := t.open(); err != nil {
+		return err
 	}
 	_, err := t.inner.Exec(ctx, "rollback to savepoint "+t.savepoint+"; release savepoint "+t.savepoint)
 	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
@@ -265,11 +282,20 @@ func (t *classedTx) RollbackAndRelease(ctx context.Context) error {
 	return err
 }
 
-func (t *classedTx) record(sql string, args []any) error {
-	if t.closed {
-		return pgx.ErrTxClosed
+func (t *classedTx) sendsOn() (*pgx.Conn, error) {
+	if err := t.open(); err != nil {
+		return nil, err
 	}
-	if err := refuseTextSettings(t.inner.Conn()); err != nil {
+	conn := t.inner.Conn()
+	return conn, refuseTextSettings(conn)
+}
+
+func (t *classedTx) record(sql string, args []any) error {
+	conn, err := t.sendsOn()
+	if err != nil {
+		return err
+	}
+	if err := refuseWrittenArguments(conn, args); err != nil {
 		return err
 	}
 	class, err := t.state.admittedClass(sql, args)
@@ -277,24 +303,23 @@ func (t *classedTx) record(sql string, args []any) error {
 		return err
 	}
 	t.state.record(sql, class)
+	t.state.sending = true
 	return nil
 }
 
 func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, error) {
-	if t.closed {
-		return nil, pgx.ErrTxClosed
-	}
-	if err := refuseBatchBegin(batch); err != nil {
+	conn, err := t.sendsOn()
+	if err != nil {
 		return nil, err
 	}
-	if err := refuseTextSettings(t.inner.Conn()); err != nil {
+	if err := refuseBatchBegin(batch); err != nil {
 		return nil, err
 	}
 	if unnamed && !t.state.readOnly {
 		return nil, &RefusedMethodError{Method: "an unnamed batch in a transaction that did not begin read-only"}
 	}
 	if !unnamed {
-		if err := refuseBatchMode(t.inner.Conn(), batch); err != nil {
+		if err := refuseBatchMode(conn, batch); err != nil {
 			return nil, err
 		}
 	}
@@ -309,6 +334,7 @@ func (t *classedTx) recordBatch(batch *pgx.Batch, unnamed bool) (*pgx.Batch, err
 	for i, item := range batch.QueuedQueries {
 		t.state.record(item.SQL, classes[i])
 	}
+	t.state.sending = true
 	return batchOver(batch, refusingResults), nil
 }
 
@@ -325,7 +351,7 @@ func (s *transactionState) record(sql string, class Class) {
 
 func (s *transactionState) admittedClass(sql string, args []any) (Class, error) {
 	if s.readOnly && statementClasses.of(sql).setsModes {
-		return Read, &RefusedMethodError{Method: "a SET of the modes of a transaction that began read-only"}
+		return Read, &RefusedMethodError{Method: "a text that can set the modes of a transaction that began read-only"}
 	}
 	return admittedClass(sql, args)
 }
@@ -334,6 +360,9 @@ func admittedClass(sql string, args []any) (Class, error) {
 	class := statementClasses.of(sql)
 	if class.control != "" {
 		return class.class, &TransactionControlError{Command: class.control}
+	}
+	if class.forPgx {
+		return class.class, &RefusedMethodError{Method: "a PREPARE under a name that pgx gives its own statements"}
 	}
 	for _, arg := range args {
 		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
@@ -347,6 +376,7 @@ func (t *classedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 	if err := t.record(sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
+	defer t.state.sent()
 	return t.inner.Exec(ctx, sql, args...)
 }
 
@@ -354,6 +384,7 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	if err := t.record(sql, args); err != nil {
 		return failedRows(err), err
 	}
+	defer t.state.sent()
 	rows, err := t.inner.Query(ctx, sql, args...)
 	return refusingRows(rows), err
 }
@@ -362,6 +393,7 @@ func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.R
 	if err := t.record(sql, args); err != nil {
 		return errRow{err: err}
 	}
+	defer t.state.sent()
 	return classedRow{t.inner.QueryRow(ctx, sql, args...)}
 }
 
@@ -370,14 +402,17 @@ func (t *classedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRe
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err)
 	}
+	defer t.state.sent()
 	return refusingResults(t.inner.SendBatch(ctx, recorded))
 }
 
 func (t *classedTx) CopyFrom(ctx context.Context, table pgx.Identifier, columns []string, source pgx.CopyFromSource) (int64, error) {
-	if t.closed {
-		return 0, pgx.ErrTxClosed
+	if _, err := t.sendsOn(); err != nil {
+		return 0, err
 	}
 	t.state.record("copy", Copy)
+	t.state.sending = true
+	defer t.state.sent()
 	return t.inner.CopyFrom(ctx, table, columns, source)
 }
 

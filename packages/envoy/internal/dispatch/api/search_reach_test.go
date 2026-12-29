@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -97,23 +99,29 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 )
 select count(*) from ` + source
 				}
-				liveArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, arguments...)
-				liveArguments[searchMeaningSeenParam+1] = string(liveArguments[searchMeaningSeenParam+1].([]byte))
-				mainCountArguments := append([]any{pgx.QueryExecModeSimpleProtocol}, mainArguments...)
-				liveCount, mainCount := countQuery(live, candidates), countQuery(main, "meaning_"+kind.kind+"_candidates")
+				liveArguments := slices.Clone(arguments)
+				liveArguments[searchMeaningSeenParam] = string(liveArguments[searchMeaningSeenParam].([]byte))
+				counted := func(statement, source string, countArguments []any) string {
+					text, err := store.WithLiterals(countQuery(statement, source), countArguments...)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return text
+				}
+				liveCount, mainCount := counted(live, candidates, liveArguments), counted(main, "meaning_"+kind.kind+"_candidates", mainArguments)
 				indexName := searchMeaningArmIndexes[kind.kind]
-				requireWalk(t, liveCount, liveArguments, indexName)
-				count := func(statement string, countArguments []any, settings []string) int64 {
+				requireWalk(t, liveCount, nil, indexName)
+				count := func(statement string, settings []string) int64 {
 					var n int64
-					runSearchStatement(t, ctx, fixture.database, statement, countArguments, settings,
+					runSearchStatement(t, ctx, fixture.database, statement, nil, settings,
 						func(row pgx.CollectableRow) error { return row.Scan(&n) })
 					return n
 				}
-				want := count(mainCount, mainCountArguments, exactSettings)
+				want := count(mainCount, exactSettings)
 				if want < contracts.SearchKindDepth {
 					t.Fatalf("exact control reaches only %d candidates", want)
 				}
-				got := count(liveCount, liveArguments, walkSettings)
+				got := count(liveCount, walkSettings)
 				if got != want {
 					t.Errorf("%s reaches %d candidates, want exact sort's %d", indexName, got, want)
 				}

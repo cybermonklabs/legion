@@ -150,7 +150,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 		records := rig.requireEndedInTime(t, "a publish parked past the idle bound")
 		rig.requireEndedByTheServer(t, records, taskProgressIdleTimeout, pgerrcode.IdleInTransactionSessionTimeout)
 	})
-	t.Run("the first statement of each publish sets the four bounds the product names", func(t *testing.T) {
+	t.Run("the begin of each publish sets the four bounds the product names", func(t *testing.T) {
 		t.Parallel()
 		database := storetest.Open(t)
 		got := readAttemptBounds(t, database, taskProgressLimits)
@@ -161,7 +161,7 @@ func TestTaskProgressTransactionEndsBeforeFiveSeconds(t *testing.T) {
 			idle:        taskProgressIdleTimeout,
 		}
 		if got != want || got.transaction >= taskTransactionBound {
-			t.Errorf("the first statement %q sets transaction %s, statement %s, lock %s and idle %s; want transaction %s under %s, statement %s, lock %s and idle %s",
+			t.Errorf("the settings %q set transaction %s, statement %s, lock %s and idle %s; want transaction %s under %s, statement %s, lock %s and idle %s",
 				taskProgressLimits.settings(), got.transaction, got.statement, got.lock, got.idle,
 				want.transaction, taskTransactionBound, want.statement, want.lock, want.idle)
 		}
@@ -290,7 +290,7 @@ func awaitSessionEnded(t *testing.T, database *store.Store, pid uint32, what str
 
 func readAttemptBounds(t *testing.T, database *store.Store, bounds taskProgressBounds) taskProgressBounds {
 	t.Helper()
-	tx, err := store.BeginSet(t.Context(), database.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
+	tx, err := database.Pool.BeginSet(t.Context(), pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, bounds.settings())
 	if err != nil {
 		t.Fatalf("begin under the bounds: %v", err)
 	}

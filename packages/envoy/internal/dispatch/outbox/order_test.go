@@ -1595,7 +1595,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	seedIssue(t, database, "T-1", nil)
 	// Postgres takes several statements in one round trip only over the simple protocol, so the
 	// backlog's size goes into the SQL pgx writes rather than into a bound parameter.
-	if _, err := database.Pool.Exec(ctx, `
+	seed, err := store.WithLiterals(`
 		insert into issues (key, project_key, number, title, created_by, rank)
 		select 'O-' || n, 'TT', 100 + n, 'Waiting', '{"kind":"user","id":"alice"}', 'W'
 		from generate_series(1, 50) as n;
@@ -1607,7 +1607,11 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		select 'T-1', 100000 + n, 'subscription.remove_requested', '{"kind":"user","id":"alice"}',
 		       '{"session_id":"gone","pending":true}', true
 		from generate_series(1, $1) as n;
-	`, pgx.QueryExecModeSimpleProtocol, backlog); err != nil {
+	`, backlog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed the backed-off events and the pending commands: %v", err)
 	}
 	fresh := func() []int64 {
