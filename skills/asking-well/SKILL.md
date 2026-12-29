@@ -81,6 +81,7 @@ Which start time do we use?
 - **Approval request.** Write the summary as this section says, in the form that `dispatch request-approval --help` gives.
   The sentence limit of `skill://asd-ste100` still applies. Leave details that do not change the answer in the document.
   After an earlier approval, give each change that affects the answer: what the approved version said, and what this version says.
+  State the new bound on each limit that this version removes.
   Put the earlier answers and warnings in one reply in the request's thread right after you send it, not in the summary.
   If there are none, post no reply.
 
