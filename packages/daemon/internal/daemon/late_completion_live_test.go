@@ -734,13 +734,8 @@ func (r *lateCompletionLive) stepWorker(role claim.Role, bound time.Duration) cl
 	r.t.Helper()
 	var found claim.Token
 	r.await(fmt.Sprintf("the engine to start the %s's step of %s", role, r.key), bound, func() bool {
-		for _, c := range r.d.claims() {
-			if c.Role == role && c.Issue == r.key {
-				found = c.Token
-				return true
-			}
-		}
-		return false
+		found = r.workerToken(role)
+		return found != r.token(role)
 	})
 	return found
 }
@@ -755,7 +750,7 @@ func (r *lateCompletionLive) drivenToken(token claim.Token) claim.Token {
 func (r *lateCompletionLive) workerToken(role claim.Role) claim.Token {
 	own := r.token(role)
 	for _, c := range r.d.claims() {
-		if c.Role == role && c.Issue == r.key {
+		if c.Role == role && c.Issue == r.key && c.Token != own {
 			return c.Token
 		}
 	}
@@ -791,7 +786,7 @@ func (r *lateCompletionLive) heldTurn(role claim.Role, p phase.Phase, call *pane
 		}
 		r.note("%s registered the Claude Code session %s, transcript %s", token, held.Session, held.SessionFile)
 	}
-	r.assertPaneBackend(role)
+	r.assertPaneBackend(role, token)
 	r.note("%s is %s in session %s, plugin contract %d, process %s", token, held.State, held.Session, held.PluginContract, held.Locator.Label())
 	r.note("the %s's pane is in the turn its %s task began, held at the stand-in: %q", role, p, task)
 	return held
