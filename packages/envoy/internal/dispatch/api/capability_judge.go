@@ -265,8 +265,8 @@ func (s *server) judgeRules(ctx context.Context, q queryer, r *http.Request, cal
 		}
 		return inputRefusedStep(refusal, input), nil
 	}
-	for _, layer := range layers {
-		if !layer.applies(route) {
+	for _, layer := range slices.Backward(layers) {
+		if !layer.applies(*route) {
 			continue
 		}
 		judged, err := layer.judge(s, ctx, q, caller, step, step.body)

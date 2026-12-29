@@ -46,8 +46,8 @@ func TestEachRoutesStepIsJudgedByTheLayersItsRequestMeets(t *testing.T) {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		var want []int
-		for row, layer := range table {
-			if layer.applies(&route) {
+		for row, layer := range slices.Backward(table) {
+			if layer.applies(route) {
 				want = append(want, row)
 			}
 		}

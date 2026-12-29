@@ -1727,14 +1727,136 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 }
 
 func (s *server) throughLayers(layers []routeLayer, route apiRoute) http.HandlerFunc {
-	handler := route.Handler
-	for _, layer := range slices.Backward(layers) {
-		if layer.applies(&route) {
+	handler := s.routeOwnHandler(route)
+	for _, layer := range layers {
+		if layer.applies(route) {
 			handler = layer.wrap(s, route, handler)
 		}
 	}
 	return handler
 }
+
+type routeLayer struct {
+	applies func(apiRoute) bool
+	wrap    func(*server, apiRoute, http.HandlerFunc) http.HandlerFunc
+	judge   layerJudge
+}
+
+func routeLayerTable() []routeLayer {
+	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
+	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
+	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
+	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
+	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
+	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
+	return []routeLayer{
+		{applies: everyRoute, wrap: (*server).withinSeenDocument, judge: (*server).judgeStepTargets},
+		{applies: everyRoute, wrap: (*server).answerMessageIDAsMissing, judge: (*server).judgesNothing},
+		{applies: func(route apiRoute) bool { return route.VariesOnAsks }, wrap: func(_ *server, _ apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return varyOnAsks(next)
+		}, judge: (*server).judgesNothing},
+		{applies: reportsWriteRecipients, wrap: func(s *server, _ apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.nameWriteRecipients(next)
+		}, judge: (*server).judgesNothing},
+		// Just around the handler, inside the keyed layer that spools an upload's body as it
+		// spools every upload's: the handler reads the upload's declared fields and its file
+		// through the decoder (v2Body, v2Upload), and never r.FormValue.
+		{applies: apiRoute.decoded, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readV2Upload(mustV2Decoder(route), next)
+		}, judge: (*server).judgeV2Upload},
+		{applies: keyedMethod, wrap: (*server).keyedWrites, judge: (*server).judgesNothing},
+		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
+		// approval request is refused before the layer looks its key up, claims it or replays what
+		// it holds (approve_policy.go). Every check outside this one has run before it.
+		{applies: keyedMethod, wrap: (*server).gateApproveOnlyAskAnswer, judge: (*server).judgeApproveOnlyAskAnswer},
+		{applies: func(route apiRoute) bool { return route.RefusesClosedOwner }, wrap: (*server).refuseUploadToAClosedIssue, judge: (*server).judgeClosedOwner},
+		{applies: everyRoute, wrap: (*server).gateCallerRuleLate, judge: (*server).judgeCallerRuleLate},
+		{applies: func(route apiRoute) bool { return !route.decoded() }, wrap: (*server).checkOwnerlessCommentAtBodyRead, judge: (*server).judgesNothing},
+		// After the decoder has read the body and outside the keyed layer, so a value the
+		// credential lacks the scope for is refused before the handler runs and claims no
+		// idempotency key (authorities_v2.go).
+		{applies: apiRoute.decoded, wrap: (*server).gateV2Authorities, judge: (*server).judgeV2Authorities},
+		// Just outside the authority gate, so an approve-only token's state is judged first, on the
+		// body the decoder read within its bound, as the authority gate always judged it
+		// (approve_policy.go).
+		{applies: apiRoute.decoded, wrap: (*server).gateApproveOnlyStates, judge: (*server).judgeApproveOnlyStates},
+		{applies: apiRoute.decoded, wrap: (*server).gateCredentialCreationStates, judge: (*server).judgeCredentialCreationStates},
+		{applies: apiRoute.decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: (*server).judgesNothing},
+		{applies: apiRoute.decoded, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readV2Body(mustV2Decoder(route), next)
+		}, judge: (*server).judgeV2Body},
+		// A write made for a run of the command bar: the one reader of its header, inside the
+		// checks below, so a caller they refuse is told that first, and outside the keyed
+		// layer and the upload's spool, so a run it refuses claims no key and costs no body
+		// (withinGoingRun). A refused request whose key already holds an answer still reaches
+		// the keyed layer, which answers it from that key alone and never runs its handler
+		// (answerRefusedRun): so a retry after its run ended reads the write it made, and no
+		// handler runs a write for a run this check did not admit. Inside the keyed layer the
+		// replay would come first by itself, but a refused run would then claim its key, and
+		// the same intent sent again without the header would be answered the key reused.
+		{applies: routeWrites, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.withinGoingRun(next, keyedMethod(route))
+		}, judge: (*server).judgesNothing},
+		{applies: routeWrites, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			var decoder *v2Decoder
+			if route.decoded() {
+				decoder = mustV2Decoder(route)
+			}
+			return s.gateDelegatedWrite(route, decoder, next)
+		}, judge: (*server).judgeDelegatedWrite},
+		// Just inside the project check, once the project the row writes is known and a
+		// credential named for another project was refused it, and outside the keyed layer, so a
+		// row that names the controller rule admits its project's controller there, or refuses
+		// a credential that lacks the row's scopes before it claims an idempotency key
+		// (gateControllerRule).
+		{applies: routeUsesControllerRule, wrap: (*server).gateControllerRule, judge: (*server).judgeControllerRule},
+		{applies: routeWrites, wrap: (*server).withinProjectScope, judge: (*server).judgeProjectScope},
+		// The sight gate, just inside the prefix layer, so the row it reads is the whole id the
+		// handler reads (sight.go).
+		{applies: everyRoute, wrap: (*server).holdToSight, judge: (*server).judgeSight},
+		// Just inside the prefix layer and outside every other, so a request for an ask, or for a
+		// comment's create an issue, of a project its caller does not read is marked before any layer
+		// or the handler reads it, and each read of it by its name answers as for a name no row has
+		// (withinSeenTarget).
+		{applies: everyRoute, wrap: (*server).withinSeenTarget, judge: (*server).judgeSeenTarget},
+		{applies: everyRoute, wrap: (*server).resolveIDPrefixes, judge: (*server).judgeIDPrefixes},
+		{applies: everyRoute, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseUnstorableParameters(route.Pattern, next)
+		}, judge: (*server).judgesNothing},
+		{applies: apiRoute.decoded, wrap: func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.readV2Query(mustV2Decoder(route), next)
+		}, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).asOfGate, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).gateCallerRule, judge: (*server).judgeCallerRule},
+		{applies: routeWrites, wrap: (*server).writeNeedsASignedInPerson, judge: (*server).judgeSignIn},
+		{applies: routeWrites, wrap: func(s *server, _ apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return s.refuseChangedLogin(next)
+		}, judge: (*server).judgesNothing},
+		{applies: everyRoute, wrap: (*server).gateCallerScopes, judge: (*server).judgeCallerScopes},
+		{applies: everyRoute, wrap: (*server).refuseLimitedToken, judge: (*server).judgeLimitedToken},
+		{applies: everyRoute, wrap: func(_ *server, _ apiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return varyOnDisplayTrees(next)
+		}, judge: (*server).judgesNothing},
+		// Every layer above may answer before the body is read; the answer waits for the body.
+		//
+		// A client that asked to be told to continue before it sends its body (Expect:
+		// 100-continue) and is answered early sends none of it, and its connection closes after
+		// the answer, as long as nothing reads that body: net/http sends 100 Continue at the
+		// body's first read, and otherwise closes the connection once the answer begins rather
+		// than wait on a body that never comes. It decides from the expect-continue reader its
+		// own response keeps (go1.27's response.ecReader and reqBody), not from the request's
+		// Body, so it is not that routeContext hands this layer a copy of the request: the
+		// handling holds with the drain's body put on net/http's own request. What keeps the body
+		// unread is the drain's guard (drainingWriter.askedContinue) and the keyed layer's
+		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
+		// pins: without either, the client is told to continue and the answer waits on its body.
+		{applies: routeWrites, wrap: (*server).drainBeforeAnswer, judge: (*server).judgeBodyDrain},
+	}
+}
+
+func everyRoute(apiRoute) bool { return true }
+
+func routeWrites(route apiRoute) bool { return route.Method != http.MethodGet }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
 // route whose request line reads the page's build off the query (accesslog.LiveSocketRoute).
