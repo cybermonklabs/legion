@@ -299,8 +299,10 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **Stored documents.**
   The build before writes no `doc_room_state` row, so while both serve, the row can name another head than the stored history has; this build's readers then read the stored history (`docs.ReadRoomHead` answers `Recorded` false).
   Keep the bounds rule (`historyReplaced`) beside the generation while such a build serves: it catches that build's rebuilds and history deletes, and its prunes while the head stays below a room's.
-  One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell, until this build prunes, rebuilds or deletes the history.
+  One case stays: that build prunes and appends back to exactly the row's head, which no bound can tell.
+  `docs.ReadRoomHead` then answers `Recorded` true with the generation from before that prune, until this build prunes, rebuilds or deletes the history.
   The build before drops `g`, the generation, from a `dispatch_doc_head` payload, and this build reads a payload without it as the build before's.
+  A sender announces each new head on `dispatch_doc_changed` too, because earlier builds hear of a change only there.
   Both builds lock a document's room on one key, `hashtext` of the document, so this build's transaction locks and the build before's session locks exclude each other.
   The build before compacts, prunes and rebuilds without reading the row's `owner` or `owner_fence`, so only the room lock orders its writes with this build's.
   This build refuses a rebuild while a process of another build is live.

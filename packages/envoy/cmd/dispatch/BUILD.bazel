@@ -609,6 +609,19 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit"],
+        rule = dict(
+            name = "dispatch_waiting_write_stop_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "dispatch_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_waiting_write_stop_test.tsv",
+            deadline = 120,
+            services = ["postgres_dispatch"],
+            shared = True,
+        ),
+    ),
+    dict(
         cases = ["TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld"],
         rule = dict(
             name = "dispatch_failed_serve_stop_test",
@@ -769,7 +782,7 @@ go_test(
     embedsrcs = ["ci-backfill-job.jq"],
     env = {"ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES)},  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 24,  # keep
+    shards = 23,  # keep
     tools = [
         "git",
         "jq",

@@ -1,10 +1,68 @@
 package docs
 
 import (
+	"context"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type slowSecondRead struct {
+	pgx.Tx
+	reads int
+	wait  func()
+}
+
+func (tx *slowSecondRead) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	if tx.reads++; tx.reads == 2 {
+		tx.wait()
+	}
+	return tx.Tx.Query(ctx, sql, args...)
+}
+
+func TestAnAppendOnAReplacedHistoryOutlastsTheIdleBoundWhileItReadsTheStoredDocument(t *testing.T) {
+	t.Parallel()
+	const bound = 500 * time.Millisecond
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "stored before the append")
+	short := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(bound.Milliseconds(), 10)
+	})
+	service, _ := newTestServiceInstance(t, database)
+	seedServiceText(t, service, artifactID, "stored before the append")
+	waitForLandedAppends(t, service, artifactID)
+
+	tx, err := short.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	read, err := readAppendGate(ctx, tx, artifactID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cursor := &roomCursor{generation: read.generation - 1}
+	slow := &slowSecondRead{Tx: tx, wait: func() {
+		testwait.Span(t, 3*bound, "the wait is the decoding that the append's transaction sits idle for")
+	}}
+	latest, admitted, replaced, err := gateAppend(ctx, nil, slow, artifactID, cursor, appendBrowser,
+		[]BrowserUpdate{{Update: emptyUpdateV1}}, read, maxUpdateItems, closeMargin)
+	if err != nil || latest != read.latest || admitted != 1 || !replaced {
+		t.Fatalf("the append gate = (latest %d, admitted %d, replaced %t, error %v) after its transaction sat idle for %s, want (%d, 1, true, nil)",
+			latest, admitted, replaced, err, 3*bound, read.latest)
+	}
+	if slow.reads < 2 {
+		t.Fatalf("the append gate read the stored document in %d queries, want a second one after the wait", slow.reads)
+	}
+}
 
 func TestTheCloseMarginAdmitsAnUpdateAtItsEdgeAndRefusesOneAMicrosecondPastIt(t *testing.T) {
 	t.Parallel()
