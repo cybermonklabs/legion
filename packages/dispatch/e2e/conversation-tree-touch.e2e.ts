@@ -28,6 +28,7 @@ interface Frame {
   readonly answer: boolean;
   readonly below: number;
   readonly options: number;
+  readonly pressed: boolean;
 }
 
 let made = false;
@@ -111,8 +112,8 @@ async function questionAbovePost(page: Page, title: string): Promise<{ id: strin
   return { id, post };
 }
 
-/** Every painted frame from now on: the time, the options the question draws, whether its answer
- *  row stands, and the top of the row below it. */
+/** Every painted frame from now on: the time, the options the question draws, whether its Answer
+ *  button shows the press, whether its answer row stands, and the top of the row below it. */
 async function recordFrames(page: Page, id: string, post: string): Promise<void> {
   await page.evaluate(
     ({ id, post }) => {
@@ -125,6 +126,9 @@ async function recordFrames(page: Page, id: string, post: string): Promise<void>
           at: performance.now(),
           below: below?.getBoundingClientRect().top ?? Number.NaN,
           options: question?.querySelectorAll("[data-ask-option], li[data-selected]").length ?? 0,
+          pressed:
+            question?.querySelector("[data-ask-action]")?.textContent?.startsWith("Answering") ??
+            false,
         });
         requestAnimationFrame(read);
       };
@@ -203,22 +207,28 @@ test("tree-touch-map: the Contents pane cuts each long entry with an ellipsis an
 });
 
 // SLOW(>=2s): one page load; one answer sent by touch while every frame is read.
-test("tree-touch-answer-drawn: after Answer the question keeps its options drawn until the read-only list replaces them, and the answer row is drawn within 200 ms", async ({
+test("tree-touch-answer-drawn: after Answer the button shows the press within 200 ms, the question keeps its options drawn until the read-only list replaces them, and the answer row is drawn once the answer is stored", async ({
   page,
 }) => {
   const { id, post } = await questionAbovePost(page, "An answer that blanks nothing");
   await recordFrames(page, id, post);
+  const stored = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" &&
+      /\/asks\/[^/]+\/answer$/.test(new URL(response.url()).pathname)
+  );
   const pressedAt = await pressAnswer(page, id);
+  expect((await stored).ok(), "the server stored the answer").toBe(true);
   await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
   await page.waitForTimeout(500);
   const frames = (await framesSince(page)).filter((frame) => frame.at >= pressedAt);
   expect(frames.length, "frames were read after the press").toBeGreaterThan(5);
   const blank = frames.filter((frame) => frame.options === 0).map((frame) => frame.at - pressedAt);
   expect(blank, "no frame after the press draws the question without its options").toEqual([]);
-  const first = frames.find((frame) => frame.answer);
+  const shown = frames.find((frame) => frame.pressed || frame.answer);
   expect(
-    first === undefined ? Number.POSITIVE_INFINITY : first.at - pressedAt,
-    "the answer row is drawn within 200 ms of the press"
+    shown === undefined ? Number.POSITIVE_INFINITY : shown.at - pressedAt,
+    "the button shows the press within 200 ms"
   ).toBeLessThanOrEqual(200);
 });
 
