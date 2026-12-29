@@ -48,6 +48,7 @@ single_version_override(
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
         "//bazel/patches:rules_go-local-test-tags.patch",
+        "//bazel/patches:rules_go-share-source-tag-actions.patch",
     ],
     version = "0.65.0",
 )
