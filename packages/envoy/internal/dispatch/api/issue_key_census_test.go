@@ -43,8 +43,8 @@ var issueKeyPathAnswers = map[string]struct {
 	"PUT /api/v2/issues/{key}/runs/{run}/reports":                       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/workflow/import":                          {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-	"PUT /api/v2/issues/{key}/workflow/import/continuation":             {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/workflow/import":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/import/continuation":             {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":      {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 }

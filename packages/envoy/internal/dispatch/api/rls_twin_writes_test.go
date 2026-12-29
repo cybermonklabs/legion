@@ -234,6 +234,7 @@ func storesAsForAFullViewer(t *testing.T, row string) {
 					answers = append(answers, twinScrub(response.Body.String()))
 				}
 				mounted.awaitWork(t)
+				awaitNoSettlementOwed(t, database)
 				stored, fresh = twinStored(t, database), map[string][]string{}
 				if c.row == "B10" {
 					for _, table := range []string{"issues", "issue_external_links"} {
