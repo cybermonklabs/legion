@@ -11,9 +11,7 @@ func (r *reader) declareCursor(depth int) {
 		r.wrote = true
 		return
 	}
-	for r.take("binary") || r.take("insensitive") || r.take("asensitive") || r.take("scroll") ||
-		r.word(r.t, "no") && r.word(r.next, "scroll") {
-		r.take("no")
+	for r.takeCursorOption() {
 	}
 	if !r.take("cursor") {
 		r.wrote = true
@@ -28,6 +26,13 @@ func (r *reader) declareCursor(depth int) {
 		return
 	}
 	r.statement(depth)
+}
+
+func (r *reader) takeCursorOption() bool {
+	if r.word(r.t, "no") && r.word(r.next, "scroll") {
+		r.advance()
+	}
+	return r.take("binary") || r.take("insensitive") || r.take("asensitive") || r.take("scroll")
 }
 
 func (r *reader) fetchCursor(depth int) {

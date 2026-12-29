@@ -141,7 +141,7 @@ func TestReadSnapshotJudgesItsFirstMiddleAndLastBatch(t *testing.T) {
 
 func TestAnImportedSnapshotReadsTheExportersView(t *testing.T) {
 	t.Parallel()
-	database := openTestStoreWithPool(t, nil)
+	database := openTestStoreWithPool(t, func(*pgxpool.Config) {})
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `create table snapshot_import_rows (id int)`); err != nil {
 		t.Fatal(err)

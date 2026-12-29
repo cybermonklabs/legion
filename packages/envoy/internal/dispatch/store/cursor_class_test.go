@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse"
 )
@@ -46,6 +47,7 @@ func TestCursorStatementsCarryTheirQueriesClass(t *testing.T) {
 	}
 	for _, sql := range []string{
 		"declare c unusual cursor for select 1", "declare c cursor select 1", "declare c cursor for",
+		"declare c binary no cursor for select 1",
 		"declare c cursor for delete from things", "fetch sideways 3 from c", "fetch 1.5 from c",
 		"fetch absolute from c", "fetch forward 1 from c select 1", "close c select 1",
 	} {
@@ -57,7 +59,7 @@ func TestCursorStatementsCarryTheirQueriesClass(t *testing.T) {
 
 func TestACursorOverAWritingFunctionRecordsAWriteBeforeItsFirstFetch(t *testing.T) {
 	t.Parallel()
-	database := openTestStoreWithPool(t, nil)
+	database := openTestStoreWithPool(t, func(*pgxpool.Config) {})
 	marked := 0
 	ctx := WithBeforeCommit(t.Context(), func(_ context.Context, _ pgx.Tx) error {
 		marked++
