@@ -303,6 +303,8 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
+  Take the renumber key alone, without waiting, in a move that gives other issues new ranks, and take it shared in every other write of a board rank (an issue create, a move that renumbers nothing, a restored rank), so that no write of any project takes a rank inside the run such a move reads and rewrites.
+  A build that changes these keys registers a higher rank lock order (`processes.RankLockOrder`); its renumbering moves answer 409 `RANK_CONTENDED` while a process of a lower order serves.
 
 - **Retiring the owner lock gate.**
   Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
