@@ -54,7 +54,7 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 		t.Helper()
 		var lines []map[string]any
 		for _, line := range logtest.JSONLines(t, rig.logged.String())[before:] {
-			if line["msg"] == accesslog.Message {
+			if line["message"] == accesslog.Message {
 				lines = append(lines, line)
 			}
 		}
@@ -128,6 +128,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 	t.Helper()
 	rig := &trustedProxyRig{logged: &cmdtest.LockedBuffer{}, broker: ciphertokentest.NewStubBroker(t)}
 	logtest.SetDefault(t, slog.NewJSONHandler(rig.logged, nil))
+	t.Cleanup(accesslog.SetOutput(rig.logged))
 	boot := resolveWith(t, env)
 	boot.AgentSecretsURL = rig.broker.Server.URL
 	boot.AgentSecretsTokenFile = writeFile(t, "account-token", "dispatch-account-token\n")

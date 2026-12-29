@@ -28,7 +28,7 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 			"words that Dispatch writes for an attempt a Retry in another mode replaced is 400 INVALID_MESSAGE; an error on " +
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. 404 MESSAGE_NOT_FOUND " +
 			"for an id no message has, or an attempt of 1 or more it does not have; an attempt below 1 is 403 " +
-			"REPLY_FORBIDDEN. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
+			"REPLY_FORBIDDEN. " + laterPostDescription + " " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.replyMessageV2,
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Query: messageRepliesV2Query{},
@@ -44,7 +44,7 @@ var routePostMessagesIdReplies = declareRow(func(s *server) routeRow {
 		IDs:    v2MessageIDs(),
 		Reread: (*server).rereadMessageReply,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, messageMissingRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
+			undeclaredKeyRefusal, messageMissingRefusal, laterPostRefusal, replyNotRecipientRefusal, envoyUnreachableRefusal,
 			messageInputRefusal, messageInvalidRefusal, valuePastBoundRefusal, bodyDecisionBlockRefusal, postDeletedRefusal,
 			targetMissingRefusal, quoteAmbiguousRefusal,
 		},

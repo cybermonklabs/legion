@@ -29,7 +29,7 @@
 +++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues+post.go
 @@ -11,7 +11,7 @@
  
- var _ = declareRow(func(s *server) routeRow {
+ var routePostIssues = declareRow(func(s *server) routeRow {
  	return routeRow{
 -		Method: http.MethodPost, Pattern: "/issues", Caller: callerRule{Kind: callerIssueCreator}, Versions: onlyV2,
 +		Method: http.MethodPost, Pattern: "/issues", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
