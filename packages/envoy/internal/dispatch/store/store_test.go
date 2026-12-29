@@ -1485,12 +1485,16 @@ func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql s
 	}
 }
 
-func execScript(t *testing.T, ctx context.Context, database *Store, what, script string) {
-	t.Helper()
-	if err := database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
+func runScript(ctx context.Context, database *Store, script string) error {
+	return database.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
 		_, err := conn.Exec(ctx, script)
 		return err
-	}); err != nil {
+	})
+}
+
+func execScript(t *testing.T, ctx context.Context, database *Store, what, script string) {
+	t.Helper()
+	if err := runScript(ctx, database, script); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
 }
@@ -2452,18 +2456,7 @@ func applyMigrationFile(t *testing.T, store *Store, name string) {
 	if err != nil {
 		t.Fatalf("read %s: %v", name, err)
 	}
-	ctx := testwait.Context(t)
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin %s: %v", name, err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, string(statements)); err != nil {
-		t.Fatalf("apply %s: %v", name, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit %s: %v", name, err)
-	}
+	execScript(t, testwait.Context(t), store, "apply "+name, string(statements))
 }
 
 // comments.reply_to carries no acyclicity constraint, so a comment can point at itself. The
