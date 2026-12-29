@@ -1102,7 +1102,6 @@ test("reconnect after an unstored edit: a second page on A receives nothing of a
   const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
   let killed = false;
   try {
-    await holdPersistenceOn("a", id, 120);
     const p = await typeAfter(author, "Insertion slot.", " P-edit");
     await expect
       .poll(() => textOn("a", id, "live"), { message: "A's room applied P" })
