@@ -897,6 +897,7 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 	}, {
 		name: "a pull request head whose commit messages GitHub answers 422",
 		arrange: func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) map[string]http.HandlerFunc {
+			seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 			seedUnreadHead(t, ctx, pool, 9)
 			return map[string]http.HandlerFunc{
 				"GET /repos/acme/widgets/pulls/9": func(w http.ResponseWriter, _ *http.Request) {
