@@ -63,6 +63,8 @@ type RunFailures struct {
 type GroupRun struct {
 	ID          int64
 	Attempt     int
+	HeadSHA     string
+	BaseSHA     string
 	Completed   bool
 	Conclusion  string
 	CompletedAt time.Time
