@@ -1,4 +1,5 @@
 import type { JsonValue, WorkItem } from "../kinds/registry.ts";
+import { isSendingFollowClaim } from "./lifecycle-state.ts";
 import { type JudgeActivity, planQueue } from "./wake-queue.ts";
 import { itemKey, lastOf, stableRevision, type WakeEntry, type WakeState } from "./wake-state.ts";
 
@@ -89,7 +90,11 @@ export async function listWork(
   const candidates = [...state.latest];
   if (eligibleOverdue?.size) {
     for (const due of state.records) {
-      if (due.type !== "next_due" || typeof due.item !== "string" || !eligibleOverdue.has(due.id))
+      if (
+        (due.type !== "next_due" && !isSendingFollowClaim(due)) ||
+        typeof due.item !== "string" ||
+        !eligibleOverdue.has(due.id)
+      )
         continue;
       const key = itemKey(due.kind, due.item);
       if (state.latest.get(key)?.id !== due.id) candidates.push([key, due]);
@@ -108,7 +113,10 @@ export async function listWork(
     )
       continue;
     if (remainsWithOwner?.(entry.kind, entry.item)) continue;
-    const found = entry.type === "next_due" ? entry : (state.found.get(key) ?? entry);
+    const found =
+      entry.type === "next_due" || isSendingFollowClaim(entry)
+        ? entry
+        : (state.found.get(key) ?? entry);
     const scope = scopes.get(entry.kind);
     const mode = scope?.mode(entry.project);
     if (!scope || !mode || mode === "off") continue;
@@ -117,7 +125,10 @@ export async function listWork(
     const observedAt = typeof found.observed_at === "string" ? found.observed_at : undefined;
     const time = arrived ?? observedAt;
     if (time === undefined) continue;
-    const reason = workReason(entry, found, now);
+    const reason =
+      eligibleOverdue?.has(entry.id) && isSendingFollowClaim(entry)
+        ? "overdue"
+        : workReason(entry, found, now);
     const judgeSession = typeof entry.judge_session === "string" ? entry.judge_session : undefined;
     if (!reason || (reason === "overdue" && eligibleOverdue && !eligibleOverdue.has(entry.id)))
       continue;

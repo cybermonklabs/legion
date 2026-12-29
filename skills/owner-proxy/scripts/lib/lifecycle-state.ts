@@ -30,6 +30,10 @@ export function lifecycleState<T extends { type: string; kind: string }>(records
   return { active, start, stop };
 }
 
+export function isSendingFollowClaim(entry: { type: string; state?: unknown }): boolean {
+  return entry.type === "follow_claim" && entry.state === "sending";
+}
+
 export function stopAction(entry?: {
   type: string;
   state?: string;
@@ -41,7 +45,7 @@ export function stopAction(entry?: {
     case "sent":
       return "read_back";
     case "follow_claim":
-      return entry.state === "sending" ? "read_back" : "stop";
+      return isSendingFollowClaim(entry) ? "read_back" : "stop";
     default:
       return "stop";
   }
@@ -77,15 +81,25 @@ function revisionKey(entry: ProxyEntry): string {
 
 export function itemPhases(records: readonly ProxyEntry[]) {
   const revisions = new Map<string, { entry: ProxyEntry; judge?: string }>();
+  const sending = new Map<string, { entry: ProxyEntry; judge?: string }>();
   for (const entry of records) {
     if (!entry.item || !ITEM_PHASES.includes(entry.type)) continue;
     if (entry.type === "handled" && entry.state !== "closed") continue;
     const key = revisionKey(entry);
     const prior = revisions.get(key);
     const judge = typeof entry.judge_session === "string" ? entry.judge_session : prior?.judge;
+    if (isSendingFollowClaim(entry)) sending.set(entry.id, { entry, judge });
+    if (entry.type === "followed" && typeof entry.claim_id === "string") {
+      const claim = sending.get(entry.claim_id);
+      if (claim && revisionKey(claim.entry) === key) sending.delete(entry.claim_id);
+    }
     revisions.set(key, { entry, judge });
   }
-  return [...revisions.values()];
+  const latest = [...revisions.values()];
+  for (const claim of sending.values()) {
+    if (revisions.get(revisionKey(claim.entry))?.entry.id !== claim.entry.id) latest.push(claim);
+  }
+  return latest;
 }
 
 export function stopWork(records: readonly ProxyEntry[]) {

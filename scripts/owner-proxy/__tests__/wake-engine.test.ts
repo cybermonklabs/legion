@@ -162,6 +162,22 @@ describe("one owner-proxy wake", () => {
     ]);
   });
 
+  test("returns the exact sending claim selected by follow-through preflight after a late verdict", async () => {
+    const run = fixture({
+      records: [
+        ...fakeRecords,
+        { type: "next_due", id: "old-due", kind: "questions", at, due: waited, ...first },
+        { type: "follow_claim", state: "sending", id: "sent-claim", kind: "questions", at, ...first },
+        { type: "follow_claim", state: "sending", id: "still-running", kind: "questions", at, ...second },
+        { type: "verdict", id: "late-verdict", kind: "questions", at, ...first },
+      ],
+      overdueWork: async () => new Set(["sent-claim"]),
+    });
+    expect((await run.execute()).work).toMatchObject([
+      { item: first.item, entry_id: "sent-claim", reason: "overdue" },
+    ]);
+  });
+
   test.each([
     ["approvals", "approval", "question"],
     ["questions", "question", "approval"],

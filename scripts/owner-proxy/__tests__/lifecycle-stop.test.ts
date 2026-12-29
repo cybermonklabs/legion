@@ -97,14 +97,34 @@ test("keeps a follow-through send pending until its result is recorded", async (
     id: "follow-write",
     session: "follow-worker",
   });
+  records.push({ ...identity, ...scope, type: "verdict", id: "late-verdict" });
   expect(await stopLifecycle(store, "Owner requested stop")).toEqual([
     expect.objectContaining({
       item,
       phase: "follow_claim",
       action: "read_back",
       worker_session: "follow-worker",
+      entry_id: "follow-write",
     }),
   ]);
-  records.push({ ...identity, ...scope, type: "followed", state: "final", id: "follow-receipt" });
+  records.push({
+    ...identity,
+    ...scope,
+    type: "followed",
+    state: "final",
+    id: "unrelated-receipt",
+    claim_id: "a-different-claim",
+  });
+  expect(await stopLifecycle(store, "Owner requested stop")).toMatchObject([
+    { entry_id: "follow-write", action: "read_back" },
+  ]);
+  records.push({
+    ...identity,
+    ...scope,
+    type: "followed",
+    state: "final",
+    id: "follow-receipt",
+    claim_id: "follow-write",
+  });
   expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
 });
