@@ -70,6 +70,7 @@ It never undoes a scroll of the reader's own.
 
 Anchored comment and decision cards keep their wanted positions beside the document, moving down only to leave an 8 px gap below the preceding card.
 Each region stacks its cards in the order its caller passes them; the stack does not sort them into document order.
+From a pointer going down in the margin's list until its click has run, the cards keep their order and their wanted positions, and a comment, ask or decision that arrives waits; a card that grows still moves the ones below it.
 After a change reaches the page, the cards must not overlap after two completed rendering frames, and their Keep, Change and reply/open controls must remain topmost at their centres.
 
 While a decision card stays mounted, Dashboard's Waiting list keeps the nodes of its heading and text when the decisions read answers that decision unchanged, even when the names read changes.
