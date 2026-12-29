@@ -33,12 +33,18 @@ type runActor struct {
 }
 
 type job struct {
-	ID          int64     `json:"id"`
-	Name        string    `json:"name"`
-	Status      string    `json:"status"`
-	Conclusion  string    `json:"conclusion"`
-	CheckRunURL string    `json:"check_run_url"`
-	Steps       []runStep `json:"steps,omitempty"`
+	ID          int64      `json:"id"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion"`
+	CheckRunURL string     `json:"check_run_url"`
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	Steps       []runStep  `json:"steps,omitempty"`
+	// Annotations holds the messages of the job's check-run annotations where the staging window
+	// read them, for a cancelled job: nil where they were not read, and empty for a cancelled job
+	// whose check-run URL names no check run.
+	Annotations *[]string `json:"annotations,omitempty"`
 }
 
 type ruleset struct {

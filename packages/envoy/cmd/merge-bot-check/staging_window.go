@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 )
 
@@ -164,6 +166,9 @@ func (c *apiClient) windowRuns(ctx context.Context, repo string, actions mergebo
 		if out[i].JobsTotal == nil || *out[i].JobsTotal != len(out[i].Jobs) || !mergebot.SingleJobRun(actions, out[i].Jobs, jobName) {
 			continue
 		}
+		if err := c.windowAnnotations(ctx, repo, out[i].Jobs); err != nil {
+			return nil, nil, err
+		}
 		artifacts, err := c.artifacts(ctx, repo, run.ID)
 		if err != nil {
 			return nil, nil, err
@@ -196,6 +201,46 @@ func (c *apiClient) windowJobs(ctx context.Context, repo string, run int64) ([]j
 		return nil, nil, err
 	}
 	return jobs, read.Total, nil
+}
+
+// windowAnnotations reads the check-run annotation messages of each cancelled job, which the bot
+// reads to tell a timeout from another cancellation (mergebotgithub.JobTimedOut). A job whose
+// check-run URL names no check run gets none, as the bot reads none.
+func (c *apiClient) windowAnnotations(ctx context.Context, repo string, jobs []job) error {
+	for i := range jobs {
+		if cievidence.Conclusion(jobs[i].Conclusion).Class() != cievidence.ClassCancelled {
+			continue
+		}
+		id := int64(0)
+		if at := strings.LastIndex(jobs[i].CheckRunURL, "/check-runs/"); at >= 0 {
+			id, _ = strconv.ParseInt(jobs[i].CheckRunURL[at+len("/check-runs/"):], 10, 64)
+		}
+		if id <= 0 {
+			// The bot reads no annotations of such a job and treats it as cancelled.
+			jobs[i].Annotations = new([]string{})
+			continue
+		}
+		read, err := c.readListPages(ctx, listRead{source: fmt.Sprintf("job %s's check-run annotations", jobs[i].Name)},
+			fmt.Sprintf("/repos/%s/check-runs/%d/annotations", repo, id))
+		if err != nil {
+			return err
+		}
+		if incomplete := read.complete(); len(incomplete) > 0 {
+			return fmt.Errorf("%s: %s %s", incomplete[0].source, incomplete[0].path, incomplete[0].reason)
+		}
+		rows, err := listDecode[struct {
+			Message string `json:"message"`
+		}](read)
+		if err != nil {
+			return err
+		}
+		messages := make([]string, len(rows))
+		for k, row := range rows {
+			messages[k] = row.Message
+		}
+		jobs[i].Annotations = &messages
+	}
+	return nil
 }
 
 func (c *apiClient) windowBEP(ctx context.Context, repo string, a artifact) (stagingCache, error) {
@@ -542,66 +587,132 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		}
 	}
 	if evidence {
-		// As the bot judges the run (mergebot.StagingConfig.JudgeRun), a job beside the single job
-		// that is not exempt and failed or was cancelled makes the run red. The bot also reads the
-		// run's own conclusion, whichever job set it, the exempt job too
-		// (mergebot.Bot.tryStagingTransition): a completed run that failed is red, and a run that
-		// did not pass is never green.
-		//
-		// A job that reaches its time limit ends cancelled. The bot reads a cancelled job's
-		// check-run annotations: a timeout makes the run red, the exempt job's too, and any other
-		// cancellation of a job that is not exempt restarts the run unless a job that is not
-		// exempt timed out. The record holds no annotations, so where a cancelled job decides the
-		// verdict, the verdict is unread.
-		var besideRed, besideFailed, cancelled, exemptCancelled *job
-		timedOut := false
-		for i := range r.Jobs {
-			j := &r.Jobs[i]
-			conclusion := cievidence.Conclusion(j.Conclusion)
-			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
-			switch {
-			case conclusion.Class() == cievidence.ClassCancelled && exempt:
-				exemptCancelled = cmp.Or(exemptCancelled, j)
-			case conclusion.Class() == cievidence.ClassCancelled:
-				cancelled = cmp.Or(cancelled, j)
-			case conclusion.IsExactTimeout() && !exempt:
-				timedOut = true
-			}
-			if j == ci || exempt {
-				continue
-			}
-			switch conclusion.Class() {
-			case cievidence.ClassPass, cievidence.ClassNoResult:
-			case cievidence.ClassFail:
-				besideRed, besideFailed = cmp.Or(besideRed, j), cmp.Or(besideFailed, j)
-			default:
-				besideRed = cmp.Or(besideRed, j)
+		// A cancelled job whose record holds no check-run annotations may have reached its time
+		// limit or not. Where the two readings judge the verdict differently, it is unread.
+		unannotated := slices.IndexFunc(r.Jobs, func(j job) bool {
+			return cievidence.Conclusion(j.Conclusion).Class() == cievidence.ClassCancelled && j.Annotations == nil
+		})
+		timedOut := func(j *job) bool {
+			return j.Annotations != nil && mergebotgithub.JobTimedOut(*j.Annotations, j.StartedAt, j.CompletedAt)
+		}
+		finding := windowVerdict(r, ci, s, actions, ended, timedOut)
+		if unannotated >= 0 {
+			asTimeout := windowVerdict(r, ci, s, actions, ended, func(j *job) bool { return j.Annotations == nil || timedOut(j) })
+			if (asTimeout == "") != (finding == "") {
+				out.unread("the journal records staging %s's verdict %s, and it depends on whether run %d's cancelled job %s reached its time limit; the record holds no check-run annotations of that job to show it", s.ID, s.Verdict, id, r.Jobs[unannotated].Name)
+				return
 			}
 		}
-		concluded := cmp.Or(ci.Conclusion, ci.Status)
-		class := cievidence.Conclusion(ci.Conclusion).Class()
-		run := cmp.Or(r.Run.Conclusion, r.Run.Status)
-		runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
-		runFailed := ended && runClass == cievidence.ClassFail
-		passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
-		failure := class == cievidence.ClassFail || besideFailed != nil || runFailed
-		switch {
-		case passed && class != cievidence.ClassPass:
-			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
-		case passed && besideRed != nil:
-			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status))
-		case passed && ended && runClass != cievidence.ClassPass:
-			out.fail("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
-		case passed && exemptCancelled != nil:
-			out.unread("the journal records staging %s's verdict %s, and run %d's exempt job %s was cancelled; a timeout of that job makes the run red, and the record holds no check-run annotations to show one", s.ID, s.Verdict, id, exemptCancelled.Name)
-		case !passed && cancelled != nil && !timedOut:
-			out.unread("the journal records staging %s's verdict %s, and run %d's job %s was cancelled; the bot restarts the run for a cancellation and judges it red for a timeout, and the record holds no check-run annotations to show which", s.ID, s.Verdict, id, cancelled.Name)
-		case !passed && !failure && exemptCancelled != nil:
-			out.unread("the journal records staging %s's verdict %s, and run %d's exempt job %s was cancelled; only a timeout of that job makes the run red, and the record holds no check-run annotations to show one", s.ID, s.Verdict, id, exemptCancelled.Name)
-		case !passed && !failure:
-			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
+		if finding != "" {
+			out.fail("%s", finding)
 		}
 	}
+}
+
+// windowVerdict returns the finding against the verdict of staging s on its one-job run r, or ""
+// where the bot gives that verdict on such a run. timedOut reports whether a cancelled job reached
+// its time limit.
+//
+// The bot judges the run as follows (mergebot.StagingConfig.JudgeRun and recoveryOf, and
+// mergebot.Bot.tryStagingTransition). A job that reached its time limit makes the run red, the
+// exempt job's too. Any other cancellation of a job that is not exempt, or a lost runner of one (an
+// exact failure with no failed step), restarts the run, unless a job that is not exempt timed out
+// or the single job failed in its work step alone. A job that is not exempt and did not pass makes
+// the run red, where the single job has a result. A completed run that failed is red, and a run
+// that did not pass is never green.
+func windowVerdict(r windowRun, ci *job, s *stagingRead, actions mergebot.StagingConfig, ended bool, timedOut func(*job) bool) string {
+	id := r.Run.ID
+	conclusion := func(j *job) cievidence.Conclusion {
+		c := cievidence.Conclusion(j.Conclusion)
+		if c.Class() == cievidence.ClassCancelled && timedOut(j) {
+			return cievidence.ConclusionTimedOut
+		}
+		return c
+	}
+	var besideRed, cancelled, timeout, exemptTimeout *job
+	lost := func(j *job) bool {
+		return cievidence.Conclusion(j.Conclusion).IsExactFailure() && !slices.ContainsFunc(j.Steps, func(step runStep) bool {
+			return step.Conclusion != nil && cievidence.Conclusion(*step.Conclusion).IsExactFailure()
+		})
+	}
+	for i := range r.Jobs {
+		j := &r.Jobs[i]
+		c := conclusion(j)
+		exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
+		switch {
+		case c.IsExactTimeout() && exempt:
+			exemptTimeout = cmp.Or(exemptTimeout, j)
+		case c.IsExactTimeout():
+			timeout = cmp.Or(timeout, j)
+		case !exempt && (c.Class() == cievidence.ClassCancelled || lost(j)):
+			cancelled = cmp.Or(cancelled, j)
+		}
+		if j == ci || exempt {
+			continue
+		}
+		switch c.Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+		default:
+			besideRed = cmp.Or(besideRed, j)
+		}
+	}
+	concluded := cmp.Or(ci.Conclusion, ci.Status)
+	class := conclusion(ci).Class()
+	run := cmp.Or(r.Run.Conclusion, r.Run.Status)
+	runClass := cievidence.Conclusion(r.Run.Conclusion).Class()
+	restart := cancelled != nil && timeout == nil && !windowWorkStepFailure(*ci, actions)
+	judged := ci.Conclusion != "" && class != cievidence.ClassNoResult
+	red := judged && (class != cievidence.ClassPass || besideRed != nil) || ended && runClass == cievidence.ClassFail || timeout != nil || exemptTimeout != nil
+	if mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed {
+		switch {
+		case class != cievidence.ClassPass:
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
+		case besideRed != nil:
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, which makes the run red", s.ID, s.Verdict, id, besideRed.Name, cmp.Or(besideRed.Conclusion, besideRed.Status))
+		case ended && runClass != cievidence.ClassPass:
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
+		case exemptTimeout != nil:
+			return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s reached its time limit, which makes the run red", s.ID, s.Verdict, id, exemptTimeout.Name)
+		}
+		return ""
+	}
+	switch {
+	case restart:
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's job %s %s, and the bot restarts such a run", s.ID, s.Verdict, id, cancelled.Name,
+			map[bool]string{true: "lost its runner", false: "was cancelled before its time limit"}[lost(cancelled)])
+	case !red:
+		return fmt.Sprintf("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not a failure", s.ID, s.Verdict, id, ci.Name, concluded)
+	}
+	return ""
+}
+
+// windowWorkStepFailure reports whether the single job failed exactly in its work step and in no
+// other step, which stops the bot from restarting the run for a cancelled job beside it
+// (mergebotgithub's reading of a job that failed in the groups step). The work step is the
+// configured failed-targets step or build step, as the bot's own configuration names it.
+func windowWorkStepFailure(ci job, actions mergebot.StagingConfig) bool {
+	if ci.Status != "completed" || !cievidence.Conclusion(ci.Conclusion).IsExactFailure() || len(ci.Steps) == 0 {
+		return false
+	}
+	failed := false
+	for _, step := range ci.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return false
+		}
+		switch c := cievidence.Conclusion(*step.Conclusion); c.Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+		case cievidence.ClassFail:
+			work := actions.FailedTargetsStep != "" && step.Name == actions.FailedTargetsStep ||
+				actions.SingleJob != "" && ci.Name == actions.SingleJob && actions.BuildStep != "" && step.Name == actions.BuildStep
+			if failed || !c.IsExactFailure() || !work {
+				return false
+			}
+			failed = true
+		default:
+			return false
+		}
+	}
+	return failed
 }
 
 func windowStepConclusion(jobs []job, name string) cievidence.Conclusion {

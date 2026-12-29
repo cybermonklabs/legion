@@ -119,18 +119,25 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}
-		if job.StartedAt == nil || job.CompletedAt == nil || job.StartedAt.IsZero() || job.CompletedAt.IsZero() {
-			continue
-		}
-		elapsed := job.CompletedAt.Sub(*job.StartedAt)
-		if slices.ContainsFunc(messages, func(message string) bool {
-			return jobTimeoutMessage(message, elapsed)
-		}) {
+		if JobTimedOut(messages, job.StartedAt, job.CompletedAt) {
 			timeout := "timed_out"
 			jobs[i].Conclusion = &timeout
 		}
 	}
 	return jobs, nil
+}
+
+// JobTimedOut reports whether a cancelled job reached its time limit: one of its check-run
+// annotation messages is GitHub's timeout message, and the job ran at least the limit that the
+// message names. A job with no start or end time did not time out.
+func JobTimedOut(messages []string, started, completed *time.Time) bool {
+	if started == nil || completed == nil || started.IsZero() || completed.IsZero() {
+		return false
+	}
+	elapsed := completed.Sub(*started)
+	return slices.ContainsFunc(messages, func(message string) bool {
+		return jobTimeoutMessage(message, elapsed)
+	})
 }
 
 func jobTimeoutMessage(message string, elapsed time.Duration) bool {

@@ -62,6 +62,18 @@ func setSteps(r *windowRun, jobConclusion string, steps map[string]string) {
 	}
 }
 
+// reportFailed is the step list of a job beside the single job that failed in its own step, not a
+// job that lost its runner.
+var reportFailed = []runStep{{Name: "Send the test report", Status: "completed", Conclusion: new("failure")}}
+
+// timeLimited gives j a run time of minutes and the check-run annotation GitHub writes when a job
+// exceeds a limit of limit minutes.
+func timeLimited(j *job, minutes, limit int) {
+	started := time.Date(2026, 12, 20, 2, 10, 0, 0, time.UTC)
+	j.StartedAt, j.CompletedAt = &started, new(started.Add(time.Duration(minutes)*time.Minute))
+	j.Annotations = new([]string{fmt.Sprintf("The job running on runner GitHub Actions 7 has exceeded the maximum execution time of %d minutes.", limit)})
+}
+
 func runStagingWindow(t *testing.T, w stagingWindowRecord) (int, string) {
 	t.Helper()
 	b, err := json.Marshal(w)
@@ -194,13 +206,13 @@ func TestStagingWindowFromFile(t *testing.T) {
 		{"split-run-with-ci-passed-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
-			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
 			r.JobsTotal = new(2)
 		}, 0, "splits 1"},
 		{"split-run-with-ci-passed-beside-a-failed-job-in-a-passed-run", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "success"
-			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
 			r.JobsTotal, r.Run.Conclusion = new(2), "success"
 		}, 0, "splits 1"},
 		{"split-run-with-the-exempt-job-failed-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
@@ -234,17 +246,17 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r := windowRunOf(t, w, 9001)
 			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
 			r.JobsTotal = new(2)
-		}, 3, "the journal records staging " + windowS1 + "'s verdict passed, and run 9001's exempt job private-names was cancelled; a timeout of that job makes the run red"},
+		}, 3, "the journal records staging " + windowS1 + "'s verdict passed, and it depends on whether run 9001's cancelled job private-names reached its time limit; the record holds no check-run annotations of that job to show it"},
 		{"split-run-after-ci-was-cancelled", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
-		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and run 9003's job ci was cancelled; the bot restarts the run for a cancellation and judges it red for a timeout"},
+		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and it depends on whether run 9003's cancelled job ci reached its time limit; the record holds no check-run annotations of that job to show it"},
 		{"split-run-with-ci-cancelled-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "cancelled"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
 			r.JobsTotal = new(2)
-		}, 3, "run 9003's job ci was cancelled; the bot restarts the run for a cancellation"},
+		}, 3, "run 9003's cancelled job ci reached its time limit; the record holds no check-run annotations"},
 		{"split-run-with-ci-cancelled-beside-a-timed-out-job", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs[0].Conclusion = "cancelled"
@@ -256,7 +268,7 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs[0].Conclusion, r.Run.Conclusion = "success", "cancelled"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
 			r.JobsTotal = new(2)
-		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and run 9003's exempt job private-names was cancelled; only a timeout of that job makes the run red"},
+		}, 3, "the journal records staging " + windowS2 + "'s verdict splits, and it depends on whether run 9003's cancelled job private-names reached its time limit; the record holds no check-run annotations of that job to show it"},
 		{"split-run-with-the-exempt-job-cancelled-beside-a-failed-ci", func(t *testing.T, w *stagingWindowRecord) {
 			r := windowRunOf(t, w, 9003)
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
@@ -267,7 +279,69 @@ func TestStagingWindowFromFile(t *testing.T) {
 			r.Jobs[0].Conclusion = "cancelled"
 			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "timed_out"})
 			r.JobsTotal = new(2)
-		}, 3, "run 9003's job ci was cancelled; the bot restarts the run for a cancellation"},
+		}, 3, "run 9003's cancelled job ci reached its time limit; the record holds no check-run annotations"},
+		{"split-run-after-ci-reached-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
+			timeLimited(&r.Jobs[0], 100, 100)
+		}, 0, "splits 1"},
+		{"split-run-after-ci-was-cancelled-before-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
+			timeLimited(&r.Jobs[0], 30, 100)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+		{"split-run-after-ci-was-cancelled-with-no-annotation", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
+			r.Jobs[0].Annotations = new([]string{})
+		}, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+		{"split-run-with-ci-failed-in-its-work-step-beside-a-cancelled-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "cancelled", Annotations: new([]string{})})
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"split-run-with-ci-failed-in-setup-beside-a-cancelled-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			setSteps(r, "failure", map[string]string{"Run actions/checkout": "failure", "Build and test": "skipped"})
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "cancelled", Annotations: new([]string{})})
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job report was cancelled before its time limit, and the bot restarts such a run"},
+		{"passed-run-whose-exempt-job-reached-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			timeLimited(&r.Jobs[1], 45, 45)
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's job private-names reached its time limit, which makes the run red"},
+		{"passed-run-whose-exempt-job-was-cancelled-before-its-time-limit", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			timeLimited(&r.Jobs[1], 44, 45)
+			r.JobsTotal = new(2)
+		}, 0, "PASS: staging"},
+		{"split-run-whose-exempt-job-reached-its-time-limit-beside-a-passed-ci", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "success", "cancelled"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "private-names", Status: "completed", Conclusion: "cancelled"})
+			timeLimited(&r.Jobs[1], 45, 45)
+			r.JobsTotal = new(2)
+		}, 0, "splits 1"},
+		{"split-run-with-ci-passed-beside-a-job-that-lost-its-runner", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion = "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure"})
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's job report lost its runner, and the bot restarts such a run"},
+		{"passed-run-whose-exempt-job-timed-out", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9001)
+			r.Jobs = append(r.Jobs, job{ID: 79101, Name: "private-names", Status: "completed", Conclusion: "timed_out"})
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS1 + "'s verdict passed, but run 9001's job private-names reached its time limit, which makes the run red"},
+		{"split-run-with-ci-skipped-beside-a-failed-job", func(t *testing.T, w *stagingWindowRecord) {
+			r := windowRunOf(t, w, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "skipped", "success"
+			r.Jobs = append(r.Jobs, job{ID: 79301, Name: "report", Status: "completed", Conclusion: "failure", Steps: reportFailed})
+			r.JobsTotal = new(2)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but run 9003's ci job concluded skipped, not a failure"},
 		{"failed-run-recorded-as-passed", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS2).Verdict = "passed" }, 1,
 			"the journal records staging " + windowS2 + "'s verdict passed, but run 9003's ci job concluded failure, not success"},
 		{"passed-run-recorded-as-splits", func(t *testing.T, w *stagingWindowRecord) { windowStagingOf(t, w, windowS1).Verdict = "splits" }, 1,
@@ -482,8 +556,18 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 		return activity(p.Ref, p.After, p.Type, p.Timestamp.Format(time.RFC3339))
 	}
 	runs := map[int64]windowRun{}
+	annotations := map[string][]string{}
 	for _, p := range fixture.Pushes {
 		for _, r := range p.Runs {
+			// The jobs list serves no annotations: the window reads them from each check run.
+			r.Jobs = slices.Clone(r.Jobs)
+			for i := range r.Jobs {
+				if r.Jobs[i].Annotations != nil {
+					_, check, _ := strings.Cut(r.Jobs[i].CheckRunURL, "/check-runs/")
+					annotations["/repos/acme/widgets/check-runs/"+check+"/annotations"] = *r.Jobs[i].Annotations
+				}
+				r.Jobs[i].Annotations = nil
+			}
 			runs[r.Run.ID] = r
 		}
 	}
@@ -539,6 +623,12 @@ func (s *windowStandIn) handler(t *testing.T, fixture stagingWindowRecord) http.
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(list) + s.hiddenRuns, "workflow_runs": list})
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/attempts/1/jobs", &id):
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": len(runs[id].Jobs), "jobs": runs[id].Jobs})
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/check-runs/") && annotations[r.URL.Path] != nil:
+			list := []map[string]any{}
+			for _, message := range annotations[r.URL.Path] {
+				list = append(list, map[string]any{"path": ".github", "annotation_level": "failure", "message": message})
+			}
+			_ = json.NewEncoder(w).Encode(list)
 		case sscan(r.URL.Path, "/repos/acme/widgets/actions/runs/%d/artifacts", &id):
 			list := []artifact{{ID: 200000 + id, Name: "failed-test-reports"}}
 			if bep := runs[id].BazelBEP; bep != nil {
@@ -674,6 +764,63 @@ func TestStagingWindowLiveRecordsWhatItReads(t *testing.T) {
 				if !bytes.Equal(got, want) {
 					t.Errorf("recorded %s\n%s\nwant\n%s", part.name, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestStagingWindowLiveReadsTimeoutAnnotations: the live window reads the check-run annotations
+// and run times of a cancelled job, records them, and judges a timeout as the bot does, live and
+// in replay.
+func TestStagingWindowLiveReadsTimeoutAnnotations(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		minutes, limit int
+		noCheckRun     bool
+		code           int
+		fault          string
+	}{
+		{"ci-reached-its-time-limit", 100, 100, false, 0, "splits 1"},
+		{"ci-was-cancelled-before-its-time-limit", 30, 100, false, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+		{"ci-names-no-check-run", 100, 100, true, 1, "run 9003's job ci was cancelled before its time limit, and the bot restarts such a run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := readFixture[stagingWindowRecord](t, "staging", "window-pass")
+			r := windowRunOf(t, &fixture, 9003)
+			r.Jobs[0].Conclusion, r.Run.Conclusion = "cancelled", "cancelled"
+			timeLimited(&r.Jobs[0], tc.minutes, tc.limit)
+			want := *r.Jobs[0].Annotations
+			if tc.noCheckRun {
+				// The bot reads no annotations of a job with no check run, and treats it as cancelled.
+				r.Jobs[0].CheckRunURL, want = "", []string{}
+			}
+			server := httptest.NewServer((&windowStandIn{}).handler(t, fixture))
+			defer server.Close()
+			t.Setenv("DISPATCH_URL", server.URL)
+			record := filepath.Join(t.TempDir(), "window.json")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", "acme/widgets", "--ref-prefix", "automation/merge-bot/",
+				"--since", "2026-12-20T00:00:00Z", "--until", "2026-12-20T12:00:00Z", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
+			stdout.Reset()
+			stderr.Reset()
+			replay := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name + " replay", tc.code, tc.fault}, replay, stdout.String()+stderr.String())
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var recorded stagingWindowRecord
+			if err := json.Unmarshal(data, &recorded); err != nil {
+				t.Fatal(err)
+			}
+			got := windowRunOf(t, &recorded, 9003).Jobs[0]
+			if got.Annotations == nil || !slices.Equal(*got.Annotations, want) || got.StartedAt == nil || got.CompletedAt == nil ||
+				!got.StartedAt.Equal(*r.Jobs[0].StartedAt) || !got.CompletedAt.Equal(*r.Jobs[0].CompletedAt) {
+				t.Fatalf("recorded job %+v; want the annotations and run times GitHub served", got)
+			}
+			if other := windowRunOf(t, &recorded, 9001).Jobs[0]; other.Annotations != nil {
+				t.Errorf("recorded annotations %v for a job that was not cancelled", *other.Annotations)
 			}
 		})
 	}

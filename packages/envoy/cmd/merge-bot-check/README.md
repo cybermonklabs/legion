@@ -174,8 +174,9 @@ Both help forms accept `-h` and exit successfully without reading an API.
   or `branch_creation` of a ref under `refs/heads/<prefix>` timed from `--since` through
   `--until`. A recorded push outside that population fails. For each push it reads the runs of
   every workflow on that branch at that commit (`GET /repos/{repo}/actions/runs?branch=&head_sha=`)
-  with their `total_count`. For the configured workflow it reads attempt-1 jobs with their steps
-  and `total_count`, and the run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
+  with their `total_count`. For the configured workflow it reads attempt-1 jobs with their steps,
+  start and end times and `total_count`, the check-run annotations of each cancelled job of a
+  one-job run (`GET /repos/{repo}/check-runs/{id}/annotations`), and the run's `bazel-bep` artifact, both `bep.json` and, where the test invocation followed a separate
   build invocation, `build.json`. It reads the bot's journal (`GET /api/v2/merge-bot/staging`)
   for each UTC day from the day before `--since` through the day of `--until`.
   The window fails when it holds no push, when a push started zero or multiple runs of the
@@ -189,17 +190,24 @@ Both help forms accept `-h` and exit successfully without reading an API.
   pending at `--until` of a staging that started before `--since`. Each must have settled by
   `--until`: a verdict and an `ended_at` no later than `--until`, and no push after it, as a
   window that ends at the cutover needs while a GitHub staging or its restart is in flight.
-  The run of a staging's last push is its evidence when the verdict is one a run gives: `passed`
-  needs the configured single job's success, no failed or cancelled job beside it that is not
-  exempt, and a completed run that concluded `success`. `lands`, `leaves`, `splits`
-  and `unknown` (a failed run whose evidence names no member, or is incomplete) need a failure of
-  the single job, of a job beside it that is not exempt, or of the completed run (`failure`,
-  `timed_out`, `startup_failure`, `action_required`, `stale` or an unknown conclusion). A job that
-  reaches its time limit ends `cancelled`, and the bot reads its check-run annotations to tell a
-  timeout from another cancellation; the record holds no annotations. So the verdict is UNKNOWN
-  where a cancelled job decides it: a `passed` verdict beside a cancelled exempt job, a verdict
-  that is not `passed` on a run with a cancelled job that is not exempt and no timed-out job that
-  is not exempt, or such a verdict with no failure beside a cancelled exempt job. The other verdicts,
+  The run of a staging's last push is its evidence when the verdict is one a run gives. The
+  check judges it as the bot does. A job that reaches its time limit ends `cancelled`; the check
+  reads the check-run annotations and the start and end times of each cancelled job and records
+  them, and a cancelled job timed out when an annotation holds GitHub's timeout message and the
+  job ran at least the limit it names (`mergebotgithub.JobTimedOut`). `passed` needs the
+  configured single job's success, no job beside it that is not exempt and did not pass, a
+  completed run that concluded `success`, and no timed-out job, the exempt job included. `lands`,
+  `leaves`, `splits` and `unknown` (a failed run whose evidence names no member, or is incomplete)
+  need a red run: a failure or timeout of the single job; a job beside it that is not exempt and
+  did not pass, where the single job has a result that is not `skipped` or `neutral`; a timeout of
+  the exempt job; or a completed run that concluded in the fail class (`failure`, `timed_out`,
+  `startup_failure`, `action_required`, `stale` or an unknown conclusion). They also need no
+  restart: the bot restarts a run where a job that is not exempt was cancelled before its time
+  limit or lost its runner (it failed exactly with no failed step), unless a job that is not
+  exempt timed out or the single job failed exactly in the work step that `--actions-config`
+  names (`failedTargetsStep`, or the single job's `buildStep`) and in no other step. A record
+  that holds no annotations of a cancelled job, as records made before this read do, gives
+  UNKNOWN where the verdict depends on whether that job reached its time limit. The other verdicts,
   `cancelled_three_times`, `conflict`, `build_changed`, `not_ready`, `stalled` and
   `retry_unproven`, end a staging on a cause, and the check compares no run with them. An evidence
   run with no `bazel-bep` artifact of that run and commit fails. So does any ended run whose
