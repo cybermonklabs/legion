@@ -175,6 +175,8 @@ pub struct Engine<'a> {
     is_old: bool,
     /// What says whether the guess holds with which this run began, until that was asked ([`Engine::behind`]).
     gate: Option<Gate<'a>>,
+    /// Whether [`Engine::look_back`] was called.
+    looks_back: bool,
 }
 
 /// The moment that a run named for its look at something ([`Asked::AsOf`]).
@@ -500,6 +502,7 @@ impl<'a> Engine<'a> {
             is_beside: false,
             is_old: false,
             gate: None,
+            looks_back: false,
         })
     }
 
@@ -541,7 +544,9 @@ impl<'a> Engine<'a> {
         if let Some(path) = self.world.found_another(true, |_| false) {
             return Err(Error::guessed_wrong(format!("{} changed while the project was loaded", path.display())));
         }
-        self.world.keep_none();
+        if !self.looks_back {
+            self.world.keep_none();
+        }
         self.store.unshut();
         self.store.clean(self.world.root())
     }
@@ -712,6 +717,36 @@ impl<'a> Engine<'a> {
             }
         }
         None
+    }
+
+    /// Has a run in which something ran or was put back look once more at all that it had looked at, and decide all once more
+    /// where something else is there and no unit said that it wrote there ([`Engine::saw_another`]). A host that does not call
+    /// this has the next run decide that. It is for a host whose units write where they do not say so, and that can run a unit
+    /// twice in one run: an edit of the user during the run looks the same.
+    pub fn look_back(&mut self) {
+        self.looks_back = true;
+    }
+
+    /// Begins a pass of a run ([`Engine::look_back`]).
+    pub(crate) fn begin_pass(&self) {
+        if self.looks_back {
+            self.world.keep_all();
+        }
+    }
+
+    /// A path at which this run looked and something else is now, or was in between, while none of the units that did something
+    /// says that it made or wrote anything there. A unit can write where it does not say so: compile-time code of a language
+    /// that renames a file, or a program that it runs. Whoever read there before that was decided, or ran, on what was there
+    /// before, and nothing else shows it before the next run. An edit of somebody else during the run is seen too. `None`
+    /// where nobody asked for it.
+    pub fn saw_another(&mut self, did: &BTreeSet<&str>) -> Option<PathBuf> {
+        if !self.looks_back {
+            return None;
+        }
+        let _span = profile::Span::new(profile::Class::Confirm);
+        self.moved();
+        let says = |makers: &Makers, path: &Path| makers.around(path).into_iter().any(|unit| did.contains(unit));
+        self.world.found_another(false, |path| says(&self.made, path) || says(&self.touched, path))
     }
 
     /// Why the plug-in may answer from what is no longer so, where a unit of this run made something anew after the plug-in

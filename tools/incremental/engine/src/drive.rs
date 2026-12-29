@@ -65,8 +65,9 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 /// ends as one that read too early, and the host runs again. A unit that ran or was restored in an earlier pass and is kept in
 /// a later one is told as in the earlier one.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
-    let (mut before, mut went_up) = (BTreeMap::new(), false);
+    let (mut before, mut went_up, mut looked_again) = (BTreeMap::new(), false, false);
     let ends = loop {
+        engine.begin_pass();
         let number = engine.store().withdrawn()?.number;
         let mut ends = Drive::new(engine, wanted, jobs).settle().inspect_err(|_| {
             // What ended has a result, whatever went wrong after it.
@@ -89,8 +90,20 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                     let wrote =
                         ends.values().any(|end| matches!(end, End::Ran(..) | End::Restored(_) | End::Failed(..)));
                     let units = ends.iter().filter(|(_, end)| end.is_good()).map(|(unit, _)| unit.as_str());
-                    match engine.went_up_early(wrote, units) {
-                        None => break ends,
+                    let went = engine.went_up_early(wrote, units);
+                    let did = ends.iter().filter(|(_, end)| !matches!(end, End::Kept(_)));
+                    let did = did.map(|(unit, _)| unit.as_str()).collect();
+                    match went {
+                        None if !wrote || looked_again => break ends,
+                        None => match engine.saw_another(&did) {
+                            None => break ends,
+                            // Once at most: a file that somebody writes all the time would end no run.
+                            Some(path) => {
+                                looked_again = true;
+                                let path = path.display();
+                                crate::aside::tell(&format!("{path} changed during the run: all is decided once more"));
+                            }
+                        },
                         Some((unit, read)) if went_up => {
                             let restored = ends.into_iter().filter(|(_, end)| matches!(end, End::Restored(_)));
                             let restored = restored.map(|(unit, _)| unit).collect();
