@@ -7688,6 +7688,84 @@ create or replace function public.dispatch_lock_going_inputs(
   input_request_id uuid, source_kinds text[], source_ids text[], comment_ids uuid[], message_ids uuid[])
 returns void
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $going_inputs$
+begin
+  perform 1 from "public"."artifacts" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."artifacts" p on ((p.id::text = t.item_id)) where ((t.kind = 'document'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."asks" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."asks" p on ((p.id::text = t.item_id)) where ((t.kind = 'ask'))
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."comments" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."comments" p on ((p.id::text = t.item_id)) where ((t.kind = 'comment'))
+union all
+select p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."comments" p on ((p.id = t.comment_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+  perform 1 from "public"."messages" p
+  join (
+    select distinct "created_at", "id" from (
+select p."created_at", p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."messages" p on ((p.id::text = t.item_id)) where ((t.kind = 'message'))
+union all
+select p."created_at", p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."messages" p on ((p.id = t.message_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("created_at", "id")
+  order by p."created_at", p."id"
+  for key share of p;
+  perform 1 from "public"."going_requests" p
+  join (
+    select distinct "id" from (
+select p."id" from (
+select input_request_id as request_id, source.kind, source.item_id
+from unnest(source_kinds, source_ids) as source(kind, item_id)
+) t join "public"."going_requests" p on ((p.id = t.request_id)) where (true)
+union all
+select p."id" from (
+select input_request_id as request_id, post.id as comment_id, null::uuid as message_id
+from unnest(comment_ids) as post(id)
+union all
+select input_request_id, null::uuid, post.id from unnest(message_ids) as post(id)
+) t join "public"."going_requests" p on ((p.id = t.request_id)) where (true)
+    ) candidates
+  ) lock_input_keys using ("id")
+  order by p."id"
+  for key share of p;
+end;
 $going_inputs$;
 revoke all on function public.dispatch_lock_going_inputs(uuid, text[], text[], uuid[], uuid[]) from public, dispatch_row_limited;
 grant execute on function public.dispatch_lock_going_inputs(uuid, text[], text[], uuid[], uuid[]) to dispatch_app;
