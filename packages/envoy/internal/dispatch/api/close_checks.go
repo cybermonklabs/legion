@@ -478,7 +478,7 @@ func (s *server) fillCloseMisses(ctx context.Context, key string, read *closeChe
 	for _, repo := range misses.defaults {
 		if _, held := copies.defaults[strings.ToLower(repo)]; !held {
 			branch, answered := live.DefaultBranch(ctx, repo)
-			copies.defaults[strings.ToLower(repo)] = defaultBranchAnswer{spelled: repo, branch: branch, read: answered}
+			copies.defaults[strings.ToLower(repo)] = defaultBranchAnswer{branch: branch, read: answered}
 			filled = true
 		}
 	}
@@ -622,8 +622,8 @@ func (s *server) confirmCloseCheckRead(ctx context.Context, q queryer, key strin
 			return false, errStaleCloseChecks
 		}
 	}
-	for _, before := range read.copies.defaults {
-		branch, access := s.branches.CachedDefaultBranch(before.spelled)
+	for repo, before := range read.copies.defaults {
+		branch, access := s.branches.CachedDefaultBranch(repo)
 		if before.branch != branch || before.read != access {
 			return false, errStaleCloseChecks
 		}
