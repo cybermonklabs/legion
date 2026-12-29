@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  Claude Code and Codex sessions send their to-do list and their subagents to the live agent view,
+  as a whole `plan` frame and a whole `subagents` frame on each change, and both again after each
+  replay the session answers. From the history a host reads when it starts or follows another
+  session, it sends only the lists as they stand at the end of that read, not each change in it.
+  With default settings, a Codex session and a Claude Code session on a model newer than Opus 4.7
+  show their subagents and no to-do list: Codex 0.174.0 offers `update_plan` only with
+  `[tools.update_plan] enabled = true`, which Legion does not set, and in Code Mode a plan leaves no
+  structured record in the rollout; Claude Code offers its task tools only on Opus 4.7, Sonnet 4.6,
+  Haiku 4.5 and earlier models, unless the session opts in. Where a list shows, a Claude Code
+  session's comes from its task tools or TodoWrite, and a task that a Claude Code subagent creates
+  or closes does not show until the main agent reads the list again with TaskList; a Codex session's
+  comes from `update_plan`. A subagent that started before the host started and has no recorded end
+  shows as incomplete. Except as the limits below say, an interrupted, stopped or denied subagent,
+  and one still running when the host stops, shows as incomplete, a Codex subagent whose turn errors
+  shows as failed, and a subagent that SendMessage resumes after its end, or that followup_task or
+  send_input gives more work, runs again. A Codex subagent's state follows a notice only where
+  Codex itself delivers it, which is a user record whose content item kind is
+  `multi_agent.subagent_notification` and whose whole text is the notice, so a rollout that
+  records no content item kinds gives none. A local command such as /context starts no turn. Four
+  limits remain: a Codex subagent that gets a second task can show as completed, failed or
+  incomplete while it works on it, and in a later turn it may not show at all; a Codex subagent that
+  fails while the main agent is idle shows as running until the main agent's next turn; a Codex
+  subagent that something other than the main agent stops, or a multi-agent v1 subagent that
+  finishes a send_input task the main agent does not wait for, shows as running; a Claude Code
+  subagent that works again after an end that the main transcript records keeps showing that end
+  (completed, failed or incomplete) while it works, and once a new turn starts it may not show at
+  all: one that ends its turn while a command it started still runs, one that a message from
+  SendMessage or from a person reaches while it runs and that ends its run before it reads the
+  message, and one that a person resumes from its transcript view.
+time: 2026-12-28T22:48:12Z
+custom:
+  Issue: LINUX-2501
