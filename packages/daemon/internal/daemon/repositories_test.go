@@ -773,6 +773,43 @@ func TestTheRepositoriesBlockServesAPairsOldNameWhereTheRenameRuleDoes(t *testin
 	}
 }
 
+func TestALaterLaunchOfAKeptIssuePutsItsRepositoryBackInTheCacheSet(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
+	client := &repositoryDispatch{issues: map[string]dispatch.Issue{"LEGION-9": {Key: "LEGION-9", Project: "LEGION", ResolvedRepo: "acme/widgets"}}}
+	installs := &installations{}
+	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: client, dispatchProject: "LEGION", installs: installs,
+		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(),
+		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
+		workspaceHeld:   func(string, ghrepo.Repository) bool { return true }}
+	cached := func() []string { return repositoryNames(w.cacheRepositories()) }
+
+	if _, _, err := launchedRepository(ctx, w, "LEGION-9"); err != nil || !slices.Equal(cached(), []string{"Acme/Widgets"}) {
+		t.Fatalf("LEGION-9's first launch = %v with the cache set %v, want Acme/Widgets in it", err, cached())
+	}
+	if err := w.refreshLive(ctx); err != nil {
+		t.Fatalf("read the live records again: %v", err)
+	}
+	if got := cached(); len(got) != 0 {
+		t.Fatalf("the cache set after the read of the live records = %v, want none: no live record names Acme/Widgets", got)
+	}
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-9")
+	if err != nil || repo.String() != "Acme/Widgets" || branch != "main" {
+		t.Fatalf("LEGION-9's second launch works %s@%s, %v; want the kept Acme/Widgets@main", repo, branch, err)
+	}
+	if reads := client.rowReads("LEGION-9"); reads != 1 {
+		t.Fatalf("Dispatch was read %d times for LEGION-9, want once: the second launch answers from what is kept", reads)
+	}
+	wantAsks := []string{"implement acme/widgets", "review acme/widgets"}
+	if got := installs.asks(); !slices.Equal(got, wantAsks) {
+		t.Fatalf("the installation lookups across both launches = %v, want %v", got, wantAsks)
+	}
+	if got := cached(); !slices.Equal(got, []string{"Acme/Widgets"}) {
+		t.Fatalf("the cache set after LEGION-9's second launch = %v, want Acme/Widgets back in it", got)
+	}
+}
+
 func TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

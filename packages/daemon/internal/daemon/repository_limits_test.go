@@ -587,6 +587,37 @@ func TestABootThroughASpentRateLimitComesUp(t *testing.T) {
 	}
 }
 
+func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnceMore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	var reset atomic.Int64
+	github := newLimitedGitHub(t, limitedBoth, spendsOnce("zeta/tools", 2*time.Second, &reset))
+	client := &repositoryDispatch{issues: map[string]dispatch.Issue{"LEGION-5": {Key: "LEGION-5", Status: "todo", ResolvedRepo: "zeta/tools"}}}
+	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: client,
+		dispatchProject: "LEGION", installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
+	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
+	w.defaultBranches.onHold = w.heldThroughLimit
+
+	_, _, err := launchedRepository(ctx, w, "LEGION-5")
+	if err == nil || !strings.Contains(err.Error(), "the name and default branch of zeta/tools could not be read") || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("the launch inside the limit = %v, want it refused for now, naming the limit", err)
+	}
+	readError := w.repositories.entryOf("zeta/tools").readError
+	if !strings.Contains(readError, "the name and default branch of zeta/tools could not be read") || !strings.Contains(readError, "rate limit") {
+		t.Fatalf("zeta/tools' stored read error = %q, want the rate-limit failure for its default branch read", readError)
+	}
+	if _, kept := w.defaultBranches.Kept("zeta/tools"); kept {
+		t.Fatal("a default branch is held for zeta/tools, want none: no record names it")
+	}
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-5")
+	if err != nil || repo.String() != "zeta/tools" || branch != "trunk" {
+		t.Fatalf("the next launch = %s@%s, %v; want GitHub's zeta/tools@trunk", repo, branch, err)
+	}
+	if reads := github.readsOf("zeta/tools"); len(reads) != 2 {
+		t.Fatalf("GitHub was read for zeta/tools at %v, want the refused read and one more by the next launch", reads)
+	}
+}
+
 func TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
