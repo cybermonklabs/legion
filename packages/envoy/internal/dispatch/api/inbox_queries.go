@@ -246,6 +246,14 @@ func routeLookupRefused(err error) bool {
 	return errors.As(err, &unprepared) && unprepared.SQL() == routeRosterQuery
 }
 
+func againWithoutRefusedRoutes(read func(routesRefused error) error) error {
+	err := read(nil)
+	if routeLookupRefused(err) {
+		return read(err)
+	}
+	return err
+}
+
 func (s *server) readAskThreadSides(ctx context.Context, tx pgx.Tx, who model.Actor, replies []model.Comment, page bool, reaches map[string]askReach, routesRefused error, at func(int) string, trees bool) (*askRoutes, error) {
 	_, atCut := asof.CutFrom(ctx)
 	routed := false

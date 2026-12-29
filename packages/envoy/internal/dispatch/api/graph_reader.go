@@ -127,24 +127,16 @@ func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Act
 }
 
 func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {
-	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !ok {
-		return ctx, model.Viewer{}, errNoRequestViewer
-	}
-	if lazy.read.Load() && lazy.err != nil {
-		return ctx, model.Viewer{}, lazy.err
-	}
-	if lazy.held {
-		return ctx, lazy.viewer, nil
-	}
-	read, err := access.Resolve(asof.WithoutCut(ctx), q, lazy.caller)
-	if err != nil {
-		return ctx, model.Viewer{}, err
-	}
-	return withSnapshotViewer(ctx, read)
+	return snapshotViewerBy(ctx, func(caller model.Actor) (model.Viewer, error) {
+		return access.Resolve(asof.WithoutCut(ctx), q, caller)
+	})
 }
 
 func withSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context, model.Viewer, error) {
+	return snapshotViewerBy(ctx, func(model.Actor) (model.Viewer, error) { return read, nil })
+}
+
+func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (model.Viewer, error)) (context.Context, model.Viewer, error) {
 	lazy, ok := ctx.Value(requestViewerKey{}).(*lazyViewer)
 	if !ok {
 		return ctx, model.Viewer{}, errNoRequestViewer
@@ -154,6 +146,10 @@ func withSnapshotViewer(ctx context.Context, read model.Viewer) (context.Context
 	}
 	if lazy.held {
 		return ctx, lazy.viewer, nil
+	}
+	read, err := resolve(lazy.caller)
+	if err != nil {
+		return ctx, model.Viewer{}, err
 	}
 	next := &lazyViewer{caller: lazy.caller, viewer: read}
 	if listed := lazy.listed.Load(); listed != nil {

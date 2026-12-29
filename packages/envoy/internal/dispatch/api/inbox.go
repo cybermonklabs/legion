@@ -168,10 +168,12 @@ func shapeInboxAsks(reads []inboxAskRead, resolveRoute func(*askReach), reader *
 }
 
 func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project, assigneeMode, assigneeLogin string, trees bool, reader *displayTreeReader) ([]inboxAskRead, error) {
-	reads, err := s.readInboxSnapshot(ctx, caller, credential, project, assigneeMode, assigneeLogin, trees, reader, nil)
-	if routeLookupRefused(err) {
-		return s.readInboxSnapshot(ctx, caller, credential, project, assigneeMode, assigneeLogin, trees, reader, err)
-	}
+	var reads []inboxAskRead
+	err := againWithoutRefusedRoutes(func(routesRefused error) error {
+		var err error
+		reads, err = s.readInboxSnapshot(ctx, caller, credential, project, assigneeMode, assigneeLogin, trees, reader, routesRefused)
+		return err
+	})
 	return reads, err
 }
 

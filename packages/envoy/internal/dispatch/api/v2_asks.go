@@ -648,8 +648,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 	var threads *listedAskThreadRows
 	var asOf time.Time
 	ctx, trees := r.Context(), wantsDisplayTrees(r)
-	var routesRefused error
-	readSnapshot := func(tx pgx.Tx) error {
+	readSnapshot := func(tx pgx.Tx, routesRefused error) error {
 		read := read
 		var b pgx.Batch
 		readSnapshotTime := func(row pgx.Row) error {
@@ -705,12 +704,10 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		threads, err = s.readAsksV2Details(ctx, tx, who, rows, include.thread, trees, routesRefused)
 		return err
 	}
-	snapshot := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, snapshot, readSnapshot)
-	if routeLookupRefused(err) {
-		routesRefused = err
-		err = pgx.BeginTxFunc(ctx, s.deps.Store.Pool, snapshot, readSnapshot)
-	}
+	err := againWithoutRefusedRoutes(func(routesRefused error) error {
+		return pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+			func(tx pgx.Tx) error { return readSnapshot(tx, routesRefused) })
+	})
 	if err != nil && !threads.routeLookup().failed() {
 		s.writeHandlerError(w, r, err)
 		return

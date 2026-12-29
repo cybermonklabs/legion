@@ -352,7 +352,7 @@ func replyQuoteDescription(field, code string) string {
 }
 
 func commentQuoteDescription() string {
-	return replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A quote of a block that names an issue the writer may not see, which only a generated status comment has, is 400 INVALID_COMMENT."
+	return replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + " A quote of a block of a generated status comment that names an issue the writer may not see is 400 INVALID_COMMENT."
 }
 
 func blockIndexOwedDescription(what, naming string) string {
