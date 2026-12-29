@@ -1,13 +1,14 @@
 package api
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"slices"
+	"bytes"
+	"encoding/json"
+	"strconv"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
@@ -24,84 +25,136 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 		"linked_from": {},
 	}
 	names := map[string]string{}
+	wantNames := map[[2]string]string{{"issue", other.Key}: other.Title}
 	body := "It links dispatch://" + other.Key
 	for _, name := range []string{"first.md", "second.md", "third.md"} {
 		document := uploadDocument(t, handler, otherOwner, name, "A document the issue links to.\n").Artifact
 		body += " dispatch://" + other.Key + "/artifact/" + document.Slug
 		names[document.ID] = name
+		wantNames[[2]string{"artifact", document.ID}] = name
 		want["members"][[2]string{"artifact", document.ID}] = true
 		want["links"][[2]string{"artifact", document.ID}] = true
 	}
 	createReferenceAPIComment(t, handler, issue.Key, body+" here.")
-	for range 2 {
-		comment := createReferenceAPIComment(t, handler, other.Key, "It cites dispatch://"+issue.Key+" here.")
+	for _, day := range []string{"**Friday**", "*Monday*"} {
+		citingBody := "It cites dispatch://" + issue.Key + " on " + day + "."
+		comment := createReferenceAPIComment(t, handler, other.Key, citingBody)
 		want["linked_from"][[2]string{"comment", comment.ID}] = false
+		wantNames[[2]string{"comment", comment.ID}] = citingBody
 	}
 	citing := uploadDocument(t, handler, otherOwner, "cites.md", "It cites dispatch://"+issue.Key+" here.\n").Artifact
 	want["linked_from"][[2]string{"artifact", citing.ID}] = false
+	wantNames[[2]string{"artifact", citing.ID}] = "cites.md"
 
 	target := "/api/v2/issues/" + issue.Key + "/references"
-	read := func(t *testing.T, query string) (page[referenceRowV2], string) {
+	read := func(t *testing.T, query string, trees bool) (page[referenceRowV2], string) {
 		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodGet, target+query, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s%s: status=%d body=%s", target, query, response.Code, response.Body.String())
+		response := listRead(t, handler, target+query, listReadOptions{trees: trees})
+		tag := listETagOf(t, response, "GET "+target+query)
+		answer := decodeBody[page[referenceRowV2]](t, response)
+		raw := decodeBody[page[map[string]json.RawMessage]](t, response)
+		for index, row := range answer.Items {
+			node := [2]string{row.Node.Kind, row.Node.ID}
+			if name, held := wantNames[node]; !held || name == "" || row.Name != name {
+				t.Fatalf("GET %s%s (trees=%v): %s %s is named %q; want the stored name %q",
+					target, query, trees, node[0], node[1], row.Name, name)
+			}
+			if trees {
+				if row.NameTree == nil {
+					t.Fatalf("GET %s%s with trees: %s %s named %q carries no name_tree", target, query, node[0], node[1], row.Name)
+				}
+				got := sameShape(t, json.RawMessage(row.NameTree))
+				wantTree := sameShape(t, pmdoc.DisplayJSON(row.Name, pmdoc.DisplayLatest))
+				if !bytes.Equal(got, wantTree) {
+					t.Errorf("GET %s%s with trees: %s %s name_tree is\n\t%s\nwant the tree of %q\n\t%s",
+						target, query, node[0], node[1], got, row.Name, wantTree)
+				}
+			} else if tree, carried := raw.Items[index]["name_tree"]; carried {
+				t.Errorf("GET %s%s without trees: %s %s carries name_tree %s", target, query, node[0], node[1], tree)
+			}
+			if row.Artifact != nil {
+				document := row.Artifact
+				if document.ID != row.Node.ID || document.Name != names[document.ID] ||
+					document.IssueKey == nil || *document.IssueKey != other.Key || document.Project != "OPS" {
+					t.Fatalf("GET %s%s (trees=%v): %s %s carries artifact %+v; want its own document named %q, owned by %s in OPS",
+						target, query, trees, node[0], node[1], document, names[row.Node.ID], other.Key)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(raw.Items[index]["artifact"], &fields); err != nil {
+					t.Fatalf("decode GET %s%s artifact %s: %v", target, query, document.ID, err)
+				}
+				for _, field := range []string{"approval", "markdown", "markdown_tree", "asks"} {
+					if value, carried := fields[field]; carried {
+						t.Errorf("GET %s%s (trees=%v): artifact %s carries %s %s; want the cited document's metadata alone",
+							target, query, trees, document.ID, field, value)
+					}
+				}
+			}
 		}
-		return decodeBody[page[referenceRowV2]](t, response), response.Header().Get("ETag")
+		return answer, tag
 	}
 	etags := map[string]string{}
 	for _, relation := range []string{"members", "links", "linked_from"} {
 		t.Run(relation, func(t *testing.T) {
 			nodes := want[relation]
-			first, firstTag := read(t, "?relation="+relation+"&limit=2")
-			next, nextTag := read(t, "?relation="+relation+"&limit=2&offset=2")
-			if first.Total != len(nodes) || len(first.Items) != 2 || first.Limit != 2 ||
-				next.Total != len(nodes) || len(next.Items) != len(nodes)-2 || next.Offset != 2 {
-				t.Fatalf("%s pages: first total=%d items=%d limit=%d, next total=%d items=%d offset=%d; want %d rows paged 2 and %d",
-					relation, first.Total, len(first.Items), first.Limit, next.Total, len(next.Items), next.Offset, len(nodes), len(nodes)-2)
+			seen := map[bool]map[[2]string]bool{false: {}, true: {}}
+			for offset := 0; offset < len(nodes); offset += 2 {
+				query := "?relation=" + relation + "&limit=2&offset=" + strconv.Itoa(offset)
+				tags := map[bool]string{}
+				for _, trees := range []bool{false, true} {
+					answer, tag := read(t, query, trees)
+					if answer.Total != len(nodes) || answer.Limit != 2 || answer.Offset != offset ||
+						len(answer.Items) != min(2, len(nodes)-offset) {
+						t.Fatalf("%s (trees=%v) page: total=%d items=%d limit=%d offset=%d; want total=%d items=%d limit=2 offset=%d",
+							relation, trees, answer.Total, len(answer.Items), answer.Limit, answer.Offset,
+							len(nodes), min(2, len(nodes)-offset), offset)
+					}
+					for _, row := range answer.Items {
+						node := [2]string{row.Node.Kind, row.Node.ID}
+						if seen[trees][node] {
+							t.Fatalf("%s (trees=%v) answers %s %s on two pages", relation, trees, node[0], node[1])
+						}
+						seen[trees][node] = true
+						document, listed := nodes[node]
+						switch {
+						case !listed:
+							t.Fatalf("%s (trees=%v) answers %s %s, which the fixture does not put on it", relation, trees, node[0], node[1])
+						case document && (row.Artifact == nil || row.Artifact.ID != row.Node.ID):
+							t.Fatalf("%s (trees=%v) row %s %s carries artifact %+v; want the document's own row", relation, trees, node[0], node[1], row.Artifact)
+						case !document && row.Artifact != nil:
+							t.Fatalf("%s (trees=%v) row %s %s carries artifact %s; want null", relation, trees, node[0], node[1], row.Artifact.ID)
+						}
+					}
+					if owner, taken := etags[tag]; taken {
+						t.Fatalf("%s (trees=%v, offset=%d) answered the ETag %s that %s answered too", relation, trees, offset, tag, owner)
+					}
+					etags[tag] = relation
+					tags[trees] = tag
+					requireNotModified(t, listRead(t, handler, target+query, listReadOptions{trees: trees, etag: tag}), tag,
+						"GET "+target+query)
+				}
+				for _, trees := range []bool{false, true} {
+					response := listRead(t, handler, target+query, listReadOptions{trees: trees, etag: tags[!trees]})
+					if tag := listETagOf(t, response, "GET "+target+query+" with the other header variant's ETag"); tag != tags[trees] {
+						t.Errorf("%s (trees=%v, offset=%d) sent the other header variant's ETag answered %s; want %s",
+							relation, trees, offset, tag, tags[trees])
+					}
+				}
 			}
-			seen := map[[2]string]bool{}
-			for _, row := range slices.Concat(first.Items, next.Items) {
-				node := [2]string{row.Node.Kind, row.Node.ID}
-				if seen[node] {
-					t.Fatalf("%s answers %s %s on two pages", relation, node[0], node[1])
+			for _, trees := range []bool{false, true} {
+				if len(seen[trees]) != len(nodes) {
+					t.Fatalf("%s (trees=%v) paged %d distinct nodes; want all %d", relation, trees, len(seen[trees]), len(nodes))
 				}
-				seen[node] = true
-				document, listed := nodes[node]
-				switch {
-				case !listed:
-					t.Fatalf("%s answers %s %s, which the fixture does not put on it", relation, node[0], node[1])
-				case document && (row.Artifact == nil || row.Artifact.ID != row.Node.ID):
-					t.Fatalf("%s row %s %s carries artifact %+v; want the document's own row", relation, node[0], node[1], row.Artifact)
-				case !document && row.Artifact != nil:
-					t.Fatalf("%s row %s %s carries artifact %s; want null", relation, node[0], node[1], row.Artifact.ID)
-				}
-			}
-			for _, tag := range []string{firstTag, nextTag} {
-				if tag == "" {
-					t.Fatalf("%s answered a page with no ETag", relation)
-				}
-				if owner, taken := etags[tag]; taken {
-					t.Fatalf("%s answered the ETag %s that %s answered too", relation, tag, owner)
-				}
-				etags[tag] = relation
-			}
-			request := newDispatchRequest(t, http.MethodGet, target+"?relation="+relation+"&limit=2", nil, "alice")
-			request.Header.Set("If-None-Match", firstTag)
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			if response.Code != http.StatusNotModified {
-				t.Fatalf("%s's first page sent its own ETag answered %d, want 304", relation, response.Code)
 			}
 		})
 	}
-	if plain, plainTag := read(t, "?limit=2"); plain.Total != len(want["members"]) || etags[plainTag] != "members" {
+	if plain, plainTag := read(t, "?limit=2", false); plain.Total != len(want["members"]) || etags[plainTag] != "members" {
 		t.Fatalf("a read naming no relation answered total=%d under the ETag of %q; want members' first page", plain.Total, etags[plainTag])
 	}
 
 	firstPage, secondPage := "?relation=members&limit=2", "?relation=members&limit=2&offset=2"
-	first, firstTag := read(t, firstPage)
-	_, secondTag := read(t, secondPage)
+	first, firstTag := read(t, firstPage, false)
+	_, secondTag := read(t, secondPage, false)
 	var name string
 	if len(first.Items) > 0 {
 		name = names[first.Items[0].Node.ID]
@@ -110,10 +163,10 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 		t.Fatalf("members' first page answered %+v; want it to begin with a document the issue links to", first.Items)
 	}
 	uploadDocument(t, handler, otherOwner, name, "A document the issue links to, written again.\n")
-	if _, tag := read(t, firstPage); tag == firstTag {
+	if _, tag := read(t, firstPage, false); tag == firstTag {
 		t.Fatalf("members' first page kept the ETag %s after a new version of %s, a document it holds", firstTag, name)
 	}
-	if _, tag := read(t, secondPage); tag != secondTag {
+	if _, tag := read(t, secondPage, false); tag != secondTag {
 		t.Fatalf("members' second page moved its ETag from %s to %s after a new version of %s, a document it does not hold", secondTag, tag, name)
 	}
 }

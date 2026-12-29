@@ -892,9 +892,14 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
 //
 // TargetNames answers no node who's viewer may not read (nodeKind.access): such a target answers
-// as an address no node holds.
+// as an address no node holds. A project that a generated status comment names, and that who's
+// viewer may not read, is hidden before Name is cut.
+//
+// Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
+// starts with is its first character and no byte order mark.
 type TargetName struct {
 	Name         string
+	Piece        bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -945,7 +950,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -984,7 +989,8 @@ type TargetNode struct {
 // kind, not per target.
 //
 // It answers no node who's viewer may not read (nodeKind.access): such a target answers as an
-// address no node holds.
+// address no node holds. A project that a generated status comment names, and that who's viewer may
+// not read, is hidden before the name is cut.
 func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetNode, error) {
 	nodes, err := resolveTargets(ctx, q, who, false, targets)
 	if err != nil {
@@ -1164,6 +1170,7 @@ type resolvedNode struct {
 	askPart      string
 	documentName string
 	status       string
+	piece        bool
 	uncutBlock   bool
 }
 

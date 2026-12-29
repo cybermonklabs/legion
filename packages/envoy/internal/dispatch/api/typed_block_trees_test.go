@@ -531,18 +531,28 @@ func TestTheReferenceTargetsReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(
 	placed := uploadBlocksInContainers(t, handler, database, issue.Key, "kittiwake", blocksInContainers("kittiwake"))
 	requireAmbiguousBlocks(t, handler, database, placed)
 
-	read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler,
-		referenceTargetsOf(slices.Concat(placed.blocks, placed.twins)...), true)).Targets
-	if len(read) != 2*len(placed.rows) {
-		t.Fatalf("the read answered %d members, want one for each of the %d blocks and one for each twin", len(read), len(placed.rows))
-	}
-	for index, row := range placed.rows {
-		member, twin := read[index], read[len(placed.rows)+index]
-		if member.TextTree == nil || twin.TextTree == nil {
-			t.Fatalf("%s: the members %#v and %#v, want each with a text_tree", row.name, member, twin)
-		}
-		t.Run(row.name, func(t *testing.T) {
-			requireTreeWithoutPrefix(t, "the member's text_tree", row, json.RawMessage(member.TextTree), json.RawMessage(twin.TextTree), true)
+	for _, state := range []string{"ready", "rebuild-marked"} {
+		t.Run(state, func(t *testing.T) {
+			if state == "rebuild-marked" {
+				seedExec(t, database, "mark documents for a block index rebuild", refs.RebuildMarkStatement, refs.BlockIndexMarkingRule)
+				if indexed := blockIndexVersion(t, database, placed.document.ID); indexed != nil {
+					t.Fatalf("the rebuild mark left the block index at version %d, want no version", *indexed)
+				}
+			}
+			read := decodeBody[displaymodel.ReferenceTargets](t, treesRequest(t, handler,
+				referenceTargetsOf(slices.Concat(placed.blocks, placed.twins)...), true)).Targets
+			if len(read) != 2*len(placed.rows) {
+				t.Fatalf("the read answered %d members, want one for each of the %d blocks and one for each twin", len(read), len(placed.rows))
+			}
+			for index, row := range placed.rows {
+				member, twin := read[index], read[len(placed.rows)+index]
+				if member.TextTree == nil || twin.TextTree == nil {
+					t.Fatalf("%s: the members %#v and %#v, want each with a text_tree", row.name, member, twin)
+				}
+				t.Run(row.name, func(t *testing.T) {
+					requireTreeWithoutPrefix(t, "the member's text_tree", row, json.RawMessage(member.TextTree), json.RawMessage(twin.TextTree), true)
+				})
+			}
 		})
 	}
 }

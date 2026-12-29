@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -34,19 +35,20 @@ type decisionEntry struct {
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
-	Question     *string                             `json:"question"`
-	Options      []askOptionRead                     `json:"options"`
-	Urgency      *string                             `json:"urgency"`
-	Multiple     *bool                               `json:"multiple"`
-	AnswerState  *string                             `json:"answer_state"`
-	Answer       *string                             `json:"answer"`
-	AnswerTree   displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
-	Selected     []string                            `json:"selected"`
-	AnsweredBy   *string                             `json:"answered_by"`
-	AnsweredAt   *time.Time                          `json:"answered_at"`
-	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
-	Declined     bool                                `json:"declined"`
-	DeclinedNote *string                             `json:"declined_note"`
+	Question      *string                             `json:"question"`
+	Options       []askOptionRead                     `json:"options"`
+	Urgency       *string                             `json:"urgency"`
+	Multiple      *bool                               `json:"multiple"`
+	AnswerState   *string                             `json:"answer_state"`
+	Answer        *string                             `json:"answer"`
+	AnswerTree    displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
+	Selected      []string                            `json:"selected"`
+	SelectedTrees []displaymodel.DisplayTree          `json:"selected_trees,omitempty"`
+	AnsweredBy    *string                             `json:"answered_by"`
+	AnsweredAt    *time.Time                          `json:"answered_at"`
+	Resolution    *displaymodel.AskResolutionWithTree `json:"resolution"`
+	Declined      bool                                `json:"declined"`
+	DeclinedNote  *string                             `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -54,14 +56,14 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                 `json:"replaced"`
-	Kept           *model.DecisionKeep  `json:"kept"`
-	WaitingReview  bool                 `json:"waiting_review"`
-	ChangedVersion int                  `json:"changed_version"`
-	ChangedAt      *time.Time           `json:"changed_at"`
-	Shaped         []model.DecisionLink `json:"shaped"`
-	FromAsk        []string             `json:"from_ask"`
-	Readings       []decisionReading    `json:"readings"`
+	Replaced       bool                        `json:"replaced"`
+	Kept           *model.DecisionKeep         `json:"kept"`
+	WaitingReview  bool                        `json:"waiting_review"`
+	ChangedVersion int                         `json:"changed_version"`
+	ChangedAt      *time.Time                  `json:"changed_at"`
+	Shaped         []displaymodel.DecisionLink `json:"shaped"`
+	FromAsk        []string                    `json:"from_ask"`
+	Readings       []decisionReading           `json:"readings"`
 	model.NamedDocument
 
 	openedAt time.Time
@@ -86,12 +88,13 @@ type decisionEntryDocument struct {
 }
 
 type decisionReading struct {
-	Node       decisionEntryNode  `json:"node"`
-	State      string             `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
-	ArtifactID *string            `json:"artifact_id"`
-	BlockID    string             `json:"block_id"`
-	Text       *string            `json:"text"`
-	AuthoredBy *decisionEntryNode `json:"authored_by"`
+	Node       decisionEntryNode        `json:"node"`
+	State      string                   `json:"state,omitempty" enum:"live,gone,proposed,settled,overtaken"`
+	ArtifactID *string                  `json:"artifact_id"`
+	BlockID    string                   `json:"block_id"`
+	Text       *string                  `json:"text"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	AuthoredBy *decisionEntryNode       `json:"authored_by"`
 }
 
 var entryFactKinds = []string{
@@ -355,12 +358,32 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			compatNodes = append(compatNodes, entry.Node)
 		}
 	}
-	called := s.entryFootnotes(ctx, entries, reader)
+	called, prefixes, err := s.entryBlockSources(ctx, entries, reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
+	}
 	for index := range entries {
 		entry := &entries[index]
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
 		registerAskTexts(reader, entry.askContent(), entry.treeField)
+		registerSelectedLabels(reader, entry.Selected, &entry.SelectedTrees)
+		for at := range entry.Readings {
+			reading := &entry.Readings[at]
+			source := called[reading.Node]
+			source.piece = true
+			registerBlockTree(reader, pmdoc.DisplayLatest, &reading.TextTree, withoutPrefix(deref(reading.Text), prefixes[reading.Node]), source)
+		}
 	}
+	shapeBuilt(reader != nil, func(cuts *displayTreeReader) {
+		for _, entry := range entries {
+			for at := range entry.Shaped {
+				to := &entry.Shaped[at].To
+				source := called[linkedNode(entry.Shaped[at])]
+				source.piece = true
+				registerBlockTree(cuts, pmdoc.DisplayLatest, &to.TextTree, to.Text, source)
+			}
+		}
+	})
 	// kept for one release: compat-objects
 	for index := range decisions {
 		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
@@ -368,32 +391,77 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
+func linkedNode(link displaymodel.DecisionLink) decisionEntryNode {
+	return decisionEntryNode{Kind: link.To.Kind, ID: link.To.ID}
+}
+
+func (s *server) entryBlockSources(
+	ctx context.Context, entries []decisionEntry, reader *displayTreeReader,
+) (map[decisionEntryNode]blockTreeSource, map[decisionEntryNode]string, error) {
 	if reader == nil {
-		return nil
+		return nil, nil, nil
+	}
+	var readings []decisionEntryNode
+	var blocks []refs.DocumentBlock
+	var wholes []string
+	for _, entry := range entries {
+		for _, reading := range entry.Readings {
+			if reading.ArtifactID == nil || reading.Text == nil {
+				continue
+			}
+			readings = append(readings, reading.Node)
+			blocks = append(blocks, refs.DocumentBlock{ArtifactID: *reading.ArtifactID, BlockID: reading.BlockID})
+			wholes = append(wholes, *reading.Text)
+		}
+	}
+	placements, err := s.documentBlockPlacements(ctx, blocks, wholes)
+	if err != nil {
+		return nil, nil, err
 	}
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]drawnText
-	for _, entry := range entries {
-		if entry.Document == nil || !strings.Contains(entry.Text, "[^") {
-			continue
+	hold := func(node decisionEntryNode, text drawnText) {
+		if _, held := texts[node]; held || !text.ambiguous && !text.unplaced && !strings.Contains(text.text, "[^") {
+			return
 		}
 		if texts == nil {
 			texts = map[decisionEntryNode]drawnText{}
 		}
-		keys = append(keys, entry.Node)
-		texts[entry.Node] = drawnText{
-			block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
-			text:  entry.Text,
+		keys = append(keys, node)
+		texts[node] = text
+	}
+	for _, entry := range entries {
+		if entry.Document != nil {
+			hold(entry.Node, drawnText{
+				block: refs.DocumentBlock{ArtifactID: entry.Document.ArtifactID, BlockID: entry.Document.BlockID},
+				text:  entry.Text,
+			})
+		}
+	}
+	prefixes := make(map[decisionEntryNode]string, len(readings))
+	for at, node := range readings {
+		placement := placements[at]
+		prefixes[node] = placement.prefix
+		hold(node, drawnText{block: blocks[at], text: wholes[at], ambiguous: placement.ambiguous, unplaced: placement.unplaced})
+	}
+	for _, entry := range entries {
+		for _, link := range entry.Shaped {
+			if link.ToArtifactID != "" {
+				hold(linkedNode(link), drawnText{
+					block: refs.DocumentBlock{ArtifactID: link.ToArtifactID, BlockID: link.To.BlockID},
+					text:  link.To.Text,
+				})
+			}
 		}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, prefixes, nil
 	}
 	var budget footnoteDocuments
-	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &budget)
+	called, placed := calledFootnotes(ctx, s, keys, texts, 0, &budget)
 	budget.warnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
-	return called
+	maps.Copy(prefixes, placed)
+	return called, prefixes, nil
 }
 
 // kept for one release: compat-objects

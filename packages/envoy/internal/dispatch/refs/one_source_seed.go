@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -38,15 +39,15 @@ import (
 //     is `~~~`, and an indented block is four columns of indentation, which is four spaces in a
 //     row or a tab, a tab reaching the next four-column stop. Four spaces after any other
 //     character open nothing.
-//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key's
-//     shape (an uppercase letter, one to nine uppercase letters or digits, `-` and a digit from
-//     1) or `#` and a block-id character, standing where a candidate may start, which is never
-//     after an ASCII letter or digit (mentionStart). A key need not name an issue here: one the
-//     resolver finds today may have been written when it named none, and the reverse.
+//   - OneSourceBareToken: what every bare candidate of mentions.Mentions holds, an issue key
+//     (keyshape.IssueKeyShape) or `#` and a block-id character, standing where a candidate may start,
+//     which is never after an ASCII letter or digit (mentionStart). A key need not name an issue
+//     here: one the resolver finds today may have been written when it named none, and the reverse.
 //   - OneSourceJSONCodeMarker and OneSourceJSONBareToken: the same of an ask's text, read as its
 //     question followed by the JSON text of its options and answer, where each part's text starts
-//     after a `"`, a line feed is written `\n` and a tab `\t`, and a candidate may follow an
-//     escape, so the token stands anywhere.
+//     after a `"`, a line feed is written `\n` and a tab `\t`, a footnote label may carry JSON
+//     escapes such as `\"` or `\\`, and a candidate may follow an escape, so the token stands
+//     anywhere.
 //   - OneSourceAskOpener: a document's markdown that can hold an old ask opener's answer, the two
 //     tests DocumentIndexed makes before it scans any block. Any reference written in an opener's
 //     answer moves, an address included, so it is not narrowed by a token.
@@ -57,11 +58,14 @@ import (
 // its code can move its edges, and it is parsed as any other ask is.
 // kept for one release: one-source-ref-repair
 const (
-	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^[^]\\n]*\\]:)*( {4}|\\t|~~~)'"
-	OneSourceBareToken      = "'(^|[^A-Za-z0-9])([A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-])'"
-	OneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^[^]\"]*\\]:)*( {4}|\\\\t|~~~)'"
-	OneSourceJSONBareToken  = "'[A-Z][A-Z0-9]{1,9}-[1-9]|#[A-Za-z0-9_-]'"
+	OneSourceCodeMarker     = "'`|(^|\\n)\\ufeff?([ \\t>*+.)0-9-]|\\[\\^([^]\\\\\\n]|\\\\[^\\n])*\\]:)*( {4}|\\t|~~~)'"
+	OneSourceJSONCodeMarker = "'`|(\"|\\\\n)\\ufeff?([ >*+.)0-9-]|\\\\t|\\[\\^([^]\"\\\\]|\\\\.|\\\\\\\\\\])*\\]:)*( {4}|\\\\t|~~~)'"
 	OneSourceAskOpener      = "strpos(%[1]s, ':::') > 0 and (strpos(%[1]s, 'selected=') > 0 or strpos(%[1]s, 'answer=') > 0)"
+)
+
+const (
+	OneSourceBareToken     = "'(^|[^A-Za-z0-9])(" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-])'"
+	OneSourceJSONBareToken = "'" + keyshape.IssueKeyShape + "|#[A-Za-z0-9_-]'"
 )
 
 // OneSourceCodeOwed is the code rule's test of the text column holds: a code marker and a bare
@@ -316,7 +320,7 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("begin a one source seed batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var batch OneSourceSeedBatch
 	var after *string
 	switch err := tx.QueryRow(ctx, oneSourceSeedCursorQuery).Scan(&batch.Kind, &after); {
