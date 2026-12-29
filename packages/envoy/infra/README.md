@@ -29,7 +29,7 @@ Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a 
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack, read-only, before a barrier capture or a layout step.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
-- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks check-read`: check, before an owner-serves file names an owner, that the turn-on read's credential reaches the owner's Deployment and is refused another.
+- <a name="envoy-infra-fanout"></a>[`envoy-infra fanout marks`](docs/fanout-marks.md): end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
