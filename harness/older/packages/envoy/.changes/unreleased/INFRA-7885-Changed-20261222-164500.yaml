@@ -1,0 +1,31 @@
+kind: Changed
+body: |-
+  A GET of the GitHub App client that GitHub answered `200` with an `ETag` is kept in one cache
+  in the process unless its body exceeds 1 MiB, even when the reader accepts a larger body. The cache holds a
+  sixteenth of the memory the process may use and at least 64 MiB. The next GET of the same URL,
+  `Accept` header and scope sends `If-None-Match`, so an unchanged head, branch or check-run list
+  is a `304`, which GitHub charges no rate-limit point for. The rate
+  counter counts no `304`, and the request observer records it as the `304` it was. A `304` whose
+  own `ETag` selects the cached answer under RFC 9111 §4.3.4 updates the kept headers and validator
+  under the same byte bound, without overwriting a newer answer or restoring an evicted entry when
+  validation finishes late. Readers that page by GitHub's `Link` header stay complete when a `304`
+  carries no `Link`: comments, close events, commit listings and comparisons, pull-request files,
+  commit-pull listings, annotations and App installations check the page after
+  a full replayed page, and keep their page caps. Other readers need no extra probe: growth changes
+  each page's total count, or puts the new items on the first page of a newest-first list.
+  An empty continuation probe preserves a commit list's
+  first-page head proof while still counting as a request, so a repeated list of exactly 100
+  commits completes attribution without an unnecessary comparison; for an unmerged pull request,
+  a later page with commits still requires the head-specific comparison. The GitHub proxy and
+  the merge window's branch rules, whose callers keep their own validators, the merge-group
+  cancel's repository reads and run listings, the delivery reconcile's current-window run listing,
+  and the verify loop's named-pull currentness reads stay unconditional. Their installation and grant
+  lookups, and the scoped token's repository proof, revalidate kept answers independently of
+  the outer read's exemption. Every App client of the process keeps its answers in the one cache. The rate
+  reading's core reads are conditional too and read the core counter off a `304`'s own
+  rate-limit headers; only its `GET /rate_limit`, which GitHub does not count, stays
+  unconditional. The process logs `msg="github conditional reads"` with `not_modified` and
+  `kept_bytes`.
+time: 2026-12-22T16:45:00Z
+custom:
+    Issue: INFRA-7885

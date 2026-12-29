@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A `legion` label put on a triage root while the daemon runs reaches
+  admission again: a person's label queues that person's hand-over, and the
+  daemon writes the root's `todo` once; a session's label, or another label
+  change on a root a session labelled, tells the controller to triage it. A
+  boot's listing does not queue the hand-over a second time.
+time: 2026-12-28T10:52:07Z
+custom:
+    Issue: INFRA-3570

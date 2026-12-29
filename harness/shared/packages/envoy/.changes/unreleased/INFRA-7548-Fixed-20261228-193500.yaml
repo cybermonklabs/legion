@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  No command prints a part of the password of a `DATABASE_URL` that it cannot use. Three forms did:
+
+  - `envoy-dispatch census --store` quoted a mistyped URL whole.
+  - With a password that is not valid UTF-8, such as `ab%ffcd` whose `%` nobody wrote as `%25`, the server
+    and every command that could not connect ended in a panic that quoted the password.
+  - With `postgres://db:5432?password=ab@cd`, the part after the `@` was printed as the host. Such a URL is
+    refused now, and so is one whose user name or password itself holds `?password=`: write that `?` as `%3F`.
+time: 2026-12-28T19:35:00Z
+custom:
+  Issue: INFRA-7548

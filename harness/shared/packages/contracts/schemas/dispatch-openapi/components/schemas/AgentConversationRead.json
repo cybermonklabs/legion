@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "message": {
+      "$ref": "#/components/schemas/AgentConversationMessage"
+    },
+    "replies": {
+      "items": {
+        "$ref": "#/components/schemas/AgentConversationMessage"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "unread": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "message",
+    "replies"
+  ],
+  "type": "object"
+}

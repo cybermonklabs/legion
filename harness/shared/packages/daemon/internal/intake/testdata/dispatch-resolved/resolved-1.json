@@ -1,0 +1,147 @@
+[
+  {
+    "id": 56,
+    "issue_key": "ACME-12",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 1,
+    "type": "issue.created",
+    "actor": {
+      "kind": "user",
+      "id": "alice"
+    },
+    "notify": true,
+    "created_at": "2026-11-27T19:11:29.069867Z",
+    "payload": {
+      "key": "ACME-12",
+      "rank": "f",
+      "claim": null,
+      "labels": [],
+      "number": 12,
+      "parent": "ACME-7",
+      "status": "triage",
+      "changed": [
+        "title",
+        "status",
+        "rank",
+        "resolved_priority",
+        "priority_from",
+        "assignee",
+        "parent",
+        "repo"
+      ],
+      "project": "ACME",
+      "last_seq": 1,
+      "priority": null,
+      "ancestors": ["ACME-7", "OTHER-5"],
+      "closed_at": null,
+      "blocked_by": [],
+      "created_at": "2026-11-27T19:11:29.069867Z",
+      "updated_at": "2026-11-27T19:11:29.069867Z",
+      "priority_from": "OTHER-5",
+      "resolved_priority": 1
+    }
+  },
+  {
+    "id": 57,
+    "issue_key": "ACME-12",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 2,
+    "type": "issue.updated",
+    "actor": {
+      "kind": "user",
+      "id": "alice"
+    },
+    "notify": true,
+    "created_at": "2026-11-27T19:11:29.140762Z",
+    "payload": {
+      "key": "ACME-12",
+      "rank": "f",
+      "claim": null,
+      "labels": [],
+      "number": 12,
+      "parent": "ACME-7",
+      "status": "todo",
+      "changed": ["status"],
+      "project": "ACME",
+      "last_seq": 2,
+      "priority": null,
+      "ancestors": ["ACME-7", "OTHER-5"],
+      "closed_at": null,
+      "blocked_by": [],
+      "created_at": "2026-11-27T19:11:29.069867Z",
+      "updated_at": "2026-11-27T19:11:29.144044Z",
+      "priority_from": "OTHER-5",
+      "resolved_priority": 1
+    }
+  },
+  {
+    "id": 59,
+    "issue_key": "ACME-12",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 3,
+    "type": "issue.updated",
+    "actor": {
+      "kind": "session",
+      "id": "legion-daemon:ACME"
+    },
+    "notify": false,
+    "created_at": "2026-11-27T19:11:29.252061Z",
+    "payload": {
+      "key": "ACME-12",
+      "rank": "f",
+      "claim": null,
+      "labels": [],
+      "number": 12,
+      "parent": "ACME-7",
+      "status": "in_progress",
+      "changed": ["status"],
+      "project": "ACME",
+      "last_seq": 3,
+      "priority": null,
+      "ancestors": ["ACME-7", "OTHER-5"],
+      "closed_at": null,
+      "blocked_by": [],
+      "created_at": "2026-11-27T19:11:29.069867Z",
+      "updated_at": "2026-11-27T19:11:29.257038Z",
+      "priority_from": "OTHER-5",
+      "resolved_priority": 1
+    }
+  },
+  {
+    "id": 61,
+    "issue_key": "ACME-12",
+    "artifact_id": null,
+    "project": "ACME",
+    "seq": 4,
+    "type": "issue.closed",
+    "actor": {
+      "kind": "session",
+      "id": "00000000-0000-7000-8000-000000000003"
+    },
+    "notify": false,
+    "created_at": "2026-11-27T19:11:29.293206Z",
+    "payload": {
+      "key": "ACME-12",
+      "rank": "f",
+      "claim": null,
+      "labels": [],
+      "number": 12,
+      "parent": "ACME-7",
+      "status": "done",
+      "changed": ["status", "closed_at"],
+      "project": "ACME",
+      "last_seq": 4,
+      "priority": null,
+      "ancestors": ["ACME-7", "OTHER-5"],
+      "closed_at": "2026-11-27T19:11:29.293206Z",
+      "blocked_by": [],
+      "created_at": "2026-11-27T19:11:29.069867Z",
+      "updated_at": "2026-11-27T19:11:29.298729Z",
+      "priority_from": "OTHER-5",
+      "resolved_priority": 1
+    }
+  }
+]

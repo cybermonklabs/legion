@@ -1,0 +1,1 @@
+{"schemaVersion":1,"runId":"9007199254740993","attempt":"2","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reading":null,"reason":{"code":"hold_unreadable","message":"broker effective hold metadata is inconsistent with the stored row"}}

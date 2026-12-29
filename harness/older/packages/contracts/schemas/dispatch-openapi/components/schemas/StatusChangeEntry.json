@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "issue": {
+      "$ref": "#/components/schemas/Issue"
+    },
+    "key": {
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "previous_last_seq": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "status",
+    "parent",
+    "previous_last_seq"
+  ],
+  "type": "object"
+}

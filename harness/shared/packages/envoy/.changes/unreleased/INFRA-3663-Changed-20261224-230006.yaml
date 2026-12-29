@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  Dispatch's architecture import keeps in the database, not in process memory, the architecture
+  tree whose notes the latest sync refused: a note that does not parse, or a note or the set over
+  its size limit. A later sync of the unchanged tree by any process of the same release, a
+  restarted one or one the import's lease moved to included, records the same failure without
+  reading the notes; a process of another release reads them once again. While a process runs the
+  delivery intake, the five-minute import no longer reads such a source at all, where before it
+  read its head and architecture listing at every pass: the next push of its branch imports it. A
+  push the delivery intake hands to the import now marks each of its sources for the next pass in
+  the database before the intake acknowledges it, and the import that covers it clears the mark,
+  so a push a process received and did not import, because the process stopped or was killed or
+  the import failed, is imported by the next pass of any process, which reads the head and listing
+  and none of the unchanged notes. A push whose mark the database refuses is handed back to NATS,
+  as a failed read of the sources was. A push that never reaches the import, because the
+  delivery durable lost it or the intake gave up handing it over, leaves such a source as it is
+  until its next push or a Refresh (`dispatch architecture-sync`). `last_error`, the
+  `architecture.sync_failed` event and the warning log show the failure as before.
+time: 2026-12-24T23:00:06Z
+custom:
+  Issue: INFRA-3663

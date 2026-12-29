@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The daemon can send its role messages through the Envoy role service and ask that service who holds a role.
+  `role_service: true` in `legion.yaml` turns both on. Without it, both go to the Envoy listener, as before.
+  It needs `dispatch_url`, `scoped_nats_intake: true` and the daemon's own NATS service token, and the daemon refuses to start without one of them.
+  The state topic, the worker topic and direct messages to a session stay with the listener. The daemon never tries the other side after a call that failed.
+  A message refused for a fault of the setup waits. After an hour the alert `role_send_forbidden_caller`, `role_send_topic_not_in_project` or `role_send_unreadable_request` names the fault, how many roles wait and the oldest of them. It closes once nothing waits for it.
+  Where the role service has decided nothing about a message for 15 minutes, because it does not answer, its answer cannot be read or it says `unavailable`, the alert `role_send_undecided` opens.
+  A session that the role service has given up (`gone`) does not stand in the way of a clear.
+  The worker image carries the label `org.cybermonklabs.envoy.role-rules` with the value 2, which says that its daemon does all of this and reads its stored notices. `legion version --role-rules` prints the value, and the image's build fails where the two differ.
+  `docs/rollbacks/20261228153357_role_epochs.md` gives the order in which the keys leave `legion.yaml` before a rollback.
+time: 2026-12-28T20:00:00Z
+custom:
+  Issue: INFRA-8526

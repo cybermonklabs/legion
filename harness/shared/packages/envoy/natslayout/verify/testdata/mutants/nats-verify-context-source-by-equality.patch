@@ -1,0 +1,20 @@
+# nats-verify-context-source-by-equality: the context-source crossing is compared for equality, so an export wider than one of its rows passes the verifier and the render's check.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/context-source-wider-subject-to-clients
+# must fail: TestTheVerifierRefuses/context-source-any-reset-to-fanout
+# must fail: TestTheVerifierRefuses/context-source-any-info-to-fanout
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/wider-subject/into-clients
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/any-reset/into-clients
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/context-source/any-info/into-clients
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -831,7 +831,7 @@
+ 		return false
+ 	}
+ 	return slices.ContainsFunc(rows, func(row string) bool {
+-		return row == subject || (step == natslayout.StepContainment && !natsgrant.OverlapsFlowControlForm(row) && natsgrant.SubjectsOverlap(row, subject))
++		return row == subject
+ 	})
+ }
+ 

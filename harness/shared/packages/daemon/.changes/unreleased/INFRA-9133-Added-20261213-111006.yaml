@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  An architect can assign a pull request at an exact head to an existing reviewer on its issue tree.
+  The reviewer can submit a review against that assignment. Recording an assignment does not start
+  or retry a reviewer.
+
+  `POST /legion/v1/reviews/assign` records one assignment per issue in `review_assignments`. The
+  assignment is bound to the issue's generation, its tree's run, and the issue's own pull request.
+  A later assignment replaces it. A repository rename updates the assignment to the new name.
+  The route requires a grant from the tree's architect and verifies the requested pull request and
+  head against GitHub.
+time: 2026-12-13T11:10:06.879587630Z
+custom:
+    Issue: INFRA-9133

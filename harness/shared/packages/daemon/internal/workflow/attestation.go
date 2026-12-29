@@ -1,0 +1,517 @@
+package workflow
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+func evidenceOf(evidence []record.Attestation, task, attester string, position int) (record.Attestation, bool) {
+	for _, a := range evidence {
+		if a.Task == task && a.Attester == attester && a.Position == position {
+			return a, true
+		}
+	}
+	return record.Attestation{}, false
+}
+
+func attesterCovered(stored *record.StoredPlan, attester, task string, evidence []record.Attestation, onMain map[string]bool) bool {
+	for _, step := range stored.Steps[attester] {
+		for _, id := range stored.AttestedInputs(attester, step.Position) {
+			input, _ := stored.TaskOf(id)
+			a, ok := evidenceOf(evidence, id, attester, step.Position)
+			covers := a.Verdict == "pass" || a.Verdict == "fail" && id != task && onMain[id]
+			if !ok || input.PassedHead == "" || id != attester && !stored.ReadyToAttest(input) ||
+				a.SourceHead != input.PassedHead || !covers || a.ReadHead == "" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func taskAttested(stored *record.StoredPlan, task string, evidence []record.Attestation, onMain map[string]bool) bool {
+	required := map[string]bool{task: true}
+	beforeDelivery := stored.TaskMerges(task) && !onMain[task]
+	for grew := true; grew; {
+		grew = false
+		for _, attester := range stored.Tasks {
+			if !slices.ContainsFunc(stored.Steps[attester.Task], record.AttestingStep) {
+				continue
+			}
+			inputs := []string{attester.Task}
+			if !stored.Implements(attester.Task) {
+				inputs = stored.ImplementationInputs(attester.Task)
+			}
+			if !slices.ContainsFunc(inputs, func(id string) bool { return required[id] }) {
+				continue
+			}
+			if beforeDelivery && stored.WaitsForDelivery(attester.Task, task) {
+				continue
+			}
+			if !attesterCovered(stored, attester.Task, task, evidence, onMain) {
+				return false
+			}
+			for _, id := range inputs {
+				if !required[id] {
+					required[id], grew = true, true
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (e *Engine) onMainTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan) (map[string]bool, error) {
+	on := make(map[string]bool, len(stored.Tasks))
+	for _, task := range stored.Tasks {
+		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		if err != nil {
+			return nil, err
+		}
+		on[task.Task] = merged
+	}
+	return on, nil
+}
+
+func joinedCurrent(stored *record.StoredPlan, task record.PlanTask) bool {
+	inputs, ready := stored.JoinInputs(task.Task)
+	if !ready {
+		return false
+	}
+	for id, head := range inputs {
+		if task.JoinedInputs[id] != head && task.JoinedHead != head {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) finishAttested(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	for {
+		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+		if err != nil || stored == nil || !stored.TaskAttestations {
+			return err
+		}
+		evidence, err := e.store.Attestations(ctx, tx, issue.Key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		changed := false
+		onMain, err := e.onMainTasks(ctx, tx, issue, stored)
+		if err != nil {
+			return err
+		}
+		if err := e.tellAttestedHeads(ctx, tx, issue, stored, evidence); err != nil {
+			return err
+		}
+		for _, task := range stored.Tasks {
+			if task.State != record.TaskPassed || !joinedCurrent(stored, task) ||
+				!taskAttested(stored, task.Task, evidence, onMain) ||
+				!attesterCovered(stored, task.Task, task.Task, evidence, onMain) {
+				continue
+			}
+			done, err := e.inputsDone(ctx, tx, issue, stored, task)
+			if err != nil {
+				return err
+			}
+			if !done {
+				continue
+			}
+			s, _ := scopeOn(issue, stored, task.Task)
+			if err := e.moveTask(ctx, tx, &s, phase.Done, task.Place, record.TaskDone); err != nil {
+				return err
+			}
+			if _, err := e.putScope(ctx, tx, &s); err != nil {
+				return err
+			}
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+	}
+}
+
+func failedInputs(stored *record.StoredPlan, task record.PlanTask, position int, entry int64, evidence []record.Attestation) []string {
+	var failed []string
+	for _, id := range stored.AttestedInputs(task.Task, position) {
+		a, ok := evidenceOf(evidence, id, task.Task, position)
+		if ok && a.Verdict == "fail" && a.Entry == entry && a.Attempt == task.JoinAttempt {
+			failed = append(failed, id)
+		}
+	}
+	return failed
+}
+
+func (e *Engine) returnAttested(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow, joinedReports ...[]record.PhaseRow) error {
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return err
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	var reports []record.PhaseRow
+	if len(joinedReports) > 0 {
+		reports = joinedReports[0]
+	}
+	if reports == nil {
+		reports = []record.PhaseRow{row}
+	}
+	type failedReport struct {
+		position int
+		row      record.PhaseRow
+		evidence record.Attestation
+	}
+	failed := make(map[string]failedReport)
+	var failedOrder []string
+	for _, report := range reports {
+		position := task.Place.Position
+		if report.StepTask == task.Task && report.StepPlace > 0 {
+			position = report.StepPlace
+		}
+		run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, report.Role)
+		if err != nil {
+			return err
+		}
+		for _, id := range failedInputs(s.plan, task, position, run.Entry.Entry, evidence) {
+			if _, exists := failed[id]; exists {
+				continue
+			}
+			a, _ := evidenceOf(evidence, id, task.Task, position)
+			failed[id] = failedReport{position: position, row: report, evidence: a}
+			failedOrder = append(failedOrder, id)
+		}
+	}
+	if len(failedOrder) == 0 {
+		return fmt.Errorf("return inputs of task %s: the failure identifies no failed input", task.Task)
+	}
+	if err := e.waitAttestation(ctx, tx, s, trigger, row); err != nil {
+		return err
+	}
+	var joinedText string
+	if len(reports) > 1 {
+		var text strings.Builder
+		for _, report := range reports {
+			text.WriteString(attestationReport(s.issue, report))
+		}
+		joinedText = text.String()
+	}
+	reportText := func(row record.PhaseRow) string {
+		if joinedText != "" {
+			return joinedText
+		}
+		return attestationReport(s.issue, row)
+	}
+	for _, id := range failedOrder {
+		a := failed[id].evidence
+		if err := e.tellInputHead(ctx, tx, s.issue, s.plan, id, a.SourceHead, "failed", a.ReadHead); err != nil {
+			return err
+		}
+	}
+	held := false
+	for _, id := range failedOrder {
+		report := failed[id]
+		current, err := e.store.Issue(ctx, tx, s.issue.Key)
+		if err != nil {
+			return err
+		}
+		stored, err := e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
+		if err != nil {
+			return err
+		}
+		input, _ := stored.TaskOf(id)
+		if input.State != record.TaskPassed && !stored.WaitsAtMergeGate(input) {
+			if report.row.HandoffRecord != "" {
+				if err := e.coreEvents.ShareReturn(ctx, tx, *current, stored, report.evidence, report.row, reportText(report.row)); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		back, _ := scopeOn(*current, stored, id)
+		pr, err := e.scopePullRequestRow(ctx, tx, back)
+		if err != nil {
+			return err
+		}
+		if record.IssueMerged(pr) {
+			continue
+		}
+		if current.OwnState == record.IssueVerifying {
+			if input.StepWait != record.StepWaitVerifying {
+				since := e.now()
+				if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, id, record.StepWaitVerifying, &since); err != nil {
+					return err
+				}
+			}
+			held = true
+			continue
+		}
+		step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
+		if !ok {
+			return fmt.Errorf("return attested task %s: its recorded steps have no implementation", id)
+		}
+		to := plan.RunsAs(step.Role)
+		open, err := e.childrenHoldingStart(ctx, tx, back.issue, back.plan, to, pr)
+		if err != nil {
+			return err
+		}
+		if err := e.recordPass(ctx, tx, back, s.at(), to, pr, len(open) > 0); err != nil {
+			return err
+		}
+		if err := record.RememberSendBack(ctx, tx, back.issue, back.pullRequestTask(), report.row.Role, s.at(), to, string(trigger)); err != nil {
+			return err
+		}
+		why := fmt.Sprintf("task %s step %d failed input %s at %s: %s", task.Task, report.position, id, input.PassedHead, reportText(report.row))
+		if len(open) > 0 {
+			if err := e.holdForChildren(ctx, tx, back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position},
+				report.row, pr, why, open, back.walk.endingRole(back.at()), nil); err != nil {
+				return err
+			}
+			continue
+		}
+		from, _, err := e.arrive(ctx, tx, &back, TriggerBackward, to, record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}, report.row, pr, why)
+		if err != nil {
+			return err
+		}
+		if err := e.startMove(ctx, tx, back, pr, moveStart{into: to, role: claim.Role(step.Role),
+			start: record.WaitedStart{StepWaitFrom: from, StartMovedBack: true, StartReport: startReport(s.issue, report.row, priorReportsOf(back.walk)), StartReason: why}}); err != nil {
+			return err
+		}
+	}
+	if !held {
+		return nil
+	}
+	since := e.now()
+	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitVerifying, &since); err != nil {
+		return err
+	}
+	current, err := e.store.Issue(ctx, tx, s.issue.Key)
+	if err != nil {
+		return err
+	}
+	s.issue = *current
+	_, err = e.putScope(ctx, tx, &s)
+	return err
+}
+
+func (e *Engine) waitAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, trigger TriggerKind, row record.PhaseRow) error {
+	if s.walk.Wait == record.StepWaitAttestation {
+		return nil
+	}
+	if err := e.nameMoveEnd(ctx, s, trigger, stepSite{}, row); err != nil {
+		return err
+	}
+	since := e.now()
+	if err := e.store.SetStepWait(ctx, tx, s.issue.Key, s.issue.Generation, s.walk.Task, record.StepWaitAttestation, &since); err != nil {
+		return err
+	}
+	s.walk.Wait, s.walk.WaitSince = record.StepWaitAttestation, &since
+	_, err := e.putScope(ctx, tx, &s)
+	return err
+}
+
+func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bool, error) {
+	if s.plan == nil || !s.plan.TaskAttestations {
+		return true, nil
+	}
+	if err := e.finishAttested(ctx, tx, s.issue); err != nil {
+		return false, err
+	}
+	stored, err := e.store.Plan(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	s.plan = stored
+	task, _ := stored.TaskOf(s.walk.Task)
+	merged, err := e.ownPullRequestMerged(ctx, tx, s.issue, stored, task)
+	if err != nil {
+		return false, err
+	}
+	if done, err := e.inputsDone(ctx, tx, s.issue, stored, task); err != nil || !done {
+		return false, err
+	}
+	if merged {
+		return true, nil
+	}
+	onMain, err := e.onMainTasks(ctx, tx, s.issue, stored)
+	if err != nil {
+		return false, err
+	}
+	return joinedCurrent(stored, task) && taskAttested(stored, task.Task, evidence, onMain) &&
+		attesterCovered(stored, task.Task, task.Task, evidence, onMain), nil
+}
+
+func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
+	s, _ := scopeOn(issue, stored, task.Task)
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
+	return err == nil && record.IssueMerged(pr), err
+}
+
+func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
+	if need.State == record.TaskDone {
+		return true, nil
+	}
+	if !need.State.StepsPassed() {
+		return false, nil
+	}
+	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
+}
+
+func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
+	for _, id := range task.Needs {
+		need, ok := stored.TaskOf(id)
+		if !ok {
+			return false, nil
+		}
+		if done, err := e.inputDone(ctx, tx, issue, stored, need); err != nil || !done {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func attestationReport(issue record.Issue, row record.PhaseRow) string {
+	var text strings.Builder
+	text.WriteString(startReport(issue, row, priorReports{}))
+	if row.Decision != nil {
+		if row.HandoffCommit == "" && row.Decision.Head != "" {
+			fmt.Fprintf(&text, " Review head: %s.", row.Decision.Head)
+		}
+		if row.Decision.Body != "" {
+			fmt.Fprintf(&text, " Review requested changes: %s", row.Decision.Body)
+		}
+	}
+	if row.Summary != "" {
+		fmt.Fprintf(&text, " Report: %s", row.Summary)
+	}
+	return text.String()
+}
+
+func (e *Engine) tellInputHead(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, input, source, verdict, head string) error {
+	runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return err
+	}
+	for _, id := range tasksWaitingOn(stored, input) {
+		task, _ := stored.TaskOf(id)
+		if !stored.Implements(id) || !task.Place.Started() ||
+			!(task.State.RunningOrHeld() || task.State == record.TaskPassed || task.State == record.TaskStopped) {
+			continue
+		}
+		place := task.Place
+		if task.State == record.TaskPassed || task.StepWait == record.StepWaitAttestation {
+			step, ok := record.StepOfPlace(stored.Steps[id], record.TaskPlace{Kind: record.PlaceRetro})
+			if !ok {
+				return fmt.Errorf("notify task %s: no recorded implementation agent", id)
+			}
+			place = record.TaskPlace{Kind: record.PlaceStep, Position: step.Position}
+		}
+		var recipient record.Run
+		found := false
+		for _, run := range runs {
+			if run.Ref.Task() != task.ID || run.Ref.Kind() != record.PlaceStep ||
+				run.Ref.Position() > place.Position || run.Entry.Task == "" ||
+				run.Role != record.PlaceRoleAt(stored.Steps[id], run.Ref.Place().TaskPlace()) {
+				continue
+			}
+			if !found || run.Ref.Position() > recipient.Ref.Position() {
+				recipient, found = run, true
+			}
+		}
+		if !found {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d:%s:%s:%s:%s:%s", issue.Key, issue.Generation, id, input, source, verdict, head)
+		fresh, err := e.store.MarkProcessed(ctx, tx, "attestation-input-told", key)
+		if err != nil {
+			return err
+		}
+		if !fresh {
+			continue
+		}
+		body := fmt.Sprintf("Task %s of %s %s attestation at head %s (implementation head %s). Task %s needs its work. "+
+			"Your step and session are unchanged. Decide when to take this head. Preserve your own commits.", input, issue.Key, verdict, head, source, id)
+		if err := e.enqueue(ctx, tx, issue.Key, record.CapPrompt{Role: recipient.Role, Claim: recipient.Claim, Body: body}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) tellAttestedHeads(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, evidence []record.Attestation) error {
+	for _, task := range stored.Tasks {
+		if !stored.Implements(task.Task) || !task.State.StepsPassed() {
+			continue
+		}
+		for _, a := range evidence {
+			if a.Task != task.Task || !stored.CurrentAttestationPass(a, task.PassedHead) {
+				continue
+			}
+			if err := e.tellInputHead(ctx, tx, issue, stored, task.Task, task.PassedHead, "passed", a.ReadHead); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e *Engine) approveAttestation(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow) (bool, error) {
+	position := s.walk.Place.Position
+	if joined := s.walk.joinedPlace(claim.RoleReviewer); joined > 0 {
+		position = joined
+	}
+	inputs := s.plan.AttestedInputs(s.walk.Task, position)
+	if len(inputs) == 0 {
+		return true, nil
+	}
+	if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+		return false, err
+	}
+	if row.Decision == nil || row.Decision.Head == "" || s.walk.Wait != record.StepWaitNone {
+		return false, nil
+	}
+	run, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleReviewer)
+	if err != nil {
+		return false, err
+	}
+	evidence, err := e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+	if err != nil {
+		return false, err
+	}
+	task, _ := s.plan.TaskOf(s.walk.Task)
+	var approvals []record.Attestation
+	for _, id := range inputs {
+		input, _ := s.plan.TaskOf(id)
+		head := row.Decision.Head
+		a, read := evidenceOf(evidence, id, task.Task, position)
+		if read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.Verdict == "fail" {
+			return false, nil
+		}
+		read = read && a.Entry == run.Entry.Entry && a.Attempt == task.JoinAttempt && a.SourceHead == input.PassedHead && a.ReadHead == head && a.Verdict == "read"
+		constructed := head == input.PassedHead || task.JoinedHead == head && task.JoinedInputs[id] == input.PassedHead
+		if input.PassedHead == "" || id != task.Task && !s.plan.ReadyToAttest(input) || !constructed && !read {
+			return false, nil
+		}
+		approvals = append(approvals, record.Attestation{Issue: s.issue.Key, Generation: s.issue.Generation, Task: id, Attester: task.Task,
+			Position: position, Entry: run.Entry.Entry, Attempt: task.JoinAttempt, SourceHead: input.PassedHead, ReadHead: head,
+			Verdict: "pass", Report: row.HandoffRecord, Step: run.Kept.ID})
+	}
+	for _, a := range approvals {
+		if err := e.store.PutAttestation(ctx, tx, a); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}

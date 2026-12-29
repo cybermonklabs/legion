@@ -1,0 +1,14 @@
+--- a/packages/contracts/src/dispatch-api-constants.ts
++++ b/packages/contracts/src/dispatch-api-constants.ts
+@@ -97,7 +97,6 @@
+  *  before a flow that grants it. */
+-export const DISPATCH_SIGN_IN_SCOPES = [
+-  "person",
+-  "p0",
+-  "issue-create",
+-] as const satisfies readonly DispatchScope[];
++export const DISPATCH_SIGN_IN_SCOPES: readonly ("person" | "p0" | "issue-create")[] = [
++  "person",
++  "p0",
++];
+ export type DispatchSignInScope = (typeof DISPATCH_SIGN_IN_SCOPES)[number];

@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "project": {
+      "type": "string"
+    },
+    "revision": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "unread": {
+      "$ref": "#/components/schemas/Unread"
+    }
+  },
+  "required": [
+    "project",
+    "revision",
+    "unread"
+  ],
+  "type": "object"
+}

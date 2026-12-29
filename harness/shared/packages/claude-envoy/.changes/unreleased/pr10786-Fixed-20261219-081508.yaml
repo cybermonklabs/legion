@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The Codex plugin marks `envoy_whoami` as a read-only lookup of the calling session's identity.
+  The `envoy_send` tool explains when Codex stopped a call before delivery. The plugin README
+  shows how an operator can approve direct messages independently of other Envoy tools.
+time: 2026-12-19T08:15:08Z
+custom:
+  Issue: pr10786

@@ -1,0 +1,31 @@
+{
+  "status": 200,
+  "headers": {
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Ratelimit-Limit": "12000",
+    "X-Ratelimit-Remaining": "11994",
+    "X-Ratelimit-Used": "6",
+    "X-Ratelimit-Reset": "1796755798",
+    "X-Ratelimit-Resource": "graphql"
+  },
+  "body": {
+    "data": {
+      "repository": {
+        "id": "R_SANITIZED_REPOSITORY_NODE_ID",
+        "databaseId": 100000001,
+        "visibility": "PRIVATE",
+        "c0": {
+          "oid": "0000000000000000000000000000000000000c0d",
+          "file": {
+            "object": {
+              "byteSize": 2256,
+              "isBinary": false,
+              "isTruncated": false,
+              "text": "sanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsanitized private source line\nsaniti"
+            }
+          }
+        }
+      }
+    }
+  }
+}
