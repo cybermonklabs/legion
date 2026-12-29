@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `asking-well` skill gives one short reminder for each ask and approval summary: strict
+  ASD-STE100, readable in about 20 seconds (about 60 visible words), every fact that changes the
+  answer in the ask, and links to the records that hold the rest. Each earlier answer goes into the
+  ask as one short dated sentence with its link, and a failed read always gets its warning.
+  `dispatch-writing-specs` and `dispatch-decision-support` point to `asking-well` for these forms.
+time: 2026-12-29T04:48:25Z
+custom:
+    Issue: INFRA-9603

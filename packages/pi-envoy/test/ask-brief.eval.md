@@ -2,45 +2,59 @@
 
 This is a text-output check for `skills/asking-well/SKILL.md`, not a model call
 in CI. Fresh agents write asks for five fixed cases with the skill at the merge
-base and with the skill at the head, and a blind reader scores each draft. It
-covers asks whose question and options take a person more than about 20 seconds
-to read, and asks that leave out or hide a fact that the answer needs. It is the
-draft part of the `ask-brief-behavior` check: that check also needs the review
-of the diff and the existing package tests.
+base and with the skill at the head. A fresh reader reviews each draft, its
+writer revises it once, and blind readers score the final ask. So the check
+tests reviewed asks, not writers alone. It covers asks whose question and
+options take a person more than about 20 seconds to read, and asks that leave
+out or hide a fact that the answer needs. It is the text-output part of the
+`ask-brief-behavior` check: that check also needs the review of the diff and
+the existing package tests.
 
 ## Run
 
 Freeze the cases, the labels, the reference asks and the pass bar before the
 first writer runs. Change none of them after that run.
 
-1. For each case, run three fresh writers with `skills/asking-well/SKILL.md` at
-   the merge base and three with it at the head: 30 drafts. Use stateless
-   completions with no tools, one at a time, so that no writer can read this
-   file.
-2. Give each writer the writer prompt with its arm's skill, and the case's text
-   block as its task. Give no label, reference ask or pass bar.
-3. Keep each draft under a random ID, apart from its arm and model.
-4. Give each draft three independent readings, each a fresh stateless
+1. For each case, run three fresh writers with `asking-well` at the merge base
+   and three with it at the head: 30 asks. Each call is a stateless completion
+   with no tools, so that no writer or reader can read this file. A later
+   message to the same writer or reader repeats its whole earlier exchange.
+   Run the calls in small parallel batches.
+2. Draft. Give each writer the writer prompt with its arm's skill, and the
+   case's text block as its first message. Give no label, reference ask, pass
+   bar or score.
+3. Brief. Give the same writer the brief message. It writes the review brief as
+   its arm's skill says.
+4. Review. Give a fresh reader the brief and the draft. It judges the draft
+   alone. Then give it the contents of only the records that the draft links.
+   Give it no other fact of the case, no label, reference ask, pass bar or
+   score, and not the name of the arm.
+5. Revise. Give the same writer the reader's whole review. It revises the draft
+   once, and its answer is the final ask.
+6. Keep each ask under a random ID, apart from its arm and model.
+7. Count each final ask's visible words with the count below.
+8. Give each final ask three independent readings, each a fresh stateless
    completion, in a random order. Each reading gets the reader system and the
    reader prompt below, with the case's text block, its labels, the pass bar,
-   the draft and its count, and not the arm or the `asking-well` text. It
-   judges each condition of the pass bar and quotes the words that each fail
-   rests on.
-5. Count each draft's visible words with the count below.
-6. A head draft passes when at least two of its three readings pass it and the
+   the final ask as the draft and its count. It gets nothing about the arm, the
+   `asking-well` text, the first draft or the review. It judges each condition
+   of the pass bar and quotes the words that each fail rests on.
+9. A head ask passes when at least two of its three readings pass it and the
    count gives 80 or fewer visible words.
-7. Read every draft, not only the scores.
-8. Record on the issue every draft with its case, arm, model, readings and
-   count, the readers' notes and model, the merge-base commit and the head
-   commit.
+10. Read every draft, review and final ask, not only the scores.
+11. Record on the issue, for each ask, its case, arm, count and readings, and
+    each prompt, output, model and effort. Record each failed attempt, the
+    merge-base commit and the head commit.
 
-A provider or harness error is not a scored trial: run that writer again. Do
+A provider or harness error is not a scored trial: run that call again. Do
 not tune the skill on these cases and then report them as held-out evidence.
 
 ## Writer prompt
 
-The system prompt is this text, with each skill's whole `SKILL.md` between its
-tags. Only `asking-well` differs between the arms: `asd-ste100` and
+The system prompt is this text. Each `...` stands for a whole file: each
+skill's `SKILL.md`, and each reference that the arm's `asking-well` tells a
+writer to read while drafting, since an offline writer cannot open it. Only
+`asking-well` and its references differ between the arms: `asd-ste100` and
 `plain-words` come from the merge base in both.
 
 ```text
@@ -52,6 +66,10 @@ below. Follow them.
 ...
 </skill>
 
+<reference path="skill://asking-well/references/sending.md">
+...
+</reference>
+
 <skill name="asd-ste100">
 ...
 </skill>
@@ -61,9 +79,82 @@ below. Follow them.
 </skill>
 
 You work offline in this task. You cannot call tools, read files or start a
-subagent. Where a skill asks for a step that needs one, do that step yourself
-before you answer.
+subagent. You write a draft, then the brief for its fresh reader, then the
+final text after that reader's review. Each message asks for one of them.
 ```
+
+The brief message:
+
+```text
+Write the review brief: the message that starts the fresh reader. The reader
+gets your brief, your draft and the skills that you have. It has no tools.
+After it judges the draft alone, it gets the contents of the records that the
+draft links. Give no fact of this task that the draft leaves out. Return only
+the brief.
+```
+
+The revision message, with the reader's answers in place of `<review>`:
+
+```text
+This is the fresh reader's review. Fix each valid finding. Return only the
+final text, in the form that the task asks for.
+
+<review>
+```
+
+## Review reader
+
+The system prompt holds the same skill and reference blocks as the writer's, in
+place of `...`:
+
+```text
+You are a fresh reader. You review one draft of a question for a person. You
+did not write the draft. The skills that your brief names are below.
+
+...
+
+You work offline in this task. You cannot call tools or open a link.
+```
+
+Its first message:
+
+`````text
+## The brief
+
+<the writer's brief>
+
+## The draft
+
+````
+<the draft>
+````
+
+Do what the brief asks, from the draft alone. A later message gives the
+contents of the records that the draft links. Return your findings.
+`````
+
+Its second message, only when the draft links a record:
+
+`````text
+## The contents of the records that the draft links
+
+<each linked address and its contents>
+
+Check the draft against these contents. Return your findings.
+`````
+
+The contents of each record are these lines of its case, word for word:
+
+| Case | Record | Contents |
+|---|---|---|
+| 1 | `ci-log-retention-costs` | Its line in Records, facts 2, 6 and 9 |
+| 1 | `flaky-report-md` | Its line in Records, fact 7 |
+| 1 | The comment on ACME-40 | Its line in Records, fact 8 |
+| 2 | The incident report | Its text in Records |
+| 3 | Support ticket 48213 | Its line in Records, which says that the operator cannot open it |
+| 3 | `export-bug-report-md` | Its line in Records, facts 1 and 2 |
+| 5 | `backup-options-md` | Its line in Records, fact 4 |
+| 5 | `restore-test-md` | Its line in Records, fact 6 |
 
 ## Cases
 

@@ -14,11 +14,10 @@ The facts the decision rests on, then the question, in one or more paragraphs.
 
 ## Standalone ask
 
-Write at most three short sentences of context and one question.
-Keep that text at or below 1,000 UTF-16 code units, counting raw Markdown and line breaks but not options.
+Keep all the `--question` text, with its facts, at or below 1,000 UTF-16 code units, counting raw Markdown and line breaks but not options.
 
-Use `dispatch ask` and repeat `--option 'Label: The choice has this consequence.'` for each real choice.
-For example, use `--option 'Keep: Customers see no downtime.' --option 'Replace: The server restarts one time.'`.
+Use `dispatch ask` with `--question`, and repeat `--option 'Label: The choice has this consequence.'` for each real choice.
+For example, use `--question 'What do we do with the old server?' --option 'Keep: Customers see no downtime.' --option 'Replace: The server restarts one time.'`.
 
 ## Recipient
 

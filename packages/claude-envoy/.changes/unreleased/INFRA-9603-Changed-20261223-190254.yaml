@@ -1,11 +1,10 @@
 kind: Changed
 body: |-
-  The `asking-well` skill gives one recipe for each ask and approval summary: strict ASD-STE100
-  for the whole ask, about 60 visible words so that a person reads it in about 20 seconds, and
-  each fact, condition and uncertainty that changes the answer kept in the ask. A link goes to a
-  record the person can open; when that access is unknown, the needed facts stay in the ask.
-  `dispatch-writing-specs` points to it for the approval summary, and `dispatch-decision-support`
-  points to it for how its list goes into the ask: one short dated, linked sentence for each item.
+  The `asking-well` skill gives one short reminder for each ask and approval summary: strict
+  ASD-STE100, readable in about 20 seconds (about 60 visible words), every fact that changes the
+  answer in the ask, and links to the records that hold the rest. Each earlier answer goes into the
+  ask as one short dated sentence with its link, and a failed read always gets its warning.
+  `dispatch-writing-specs` and `dispatch-decision-support` point to `asking-well` for these forms.
 time: 2026-12-23T19:02:54Z
 custom:
     Issue: INFRA-9603
