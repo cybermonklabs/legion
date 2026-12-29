@@ -320,6 +320,14 @@ func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
 
+type typedParagraphsError struct {
+	block *Node
+	err   error
+}
+
+func (e *typedParagraphsError) Error() string { return e.err.Error() }
+func (e *typedParagraphsError) Unwrap() error { return e.err }
+
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
 	switch typ.Content {
@@ -339,7 +347,11 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	if err := misplacedBlock(content); err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	err := fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
+	if typ.Content == BlockContentParagraphs {
+		return &typedParagraphsError{block: n, err: err}
+	}
+	return err
 }
 
 func writtenContentError(doc *Node) error {
