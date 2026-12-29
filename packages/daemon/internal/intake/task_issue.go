@@ -24,14 +24,15 @@ import (
 )
 
 type IssueHint struct {
-	Issue     string
-	Revision  int64
-	Event     int64
-	Kind      string
-	Reload    bool
-	Labelled  bool
-	Lifecycle bool
-	Priority  bool
+	Issue         string
+	Revision      int64
+	Event         int64
+	Kind          string
+	Reload        bool
+	Labelled      bool
+	Lifecycle     bool
+	Priority      bool
+	ParentChanged bool
 }
 
 type taskRootReopen struct {
@@ -433,7 +434,7 @@ func (reopen *TaskChildReopen) readClosedPeriod(ctx context.Context, pages func(
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if !hint.Lifecycle || hint.Kind != "issue.updated" {
+	if hint.Kind != "issue.updated" || (!hint.Lifecycle && !hint.ParentChanged) {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	event, found, err := readTaskIssueEvent(ctx, read, hint)
@@ -1008,6 +1009,7 @@ func taskIssueHint(project string, message jetstream.Msg, outsideIssue func(stri
 		hint.Labelled = payload.labelsTriageIssue()
 		hint.Lifecycle = payload.canChangeWork()
 		hint.Priority = payload.changesPriority()
+		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
 	}
 	return hint, true, nil
 }
