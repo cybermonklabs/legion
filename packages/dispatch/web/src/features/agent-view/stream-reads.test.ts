@@ -47,7 +47,7 @@ test("refuses pieces that name a cursor twice", async () => {
   const read = serve({ "pic-1": piece("QUJD", "pic-2"), "pic-2": piece("REVG", "pic-1") });
   await expect(
     readAgentStreamImage(SESSION, "pic-1", "image/png", new AbortController().signal)
-  ).rejects.toThrow();
+  ).rejects.toThrow("An image's pieces name a cursor twice");
   expect(read).toHaveBeenCalledTimes(2);
 });
 
@@ -58,16 +58,16 @@ test("refuses an image that grows past the largest picture the view shows", asyn
     "pic-2": piece(whole.slice(4_000_000)),
   });
   const read = readAgentStreamImage(SESSION, "pic-1", "image/png", new AbortController().signal);
-  await expect(read).rejects.toThrow();
+  await expect(read).rejects.toThrow("An image past its shown size");
 });
 
 test("refuses a piece of another session or a page that is not a piece", async () => {
   serve({ "pic-1": piece("QUJD", undefined, "session-2") });
   await expect(
     readAgentStreamImage(SESSION, "pic-1", "image/png", new AbortController().signal)
-  ).rejects.toThrow();
+  ).rejects.toThrow("Invalid agent image piece");
   serve({ "pic-1": { frames: [], kind: "history", session_id: SESSION, v: 1 } });
   await expect(
     readAgentStreamImage(SESSION, "pic-1", "image/png", new AbortController().signal)
-  ).rejects.toThrow();
+  ).rejects.toThrow("Invalid agent image piece");
 });

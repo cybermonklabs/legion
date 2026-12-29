@@ -5,10 +5,11 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamFrame } from "@legion/contracts";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
@@ -136,6 +137,50 @@ test("a person's picture shows in their message from its pieces, in place of its
   } finally {
     read.mockRestore();
     made.mockRestore();
+  }
+});
+
+function pictureAddress(node: HTMLElement): string {
+  const src = node.getAttribute("src");
+  if (src === null) throw new Error("The picture has no address");
+  return src;
+}
+
+test("a picture's object URL is revoked when its bytes change and when it leaves the page", async () => {
+  const read = servePieces();
+  const revoked = spyOn(URL, "revokeObjectURL");
+  const name = `PNG from the conversation, ${PNG_BYTES.length} B`;
+  try {
+    const view = render(<Harness messages={thread([userImages([shownPng])])} />);
+    const first = pictureAddress(await screen.findByRole("img", { name }));
+    view.rerender(<Harness messages={thread([userImages([{ ...shownPng, cursor: "pic-3" }])])} />);
+    const second = await waitFor(() => {
+      const src = pictureAddress(screen.getByRole("img", { name }));
+      if (src === first) throw new Error("The picture still shows its first bytes");
+      return src;
+    });
+    expect(revoked.mock.calls.map(([url]) => url)).toEqual([first]);
+    view.unmount();
+    expect(revoked.mock.calls.map(([url]) => url)).toEqual([first, second]);
+  } finally {
+    read.mockRestore();
+    revoked.mockRestore();
+  }
+});
+
+test("a picture shown once is not read again when the page refreshes its reads", async () => {
+  const read = servePieces();
+  try {
+    const { client } = render(<Harness messages={thread([userImages([shownPng])])} />);
+    await screen.findByRole("img", { name: `PNG from the conversation, ${PNG_BYTES.length} B` });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await client.invalidateQueries();
+    });
+    await afterFrameAndTasks();
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    read.mockRestore();
   }
 });
 
