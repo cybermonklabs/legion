@@ -403,7 +403,7 @@ func (r *sweepRun) ensure(kind callKind) error {
 		return shareRefusal(kind)
 	}
 	pool := &r.pools[kind]
-	if pool.calls > 0 && callMinuteOf(r.bucketNow()).Equal(pool.at) {
+	if pool.calls > 0 {
 		return nil
 	}
 	if err := r.readBucketClock(); err != nil {
