@@ -52,42 +52,50 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-var saidScopes = readerScope(`$4`) + `,
-		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
+var saidItem = rows.ItemRoute + ` as ref,
+			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
+			       i.key, i.title, ar.project_key, ar.slug, ar.name, a.person as waiting_on_person,
+			       i.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)") + `,
+			       ` + readerScope(`$4`) + `,
+			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are. It
-// checks nobody against the asks: a person reads their own words.
+// SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are, also
+// where the page is past the last. It checks nobody against the asks: a person reads their own words.
 func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	where := filters.Where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at", refs.IssuesUnder)
+	mine := `
+			from person_answers mine
+			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
+		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
+		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
+	}, refs.IssuesUnder)
 	found, err := r.db.Query(ctx, `
-		with answered as (
-		`+rows.AnswerEvents(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
-		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
-		       null::timestamptz as reply_edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-		       coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') as act`, `events e`,
-		`user_threads_login(e.actor->>'id') = $1`)+`
-		), mine as (
-			select * from answered
-			union all
-			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
-			from comments c
-			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
+		with counted as (
+			select count(*) as total`+mine+`
+		), page as materialized (
+			select mine.at, mine.event_id, mine.reply_id`+mine+`
+			order by mine.at desc, mine.event_id desc nulls last, mine.reply_id desc nulls last
+			limit $2 offset $3
 		)
-		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
-		       `+rows.ItemRoute+` as ref,
-		       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, a.person as waiting_on_person,
-		       count(*) over () as total, i.project_key, `+refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)")+`,
-		       `+saidScopes+`
-		from mine m
-		join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.ArtifactID, rows.Question, rows.Kind, rows.EditedAt,
-		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person)+` a on a.id = m.ask_id::uuid
-		left join issues i on i.key = a.issue_key
-		left join artifacts ar on ar.id = a.artifact_id
-		where true `+where+`
-		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
-		limit $2 offset $3
+		select counted.total, item.*
+		from counted
+		left join (
+			select m.at, case when m.event_id is null then 'reply' else 'answer' end as kind, a.id::text as ask_id,
+			       e.payload->'answer' as answer, m.reply_id, c.body, m.event_id, c.edited_at as reply_edited_at,
+			       c.deleted_at, c.deleted_by,
+			       case when m.event_id is null then c.author->'act'
+			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
+			       `+saidItem+`
+			from page m
+			left join events e on e.id = m.event_id
+			left join comments c on c.id = m.reply_id
+			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.ArtifactID, rows.Question, rows.Kind, rows.EditedAt,
+		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
+			left join issues i on i.key = a.issue_key
+			left join artifacts ar on ar.id = a.artifact_id
+			limit $2
+		) item on true
+		order by item.at desc, item.event_id desc nulls last, item.reply_id desc nulls last
 	`, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list what a person answered: %w", err)
@@ -97,6 +105,14 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 	var total int
 	unscoped := map[int]string{}
 	for found.Next() {
+		if values := found.RawValues(); values[1] == nil {
+			dest := make([]any, len(values))
+			dest[0] = &total
+			if err := found.Scan(dest...); err != nil {
+				return nil, 0, fmt.Errorf("scan how much a person answered: %w", err)
+			}
+			continue
+		}
 		var said Said
 		var reply SaidReply
 		var answer, act, deletedBy, askAnswer, nodeAnswer []byte
@@ -104,9 +120,9 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 		var replyID, body, issueKey, issueTitle, issueProject, project, slug, name, person, root, scope, replyScope *string
 		var deletedAt *time.Time
 		if err := found.Scan(
-			&said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
+			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
 			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
-			&issueKey, &issueTitle, &project, &slug, &name, &person, &total, &issueProject, &root, &scope, &replyScope,
+			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
 		}

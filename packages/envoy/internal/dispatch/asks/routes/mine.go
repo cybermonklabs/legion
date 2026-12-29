@@ -203,6 +203,9 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
+	if len(answers.Rows) == 0 {
+		answers.Total = 0
+	}
 	h.Kit.Answer(w, http.StatusOK, answers)
 }
 
@@ -213,11 +216,6 @@ func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query M
 		return
 	}
 	answers, err := h.myAnswers(r, person, asks.Page(query.PageQuery), ownhistory.Filters{})
-	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first displaymodel.MyAnswersResponse
-		first, err = h.myAnswers(r, person, asks.Page{Limit: 1}, ownhistory.Filters{})
-		answers.Total = first.Total
-	}
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
