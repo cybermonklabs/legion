@@ -1057,6 +1057,7 @@ async function receivesNothingOf(
   what: string
 ) {
   const before = lastFrameIndex(page.transport);
+  await page.transport.sever();
   await marker.page.keyboard.press("ArrowLeft");
   await marker.page.keyboard.press("ArrowRight");
   await expect
