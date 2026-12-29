@@ -51,6 +51,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_privacy_answer.>"}
+      {"accounts": ["CLIENTS"], "service": "$KV.envoy_waiting_items.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
