@@ -684,7 +684,7 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 			report = service.backfillBlockIDs(context.Background(), artifactID)
 			backfilled <- report.Err
 		}()
-		waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", backfilled)
+		waitForLockWait(t, context.Background(), service.store, "%owner_lock%", backfilled)
 		releaseCommit()
 		failure.failTheWaitingCommit(t)
 

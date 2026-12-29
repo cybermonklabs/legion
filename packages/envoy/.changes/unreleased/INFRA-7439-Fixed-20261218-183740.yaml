@@ -60,6 +60,8 @@ body: |-
   Two migrations build the partial indexes `asks_anchor_cleared` and `comments_anchor_cleared`
   concurrently, so a settlement's read of the closed rows a clear left with no block id reads
   only those rows.
+  The failed-settlement backfill test observes the owner's lock, and the upload-anchor tests
+  check the whole marked range through a helper shared with the previous build.
 time: 2026-12-18T18:37:40Z
 custom:
     Issue: INFRA-7439

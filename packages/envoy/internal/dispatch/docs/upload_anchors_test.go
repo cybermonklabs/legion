@@ -322,8 +322,8 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 					t.Errorf("%s %s attributes after the upload = %v, want %v", anchor.kind, anchor.id, attrs, anchor.attrs)
 				}
 				if text, checksHolder := test.holders[anchor.quote]; checksHolder {
-					blocks := pmdoc.TextblocksForRanges(after, []pmdoc.Range{got})
-					if !found || len(blocks[0]) != 1 || pmdoc.TextContent(blocks[0][0].Node) != text {
+					holder, holdsMark := pmdoc.ContainingTextblock(after, got.From)
+					if !found || !holdsMark || got.From < holder.Content.From || holder.Content.To < got.To || pmdoc.TextContent(holder.Node) != text {
 						t.Errorf("%s %s over %q is not on the edited paragraph %q:\n%s",
 							anchor.kind, anchor.id, anchor.quote, text, treeMarkdown(after))
 					}
