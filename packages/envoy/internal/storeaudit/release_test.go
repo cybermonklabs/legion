@@ -130,6 +130,12 @@ func releaseCheck(t *testing.T, name string) {
 	printOutcomes(t, p, ordered)
 }
 
+func TestPrintTheTreesGrants(t *testing.T) {
+	for _, p := range processes() {
+		printJSON(t, "storeaudit grant "+p.machineID, grantOf(t, p))
+	}
+}
+
 func TestReleaseCheckOfTheWebhookListener(t *testing.T) { releaseCheck(t, webhookListener) }
 
 func TestReleaseCheckOfTheListenerBesideDispatch(t *testing.T) { releaseCheck(t, dispatchListener) }

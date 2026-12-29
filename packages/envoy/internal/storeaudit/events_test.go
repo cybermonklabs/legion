@@ -42,7 +42,7 @@ var (
 	ciVerificationRead = event{name: "ci-verification-read", send: (*cluster).ciVerificationRead, again: true}
 	issueOutbox        = event{name: "issue-outbox", send: (*cluster).issueOutbox}
 	roleComment        = event{name: "role-comment", send: (*cluster).roleComment, again: true}
-	roleRoutedOutbox   = event{name: "role-routed-outbox", send: (*cluster).roleRoutedOutbox}
+	roleRoutedOutbox   = event{name: "role-routed-outbox", send: (*cluster).roleRoutedOutbox, again: true}
 )
 
 func (c *cluster) send(t testing.TB, l *launch, s *started, events []event) []sent {
