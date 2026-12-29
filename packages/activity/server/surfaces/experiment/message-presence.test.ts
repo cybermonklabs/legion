@@ -1,7 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { type Model, openModel } from "../../model";
-import { prepareSurfaces, type RefreshStep, writeSurfaces } from "../../model/surface-steps";
+import {
+  prepareSurfaces,
+  type RefreshStep,
+  surfaceGenerationRead,
+  writeSurfaces,
+} from "../../model/surface-steps";
 import { type Params, StoreIncompleteError, type StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import {
@@ -127,6 +132,7 @@ async function publish(
   const cut: ReadCut = { from, to: cutTo, observedAt, previous: null };
   const prepared = await prepareSurfaces(
     model.db,
+    surfaceGenerationRead(model.db, "experiment_memberships"),
     steps,
     cut,
     new AbortController().signal,

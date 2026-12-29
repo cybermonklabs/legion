@@ -9,23 +9,30 @@ import { processRow } from "./process-row";
 import { startReadPool } from "./read-pool";
 import { createSources } from "./sources";
 import { createReader } from "./sources/store";
-import { storeAnswer } from "./sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "./sources/store.fixture";
 import { registerSurfaces } from "./surface-registry";
 import * as timeline from "./surfaces/timeline";
 
 const temp = temporaryDirectories("activity-store-retry");
 const entries = temporaryDirectories("activity-store-retry-entry", { root: bunModuleRoot() });
 
+const {
+  TRANSCRIPT_STORE_URL: _deploymentStore,
+  TRANSCRIPT_STORE_TOKEN_FILE: _deploymentToken,
+  ...inherited
+} = process.env;
+
 // A store whose door refuses the refresh's first query, as during a replica restart, then answers
 // every query with no rows.
 function restartingStore() {
   let requests = 0;
+  const healthy = withReplicaFixture(() => storeAnswer(""));
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
+    fetch(request) {
       requests++;
-      return requests === 1 ? new Response("", { status: 503 }) : storeAnswer("");
+      return requests === 1 ? new Response("", { status: 503 }) : healthy(request);
     },
   });
   return { server, requests: () => requests };
@@ -55,7 +62,9 @@ test("a refresh retries a store read the door refused at its start, and the gene
           () => undefined,
           (error: Error) => error
         );
-        expect(failure?.message).toBe("Activity refresh failed while reading issues.");
+        expect(failure?.message).toBe(
+          "The transcript store did not prove a replica at the cut, so the activity data refresh failed."
+        );
         expect(store.requests()).toBe(1);
         expect(writer.current()).toBeNull();
       }
@@ -93,7 +102,7 @@ processRow(
     const writer = Bun.spawn({
       cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
       env: {
-        ...process.env,
+        ...inherited,
         ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
         ACTIVITY_TRANSCRIPT_STORE_URL: store.server.url.href,
         ACTIVITY_REFRESH_SECONDS: "3600",
@@ -152,7 +161,7 @@ await runService({ path: import.meta.path, surfaces: [storeProbe] });
 `
     );
     const env = {
-      ...process.env,
+      ...inherited,
       ACTIVITY_DB_PATH: database,
       ACTIVITY_TRANSCRIPT_STORE_URL: store.url.href,
     };

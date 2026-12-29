@@ -9,7 +9,13 @@ import {
   type SurfaceStepContext,
   surfaceStepBudgetMs,
 } from "../../model";
-import { prepareSurfaces, surfacePreparation, writeSurfaces } from "../../model/surface-steps";
+import {
+  prepareSurfaces,
+  surfaceGenerationRead,
+  surfacePreparation,
+  writeSurfaces,
+} from "../../model/surface-steps";
+import { cutHostsSql } from "../../sources/cut-guard";
 import {
   createReader,
   type Params,
@@ -312,6 +318,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     );
     const prepared = await prepareSurfaces(
       db,
+      surfaceGenerationRead(db, "experiment_memberships"),
       steps,
       { ...requested, observedAt },
       new AbortController().signal,
@@ -1690,9 +1697,22 @@ describe("a read model that applied an earlier experiment.004", () => {
 test("Experiment refresh uses only scoped objects for grade and merge facts", async () => {
   const reads: { surface: string; sql: string; params: Params }[] = [];
   let surface = "";
-  const store: StoreReader = async function* (sql: string, params: Params) {
+  const store: StoreReader = async function* <T>(
+    sql: string,
+    params: Params,
+    decode: (row: unknown) => T
+  ) {
     reads.push({ surface, sql, params });
-    yield* [];
+    if (sql === cutHostsSql)
+      yield decode({
+        host: "box-1",
+        state: "committed",
+        loads: 1,
+        batch: 1,
+        at: 1,
+        block: 1,
+        hash: "1",
+      });
   };
   const { db } = openModel(":memory:", migrations);
   db.run(
@@ -1705,6 +1725,7 @@ test("Experiment refresh uses only scoped objects for grade and merge facts", as
   const signal = new AbortController().signal;
   const context: SurfaceStepContext = {
     db,
+    generation: surfaceGenerationRead(db, "experiment_memberships"),
     last: {
       generation: "g1",
       observedAt: to,

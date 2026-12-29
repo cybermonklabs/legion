@@ -1,7 +1,7 @@
 import { workTimeClassification } from "../../../shared/timeline";
 import { type Model, openModel } from "../../model";
 import { sessionSpans } from "../../model/session-spans";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { iso, withSelection } from "../../selection";
 import type { StoreReader } from "../../sources/store";
 import type { Experiment } from "./contract";
@@ -107,6 +107,7 @@ export async function publishMessages(
   const budgetMs = 60_000;
   const steps = await prepareSurfaces(
     model.db,
+    surfaceGenerationRead(model.db, "experiment_memberships"),
     [experimentMessageRefresh(reader)],
     cut,
     new AbortController().signal,

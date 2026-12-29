@@ -192,7 +192,8 @@ const server = Bun.serve({
     if (pathname === "/api/timeline/roles")
       return Response.json({
         receipt,
-        roles: [{ role, sessions: 2, buckets, ...measures }],
+        roles: { rows: [{ role, sessions: 2, buckets, ...measures }], next: null },
+        total: 1,
         issueHours: redrawn
           ? {
               own: { activeMs: 3_600_000, sessions: 1 },
@@ -318,7 +319,11 @@ function experimentResponse(
   if (!matches || params.get("experimentId") !== id || params.get("generation") !== generation)
     return invalid("Use the selected experiment and its generation.");
   if (pathname === "/api/timeline/roles")
-    return Response.json({ receipt, roles: [{ role, sessions: 1, buckets, ...measures }] });
+    return Response.json({
+      receipt,
+      roles: { rows: [{ role, sessions: 1, buckets, ...measures }], next: null },
+      total: 1,
+    });
   if (pathname === "/api/timeline/sessions" && params.get("role") === role)
     return Response.json({
       receipt,

@@ -232,6 +232,8 @@ export function fixture({
       toolsState === "costed"
         ? {
             state: "costed",
+            from: window.from,
+            through: window.to,
             classes: [{ class: "bash", ms: 600_000, calls: 120, byRole: { prover: 600_000 } }],
           }
         : toolsState === "partial"

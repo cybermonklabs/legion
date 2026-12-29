@@ -299,6 +299,8 @@ describe("whether the window's tool time and model cost are read", () => {
     expect(result.cost).toMatchObject({ usd: 23, unpriced: 0, usdReason: null });
     expect(result.tools).toEqual({
       state: "costed",
+      from: iso(from),
+      through: iso(to),
       classes: [
         { class: "bash", ms: 1000, calls: 1, byRole: { prover: 1000 } },
         { class: "lower", ms: 5, calls: 1, byRole: { prover: 5 } },
@@ -333,6 +335,13 @@ describe("whether the window's tool time and model cost are read", () => {
           from,
           to,
           bindings: { ...selected.bindings, from, to },
+          receipt: {
+            ...selected.receipt,
+            window: {
+              from: "2026-12-26T00:59:59.99975Z",
+              to: "2026-12-26T01:00:00.00025Z",
+            },
+          },
         },
         { project: fixtureProject }
       )
@@ -340,6 +349,8 @@ describe("whether the window's tool time and model cost are read", () => {
     expect(result.cost).toMatchObject({ usd: 7, unpriced: 0, usdReason: null });
     expect(result.tools).toEqual({
       state: "costed",
+      from: "2026-12-26T00:59:59.99975Z",
+      through: "2026-12-26T01:00:00.00025Z",
       classes: [{ class: "shell", ms: 0.25, calls: 1, byRole: { prover: 0.25 } }],
     });
   });
@@ -692,6 +703,8 @@ describe("hosts whose calls were not read", () => {
       { state: "notRead", hosts: ["box-2"], reason: expect.any(String) },
       {
         state: "costed",
+        from: iso(day.from),
+        through: iso(day.to),
         classes: [{ class: "bash", ms: 1000, calls: 1, byRole: { prover: 1000 } }],
       },
     ]);
@@ -749,7 +762,21 @@ describe("hosts whose calls were not read", () => {
         expect(experiment.others).toBeNull();
       }
       expect(experiment.receipt.window).toEqual({ from: iso(day.from), to: iso(day.to) });
-      expect(experiment.receipt.coverage).toEqual(costed.receipt.coverage);
+      const toolDaySource = "events.tool_call_days_scoped";
+      const withoutToolDay = ({ source }: { source: string }) => source !== toolDaySource;
+      expect(experiment.receipt.coverage.filter(withoutToolDay)).toEqual(
+        costed.receipt.coverage.filter(withoutToolDay)
+      );
+      const toolDay = experiment.receipt.coverage.find(({ source }) => source === toolDaySource);
+      if (index < 2) {
+        expect(toolDay).toBeUndefined();
+      } else {
+        expect(toolDay).toMatchObject({
+          state: "partial",
+          through: iso(day.to),
+          detail: expect.stringContaining("Tool time may include writes after the cut."),
+        });
+      }
       const receiptHosts = experiment.receipt.coverage.flatMap(({ host }) => host ?? []);
       expect([...new Set(receiptHosts)].sort()).toEqual(["box-1", "box-2"]);
       const roleUsd = index < 2 ? [null, null, null] : index === 2 ? [null, 11, null] : [5, 11, 7];
@@ -873,6 +900,8 @@ test("the tool-only count follows the sessions that lack a model call, without h
     }
     expect(result.tools).toEqual({
       state: "costed",
+      from: iso(day.from),
+      through: iso(day.to),
       classes: [{ class: "bash", ms: 2000, calls: 2, byRole: { prover: 2000 } }],
     });
     expect(sessionOf(result, unmeasured[1])).toMatchObject({

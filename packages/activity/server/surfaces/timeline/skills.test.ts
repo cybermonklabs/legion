@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import type { Coverage } from "../../../shared/contract";
 import {
   sessionSkillsSchema,
   skillSubagentsSchema,
@@ -8,8 +9,9 @@ import {
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import { createSources } from "../../sources";
-import type { StoreReader } from "../../sources/store";
-import { StoreResponseError } from "../../sources/store";
+import { ReplicaCutError } from "../../sources/replica";
+import { createReader, type StoreReader, StoreResponseError } from "../../sources/store";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import type { CoverageRecord, Sources } from "../../sources/types";
 import { migrations, routes } from "./index";
 import {
@@ -17,6 +19,7 @@ import {
   skillCallsQuery,
   skillHistoryCallsQuery,
   skillPriorCallsQuery,
+  withSkillReplica,
   workflowSkillSessionsQuery,
 } from "./skills";
 
@@ -547,6 +550,97 @@ test("a tool result after the window end cannot prove a load inside it", async (
   });
 });
 
+test.each([
+  ["all", "transcripts.system_prompts", "healthy", "ready"],
+  ["all", "transcripts.system_prompts", "hidden", "unknown"],
+  ["all", "transcripts.resets", "ambiguous", "unknown"],
+  ["window", "transcripts.system_prompts", "queued", "held"],
+  ["before", "transcripts.system_prompts", "queued", "ready"],
+  ["before", "transcripts.resets", "queued", "held"],
+  ["before", "transcripts.tool_calls", "queued after read", "held"],
+  ["before", "events.session_invalidations", "hidden", "unknown"],
+] as const)("Skill evidence %s with %s %s is %s", async (period, source, fault, outcome) => {
+  const statements: string[] = [];
+  let evidenceRead = false;
+  const incoming = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query"));
+      statements.push(sql);
+      const isStatus = sql.includes("FROM system.replicas");
+      const rows = isStatus
+        ? replicaStatusRows(
+            sql,
+            (table): Record<string, string | number> | null => {
+              if (table !== source) return {};
+              if (fault === "hidden") return null;
+              if (fault === "ambiguous") return { log_pointer: 0, log_max_index: 0 };
+              const queued = fault === "queued" || (fault === "queued after read" && evidenceRead);
+              return { queue_size: queued ? 1 : 0 };
+            },
+            ["transcripts.system_prompts"]
+          )
+        : [
+            { ...emptyEvidence, transcript: "present" },
+            {
+              ...emptyEvidence,
+              payload: period === "before" ? null : '"<skills>\\n- example: An offer.\\n</skills>"',
+            },
+          ];
+      if (!isStatus) evidenceRead = true;
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+        headers: { "X-ClickHouse-Server-Display-Name": "skills-replica" },
+      });
+    },
+  });
+  try {
+    const read = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
+    const signal = new AbortController().signal;
+    const coverage: Coverage[] = [];
+    const result = withSkillReplica(read, signal, coverage, period !== "before", () =>
+      readSessionSkills(read, target, signal, period)
+    );
+    if (outcome === "held") {
+      await expect(result).rejects.toMatchObject({
+        status: 503,
+        code: "skills_replica_held",
+        message: expect.stringContaining(`replication is behind for ${source}`),
+      });
+      expect(evidenceRead).toBe(fault === "queued after read");
+    } else {
+      const evidence = await result;
+      expect(evidence.sessions[0]?.offered).toEqual(period === "before" ? null : ["example"]);
+      expect(coverage).toEqual(
+        outcome === "unknown"
+          ? [
+              {
+                source,
+                host: null,
+                through: null,
+                state: "unknown",
+                detail: "Replica status unavailable. Results may be incomplete.",
+              },
+            ]
+          : []
+      );
+      expect(statements.map((sql) => sql.includes("FROM system.replicas"))).toEqual([
+        true,
+        true,
+        false,
+        true,
+        true,
+      ]);
+    }
+    if (period === "before") {
+      expect(statements.every((sql) => !sql.includes("system_prompts"))).toBe(true);
+    }
+  } finally {
+    await incoming.stop(true);
+  }
+});
+
 const transcriptStates: Record<string, string> = {
   silent: "present",
   loading: "loading",
@@ -711,6 +805,7 @@ async function withSkillRoutes(
     otherCoverage?: CoverageRecord[];
     refreshOnAncestor?: boolean;
     hostLoadTimesOut?: boolean;
+    proveReplica?: StoreReader["proveReplica"];
   } = {}
 ) {
   const from = options.oldestSessionAt === undefined ? target.from : options.oldestSessionAt - 1;
@@ -813,6 +908,7 @@ async function withSkillRoutes(
       if (options.refreshOnAncestor && params.child && params.session === undefined)
         await model.refresh(sources, { ...cut, observedAt: cut.observedAt + 1 }, signal);
     };
+    if (options.proveReplica) store.proveReplica = options.proveReplica;
     const handle = createHandler(routes({ model, sources, store }));
     await run((path, session, params = {}) => {
       const scope: Record<string, string> = params.experiment
@@ -837,6 +933,45 @@ async function withSkillRoutes(
     model.close();
   }
 }
+
+test.each([
+  ["skill-subagents", "missing", { experiment: "trial" }, 409, "skill_transcript_absent"],
+  ["skills", "missing-everywhere", {}, 404, "session_not_in_scope"],
+] as const)(
+  "Skills checks the replica before returning the %s absence",
+  async (path, session, params, status, code) => {
+    let checks = 0;
+    let loseParts = false;
+    await withSkillRoutes(
+      async (get) => {
+        const healthy = await get(path, session, params);
+        expect(healthy.status).toBe(status);
+        expect(await healthy.json()).toMatchObject({ error: { code } });
+        const healthyChecks = checks;
+        checks = 0;
+        loseParts = true;
+        const refused = await get(path, session, params);
+        expect(refused.status).toBe(503);
+        expect(await refused.json()).toMatchObject({
+          error: {
+            code: "skills_replica_held",
+            message: expect.stringContaining("transcripts.sessions has reported lost parts"),
+          },
+        });
+        expect(healthyChecks).toBe(2);
+        expect(checks).toBe(2);
+      },
+      undefined,
+      {
+        async proveReplica() {
+          checks++;
+          if (loseParts && checks === 2)
+            throw new ReplicaCutError("transcripts.sessions has reported lost parts");
+        },
+      }
+    );
+  }
+);
 
 test("Skills distinguishes a committed transcript with no calls from an unavailable transcript", async () => {
   await withSkillRoutes(async (get) => {

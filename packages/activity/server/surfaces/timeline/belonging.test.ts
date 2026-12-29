@@ -508,7 +508,7 @@ async function published() {
           key,
           receipt,
           roles: await Promise.all(
-            roles.map(async (role) => ({
+            roles.rows.map(async (role) => ({
               role,
               sessions: sessionsSchema.parse(
                 await get("timeline/sessions", `${detail}&role=${encodeURIComponent(role.role)}`)

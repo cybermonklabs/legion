@@ -14,7 +14,7 @@ import {
 } from "./route-fixture";
 import { publishRows } from "./rows-fixture";
 
-test("the STARLING-7502 review control: native time selects, the observation cutoff admits", async () => {
+test("the review event: native time selects, the observation cutoff admits", async () => {
   const submitted = ms("2026-12-23T16:10:35Z");
   const received = ms("2026-12-23T16:10:39.827Z");
   const window = { from: "2026-12-23T16:10:34.000Z", to: "2026-12-23T16:10:37.000Z" };

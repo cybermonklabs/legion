@@ -8,7 +8,16 @@ import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
 import { migrations, refresh } from "./index";
 import { openPrerequisites } from "./work/read";
-import { decodeLife, workCommentsSql, workLivesSql, workSnapshotsSql } from "./work/source";
+import {
+  decodeLife,
+  decodeSnapshot,
+  workCommentChangesSql,
+  workCommentsSql,
+  workLivesKeyedSql,
+  workLivesSql,
+  workSnapshotChangesSql,
+  workSnapshotsSql,
+} from "./work/source";
 
 type ReadSql = (sql: string, params: BoundParameters) => string | Promise<string>;
 type Value = string | number | bigint | null | Date | readonly Value[];
@@ -19,6 +28,11 @@ const cut = {
   from: at("21:00:24.364", "2026-12-22"),
   to: at("21:00:24.364"),
   observedAt: at("21:05:00.000"),
+};
+const nextCut = {
+  from: at("21:15:24.364", "2026-12-22"),
+  to: at("21:15:24.364"),
+  observedAt: at("21:20:00.000"),
 };
 const uuid = (n: number) =>
   `${n.toString(16).padStart(8, "0")}-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
@@ -46,6 +60,7 @@ const comments = {
   afterCut: uuid(0x14),
   late: uuid(0x15),
   unproven: uuid(0x16),
+  becomesEstimate: uuid(0x17),
 };
 
 const sources: Sources = {
@@ -68,6 +83,7 @@ type DispatchEvent = {
   key: string;
   issued: number;
   written?: number;
+  visible?: number;
   actor: readonly [kind: string, id: string];
   payload: Record<string, unknown>;
 };
@@ -311,6 +327,69 @@ const dispatch = {
     actor: user,
     payload: snapshot(unreceived, { title: "Example issue received after the observation" }),
   },
+  waitingShownLate: {
+    id: 1025,
+    type: "issue.updated",
+    key: waiting,
+    issued: at("20:50:00.000"),
+    written: at("21:00:00.000"),
+    visible: at("21:10:00.000"),
+    actor: session,
+    payload: snapshot(waiting, {
+      title: "Example waiting issue, renamed",
+      status: "in_progress",
+      blocked_by: [blocker],
+      changed: ["status"],
+      priority: 2,
+      resolved_priority: 1,
+    }),
+  },
+  estimateShownLate: {
+    id: 1026,
+    type: "comment.edited",
+    key: waiting,
+    issued: at("20:55:00.000"),
+    written: at("21:01:00.000"),
+    visible: at("21:12:00.000"),
+    actor: session,
+    payload: comment(comments.estimate, "ETA: 2026-12-30"),
+  },
+  retitledAfterCut: {
+    id: 1021,
+    type: "issue.updated",
+    key: blocker,
+    issued: at("21:01:00.000"),
+    actor: session,
+    payload: snapshot(blocker, {
+      title: "Example prerequisite, retitled",
+      status: "in_progress",
+      changed: ["title"],
+    }),
+  },
+  noteCreated: {
+    id: 1022,
+    type: "comment.created",
+    key: waiting,
+    issued: at("18:00:00.000"),
+    actor: session,
+    payload: comment(comments.becomesEstimate, "Example note that becomes an estimate."),
+  },
+  estimateRevised: {
+    id: 1023,
+    type: "comment.edited",
+    key: waiting,
+    issued: at("21:07:00.000"),
+    actor: session,
+    payload: comment(comments.estimate, "ETA: 2026-12-31"),
+  },
+  noteEstimated: {
+    id: 1024,
+    type: "comment.edited",
+    key: waiting,
+    issued: at("21:08:00.000"),
+    actor: session,
+    payload: comment(comments.becomesEstimate, "ETA: 2027-01-04"),
+  },
 } satisfies Record<string, DispatchEvent>;
 const written = ({ issued, written }: DispatchEvent) => written ?? issued + 500;
 
@@ -422,21 +501,23 @@ function relation(structure: string, rows: readonly (readonly Value[])[]) {
 
 const utc = (precision = 3) => `DateTime64(${precision}, 'UTC')`;
 
-const relations: Record<string, string> = {
+const relationsAt = (observedAt: number): Record<string, string> => ({
   "events.dispatch_events_public": relation(
     `event_id UInt64, type LowCardinality(String), project LowCardinality(String), issue_key String, artifact_id String, actor_kind LowCardinality(String), actor_id String, issued_at ${utc()}, payload String, written_at ${utc()}`,
-    Object.values(dispatch).map((event: DispatchEvent) => [
-      event.id,
-      event.type,
-      "DEMO",
-      event.key,
-      "",
-      event.actor[0],
-      event.actor[1],
-      time(event.issued),
-      JSON.stringify(event.payload),
-      time(written(event)),
-    ])
+    Object.values(dispatch)
+      .filter((event: DispatchEvent) => event.visible === undefined || event.visible <= observedAt)
+      .map((event: DispatchEvent) => [
+        event.id,
+        event.type,
+        "DEMO",
+        event.key,
+        "",
+        event.actor[0],
+        event.actor[1],
+        time(event.issued),
+        JSON.stringify(event.payload),
+        time(written(event)),
+      ])
   ),
   "events.issue_lives_public": relation(
     `project LowCardinality(String), issue_key String, title String, issue_type String, type_reason String, labels Array(String), filed_at ${utc()}, status String, status_at Array(${utc()}), status_to Array(String), blocked_at Array(${utc()}), blocked_by Array(Array(String)), assignee_at Array(${utc()}), assignee_to Array(String), done_at Nullable(${utc()}), done_count UInt16, closed_at Nullable(${utc()}), last_event_at ${utc()}`,
@@ -465,20 +546,23 @@ const relations: Record<string, string> = {
       ];
     })
   ),
-};
+});
 
 const sourceNames = new Map<string, string>([
   [checkinHistorySql, "checkin-history"],
   [checkinWindowSql, "checkin-window"],
   [workSnapshotsSql, "work-snapshots"],
+  [workSnapshotChangesSql, "work-snapshot-changes"],
   [workCommentsSql, "work-comments"],
+  [workCommentChangesSql, "work-comment-changes"],
   [workLivesSql, "work-lives"],
+  [workLivesKeyedSql, "work-lives"],
 ]);
 
 const parameterShapes: Record<string, RegExp> = {
   Int64: /^-?\d+$/,
   UInt32: /^\d+$/,
-  "Array(String)": /^\[(?:'[a-z0-9_.-]+'(?:,'[a-z0-9_.-]+')*)?\]$/,
+  "Array(String)": /^\[(?:'[A-Za-z0-9_.-]+'(?:,'[A-Za-z0-9_.-]+')*)?\]$/,
 };
 
 /**
@@ -487,11 +571,16 @@ const parameterShapes: Record<string, RegExp> = {
  * The rows use the production column types, and each rule has a negative case: a Dispatch receipt
  * after the observation cutoff, a comment before the retained window, and an estimate in an open
  * ask's thread and one by an unproven author.
- * A relation read with `FINAL` holds only the rows that `FINAL` returns.
+ * A relation read with `FINAL` holds only the rows that `FINAL` returns. A Dispatch row with a
+ * `visible` time is absent from a read observed before it, as a row the store's replica showed
+ * late.
  */
 export function syntheticQuery(sql: string, params: BoundParameters) {
   assert(sourceNames.has(sql), "The Overview recorder accepts only emitted Overview source SQL.");
   const values = new Map(params);
+  const observedAt = values.get("observedAt");
+  assert(observedAt !== undefined, "Every Overview source read names its observation.");
+  const relations = relationsAt(Number(observedAt));
   const bound = sql.replace(/\{(\w+):([^}]+)\}/g, (_, name: string, type: string) => {
     const value = values.get(name);
     assert(value !== undefined, `Missing synthetic parameter ${name}`);
@@ -544,16 +633,27 @@ export interface OverviewFixture {
   reads: { name: string; params: Record<string, string>; rows: unknown[] }[];
 }
 
+/** The refresh at `nextCut` after the one at `cut`, and a refresh at `nextCut` with nothing kept. */
+export interface NextFixture {
+  next: OverviewFixture;
+  full: OverviewFixture;
+}
+
 /**
- * Serve `read` as the store, publish one refresh of the Overview's check-in and work records
- * through the real reader and writer, and give the results to `use`.
+ * Serve `read` as the store and publish, through the real reader and writer, one refresh of the
+ * Overview's check-in and work records at `cut`, then one at `nextCut` on the same read model, and
+ * one at `nextCut` on an empty read model. `first` gets the first refresh's model and reads, and
+ * `next` the two refreshes at `nextCut`.
  */
-export async function runOverviewSqlFixture<T>(
+export async function runOverviewSqlFixture(
   read: ReadSql,
-  use: (fixture: OverviewFixture) => T | Promise<T>
+  checks: {
+    first?: (fixture: OverviewFixture) => void;
+    next?: (fixture: NextFixture) => void;
+  }
 ) {
   let error: unknown;
-  const reads: OverviewFixture["reads"] = [];
+  let reads: OverviewFixture["reads"] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -588,15 +688,25 @@ export async function runOverviewSqlFixture<T>(
   });
   const store = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href });
   const registry = registerSurfaces([{ routes: () => [], migrations, refresh }], store);
-  const model = registry.openWriter(":memory:");
-  try {
-    await model.refresh(sources, cut, AbortSignal.timeout(120_000));
+  const kept = registry.openWriter(":memory:");
+  const empty = registry.openWriter(":memory:");
+  const publish = async (model: typeof kept, at: typeof cut) => {
+    reads = [];
+    await model.refresh(sources, at, AbortSignal.timeout(120_000));
     if (error !== undefined) throw error;
-    return await use({ db: model.db, reads });
+    return { db: model.db, reads };
+  };
+  try {
+    const first = await publish(kept, cut);
+    checks.first?.(first);
+    const next = await publish(kept, nextCut);
+    const full = await publish(empty, nextCut);
+    checks.next?.({ next, full });
   } catch (cause) {
     throw error ?? cause;
   } finally {
-    model.close();
+    kept.close();
+    empty.close();
     await server.stop(true);
   }
 }
@@ -643,6 +753,8 @@ export function checkCheckin({ db, reads }: OverviewFixture) {
       dispatch.answeredRecently,
       dispatch.answeredClosed,
       dispatch.changedAfterCut,
+      dispatch.retitledAfterCut,
+      dispatch.noteCreated,
     ].map(({ id }) => id)
   );
   const read = (event: DispatchEvent, columns: string) =>
@@ -714,9 +826,23 @@ export function checkWork({ db, reads }: OverviewFixture) {
     }))
   );
   const livesRead = reads.filter(({ name }) => name === "work-lives");
+  const snapshotKeys = [
+    ...new Set(
+      reads
+        .filter(({ name }) => name === "work-snapshots")
+        .flatMap(({ rows }) => rows.map((row) => decodeSnapshot(row).key))
+    ),
+  ].sort();
+  assert.ok(snapshotKeys.includes(waiting));
   assert.deepEqual(
     livesRead.map(({ params }) => params),
-    [{ to: String(cut.to), observedAt: String(cut.observedAt) }]
+    [
+      {
+        to: String(cut.to),
+        observedAt: String(cut.observedAt),
+        snapshotKeys: `[${snapshotKeys.map((key) => `'${key}'`).join(",")}]`,
+      },
+    ]
   );
   const changedFiled = filed(lives.changedAfterCut);
   const unreceivedFiled = filed(lives.unreceived);
@@ -847,6 +973,149 @@ export function checkWork({ db, reads }: OverviewFixture) {
   );
 }
 
+const workTables = {
+  overview_work_key: "issue_key",
+  overview_work_snapshot: "issue_key, at, event_id, observed_at",
+  overview_work_edge: "issue_key, at, event_id, observed_at, blocker",
+  overview_work_comment: "issue_key, id, at, event_id, observed_at",
+};
+const workReads = ({ reads }: OverviewFixture) =>
+  reads
+    .map(({ name }) => name)
+    .filter((name) => name.startsWith("work-"))
+    .sort();
+
+const eventIds = (reads: OverviewFixture["reads"], name: string, field: "event" | "id") =>
+  reads
+    .filter((read) => read.name === name)
+    .map(({ rows }) =>
+      rows.map((row) => Number((row as Record<string, string>)[field])).sort((a, b) => a - b)
+    );
+
+/**
+ * The work records of the refresh after a kept one: it reads only the snapshots and comment
+ * versions the store wrote since that read, a row the store showed only after that read among
+ * them, or issued after its window end, and every version of a comment whose first estimate is one
+ * of them; its rows equal those of a refresh at the same cut that kept nothing.
+ */
+export function checkNextWork({ next, full }: NextFixture) {
+  assert.deepEqual(workReads(next), [
+    "work-comment-changes",
+    "work-lives",
+    "work-snapshot-changes",
+  ]);
+  assert.deepEqual(workReads(full), ["work-comments", "work-lives", "work-snapshots"]);
+  const changes = {
+    to: String(nextCut.to),
+    observedAt: String(nextCut.observedAt),
+    previousTo: String(cut.to),
+  };
+  const params = (name: string) => {
+    const { lower: _, ...sent } = next.reads.find((read) => read.name === name)?.params ?? {};
+    return sent;
+  };
+  assert.deepEqual(params("work-snapshot-changes"), changes);
+  assert.deepEqual(params("work-comment-changes"), {
+    ...changes,
+    keptKeys: `['${waiting}']`,
+    keptIds: `['${comments.estimate}']`,
+  });
+  assert.deepEqual(eventIds(next.reads, "work-snapshot-changes", "event"), [
+    [
+      dispatch.blockerDoneLate,
+      dispatch.changedAfterCut,
+      dispatch.unreceivedOpened,
+      dispatch.retitledAfterCut,
+      dispatch.waitingShownLate,
+    ].map(({ id }) => id),
+  ]);
+  assert.deepEqual(eventIds(next.reads, "work-comment-changes", "event"), [
+    [
+      dispatch.noteCreated,
+      dispatch.estimateRevised,
+      dispatch.noteEstimated,
+      dispatch.estimateShownLate,
+    ].map(({ id }) => id),
+  ]);
+  for (const [table, order] of Object.entries(workTables))
+    assert.deepEqual(
+      next.db.query(`SELECT * FROM ${table} ORDER BY ${order}`).all(),
+      full.db.query(`SELECT * FROM ${table} ORDER BY ${order}`).all(),
+      `${table} after the refresh that read changes differs from a refresh that kept nothing`
+    );
+  const snapshots = (key: string) =>
+    next.db
+      .query("SELECT event_id, source FROM overview_work_snapshot WHERE issue_key = ? ORDER BY at")
+      .values(key);
+  assert.deepEqual(
+    snapshots(blocker),
+    [dispatch.blockerOpened, dispatch.blockerDoneLate, dispatch.retitledAfterCut].map(({ id }) => [
+      id,
+      "dispatch",
+    ])
+  );
+  assert.deepEqual(
+    snapshots(waiting),
+    [
+      dispatch.waitingOpened,
+      dispatch.linkRecorded,
+      dispatch.titleEdited,
+      dispatch.waitingShownLate,
+    ].map(({ id }) => [id, "dispatch"])
+  );
+  assert.deepEqual(snapshots(unreceived), [[dispatch.unreceivedOpened.id, "dispatch"]]);
+  const versions = (id: string) =>
+    next.db
+      .query("SELECT event_id FROM overview_work_comment WHERE id = ? ORDER BY at")
+      .values(id)
+      .flat();
+  assert.deepEqual(
+    versions(comments.estimate),
+    [
+      dispatch.estimate,
+      dispatch.estimateEdited,
+      dispatch.estimateShownLate,
+      dispatch.estimateRevised,
+    ].map(({ id }) => id)
+  );
+  assert.deepEqual(
+    versions(comments.becomesEstimate),
+    [dispatch.noteCreated, dispatch.noteEstimated].map(({ id }) => id)
+  );
+}
+
+/**
+ * The check-in of the refresh after a kept one reads the receipts since that read, and a receipt
+ * written before it that the store showed only after it, with one read of the window: never the
+ * reset path that reads all recorded time.
+ */
+export function checkNextCheckin({ next }: NextFixture) {
+  assert.deepEqual(eventIds(next.reads, "checkin-history", "id"), [
+    [
+      dispatch.blockerDoneLate,
+      dispatch.changedAfterCut,
+      dispatch.unreceivedOpened,
+      dispatch.retitledAfterCut,
+      dispatch.waitingShownLate,
+    ].map(({ id }) => id),
+  ]);
+  assert.deepEqual(
+    next.reads
+      .filter(({ name }) => name === "checkin-window")
+      .map(({ params }) => params.sliceFrom),
+    [String(nextCut.from)]
+  );
+  assert.deepEqual(eventIds(next.reads, "checkin-window", "id"), [
+    [
+      dispatch.afterCut,
+      dispatch.receivedLate,
+      dispatch.estimateRevised,
+      dispatch.noteEstimated,
+      dispatch.estimateShownLate,
+    ].map(({ id }) => id),
+  ]);
+}
+
 if (import.meta.main) {
   const tq = Bun.which("tq");
   assert(
@@ -854,14 +1123,21 @@ if (import.meta.main) {
     "Install tq and sign in to the transcript store, then run `bun server/surfaces/overview/sql-fixture.ts` from packages/activity to re-record recorded-sql.json."
   );
   const recording = recordSql((sql, params) => readClickHouse(tq, syntheticQuery(sql, params)));
-  await runOverviewSqlFixture(recording.read, (fixture) => {
-    checkCheckin(fixture);
-    checkWork(fixture);
+  await runOverviewSqlFixture(recording.read, {
+    first(fixture) {
+      checkCheckin(fixture);
+      checkWork(fixture);
+    },
+    next(fixture) {
+      checkNextWork(fixture);
+      checkNextCheckin(fixture);
+    },
   });
   const rows = recording.recordings();
   const file = new URL("./recorded-sql.json", import.meta.url);
   await Bun.write(file, `${JSON.stringify(rows, null, 2)}\n`);
-  const formatted = Bun.spawnSync(["bunx", "biome", "format", "--write", file.pathname], {
+  const formatter = ["bunx", "@biomejs/biome@2.5.15", "format", "--write", file.pathname];
+  const formatted = Bun.spawnSync(formatter, {
     stdout: "pipe",
     stderr: "pipe",
   });

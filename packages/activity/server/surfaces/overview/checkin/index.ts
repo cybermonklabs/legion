@@ -210,6 +210,7 @@ export function defaultCheckpoint(
 
 class CheckinRead {
   readonly observed: number;
+  readonly pullsObserved: number;
   readonly checkpoint: Checkin["checkpoint"];
   readonly requested: number;
   private readonly retainedFrom: number | null;
@@ -239,6 +240,8 @@ class CheckinRead {
       ...(hosts ? { hosts: () => checkinHosts(db, selection) } : {}),
     });
     this.observed = tablesObserved(this.sources, this.requested);
+    this.pullsObserved =
+      this.sources.pulls.state === "missing" ? this.requested : this.sources.pulls.observed;
     this.retainedFrom =
       this.sources.overview.state === "missing"
         ? null
@@ -354,7 +357,7 @@ class CheckinRead {
     this.pullRead = readPulls(this.db, this.selection, {
       reader: this.pullReader,
       since: Date.parse(this.checkpoint.at) + 1,
-      observedAt: this.requested,
+      observedAt: this.pullsObserved,
       dispatchOrigin: this.input.dispatchOrigin,
       credits: merges && current,
       prerequisites: current,
@@ -729,7 +732,7 @@ export function readCheckin(
     asOf: iso(selection.to),
     reader: input.caller,
     observedAt: iso(read.observed),
-    pullsObservedAt: iso(read.requested),
+    pullsObservedAt: iso(read.pullsObserved),
     claims: {
       hosts: claims.hosts,
       merged: claims.merged,

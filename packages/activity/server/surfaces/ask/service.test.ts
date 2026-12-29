@@ -9,7 +9,7 @@ import { start } from "../../index";
 import { processRow } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
 import { createReader } from "../../sources/store";
-import { storeAnswer } from "../../sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { loadSurfaceModules } from "../../surface-modules";
 import { registerSurfaces } from "../../surface-registry";
@@ -47,7 +47,12 @@ async function startAsk(fetch: (request: Request) => Response | Promise<Response
   const directory = temp();
   const web = join(directory, "web");
   await Bun.write(join(web, "index.html"), "<!doctype html>");
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, idleTimeout: 0, fetch });
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    idleTimeout: 0,
+    fetch: withReplicaFixture(fetch),
+  });
   mkdirSync(join(directory, "data"), { mode: 0o700 });
   const database = join(directory, "data", "model.sqlite");
   const writer = registerSurfaces(

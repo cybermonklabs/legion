@@ -10,11 +10,11 @@ The preview runs a built artifact of one pushed commit as a systemd user service
 | `/dev/shm/legion-activity-preview` | `read-model.sqlite` and its WAL, `tmp/` (SQLite temporary files), and a link `change-effect-mirrors` to `$state/change-effect-mirrors` | memory: kept by a restart and a rollback, lost by a reboot |
 | `$config` = `${XDG_CONFIG_HOME:-$HOME/.config}/legion-activity-preview` (systemd `%E`) | `preview.env`, the private settings, mode `0600` | persistent disk, never in a repository |
 
-The read model lives in memory so that reads can meet the request deadline when the disk cache is cold. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty and the writer builds the read model again. The launcher refuses a memory directory that is a link, that another account owns or that other accounts could write, and a database file that is a link, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account: logind removes an account's `/dev/shm` files when its last session ends without lingering.
+The read model stays in memory because a read from cold disk can exceed the request deadline. The slice `legion-activity-preview.slice` forbids swap for the service, so the kernel cannot move those pages to disk. After a reboot the directory is empty and the writer builds the read model again. The launcher refuses a memory directory that is a link, that another account owns or that other accounts could write, and a database file that is a link, because any account can create names in `/dev/shm`. Keep the host's systemd lingering on for this account. Without lingering, logind removes the account's `/dev/shm` files when its last session ends.
 
-Measure the preview's peak memory during a first build with the retention window and read worker count you plan to use. Allow room for the read model, its write-ahead log, the service, the writer, and the read workers. The slice has no memory limit.
+Measure peak memory during a first build with the intended retention window and read worker count. Allow room for the read model, its write-ahead log, SQLite temporary files, the service and its workers. Allow for the larger SQLite page cache the writer uses during a publish. The slice has no memory limit.
 
-After a reboot, the writer rebuilds the read model. While it builds the first generation, `/healthz` reports `warming` and the page shows the current build stage.
+When the writer builds the first generation, `/healthz` reports `warming` and includes the build stage. The page shows the same state.
 
 ## Private settings
 

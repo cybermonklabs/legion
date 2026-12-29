@@ -1,3 +1,4 @@
+import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -8,6 +9,7 @@ import { type Checkin, checkinPageSchema, checkinSchema } from "./contract";
 import {
   bounds,
   caller,
+  cut,
   dispatch,
   epoch,
   failure,
@@ -508,6 +510,111 @@ test("an incremental refresh reads receipts since its own last kept write, not s
   }
 });
 
+test("a refresh's write keeps each Dispatch event's first row and moves its receipt time only to an earlier one", async () => {
+  const minute = 60_000;
+  const rows = [
+    dispatch(
+      "1",
+      "comment.created",
+      50,
+      { id: "earlier", body: "First" },
+      { observed: 59 * minute }
+    ),
+    dispatch("2", "comment.created", 60, { id: "later", body: "First" }, { observed: 55 * minute }),
+    dispatch(
+      "3",
+      "issue.created",
+      10,
+      { title: "Root A", status: "todo" },
+      { observed: 50 * minute }
+    ),
+  ];
+  const model = openModel(":memory:", checkinMigrations);
+  const { db } = model;
+  try {
+    const [step] = checkinRefresh(sourceReader(rows));
+    if (!step) throw new Error("The check-in refresh has no step.");
+    const firstCut = { from: epoch, to: epoch + 200, observedAt: epoch + 60 * minute };
+    (await prepared(step, { ...firstCut, previous: null }, db))(db, "first");
+    rows.push(
+      dispatch(
+        "1",
+        "comment.created",
+        50,
+        { id: "earlier", body: "Second" },
+        { observed: 50 * minute }
+      ),
+      dispatch(
+        "2",
+        "comment.created",
+        60,
+        { id: "later", body: "Second" },
+        { observed: 70 * minute }
+      ),
+      dispatch(
+        "4",
+        "comment.created",
+        70,
+        { id: "twice", body: "First" },
+        { observed: 72 * minute }
+      ),
+      dispatch(
+        "4",
+        "comment.created",
+        70,
+        { id: "twice", body: "Second" },
+        { observed: 71 * minute }
+      )
+    );
+    const second = { from: epoch, to: epoch + 200, observedAt: epoch + 80 * minute };
+    (
+      await prepared(
+        step,
+        { ...second, previous: firstCut.observedAt },
+        db,
+        kept(firstCut.observedAt)
+      )
+    )(db, "second");
+    expect(
+      db
+        .query<{ seq: number; text: string; observed: number }, [number]>(
+          "SELECT seq, text, observed - ? AS observed FROM checkin_dispatch ORDER BY seq"
+        )
+        .all(epoch)
+    ).toEqual([
+      { seq: 1, text: "First", observed: 50 * minute },
+      { seq: 2, text: "First", observed: 55 * minute },
+      { seq: 3, text: "Root A", observed: 50 * minute },
+      { seq: 4, text: "First", observed: 71 * minute },
+    ]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a full refresh writes its Dispatch rows in at most one statement per bounded chunk of rows, plus one delete", async () => {
+  const count = 3_645;
+  const rows = Array.from({ length: count }, (_, i) =>
+    dispatch(String(i + 1), "comment.created", i % 100, { id: `comment-${i}`, body: "Note" })
+  );
+  const model = openModel(":memory:", checkinMigrations);
+  const { db } = model;
+  try {
+    const [step] = checkinRefresh(sourceReader(rows));
+    if (!step) throw new Error("The check-in refresh has no step.");
+    const write = await prepared(step, { ...cut, previous: null }, db);
+    const sql: string[] = [];
+    write(recording(db, sql), "first");
+    expect(db.query("SELECT count(*) AS n FROM checkin_dispatch").get()).toEqual({ n: count });
+    const dispatchWrites = sql.filter((text) =>
+      /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM)\s+checkin_dispatch\b/i.test(text)
+    );
+    expect(dispatchWrites.length).toBeLessThanOrEqual(4);
+  } finally {
+    model.close();
+  }
+});
+
 test("a read model from before ask ids gains the ask id column and keeps its rows", () => {
   const path = join(directory(), "activity.sqlite");
   const before = openModel(path, checkinMigrations.slice(0, 1));
@@ -523,3 +630,35 @@ test("a read model from before ask ids gains the ask id column and keeps its row
     upgraded.close();
   }
 });
+
+function recording(db: Database, sql: string[]): Database {
+  const runs: Record<string, true> = {
+    run: true,
+    all: true,
+    get: true,
+    values: true,
+    iterate: true,
+  };
+  const statement = (prepared: object, text: string) =>
+    new Proxy(prepared, {
+      get(target, key) {
+        const value: unknown = Reflect.get(target, key, target);
+        if (typeof value !== "function") return value;
+        return (...args: unknown[]) => {
+          if (runs[String(key)]) sql.push(text);
+          return value.apply(target, args);
+        };
+      },
+    });
+  return new Proxy(db, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key, target);
+      if (typeof value !== "function") return value;
+      return (text: string, ...rest: unknown[]) => {
+        if (key === "run" || key === "exec") sql.push(text);
+        const result = value.call(target, text, ...rest);
+        return key === "query" || key === "prepare" ? statement(result, text) : result;
+      };
+    },
+  });
+}

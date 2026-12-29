@@ -1,4 +1,5 @@
 import {
+  issueTimelineVisibilitySource,
   type Receipt,
   workComparisonSource,
   workNotMeasuredSource,
@@ -128,6 +129,7 @@ export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
   return {
     alarm: loss?.alarm,
     notices: [
+      detail(issueTimelineVisibilitySource),
       detail(workRemeasurementSource),
       workCoverageLabel(totals.partialWorkSessions, totals.sessions),
       detail(workNotMeasuredSource),
@@ -138,6 +140,7 @@ export function timelineCoverage(receipt: Receipt, totals: Summary["totals"]) {
       ...receipt,
       coverage: receipt.coverage.filter(
         ({ source }) =>
+          source !== issueTimelineVisibilitySource &&
           source !== workComparisonSource &&
           source !== workRemeasurementSource &&
           source !== workNotMeasuredSource

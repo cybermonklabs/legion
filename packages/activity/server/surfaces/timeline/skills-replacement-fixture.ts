@@ -6,7 +6,7 @@ import { createHandler } from "../../http";
 import { openModel } from "../../model";
 import type { BoundParameters } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
-import { storeAnswer } from "../../sources/store.fixture";
+import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { migrations, routes } from "./index";
 
@@ -605,27 +605,30 @@ export async function routeFixture(initialRead: ReadSql, coverage = sources.cove
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    async fetch(request) {
-      try {
-        const form = await request.formData();
-        const sql = form.get("query");
-        assert(typeof sql === "string", "Missing SQL");
-        form.delete("query");
-        const params = Array.from(form, ([key, value]): [string, string] => {
-          assert(key.startsWith("param_") && typeof value === "string", "Invalid SQL binding");
-          return [key.slice(6), value];
-        });
-        assert.equal(
-          new Set(params.map(([name]) => name)).size,
-          params.length,
-          "Duplicate SQL binding"
-        );
-        return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params));
-      } catch (error) {
-        failure ??= error;
-        return new Response(null, { status: 422 });
-      }
-    },
+    fetch: withReplicaFixture(
+      async (request) => {
+        try {
+          const form = await request.formData();
+          const sql = form.get("query");
+          assert(typeof sql === "string", "Missing SQL");
+          form.delete("query");
+          const params = Array.from(form, ([key, value]): [string, string] => {
+            assert(key.startsWith("param_") && typeof value === "string", "Invalid SQL binding");
+            return [key.slice(6), value];
+          });
+          assert.equal(
+            new Set(params.map(([name]) => name)).size,
+            params.length,
+            "Duplicate SQL binding"
+          );
+          return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params));
+        } catch (error) {
+          failure ??= error;
+          return new Response(null, { status: 422 });
+        }
+      },
+      ["transcripts.system_prompts"]
+    ),
   });
   let stopActivity: (() => Promise<void>) | undefined;
   try {

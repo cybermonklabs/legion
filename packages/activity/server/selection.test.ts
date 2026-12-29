@@ -115,7 +115,8 @@ for (const kind of ["selection", "page"]) {
         host: "worker",
         through: null,
         state: "unknown",
-        detail: null,
+        detail: "No coverage record for this host.",
+        code: "no_coverage_record",
       });
       expect(result.receipt.coverage.find((row) => row.source === "read model")).not.toHaveProperty(
         "classifierVersions"
@@ -133,7 +134,8 @@ for (const kind of ["selection", "page"]) {
         host: "later-worker",
         through: null,
         state: "unknown",
-        detail: null,
+        detail: "No coverage record for this host.",
+        code: "no_coverage_record",
       });
     } finally {
       close();
@@ -234,7 +236,14 @@ test("a host interval receipt counts each member session once, by cause, activit
         }
       );
     const transcripts: Coverage[] = [
-      { source: "transcripts", host: "bare", through: null, state: "unknown", detail: null },
+      {
+        source: "transcripts",
+        host: "bare",
+        through: null,
+        state: "unknown",
+        detail: "No coverage record for this host.",
+        code: "no_coverage_record",
+      },
       {
         source: "transcripts",
         host: "covered",
@@ -249,7 +258,8 @@ test("a host interval receipt counts each member session once, by cause, activit
         host: "bare",
         through: null,
         state: "unknown",
-        detail: "1 session waiting for the classifier.",
+        detail: "1 session waiting for the classifier. No coverage record for this host.",
+        code: "no_coverage_record",
       },
       {
         source: "intervals",
@@ -267,7 +277,14 @@ test("a host interval receipt counts each member session once, by cause, activit
     );
     const unknown = "Sessions without counted work are not known for this generation.";
     expect(read()).toEqual([
-      { source: "intervals", host: "bare", through: null, state: "unknown", detail: unknown },
+      {
+        source: "intervals",
+        host: "bare",
+        through: null,
+        state: "unknown",
+        detail: `${unknown} No coverage record for this host.`,
+        code: "no_coverage_record",
+      },
       {
         source: "intervals",
         host: "covered",

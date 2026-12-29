@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Coverage } from "../../../shared/contract";
 import {
   type SessionSkills,
   type SkillTranscriptSource,
@@ -9,6 +10,7 @@ import {
 import { HttpError } from "../../http";
 import { iso } from "../../selection";
 import { parseSkillLoads, parseSkillOffers } from "../../skill-loads";
+import { ReplicaCutError, replicaStatusCoverage, withReplicaScope } from "../../sources/replica";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -119,7 +121,7 @@ const skillSubagentsQuery = subagentPage(
   "1"
 );
 
-const transcriptSubagentsQuery = subagentPage(
+export const transcriptSubagentsQuery = subagentPage(
   `committed AS (${committedHostLoads(onHost)}),
   session_candidates AS (
     SELECT host, session_id FROM transcripts.sessions
@@ -693,6 +695,45 @@ type SkillSections = Pick<SessionSkills, "sessions"> & {
   transcriptIssue?: TranscriptIssue;
   offerIssue?: string;
 };
+
+export async function withSkillReplica<T>(
+  store: StoreReader,
+  signal: AbortSignal,
+  coverage: Coverage[],
+  includeOffers: boolean,
+  read: () => Promise<T>
+): Promise<T> {
+  const prove = store.proveReplica;
+  if (!prove) return read();
+  try {
+    return await withReplicaScope(
+      async () => {
+        await prove(signal);
+        const result = await read().catch(async (error: unknown) => {
+          if (
+            error instanceof HttpError &&
+            (error.status === 404 || (error.status === 409 && error.code !== "stale_generation"))
+          )
+            await prove(signal);
+          throw error;
+        });
+        await prove(signal);
+        coverage.push(...replicaStatusCoverage());
+        return result;
+      },
+      includeOffers ? "skillOffers" : "skillReads"
+    )();
+  } catch (error) {
+    if (error instanceof ReplicaCutError)
+      throw new HttpError(
+        503,
+        "skills_replica_held",
+        `The skill evidence read is held. The replica check reported ${error.reason}.`,
+        error.retryable ? 2 : undefined
+      );
+    throw error;
+  }
+}
 
 /** Keep each read in the host-qualified session that made it. */
 export async function readSessionSkills(

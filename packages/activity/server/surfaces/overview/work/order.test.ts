@@ -12,7 +12,7 @@ import { type WorkValidation, workGroups, workPageSchema, workSchema } from "./c
 import { decideForecast, minimumCoverage, minimumSample, noDate, targetCoverage } from "./forecast";
 import { workMigrations, workRefresh } from "./index";
 import { groupOfRank, readWorkFirst, readWorkPage, type WorkClaims } from "./read";
-import { workCommentsSql, workLivesSql, workSnapshotsSql } from "./source";
+import { workCommentsSql, workLivesKeyedSql, workLivesSql, workSnapshotsSql } from "./source";
 
 const from = Date.parse("2026-12-23T15:00:00Z");
 const to = Date.parse("2026-12-23T21:00:00Z");
@@ -46,7 +46,7 @@ type Snapshot = ReturnType<typeof snapshot>;
 async function openWork(snapshots: Snapshot[]) {
   const model = openModel(":memory:", [...checkinMigrations, ...workMigrations]);
   const store: StoreReader = async function* (sql, params, decode) {
-    if (sql === workLivesSql || sql === workCommentsSql) return;
+    if (sql === workLivesSql || sql === workLivesKeyedSql || sql === workCommentsSql) return;
     if (sql !== workSnapshotsSql) throw new Error("Unrecognized work source query.");
     for (const row of snapshots)
       if (row.at <= Number(params.to) && row.observedAt <= Number(params.observedAt))
@@ -56,7 +56,12 @@ async function openWork(snapshots: Snapshot[]) {
     const result = await step.prepare(
       { from, to, observedAt, previous: null },
       AbortSignal.timeout(1_000),
-      { db: model.db, last: null, budgetEndsAt: Date.now() + 1_000 }
+      {
+        db: model.db,
+        generation: { experimentHosts: () => [], hasExperimentMembers: () => false },
+        last: null,
+        budgetEndsAt: Date.now() + 1_000,
+      }
     );
     const write = typeof result === "function" ? result : result.write;
     model.db.transaction(() => write(model.db, "sample"))();

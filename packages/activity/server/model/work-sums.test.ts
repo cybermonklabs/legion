@@ -605,7 +605,7 @@ test("the work read seeks each selected session's hours instead of scanning by h
       .all({ from: origin, to: origin + H, project: "DEMO" })
       .map(({ detail }) => detail)
       .filter((detail) => /\bw\b/.test(detail));
-    expect(reads).toHaveLength(2);
+    expect(reads).toHaveLength(1);
     for (const detail of reads)
       expect(detail).toMatch(/USING PRIMARY KEY \(host=\? AND session_id=\? AND hour/);
   } finally {

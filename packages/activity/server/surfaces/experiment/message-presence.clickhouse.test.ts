@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { openModel } from "../../model";
-import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
+import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type StoreReader } from "../../sources/store";
 import {
   changedMessageSessionsSql,
@@ -214,6 +214,7 @@ describe.skipIf(!clickhouse)("the message read on a store", () => {
       const cut = { from: dayStart, to: cutTo, observedAt, previous: null };
       const prepared = await prepareSurfaces(
         model.db,
+        surfaceGenerationRead(model.db, "experiment_memberships"),
         step,
         cut,
         new AbortController().signal,

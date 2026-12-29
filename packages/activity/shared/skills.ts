@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { type Coverage, coverageSchema, receiptSchema, timestampSchema } from "./contract";
+import {
+  type Coverage,
+  coverageSchema,
+  receiptSchema,
+  sessionCutCoverageSchema,
+  timestampSchema,
+} from "./contract";
 
 const readFields = {
   id: z.string().min(1),
@@ -81,6 +87,7 @@ const sessionSkillReadsSchema = z.strictObject({
     .literal(true)
     .optional()
     .describe("The store has call rows outside the selected generation's commit cutoff."),
+  cutCoverage: sessionCutCoverageSchema.optional(),
   reads: z.array(skillReadSchema),
   earlierReads: z
     .array(skillReadSchema)
@@ -115,7 +122,12 @@ export function skillTranscriptCoverage(coverage: readonly Coverage[], host: str
 
 export const skillSubagentsSchema = z.strictObject({
   receipt: receiptSchema,
-  subagents: z.array(z.strictObject({ sessionId: z.string(), role: z.string().nullable() })),
+  subagents: z.array(
+    z.strictObject({
+      sessionId: z.string(),
+      role: z.string().nullable(),
+    })
+  ),
   total: z
     .int()
     .nonnegative()
