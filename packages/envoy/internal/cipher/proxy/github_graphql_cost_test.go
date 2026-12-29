@@ -122,7 +122,7 @@ func TestAMebibyteOfNamesIsDecidedWithEachNameOnce(t *testing.T) {
 	var refusal *accountRefusal
 	testwait.Returns(t, fmt.Sprintf("the decision on a body that names %d accounts", accounts), func() {
 		graphql = graphQLCall{githubGraphQL: parseGitHubGraphQL(body)}
-		_, refusal = (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request, boundHost, graphql, app, githubOwnerLookup{})
+		_, refusal = (&Server{gitHubAPIHost: boundHost}).bindGitHubAccount(request.Context(), request, boundHost, graphql, app, githubOwnerLookup{})
 	})
 	if refusal == nil || refusal.code != codeGitHubAccountsMixed || !strings.Contains(refusal.why, "u0 and u1") {
 		t.Fatalf("the chooser answered %+v; want GITHUB_ACCOUNTS_MIXED naming u0 and u1", refusal)

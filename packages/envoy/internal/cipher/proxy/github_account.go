@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -217,13 +218,16 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 }
 
 // bindGitHubAccount resolves names and IDs within app. All must name the same account,
-// and its installation slot must already be part of the grant.
-func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQLCall, app boundGitHubApp, owners githubOwnerLookup) (githubAccount, *accountRefusal) {
+// and its installation slot must already be part of the grant. It asks the subscription record
+// and GitHub's owner lookups on ctx, the call's context (serveBound's carried), which the
+// watch's cut ends. ctx is its own argument because the binding reads r's body and puts back a
+// copy of it in r, which a request made with ctx would not carry to the forwarded call.
+func (s *Server) bindGitHubAccount(ctx context.Context, r *http.Request, host string, graphql graphQLCall, app boundGitHubApp, owners githubOwnerLookup) (githubAccount, *accountRefusal) {
 	var subscriptionID string
 	if host == s.gitHubAPIHost {
 		if id, byID := eventSubscriptionIDOf(r); byID {
 			subscriptionID = id
-			account, refusal := s.recordedSubscriptionAccount(r, id, app)
+			account, refusal := s.recordedSubscriptionAccount(ctx, r, id, app)
 			if refusal != nil || account.Account != "" {
 				return account, refusal
 			}
@@ -261,7 +265,7 @@ func (s *Server) bindGitHubAccount(r *http.Request, host string, graphql graphQL
 		if installations == nil {
 			installations = app.installations()
 		}
-		full, err := owners.OwnerOf(r.Context(), name.repositoryID, app.name, installations)
+		full, err := owners.OwnerOf(ctx, name.repositoryID, app.name, installations)
 		switch {
 		case errors.Is(err, ErrRepositoryUnknown):
 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubRepositoryUnknown, "no installation of " + app.name + " can read " + name.spelled()}

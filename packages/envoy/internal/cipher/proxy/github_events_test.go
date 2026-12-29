@@ -196,7 +196,7 @@ func TestRecordedSubscriptionHintComparisonUsesOnlyASCIIWithoutAllocations(t *te
 	}
 	r.Header.Set("Cipher-Repository", "BETA/KIT")
 	if n := testing.AllocsPerRun(100, func() {
-		picked, refusal := server.recordedSubscriptionAccount(r, "es_fixture", app)
+		picked, refusal := server.recordedSubscriptionAccount(r.Context(), r, "es_fixture", app)
 		if picked.Repository != "beta/kit" || refusal != nil {
 			t.Fatalf("ASCII hint picked %+v, refused %+v; want beta/kit", picked, refusal)
 		}
@@ -204,7 +204,7 @@ func TestRecordedSubscriptionHintComparisonUsesOnlyASCIIWithoutAllocations(t *te
 		t.Errorf("matching a mixed-case ASCII hint allocated %.1f times per call; want zero", n)
 	}
 	r.Header.Set("Cipher-Repository", "BETA/\u212aIT")
-	if _, refusal := server.recordedSubscriptionAccount(r, "es_fixture", app); refusal == nil || refusal.code != refusedNotServed {
+	if _, refusal := server.recordedSubscriptionAccount(r.Context(), r, "es_fixture", app); refusal == nil || refusal.code != refusedNotServed {
 		t.Fatalf("Kelvin-sign lookalike produced refusal %+v; want %s", refusal, refusedNotServed)
 	}
 }

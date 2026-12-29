@@ -2142,8 +2142,10 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // is a 503 OIDC_ISSUER_UNAVAILABLE, never a 401: the caller retries rather than
 // reads its token as refused. A verified token is accepted only on the routes of a service-account
 // list, whether or not any list has an entry: the project repositories route and the access
-// answers, which check their lists themselves (servesServiceToken), and the session-move watch
-// routes for a subject their list names (listsSessionMoveToken). Dispatch records the actor's
+// answers, which check their lists themselves (servesServiceToken), and, for the issuer and
+// subject pair of the token (listsServiceToken), the session-move watch routes where
+// SessionMoveConsumers lists the pair and a project's privacy-state and acknowledgement routes
+// (privacyStoreRoutes) where PrivacyStores assigns the pair a store. Dispatch records the actor's
 // subject alone, so a named issuer's token must match a listed issuer and subject: two trusted
 // clusters can run accounts of one name.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
