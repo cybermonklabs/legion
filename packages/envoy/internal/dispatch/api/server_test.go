@@ -786,18 +786,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	digests := make([]string, len(tables))
 	for index, table := range tables {
-		rows := pgx.Identifier{table}.Sanitize() + " t"
-		switch table {
-		case "events":
-			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
-		case "comment_deliveries", "message_deliveries":
-			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
-				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
-		case "delivery_intents":
-			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
-		}
+		rows := databaseFingerprintRows(table)
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
 	}
 	var values []string
@@ -809,6 +798,22 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
+}
+
+func databaseFingerprintRows(table string) string {
+	switch table {
+	case "events":
+		return `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+			'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+	case "comment_deliveries", "message_deliveries":
+		return `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
+			from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+	case "delivery_intents":
+		return `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+			'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
+	default:
+		return pgx.Identifier{table}.Sanitize() + " t"
+	}
 }
 
 func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {

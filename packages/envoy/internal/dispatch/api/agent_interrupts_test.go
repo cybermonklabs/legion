@@ -1217,6 +1217,78 @@ func TestAReadAtACutCarriesAWithdrawalOnlyFromItsTime(t *testing.T) {
 	}
 }
 
+func TestAKeyedStopRecoversWithdrawalsAfterItsCommitFails(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	var stops atomic.Int32
+	source := interruptSource{Source: stream, answer: func(ctx, reply context.Context, session, turn string) (agentstream.Frame, error) {
+		if stops.Add(1) > 1 {
+			return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
+		}
+		return stream.Interrupt(ctx, reply, session, turn)
+	}}
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: source, envoyURL: withdrawalListenerURL(t)})
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	setStopped(t, stream, interruptTestSession, message.ID, "\x00", "not-a-message-id", message.ID)
+	key := uuid.NewString()
+	send := func(step store.BeforeCommit) *httptest.ResponseRecorder {
+		request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: "recover-withdrawal"}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		if step != nil {
+			request = request.WithContext(store.WithBeforeRequestWriteCommit(request.Context(), step))
+		}
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, request)
+		return answer
+	}
+	refusedCommit := false
+	first := send(func(ctx context.Context, tx pgx.Tx) error {
+		if refusedCommit {
+			return nil
+		}
+		var writesWithdrawal bool
+		if err := tx.QueryRow(ctx, `
+			select exists (
+				select 1 from pg_locks
+				where pid = pg_backend_pid() and relation = 'message_deliveries'::regclass
+				  and mode = 'RowExclusiveLock'
+			)`).Scan(&writesWithdrawal); err != nil {
+			return err
+		}
+		if !writesWithdrawal {
+			return nil
+		}
+		refusedCommit = true
+		return errors.New("refuse the withdrawal commit once")
+	})
+	if first.Code < http.StatusInternalServerError || !refusedCommit {
+		t.Fatalf("failed withdrawal commit answered %d %s, commit refused %t", first.Code, first.Body, refusedCommit)
+	}
+	if got := withdrawalEvents(t, database); len(got) != 0 {
+		t.Fatalf("failed withdrawal commit left events %+v", got)
+	}
+	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt != nil {
+		t.Fatalf("failed withdrawal commit left attempts %+v", got)
+	}
+	expectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+	want := model.MessageWithdrawnEventPayload{MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: "recover-withdrawal"}
+	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want || got[0].Actor.Kind != "user" || got[0].Actor.ID != "alice" {
+		t.Fatalf("recovered withdrawal events %+v, want one quiet withdrawal %+v by alice", got, want)
+	}
+	expectInterrupt(t, send(nil), "recover-withdrawal", agentstream.Stopped, []string{message.ID}, "")
+	if got := withdrawalEvents(t, database); len(got) != 1 {
+		t.Fatalf("replayed stop left %d withdrawal events, want one", len(got))
+	}
+	stopsBeforeInvalid := stops.Load()
+	invalid := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{}, "alice")
+	refused := httptest.NewRecorder()
+	handler.ServeHTTP(refused, invalid)
+	if refused.Code < http.StatusBadRequest || stops.Load() != stopsBeforeInvalid {
+		t.Fatalf("invalid turn answered %d and made %d stop calls", refused.Code, stops.Load()-stopsBeforeInvalid)
+	}
+	awaitStopWork(t, served)
+}
+
 func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	t.Parallel()
 	client, disconnect := context.WithCancel(t.Context())

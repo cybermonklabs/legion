@@ -41,6 +41,21 @@ const (
 
 const runReportSubmissionPattern = "/issues/{key}/runs/{run}/reports"
 
+type tourStopSource struct {
+	*agentstream.Memory
+	mu sync.Mutex
+}
+
+func (source *tourStopSource) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	frame, err := source.Memory.Interrupt(send, reply, session, turn)
+	if answer, valid := agentstream.ParseInterruptAnswer(frame); err == nil && valid && answer.Outcome == agentstream.Stopped {
+		source.SetInterrupt(session, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	}
+	return frame, err
+}
+
 var tourPrincipal = auth.Principal{Issuer: "https://issuer.tour.example", Subject: "tour-subject-alice"}
 
 type routeTour struct {
@@ -158,7 +173,7 @@ func newRouteTourTracing(t *testing.T, queryTracer pgx.QueryTracer) *routeTour {
 		sessionMoveConsumers:     []ServiceSubject{{Subject: sessionMoveWatch}},
 		privacyStores:            privacyTestStores(),
 		exclusionRosterReaders:   map[string]string{tourExclusionProject: tourExclusionService, "NOROSTER": tourExclusionService},
-		agentStream:              agentStream,
+		agentStream:              &tourStopSource{Memory: agentStream},
 		podView:                  &fakePodReader{},
 		rewriteDefine:            NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets:          holdingSourceMap(tourSourceMap),
@@ -432,7 +447,7 @@ const tourInstallation = 77
 
 func (tour *routeTour) architectureRepo(t *testing.T) string {
 	t.Helper()
-	repo := "tour/arch-" + uuid.NewString()[:8]
+	repo := fmt.Sprintf("tour/arch-%d", tour.keys.Add(1))
 	answerJSON := func(status int, body any) http.HandlerFunc {
 		return func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -455,10 +470,42 @@ func (tour *routeTour) architectureRepo(t *testing.T) string {
 }
 
 type tourSecretsBroker struct {
-	server  *httptest.Server
-	mu      sync.Mutex
-	answers map[string]tourBrokerAnswer
-	calls   map[string]int
+	server      *httptest.Server
+	mu          sync.Mutex
+	answers     map[string]tourBrokerAnswer
+	calls       map[string]int
+	effects     map[string]tourBrokerEffect
+	stateful    bool
+	interrupt   bool
+	interrupted string
+}
+
+type tourBrokerEffect struct {
+	State       string   `json:"state"`
+	Approver    string   `json:"approver"`
+	Scopes      []string `json:"scopes"`
+	Credentials int      `json:"credentials"`
+	Events      int      `json:"events"`
+}
+
+func tourBrokerMutation(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) != 4 || parts[0] != "v1" {
+		return false
+	}
+	switch parts[1] {
+	case "credential-requests":
+		return parts[3] == "approve" || parts[3] == "deny" || parts[3] == "dismiss"
+	case "grants", "launcher-credentials":
+		return parts[3] == "revoke-by-approver"
+	case "person-signins":
+		return parts[3] == "revoke"
+	default:
+		return false
+	}
 }
 
 type tourBrokerAnswer struct {
@@ -468,15 +515,69 @@ type tourBrokerAnswer struct {
 
 func newTourSecretsBroker(t *testing.T) *tourSecretsBroker {
 	t.Helper()
-	broker := &tourSecretsBroker{answers: map[string]tourBrokerAnswer{}, calls: map[string]int{}}
+	broker := &tourSecretsBroker{answers: map[string]tourBrokerAnswer{}, calls: map[string]int{}, effects: map[string]tourBrokerEffect{}}
 	broker.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		broker.mu.Lock()
 		broker.calls[route]++
 		answer, ok := broker.answers[route]
-		broker.mu.Unlock()
 		if !ok {
 			answer = tourBrokerAnswer{Status: http.StatusOK, Body: `{"ok":true}`}
+		}
+		interrupt := false
+		if broker.stateful && tourBrokerMutation(r.Method, r.URL.Path) && answer.Status >= 200 && answer.Status < 300 {
+			effectKey := route
+			if strings.HasSuffix(r.URL.Path, "/approve") || strings.HasSuffix(r.URL.Path, "/deny") {
+				effectKey = http.MethodPost + " " + r.URL.Path[:strings.LastIndex(r.URL.Path, "/")] + "/decision"
+			}
+			prior, changed := broker.effects[effectKey]
+			if !changed {
+				var input struct {
+					Approver string   `json:"approver"`
+					Person   string   `json:"person"`
+					Scopes   []string `json:"scopes"`
+				}
+				if err := json.Unmarshal(body, &input); err != nil {
+					answer = tourBrokerAnswer{Status: http.StatusBadRequest, Body: `{"code":"INVALID_DECISION","error":"request body must be a JSON object"}`}
+				} else {
+					state := "revoked"
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/approve"):
+						state = "approved"
+					case strings.HasSuffix(r.URL.Path, "/deny"):
+						state = "denied"
+					case strings.HasSuffix(r.URL.Path, "/dismiss"):
+						state = "dismissed"
+					}
+					credentials := 0
+					if state == "approved" {
+						credentials = 1
+					}
+					approver := input.Approver
+					if approver == "" {
+						approver = input.Person
+					}
+					broker.effects[effectKey] = tourBrokerEffect{
+						State: state, Approver: approver, Scopes: input.Scopes,
+						Credentials: prior.Credentials + credentials, Events: prior.Events + 1,
+					}
+					broker.updateLookup(r.URL.Path, state)
+					if broker.interrupt {
+						broker.interrupt, interrupt, broker.interrupted = false, true, route
+					}
+				}
+			} else if prior.State == "approved" || prior.State == "denied" {
+				answer = tourBrokerAnswer{Status: http.StatusConflict, Body: `{"code":"RECORD_TERMINAL","error":"this machine login has already been decided"}`}
+			}
+		}
+		broker.mu.Unlock()
+		if interrupt {
+			panic(http.ErrAbortHandler)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(answer.Status)
@@ -506,12 +607,65 @@ func (b *tourSecretsBroker) writes() int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	written := 0
-	for route, calls := range b.calls {
-		if !strings.HasPrefix(route, http.MethodGet+" ") {
-			written += calls
-		}
+	for _, effect := range b.effects {
+		written += effect.Events
 	}
 	return written
+}
+
+func (b *tourSecretsBroker) updateLookup(path, state string) {
+	if state != "approved" && state != "denied" {
+		return
+	}
+	key := http.MethodPost + " /v1/machine-logins/lookup"
+	answer, ok := b.answers[key]
+	if !ok {
+		return
+	}
+	var record map[string]any
+	if json.Unmarshal([]byte(answer.Body), &record) != nil || record["record_id"] != strings.Split(path, "/")[3] {
+		return
+	}
+	record["state"] = state
+	record["decided"] = map[string]any{"event": state, "at": time.Now().UTC(), "credential_id": nil}
+	if state == "approved" {
+		record["decided"].(map[string]any)["credential_id"] = "tour-credential"
+	}
+	encoded, err := json.Marshal(record)
+	if err != nil {
+		panic(err)
+	}
+	answer.Body = string(encoded)
+	b.answers[key] = answer
+}
+
+func (b *tourSecretsBroker) useState() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stateful = true
+}
+
+func (b *tourSecretsBroker) failAfterChange() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.stateful, b.interrupt, b.interrupted = true, true, ""
+}
+
+func (b *tourSecretsBroker) interruptedRoute() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.interrupted
+}
+
+func (b *tourSecretsBroker) changed() map[string]tourBrokerEffect {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	found := make(map[string]tourBrokerEffect, len(b.effects))
+	for route, effect := range b.effects {
+		effect.Scopes = append([]string(nil), effect.Scopes...)
+		found[route] = effect
+	}
+	return found
 }
 
 const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"

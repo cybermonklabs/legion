@@ -5,12 +5,15 @@ package api
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,13 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Dispatch restores no document yet, so no request of this one route writes.
-const keyedRestores = "/artifacts/{id}/restores"
+var besideKeyedWrites = []string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}
 
-// These request logs deliberately commit outside the keyed write through store.WithoutBeforeCommit.
-var keyedLogs = []string{"writing_check_events", "related_checks"}
-
-var besideKeyedWrites = append([]string{"request_keys", "request_key_steps", "dpop_proofs", "session_owners"}, keyedLogs...)
+func keyedRestore(route apiRoute) bool {
+	return route.Method == http.MethodPost &&
+		(route.Pattern == "/api/v1/artifacts/{id}/restores" || route.Pattern == "/api/v2/artifacts/{id}/restores")
+}
 
 func keyedWrite(route apiRoute) bool {
 	return keyedMethod(route) && (!route.storesNothing || route.Replay != nil)
@@ -219,11 +221,11 @@ func walkDealtKeyedWrites(t *testing.T) {
 		share[composedName(route)] = true
 	}
 	visits := visitsOf(t, false, func(route apiRoute) bool { return share[composedName(route)] })
-	plain, failing := &keyedServers{}, &keyedServers{}
-	inputs := keyedInputs(t, routes, plain, failing)
+	plain, twin, failing := &keyedServers{}, &keyedServers{}, &keyedServers{}
+	inputs := keyedInputs(t, routes, plain, twin, failing)
 	for _, route := range routes {
 		t.Run(composedName(route), func(t *testing.T) {
-			if strings.HasSuffix(route.Pattern, keyedRestores) {
+			if keyedRestore(route) {
 				for _, input := range requireKeyedInputs(t, route, inputs) {
 					requireRestoreRefused(t, route, input, plain)
 					requireRestoreRefused(t, route, input, failing)
@@ -233,8 +235,9 @@ func walkDealtKeyedWrites(t *testing.T) {
 			}
 			landed := false
 			for _, input := range requireKeyedInputs(t, route, inputs) {
-				one, retried := input.make(t, plain), input.make(t, failing)
+				one, same, retried := input.make(t, plain), input.make(t, twin), input.make(t, failing)
 				once := one.sentOnce(t, input.name)
+				once.varying = once.variesFrom(same.sentOnce(t, input.name))
 				visits.add(route)
 				retried.requireOneLanding(t, input.name, once)
 				landed = landed || !once.empty()
@@ -250,11 +253,16 @@ func walkDealtKeyedWrites(t *testing.T) {
 func requireRestoreRefused(t *testing.T, route apiRoute, input keyedInput, servers *keyedServers) {
 	t.Helper()
 	call := input.make(t, servers)
-	answer := call.tour.serve(call.request(t))
+	before := call.stateBefore(t)
+	sent := call.request(t)
+	answer := call.tour.serve(sent)
 	want, status, _ := codePair(route.Version, apicode.RestoreNotAvailable)
 	if code, _ := refusalOf(t, answer); answer.Code != status || code != want {
 		t.Fatalf("%s answered %d %s, want %d %s: once Dispatch restores a document, give the walk a restore that writes and drop its exception",
 			input.name, answer.Code, cutBody(answer.Body.String()), status, want)
+	}
+	for _, problem := range call.refusedProblems(t, sent, before, call.state(t)) {
+		t.Errorf("%s, refused as unavailable, %s", input.name, problem)
 	}
 }
 
@@ -265,7 +273,7 @@ func (call keyedCall) sentOnce(t *testing.T, name string) keyedChange {
 	if !call.succeeded(answer) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, cutBody(answer.Body.String()), call.want())
 	}
-	return before.change(call.state(t))
+	return before.change(t, call.withoutRewriteLog(t, before, call.state(t)))
 }
 
 func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedChange) {
@@ -273,41 +281,119 @@ func (call keyedCall) requireOneLanding(t *testing.T, name string, once keyedCha
 	before := call.stateBefore(t)
 	failed := &failedCommit{}
 	sent := call.request(t)
-	first := call.tour.serve(sent.WithContext(store.WithBeforeRequestWriteCommit(sent.Context(), failed.step)))
-	refused := call.state(t)
-	for _, problem := range call.refusedProblems(t, sent, before, refused, keyedLogs...) {
+	external := len(once.tables) == 0 && once.counts[brokerChanges] > 0
+	if external {
+		call.tour.secrets.failAfterChange()
+	}
+	first := call.tour.serve(sent.WithContext(store.WithRequestWriteCommitObserver(sent.Context(), failed.step)))
+	rawRefused := call.state(t)
+	failedTables, failedProblem := failed.result()
+	if failedProblem != nil {
+		t.Errorf("%s: %v", name, failedProblem)
+	}
+	refused := call.withoutRewriteLog(t, before, rawRefused)
+	for _, problem := range call.refusedProblems(t, sent, before, refused) {
 		t.Errorf("the first try of %s, whose write must not commit, %s", name, problem)
 	}
+	interrupted := before.change(t, refused)
 	switch {
-	case len(failed.tables) == 0 && len(once.tables) > 0:
-		t.Fatalf("no transaction of the first try of %s that wrote a row reached the walk's failed commit: it answered %d %s, and one write leaves %v",
-			name, first.Code, cutBody(first.Body.String()), once)
-	case len(failed.tables) > 0 && first.Code < http.StatusInternalServerError:
+	case external && (call.tour.secrets.interruptedRoute() == "" || first.Code < http.StatusInternalServerError):
+		t.Errorf("the first try of %s answered %d %s with broker interruption %q, want failure after one broker change",
+			name, first.Code, cutBody(first.Body.String()), call.tour.secrets.interruptedRoute())
+	case external && (interrupted.counts[brokerChanges] != 1 || len(interrupted.broker) != 1):
+		t.Errorf("the first try of %s left %d changes %v at the secrets broker, want the one whose answer was lost",
+			name, interrupted.counts[brokerChanges], interrupted.broker)
+	case len(failedTables) == 0 && len(once.tables) > 0:
+		t.Fatalf("no transaction of the first try of %s that wrote a row reached the walk's failed commit: it answered %d %s, and one write changes %v",
+			name, first.Code, cutBody(first.Body.String()), slices.Sorted(maps.Keys(once.tables)))
+	case len(failedTables) > 0 && first.Code < http.StatusInternalServerError:
 		t.Errorf("the first try of %s answered %d %s, and its commit failed", name, first.Code, cutBody(first.Body.String()))
 	}
 	again := call.tour.serve(call.request(t))
-	if !call.succeeded(again) {
-		t.Errorf("%s, sent again under its key once the commit of %v failed, answered %d %s (replayed %t), want %s",
-			name, failed.tables, again.Code, cutBody(again.Body.String()), replayed(again), call.want())
+	if external && brokerKeepsItsRefusal(sent) {
+		if code, _ := refusalOf(t, again); again.Code != http.StatusConflict || code != "RECORD_TERMINAL" {
+			t.Errorf("%s, sent again once its decision was recorded, answered %d %s, want the broker's 409 RECORD_TERMINAL",
+				name, again.Code, cutBody(again.Body.String()))
+		}
+	} else if !call.succeeded(again) {
+		t.Errorf("%s, sent again under its key once its first try failed (tables %v), answered %d %s (replayed %t), want %s",
+			name, failedTables, again.Code, cutBody(again.Body.String()), replayed(again), call.want())
 	}
 	if call.succeeded(first) && !replayed(again) {
 		t.Errorf("%s answered %d, and its retry under the same key ran again in place of a replay", name, first.Code)
 	}
-	landed := before.change(call.state(t))
+	final := call.withoutRewriteLog(t, rawRefused, call.state(t))
+	if call.log != nil {
+		final.rows["writing_check_events"] = before.rows["writing_check_events"]
+		final.tables["writing_check_events"] = before.tables["writing_check_events"]
+	}
+	if external {
+		call.requireAskedOfBroker(t, name, before, final)
+	}
+	landed := before.change(t, final)
 	for _, table := range slices.Sorted(maps.Keys(merged(once.tables, landed.tables))) {
-		if once.tables[table] != landed.tables[table] {
-			t.Errorf("%s: one write leaves %q in the table %s, the failed first try %q, and that try with its retry %q",
-				name, once.tables[table], table, before.change(refused).tables[table], landed.tables[table])
+		want, got := once.tables[table].compared(table, once.varying), landed.tables[table].compared(table, once.varying)
+		if want != got {
+			t.Errorf("%s: in the table %s one write leaves\n%s\nthe failed first try\n%s\nand that try with its retry\n%s",
+				name, table, want, interrupted.tables[table].compared(table, once.varying), got)
 		}
 	}
 	for _, what := range slices.Sorted(maps.Keys(merged(once.counts, landed.counts))) {
 		if once.counts[what] != landed.counts[what] {
 			t.Errorf("%s: one write makes %d %s, the failed first try %d, and that try with its retry %d",
-				name, once.counts[what], what, before.change(refused).counts[what], landed.counts[what])
+				name, once.counts[what], what, interrupted.counts[what], landed.counts[what])
 		}
 	}
-	t.Logf("%s: the first try answered %d with the commit of %v failed, and the second %d (replayed %t); both tries left %v",
-		name, first.Code, failed.tables, again.Code, replayed(again), landed)
+	for _, record := range slices.Sorted(maps.Keys(merged(once.broker, landed.broker))) {
+		if once.broker[record] != landed.broker[record] {
+			t.Errorf("%s: one write leaves %s at the secrets broker's %s, and the interrupted try with its retry %s",
+				name, once.broker[record], record, landed.broker[record])
+		}
+	}
+	t.Logf("%s: the first try answered %d with the commit of %v failed, and the second %d (replayed %t); both tries changed %v, %v and %v; two ordinary writes differ in %v",
+		name, first.Code, failedTables, again.Code, replayed(again), slices.Sorted(maps.Keys(landed.tables)), landed.counts, landed.broker,
+		slices.Sorted(maps.Keys(once.varying)))
+}
+
+const brokerChanges = "changes at the secrets broker"
+
+func brokerKeepsItsRefusal(request *http.Request) bool {
+	action, decides := strings.CutPrefix(request.URL.Path, "/api/v1/credential-requests/")
+	return decides && request.Method == http.MethodPost && (strings.HasSuffix(action, "/approve") || strings.HasSuffix(action, "/deny"))
+}
+
+func (call keyedCall) requireAskedOfBroker(t *testing.T, name string, before, after keyedState) {
+	t.Helper()
+	want := tourBrokerEffect{State: "revoked", Approver: "alice", Events: 1}
+	asked := call.request(t)
+	switch path := asked.URL.Path; {
+	case strings.HasSuffix(path, "/approve"):
+		want.State = "approved"
+	case strings.HasSuffix(path, "/deny"):
+		want.State = "denied"
+	case strings.HasSuffix(path, "/dismiss"):
+		want.State = "dismissed"
+	case asked.Method == http.MethodPut:
+		var body struct {
+			State string `json:"state"`
+		}
+		if err := json.NewDecoder(asked.Body).Decode(&body); err != nil {
+			t.Fatalf("read the state %s asks for: %v", name, err)
+		}
+		want.State = body.State
+	}
+	if want.State == "approved" {
+		want.Credentials = 1
+	}
+	for record, effect := range after.broker {
+		if _, held := before.broker[record]; held {
+			continue
+		}
+		if effect.State != want.State || effect.Approver != want.Approver || len(effect.Scopes) != 0 ||
+			effect.Credentials != want.Credentials || effect.Events != want.Events {
+			t.Errorf("%s: the secrets broker holds %+v at %s, want %+v", name, effect, record, want)
+		}
+	}
 }
 
 func merged[V any](one, other map[string]V) map[string]V {
@@ -319,8 +405,15 @@ func merged[V any](one, other map[string]V) map[string]V {
 var errKeyedCommitFailed = errors.New("the walk over the keyed writes fails this commit")
 
 type failedCommit struct {
-	mu     sync.Mutex
-	tables []string
+	mu      sync.Mutex
+	tables  []string
+	problem error
+}
+
+func (failed *failedCommit) result() ([]string, error) {
+	failed.mu.Lock()
+	defer failed.mu.Unlock()
+	return slices.Clone(failed.tables), failed.problem
 }
 
 func (failed *failedCommit) step(ctx context.Context, tx pgx.Tx) error {
@@ -345,6 +438,24 @@ func (failed *failedCommit) step(ctx context.Context, tx pgx.Tx) error {
 	if len(failed.tables) == 0 {
 		return nil
 	}
+	claim, ok := ctx.Value(requestKeyClaimKey{}).(requestKeyClaim)
+	if !ok {
+		failed.problem = fmt.Errorf("business transaction of %v carries no matching request-key claim", failed.tables)
+		return failed.problem
+	}
+	var markedHere bool
+	if err := tx.QueryRow(ctx, `
+		select committed_at is not null and xmin::text::bigint = (txid_current() % 4294967296)
+		from request_keys
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+	`, claim.login, claim.key, claim.attempt, claim.createdAt).Scan(&markedHere); err != nil {
+		failed.problem = fmt.Errorf("observe the matching request-key marker for %v: %w", failed.tables, err)
+	} else if !markedHere {
+		failed.problem = fmt.Errorf("business transaction of %v did not mark its matching request key in the same transaction", failed.tables)
+	}
+	if failed.problem != nil {
+		return failed.problem
+	}
 	return errKeyedCommitFailed
 }
 
@@ -364,13 +475,14 @@ type keyedCall struct {
 	status  int
 	tie     string
 	request func(t *testing.T) *http.Request
+	log     *keyedRewriteLog
 }
 
 func keyedInputs(t *testing.T, routes []apiRoute, sides ...*keyedServers) map[string][]keyedInput {
 	t.Helper()
 	steps := map[string][]tourStep{}
 	for _, step := range tourSteps() {
-		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Pattern == keyedRestores {
+		if step.Status >= http.StatusOK && step.Status < http.StatusMultipleChoices || step.Method == http.MethodPost && step.Pattern == "/artifacts/{id}/restores" {
 			steps[step.route()] = append(steps[step.route()], step)
 		}
 	}
@@ -383,8 +495,8 @@ func keyedInputs(t *testing.T, routes []apiRoute, sides ...*keyedServers) map[st
 			inputs[name] = append(inputs[name], keyedCallerInput(route, write, answers))
 		} else if step, ok := shared[name]; ok && len(sent) == 0 {
 			sent = steps[step.route()]
-		} else if strings.HasSuffix(route.Pattern, keyedRestores) {
-			sent = steps[tourStep{Method: route.Method, Pattern: keyedRestores}.route()]
+		} else if keyedRestore(route) {
+			sent = steps[tourStep{Method: route.Method, Pattern: "/artifacts/{id}/restores"}.route()]
 		}
 		for _, step := range sent {
 			inputs[name] = append(inputs[name], keyedTourInput(route, step))
@@ -424,6 +536,7 @@ func keyedTourInput(route apiRoute, step tourStep) keyedInput {
 			}
 			return keyedCall{
 				tour: tour, status: status, tie: tour.expectedTie(request.As.Token),
+				log:     keyedRewriteLogOf(t, tour, route, request.Path["id"], request.As.Login),
 				request: func(t *testing.T) *http.Request { return tour.request(t, route, request, key) },
 			}
 		},
@@ -458,6 +571,7 @@ func keyedCallerInput(route apiRoute, write callerRequest, answers map[callerRow
 			}
 			return keyedCall{
 				tour: world.tour, tie: tie,
+				log:     keyedRewriteLogOf(t, world.tour, route, keyedPathID(built.send.target), "alice"),
 				request: func(t *testing.T) *http.Request { return caller.present(t, world, built.send, built.target) },
 			}
 		},
@@ -479,14 +593,20 @@ func (call keyedCall) want() string {
 }
 
 type keyedState struct {
-	tables map[string]string
-	proofs map[dpopProof]bool
-	owners map[string]bool
-	counts map[string]int
+	rows    map[string][]string
+	tables  map[string]string
+	proofs  map[dpopProof]bool
+	owners  map[string]bool
+	counts  map[string]int
+	broker  map[string]tourBrokerEffect
+	serials map[keyedColumn]keyedColumn
 }
 
 func (call keyedCall) stateBefore(t *testing.T) keyedState {
 	t.Helper()
+	if call.tour.secrets != nil {
+		call.tour.secrets.useState()
+	}
 	if _, err := call.tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 		t.Fatalf("stamp the personal tokens' last use: %v", err)
 	}
@@ -495,32 +615,29 @@ func (call keyedCall) stateBefore(t *testing.T) keyedState {
 
 func (call keyedCall) state(t *testing.T) keyedState {
 	t.Helper()
+	awaitBackgroundWrites(t, call.tour.served)
 	database := call.tour.database
 	awaitRelayAndOutboxIdle(t, database)
 	awaitSettledDocuments(t, database)
 	awaitRelayAndOutboxIdle(t, database)
-	rows, err := database.Pool.Query(t.Context(), `select type, count(*) from events group by type`)
-	if err != nil {
-		t.Fatalf("count the events: %v", err)
-	}
 	counts := map[string]int{}
-	var kind string
-	var count int
-	if _, err := pgx.ForEachRow(rows, []any{&kind, &count}, func() error {
-		counts["events of type "+kind] = count
-		return nil
-	}); err != nil {
-		t.Fatalf("count the events: %v", err)
-	}
+	var broker map[string]tourBrokerEffect
 	if call.tour.secrets != nil {
-		counts["changes asked of the secrets broker"] = call.tour.secrets.writes()
+		counts[brokerChanges] = call.tour.secrets.writes()
+		broker = call.tour.secrets.changed()
 	}
 	if call.tour.github != nil {
 		counts["changes asked of GitHub"] = call.tour.github.writes()
 	}
+	snapshot := keyedRows(t, database)
+	tables := make(map[string]string, len(snapshot))
+	for table, rows := range snapshot {
+		tables[table] = fmt.Sprintf("%d:%x", len(rows), sha256.Sum256([]byte(strings.Join(rows, "\n"))))
+	}
 	return keyedState{
-		tables: databaseFingerprint(t, database), proofs: dpopProofRows(t, database),
+		rows: snapshot, tables: tables, proofs: dpopProofRows(t, database),
 		owners: sessionOwnerRows(t, database), counts: counts,
+		broker: broker, serials: keyedSerials(t, database),
 	}
 }
 
@@ -536,27 +653,393 @@ func (call keyedCall) refusedProblems(t *testing.T, sent *http.Request, before, 
 	return refusedWriteProblems(judged(before), judged(after), before.proofs, after.proofs, before.owners, after.owners, proof, carried, call.tie)
 }
 
+type keyedRewriteLog struct {
+	route, actor, project string
+}
+
+func keyedPathID(target string) string {
+	parts := strings.Split(strings.Trim(target, "/"), "/")
+	if len(parts) > 3 {
+		return parts[3]
+	}
+	return ""
+}
+
+func keyedRewriteLogOf(t *testing.T, tour *routeTour, route apiRoute, id, actor string) *keyedRewriteLog {
+	t.Helper()
+	if route.Method != http.MethodPost {
+		return nil
+	}
+	var logged string
+	switch route.Pattern {
+	case "/api/v1/asks/{id}/rewrites", "/api/v2/asks/{id}/rewrites":
+		logged = rewriteRequestedRoute
+	case "/api/v1/asks/{id}/instructed-rewrites", "/api/v2/asks/{id}/instructed-rewrites":
+		logged = instructedRewriteRequestedRoute
+	default:
+		return nil
+	}
+	var project string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(i.project_key, a.project_key) from asks q
+		left join issues i on i.key = q.issue_key left join artifacts a on a.id = q.artifact_id
+		where q.id = $1::uuid`, id).Scan(&project); err != nil {
+		t.Fatalf("read the rewrite request log's project: %v", err)
+	}
+	return &keyedRewriteLog{route: logged, actor: actor, project: project}
+}
+
+func (log *keyedRewriteLog) permits(row string) bool {
+	if log == nil {
+		return false
+	}
+	var event struct {
+		Route, Method, Outcome, Reader, Project string
+		ActorKind                               string  `json:"actor_kind"`
+		ActorID                                 string  `json:"actor_id"`
+		ActSession                              *string `json:"act_session"`
+		TokenID                                 *string `json:"token_id"`
+		WriteID                                 *string `json:"write_id"`
+		Detail                                  *string
+		Rules, Fields                           []string
+	}
+	return json.Unmarshal([]byte(row), &event) == nil &&
+		event.Route == log.route && event.Method == http.MethodPost &&
+		event.Outcome == store.WritingCheckRewriteRequested && event.ActorKind == "user" &&
+		event.ActorID == log.actor && event.Reader == log.actor && event.Project == log.project &&
+		event.ActSession == nil && event.TokenID == nil && event.WriteID == nil && event.Detail == nil &&
+		len(event.Rules) == 0 && len(event.Fields) == 0
+}
+
+func (call keyedCall) withoutRewriteLog(t *testing.T, before, after keyedState) keyedState {
+	t.Helper()
+	if call.log == nil {
+		return after
+	}
+	removed, added := keyedRowDifference(before.rows["writing_check_events"], after.rows["writing_check_events"])
+	if len(removed) != 0 || len(added) != 1 || !call.log.permits(added[0]) {
+		t.Errorf("rewrite request log removed %v and added %v, want exactly its expected request record", removed, added)
+		return after
+	}
+	after.rows = maps.Clone(after.rows)
+	after.tables = maps.Clone(after.tables)
+	after.rows["writing_check_events"] = before.rows["writing_check_events"]
+	after.tables["writing_check_events"] = before.tables["writing_check_events"]
+	return after
+}
+
+type keyedField struct{ path, value string }
+
+type keyedRow []keyedField
+
+type keyedRowChange struct{ removed, added []keyedRow }
+
+func (rows keyedRowChange) compared(table string, varying map[string]bool) string {
+	text := func(side string, changed []keyedRow) string {
+		texts := make([]string, len(changed))
+		for at, row := range changed {
+			var fields []string
+			for _, field := range row {
+				if !varying[table+" "+side+" "+field.path] {
+					fields = append(fields, field.path+"="+field.value)
+				}
+			}
+			texts[at] = "{" + strings.Join(fields, " ") + "}"
+		}
+		slices.Sort(texts)
+		return side + " [" + strings.Join(texts, " ") + "]"
+	}
+	return text("removed", rows.removed) + " " + text("added", rows.added)
+}
+
+func (rows keyedRowChange) values(table string) map[string][]string {
+	values := map[string][]string{}
+	collect := func(side string, changed []keyedRow) {
+		for _, row := range changed {
+			for _, field := range row {
+				member := table + " " + side + " " + field.path
+				values[member] = append(values[member], field.value)
+			}
+		}
+	}
+	collect("removed", rows.removed)
+	collect("added", rows.added)
+	for _, held := range values {
+		slices.Sort(held)
+	}
+	return values
+}
+
 type keyedChange struct {
-	tables map[string]string
-	counts map[string]int
+	tables  map[string]keyedRowChange
+	counts  map[string]int
+	broker  map[string]string
+	varying map[string]bool
 }
 
 func (change keyedChange) empty() bool { return len(change.tables) == 0 && len(change.counts) == 0 }
 
-func (before keyedState) change(after keyedState) keyedChange {
-	change := keyedChange{tables: map[string]string{}, counts: map[string]int{}}
-	for table, rows := range after.tables {
-		if rows == before.tables[table] || slices.Contains(besideKeyedWrites, table) {
+func (change keyedChange) variesFrom(twin keyedChange) map[string]bool {
+	varying := map[string]bool{}
+	for table := range merged(change.tables, twin.tables) {
+		own, others := change.tables[table].values(table), twin.tables[table].values(table)
+		for member := range merged(own, others) {
+			if !slices.Equal(own[member], others[member]) {
+				varying[member] = true
+			}
+		}
+	}
+	return varying
+}
+
+func (before keyedState) change(t *testing.T, after keyedState) keyedChange {
+	t.Helper()
+	change := keyedChange{tables: map[string]keyedRowChange{}, counts: map[string]int{}, broker: map[string]string{}}
+	names := keyedNames{before: before, after: after, objects: map[string]string{}, places: map[keyedColumn]map[string]int{}}
+	for table, rows := range after.rows {
+		if slices.Contains(besideKeyedWrites, table) {
 			continue
 		}
-		had, _ := fingerprintRows(before.tables[table])
-		has, _ := fingerprintRows(rows)
-		change.tables[table] = fmt.Sprintf("changed, %+d rows", has-had)
+		if removed, added := keyedRowDifference(before.rows[table], rows); len(removed)+len(added) > 0 {
+			change.tables[table] = keyedRowChange{removed: names.rows(t, table, removed), added: names.rows(t, table, added)}
+		}
 	}
 	for what, count := range after.counts {
 		if count != before.counts[what] {
 			change.counts[what] = count - before.counts[what]
 		}
 	}
+	for record, effect := range after.broker {
+		if old, now := fmt.Sprintf("%+v", before.broker[record]), fmt.Sprintf("%+v", effect); old != now {
+			change.broker[readerUUIDPattern.ReplaceAllString(record, "<uuid>")] = now
+		}
+	}
 	return change
+}
+
+type keyedColumn struct{ table, name string }
+
+func keyedSerials(t *testing.T, database *store.Store) map[keyedColumn]keyedColumn {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		with serial as (
+			select c.oid, c.relname::text as relname, a.attname::text as attname, a.attnum
+			from pg_class c
+			join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+			left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+			where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p')
+			  and (a.attidentity <> '' or pg_get_expr(d.adbin, d.adrelid) like 'nextval(%')
+		)
+		select relname, attname, relname, attname from serial
+		union all
+		select c.relname::text, a.attname::text, serial.relname, serial.attname
+		from serial
+		join pg_constraint k on k.contype = 'f' and k.confrelid = serial.oid and k.confkey = array[serial.attnum]
+		join pg_class c on c.oid = k.conrelid
+		join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]`)
+	if err != nil {
+		t.Fatalf("read the columns that a sequence fills: %v", err)
+	}
+	defer rows.Close()
+	serials := map[keyedColumn]keyedColumn{}
+	for rows.Next() {
+		var held, of keyedColumn
+		if err := rows.Scan(&held.table, &held.name, &of.table, &of.name); err != nil {
+			t.Fatalf("read a column that a sequence fills: %v", err)
+		}
+		if _, own := serials[held]; !own || held == of {
+			serials[held] = of
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the columns that a sequence fills: %v", err)
+	}
+	return serials
+}
+
+func keyedRows(t *testing.T, database *store.Store) map[string][]string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select tablename from pg_tables where schemaname = 'public'
+		and tablename not in ('duty_holds', 'duty_lease_generations') order by tablename`)
+	if err != nil {
+		t.Fatalf("list tables for the keyed comparison: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(tables) == 0 {
+		t.Fatalf("read table names for the keyed comparison: %v", err)
+	}
+	parts := make([]string, len(tables))
+	for index, table := range tables {
+		value := "to_jsonb(t)"
+		if table == "events" || table == "message_deliveries" || table == "comment_deliveries" || table == "delivery_intents" {
+			value = "t.written"
+		}
+		parts[index] = "select '" + table + "'::text, coalesce(array_agg((" + value + ")::text order by (" + value + ")::text), '{}'::text[]) from " + databaseFingerprintRows(table)
+	}
+	rows, err = database.Pool.Query(t.Context(), strings.Join(parts, " union all "))
+	if err != nil {
+		t.Fatalf("snapshot rows for the keyed comparison: %v", err)
+	}
+	defer rows.Close()
+	snapshot := make(map[string][]string, len(tables))
+	for rows.Next() {
+		var table string
+		var values []string
+		if err := rows.Scan(&table, &values); err != nil {
+			t.Fatalf("read rows for the keyed comparison: %v", err)
+		}
+		snapshot[table] = values
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read rows for the keyed comparison: %v", err)
+	}
+	return snapshot
+}
+
+func keyedRowDifference(before, after []string) (removed, added []string) {
+	counts := map[string]int{}
+	for _, row := range before {
+		counts[row]--
+	}
+	for _, row := range after {
+		counts[row]++
+	}
+	for _, row := range slices.Sorted(maps.Keys(counts)) {
+		for count := counts[row]; count < 0; count++ {
+			removed = append(removed, row)
+		}
+		for count := counts[row]; count > 0; count-- {
+			added = append(added, row)
+		}
+	}
+	return removed, added
+}
+
+type keyedNames struct {
+	before, after keyedState
+	objects       map[string]string
+	places        map[keyedColumn]map[string]int
+}
+
+func (names *keyedNames) rows(t *testing.T, table string, rows []string) []keyedRow {
+	t.Helper()
+	named := make([]keyedRow, len(rows))
+	for at, row := range rows {
+		row = readerUUIDPattern.ReplaceAllStringFunc(row, func(id string) string { return names.object(t, id) })
+		row = readerTimePattern.ReplaceAllString(row, "<time>")
+		decoder := json.NewDecoder(strings.NewReader(row))
+		decoder.UseNumber()
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			t.Fatalf("read a changed row of %s: %v", table, err)
+		}
+		names.fields(table, "", "", value, &named[at])
+	}
+	return named
+}
+
+func (names *keyedNames) fields(table, path, member string, value any, row *keyedRow) {
+	var text string
+	switch value := value.(type) {
+	case map[string]any:
+		for _, name := range slices.Sorted(maps.Keys(value)) {
+			names.fields(table, path+"."+name, name, value[name], row)
+		}
+		if len(value) > 0 {
+			return
+		}
+	case []any:
+		for at, item := range value {
+			names.fields(table, fmt.Sprintf("%s[%d]", path, at), member, item, row)
+		}
+		if len(value) > 0 {
+			return
+		}
+	case string:
+		text = strconv.Quote(value)
+	case json.Number:
+		text = names.number(table, path, member, value.String())
+	}
+	if text == "" {
+		text = fmt.Sprint(value)
+	}
+	*row = append(*row, keyedField{path: path, value: text})
+}
+
+func (names *keyedNames) number(table, path, member, value string) string {
+	if table == "related_checks" && strings.HasSuffix(member, "_ms") {
+		return "<measured>"
+	}
+	column, serial := names.after.serials[keyedColumn{table, strings.TrimPrefix(path, ".")}]
+	if !serial && (strings.HasSuffix(member, "event_id") || strings.HasSuffix(member, "event_ids")) {
+		column, serial = keyedColumn{"events", "id"}, true
+	}
+	if serial {
+		if place, held := names.place(column)[value]; held {
+			return fmt.Sprintf("<%s.%s %d>", column.table, column.name, place)
+		}
+	}
+	return value
+}
+
+func (names *keyedNames) place(column keyedColumn) map[string]int {
+	if places, read := names.places[column]; read {
+		return places
+	}
+	var values []int64
+	for _, row := range slices.Concat(names.before.rows[column.table], names.after.rows[column.table]) {
+		var members map[string]json.RawMessage
+		if json.Unmarshal([]byte(row), &members) != nil {
+			continue
+		}
+		if value, err := strconv.ParseInt(string(members[column.name]), 10, 64); err == nil {
+			values = append(values, value)
+		}
+	}
+	slices.Sort(values)
+	places := map[string]int{}
+	for at, value := range slices.Compact(values) {
+		places[strconv.FormatInt(value, 10)] = at + 1
+	}
+	names.places[column] = places
+	return places
+}
+
+func (names *keyedNames) object(t *testing.T, id string) string {
+	if name, named := names.objects[id]; named {
+		return name
+	}
+	var holders []string
+	for _, state := range []keyedState{names.after, names.before} {
+		for table, rows := range state.rows {
+			if slices.Contains(besideKeyedWrites, table) {
+				continue
+			}
+			for _, row := range rows {
+				if strings.Contains(row, id) {
+					row = strings.ReplaceAll(row, id, "<self>")
+					row = readerUUIDPattern.ReplaceAllString(row, "<uuid>")
+					row = readerTimePattern.ReplaceAllString(row, "<time>")
+					decoder := json.NewDecoder(strings.NewReader(row))
+					decoder.UseNumber()
+					var value any
+					if err := decoder.Decode(&value); err != nil {
+						t.Fatalf("read a row that holds %s: %v", id, err)
+					}
+					var fields keyedRow
+					names.fields(table, "", "", value, &fields)
+					holders = append(holders, table+" "+fmt.Sprint(fields))
+				}
+			}
+		}
+		if len(holders) > 0 {
+			break
+		}
+	}
+	slices.Sort(holders)
+	digest := sha256.Sum256([]byte(strings.Join(holders, "\n")))
+	name := fmt.Sprintf("<object %x>", digest[:6])
+	names.objects[id] = name
+	return name
 }

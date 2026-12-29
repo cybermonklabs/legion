@@ -2114,13 +2114,15 @@ func (e *BeforeCommitError) Unwrap() error { return e.Err }
 
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
+type requestWriteCommitObserverKey struct{}
 
-// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: its request-write
-// steps, in installation order, then its ordinary steps, in installation order.
+// beforeCommitOf preserves request-write and ordinary step ordering, then observes the transaction
+// after those steps have succeeded and before pgx sends COMMIT.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, ordinary)
+	observer, _ := ctx.Value(requestWriteCommitObserverKey{}).(BeforeCommit)
+	return chainBeforeCommit(chainBeforeCommit(requestWrite, ordinary), observer)
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2147,8 +2149,17 @@ func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) contex
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
+// WithRequestWriteCommitObserver observes each transaction after its ordinary BeforeCommit steps.
+// The observer must not change the transaction. An error refuses COMMIT and rolls the transaction
+// back. WithoutRequestWriteCommit omits the observer on an independent side effect.
+func WithRequestWriteCommitObserver(ctx context.Context, observer BeforeCommit) context.Context {
+	earlier, _ := ctx.Value(requestWriteCommitObserverKey{}).(BeforeCommit)
+	return context.WithValue(ctx, requestWriteCommitObserverKey{}, chainBeforeCommit(earlier, observer))
+}
+
 // WithoutRequestWriteCommit leaves ordinary before-commit steps on a side effect's context.
 func WithoutRequestWriteCommit(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, requestWriteCommitObserverKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 }
 
