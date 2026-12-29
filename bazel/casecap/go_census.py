@@ -1,7 +1,7 @@
 import json
 import re
 
-from bazel_patterns import bazel_args, flag_value, named_test_args, path_of, values
+from bazel_patterns import bazel_args, built_gotags, flag_value, named_test_args, path_of, values
 from casecap.graph import env_of
 
 
@@ -53,7 +53,7 @@ def go_request(graph, label, chain, architecture):
     model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
                   if "MODELS_GO_TEST_BINARY" in (env := env_of(graph, rule))), {})
     data = {child for rule in chain for attr in ("srcs", "data") for child in graph.values(rule, attr)}
-    if "//bazel/go:shard-partition-check.sh" in data or flag_value(args, "-test.fuzz"):
+    if "//bazel/go:shard-partition-check.sh" in data:
         return None
     if graph.rules[label].kind == "go_test":
         executable = label
@@ -87,7 +87,7 @@ def go_request(graph, label, chain, architecture):
     return {
         "Label": label,
         "Files": list(dict.fromkeys(map(path_of, go_inputs(graph, executable)))),
-        "Tags": list(graph.values(executable, "gotags")),
+        "Tags": list(built_gotags(graph.values(executable, "gotags"))),
         "Arch": architecture,
         "Run": flag_value((*named, *args), "-test.run") or model.get("run", "").replace("$$", "$"),
         "Skip": flag_value(args, "-test.skip") or "",

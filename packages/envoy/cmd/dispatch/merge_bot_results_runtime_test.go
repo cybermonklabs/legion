@@ -14,8 +14,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -149,7 +149,7 @@ func runtimeResultsReads(t *testing.T) {
 	for higher, lower := range gateLowerOf {
 		scenario.Issues[lower], scenario.SameFile[lower] = gateLowerIssue, higher
 	}
-	var creates *runtimeConsumerCreates
+	var listings *runtimeHeadListings
 	scenario.BeforePublish = func(h *mergeBotRuntime) {
 		storeRuntimeCIChecksMap(h)
 		runtimeSeedResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
@@ -161,7 +161,7 @@ func runtimeResultsReads(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reader, err := cistore.OpenReader(conn, js)
+		reader, err := cirecord.OpenReader(conn, js)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +172,7 @@ func runtimeResultsReads(t *testing.T) {
 				t.Fatalf("#%d's fixture is not a whole, unsettled record with no suite facts: held=%t state=%+v err=%v", number, held, state, err)
 			}
 		}
-		creates = watchRuntimeConsumerCreates(h)
+		listings = followRuntimeHeadListings(h)
 	}
 	h, records := runResultsRuntime(t, scenario, gateGap)
 
@@ -189,23 +189,23 @@ func runtimeResultsReads(t *testing.T) {
 		}
 		return lines
 	}
-	watched := map[int]string{}
+	followed := map[int]string{}
 	for _, issueHead := range issueHeads {
-		watched[slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead })+1] = issueHead
+		followed[slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead })+1] = issueHead
 	}
-	watches := map[string]runtimeHeadWatches{}
+	counted := map[string]runtimeHeadReads{}
 	var crossed, short []string
-	for count := 1; len(watches) < len(issueHeads) && len(short) == 0 && count <= runtimeQuietCounts; count++ {
-		counted := creates.watches(t, h.process.Output, gateLines, watched)
+	for count := 1; len(counted) < len(issueHeads) && len(short) == 0 && count <= runtimeQuietCounts; count++ {
+		reads := listings.count(t, h.process.Output, gateLines, followed)
 		for _, issueHead := range issueHeads {
-			at := counted[issueHead]
-			if _, done := watches[issueHead]; done || at.Crossed {
+			at := reads[issueHead]
+			if _, done := counted[issueHead]; done || at.Crossed {
 				continue
 			}
 			switch {
-			case at.Consumers == at.Watches:
-				watches[issueHead] = at
-			case at.Consumers < at.Watches:
+			case at.Requests == at.Listings:
+				counted[issueHead] = at
+			case at.Requests < at.Listings:
 				short = append(short, fmt.Sprintf("count %d at %s: %+v", count, issueHead, at))
 			default:
 				crossed = append(crossed, fmt.Sprintf("count %d at %s: %+v", count, issueHead, at))
@@ -240,11 +240,11 @@ func runtimeResultsReads(t *testing.T) {
 		return states
 	}
 
-	var window cistore.Summary
+	var window cirecord.Summary
 	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&window)
 	windowPassed := windowErr == nil && !slices.Contains(window.Failed.Checks, "go-checks") && !slices.Contains(window.Cancelled.Checks, "go-checks") &&
-		slices.ContainsFunc(window.CheckRuns, func(run cistore.CheckRunRef) bool {
+		slices.ContainsFunc(window.CheckRuns, func(run cirecord.CheckRunRef) bool {
 			return run.Name == "go-checks" && run.Conclusion == "success" && run.AppID == runtimeOtherApp
 		})
 
@@ -282,7 +282,7 @@ func runtimeResultsReads(t *testing.T) {
 		if line["head"] == head(gateOverflow) {
 			keys = "2"
 		}
-		if !slices.Contains(issueHeads, line["head"]) || line["ci_heads"] != strconv.Itoa(len(issueHeads)) || line["watches"] != "1" || line["gets"] != keys {
+		if !slices.Contains(issueHeads, line["head"]) || line["ci_heads"] != strconv.Itoa(len(issueHeads)) || line["listings"] != "1" || line["gets"] != keys {
 			miscounted = append(miscounted, line)
 		}
 	}
@@ -292,14 +292,14 @@ func runtimeResultsReads(t *testing.T) {
 			uncounted = append(uncounted, issueHead)
 		}
 	}
-	watchesHeld := len(watches) == len(issueHeads) && len(short) == 0
-	for _, at := range watches {
-		watchesHeld = watchesHeld && at.Consumers > 0 && at.Consumers == at.Watches && at.Consumers == at.Reads
+	listingsHeld := len(counted) == len(issueHeads) && len(short) == 0
+	for _, at := range counted {
+		listingsHeld = listingsHeld && at.Requests > 0 && at.Requests == at.Listings && at.Requests == at.Reads
 	}
-	watchesSeen := any(watches)
-	if len(watches) < len(issueHeads) || len(short) > 0 {
-		watchesSeen = fmt.Sprintf("in %d counts, one equal to the watches came at %d of ACME-1's %d heads (%+v); counts below the watches %q; the last counts above them %q",
-			runtimeQuietCounts, len(watches), len(issueHeads), watches, short, crossed[max(len(crossed)-8, 0):])
+	listingsSeen := any(counted)
+	if len(counted) < len(issueHeads) || len(short) > 0 {
+		listingsSeen = fmt.Sprintf("in %d counts, one equal to the listings came at %d of ACME-1's %d heads (%+v); counts below the listings %q; the last counts above them %q",
+			runtimeQuietCounts, len(counted), len(issueHeads), counted, short, crossed[max(len(crossed)-8, 0):])
 	}
 
 	most := 0
@@ -311,11 +311,11 @@ func runtimeResultsReads(t *testing.T) {
 
 	t.Logf("%d gate reads at #%d's head after the first group, the last group %+v", runtimeResultsSteps, gateGap, judgedOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
 	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
-		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; consumers of ACME-1's heads on the bucket against their reads and watches %+v, "+
-		"counts above the watches before one equalled them %d; "+
+		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; key listings of ACME-1's heads on the bucket against their reads and logged listings %+v, "+
+		"counts above the logged listings before one equalled them %d; "+
 		"listings of ACME-1's heads %d, of the heads of the issues whose checks name branches %d; the most heads one gate read selected %d",
 		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged,
-		len(counts), miscounted, uncounted, watchesSeen, len(crossed), listed, branchListed, most)
+		len(counts), miscounted, uncounted, listingsSeen, len(crossed), listed, branchListed, most)
 
 	const check = "c-gate-surface"
 	h.expect("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
@@ -337,7 +337,7 @@ func runtimeResultsReads(t *testing.T) {
 		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
 	h.expect("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
 		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
-	h.expect("record-watches-on-nats", check, []string{"results-record-twice", "results-watch-uncounted"}, watchesHeld, watchesSeen)
+	h.expect("record-listings-on-nats", check, []string{"results-record-twice", "results-listing-uncounted"}, listingsHeld, listingsSeen)
 	h.expect("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one gate read selected: %d", most))
 	runtimeCheckResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
 }
@@ -346,7 +346,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	t.Parallel()
 	requireResultsRuntime(t, "results", "warm-record")
 	const check = "c-gate-surface"
-	var creates *runtimeConsumerCreates
+	var listings *runtimeHeadListings
 	scenario := runtimeScenario{Name: "results-warm-record", Pulls: 3, CreateStaged: true,
 		Issues: map[int]int{1: 1, 2: 2, 3: 1}, SameFile: map[int]int{2: 1}, SharedHead: map[int]int{3: 1},
 		Verifications: map[int]string{1: gateVerification},
@@ -357,7 +357,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		BeforePublish: func(h *mergeBotRuntime) {
 			holdRuntimeLease(h, "check-states:ACME-1")
 			holdRuntimeLease(h, cireconcile.Lease)
-			creates = watchRuntimeConsumerCreates(h)
+			listings = followRuntimeHeadListings(h)
 		},
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
@@ -464,7 +464,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	h.t.Logf("warm-record-write: folded_pr=3 head=%s judgement_before=%d run=%d", head, before, written.CheckRunID)
 	wake()
 	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
-		"record": cistore.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
+		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
 	}))
 	steps = runtimeResultsStepsAfterFirstGroup(output, head)
 	var after int64
@@ -489,28 +489,28 @@ func runtimeResultsWarmRecord(t *testing.T) {
 
 	heads := map[int]string{1: head, 2: lower, 3: head}
 	gateCounts := func(output string) []map[string]string { return groupCancelLines(output, runtimeGateCountLine) }
-	var consumers, logged map[string]int
+	var requests, logged map[string]int
 	var crossed bool
 	for range runtimeQuietCounts {
-		consumers, logged, crossed = map[string]int{}, map[string]int{}, false
-		for at, watches := range creates.watches(t, h.process.Output, gateCounts, heads) {
-			crossed = crossed || watches.Crossed
-			if watches.Consumers > 0 {
-				consumers[at] = watches.Consumers
+		requests, logged, crossed = map[string]int{}, map[string]int{}, false
+		for at, reads := range listings.count(t, h.process.Output, gateCounts, heads) {
+			crossed = crossed || reads.Crossed
+			if reads.Requests > 0 {
+				requests[at] = reads.Requests
 			}
-			if watches.Reads > 0 {
-				logged[at] = watches.Watches
+			if reads.Reads > 0 {
+				logged[at] = reads.Listings
 			}
 		}
-		if !crossed && maps.Equal(consumers, logged) {
+		if !crossed && maps.Equal(requests, logged) {
 			break
 		}
 	}
-	h.expect("warm-record-no-extra-head-watches", check, []string{"results-watch-uncounted"}, !crossed && len(logged) > 0 && maps.Equal(consumers, logged),
-		fmt.Sprintf("consumers=%v logged_watches=%v crossed=%t", consumers, logged, crossed))
+	h.expect("warm-record-no-extra-head-listings", check, []string{"results-listing-uncounted"}, !crossed && len(logged) > 0 && maps.Equal(requests, logged),
+		fmt.Sprintf("requests=%v logged_listings=%v crossed=%t", requests, logged, crossed))
 	runtimeWrite(t, h.trace+"/warm-record-answer.json", runtimeJSON(t, map[string]any{
 		"judgement_before": before, "judgement_after": after, "lower_plan": planAt(h.process.Output.String(), lower),
-		"consumers": consumers, "logged_watches": logged,
+		"requests": requests, "logged_listings": logged,
 	}))
 }
 
@@ -960,95 +960,88 @@ func holdRuntimeLease(h *mergeBotRuntime, name string) {
 	})
 }
 
-type runtimeConsumerCreates struct {
+type runtimeHeadListings struct {
 	conn     *natsgo.Conn
-	subs     []*natsgo.Subscription
+	sub      *natsgo.Subscription
 	byFilter map[string]int
 }
 
-func watchRuntimeConsumerCreates(h *mergeBotRuntime) *runtimeConsumerCreates {
+func followRuntimeHeadListings(h *mergeBotRuntime) *runtimeHeadListings {
 	t := h.t
-	c := &runtimeConsumerCreates{conn: testnats.Connect(t, h.nats), byFilter: map[string]int{}}
-	create := "$JS.API.CONSUMER.CREATE.KV_" + bus.CIStateBucket
-	for _, subject := range []string{create, create + ".>"} {
-		sub, err := c.conn.SubscribeSync(subject)
-		if err != nil {
-			t.Fatalf("subscribe to %s: %v", subject, err)
-		}
-		c.subs = append(c.subs, sub)
+	l := &runtimeHeadListings{conn: testnats.Connect(t, h.nats), byFilter: map[string]int{}}
+	subject := "$JS.API.STREAM.INFO.KV_" + cievidence.BucketName
+	var err error
+	if l.sub, err = l.conn.SubscribeSync(subject); err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
 	}
-	if err := c.conn.Flush(); err != nil {
-		t.Fatalf("hold the subscriptions to the bucket's consumer creates: %v", err)
+	if err := l.conn.Flush(); err != nil {
+		t.Fatalf("hold the subscription to the bucket's key listings: %v", err)
 	}
-	return c
+	return l
 }
 
-func (c *runtimeConsumerCreates) read(t *testing.T) map[string]int {
+func (l *runtimeHeadListings) read(t *testing.T) map[string]int {
 	t.Helper()
-	if err := c.conn.Flush(); err != nil {
-		t.Fatalf("a round trip on the connection that counts the bucket's consumers: %v", err)
+	if err := l.conn.Flush(); err != nil {
+		t.Fatalf("a round trip on the connection that counts the bucket's key listings: %v", err)
 	}
-	for _, sub := range c.subs {
-		for {
-			queued, _, err := sub.Pending()
-			if err != nil {
-				t.Fatalf("the consumer creates queued on %s: %v", sub.Subject, err)
-			}
-			if queued == 0 {
-				break
-			}
-			msg, err := sub.NextMsg(time.Second)
-			if err != nil {
-				t.Fatalf("a queued consumer create on %s: %v", sub.Subject, err)
-			}
-			var request struct {
-				Config struct {
-					FilterSubject  string   `json:"filter_subject"`
-					FilterSubjects []string `json:"filter_subjects"`
-				} `json:"config"`
-			}
-			if err := json.Unmarshal(msg.Data, &request); err != nil {
-				t.Fatalf("decode the consumer create %s on %s: %v", msg.Data, msg.Subject, err)
-			}
-			for _, filter := range append(request.Config.FilterSubjects, request.Config.FilterSubject) {
-				if filter != "" {
-					c.byFilter[filter]++
-				}
-			}
+	for {
+		queued, _, err := l.sub.Pending()
+		if err != nil {
+			t.Fatalf("the requests queued on %s: %v", l.sub.Subject, err)
+		}
+		if queued == 0 {
+			break
+		}
+		msg, err := l.sub.NextMsg(time.Second)
+		if err != nil {
+			t.Fatalf("a queued request on %s: %v", l.sub.Subject, err)
+		}
+		if len(msg.Data) == 0 {
+			continue
+		}
+		var request struct {
+			SubjectsFilter string `json:"subjects_filter"`
+		}
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Fatalf("decode the request %s on %s: %v", msg.Data, msg.Subject, err)
+		}
+		if request.SubjectsFilter != "" {
+			l.byFilter[request.SubjectsFilter]++
 		}
 	}
-	return maps.Clone(c.byFilter)
+	return maps.Clone(l.byFilter)
 }
 
-type runtimeHeadWatches struct {
-	Consumers, Reads, Watches int
+type runtimeHeadReads struct {
+	Requests, Reads, Listings int
 	Crossed                   bool
 }
 
-func (c *runtimeConsumerCreates) watches(t *testing.T, output fmt.Stringer, lines func(string) []map[string]string, heads map[int]string) map[string]runtimeHeadWatches {
+func (l *runtimeHeadListings) count(t *testing.T, output fmt.Stringer, lines func(string) []map[string]string, heads map[int]string) map[string]runtimeHeadReads {
 	t.Helper()
-	logged := func() map[string]runtimeHeadWatches {
-		at := map[string]runtimeHeadWatches{}
+	logged := func() map[string]runtimeHeadReads {
+		at := map[string]runtimeHeadReads{}
 		for _, line := range lines(output.String()) {
-			watches, err := strconv.Atoi(line["watches"])
+			listings, err := strconv.Atoi(line["listings"])
 			if err != nil {
-				t.Fatalf("gate watch count: %v", line)
+				t.Fatalf("gate listing count: %v", line)
 			}
-			w := at[line["head"]]
-			w.Reads, w.Watches = w.Reads+1, w.Watches+watches
-			at[line["head"]] = w
+			r := at[line["head"]]
+			r.Reads, r.Listings = r.Reads+1, r.Listings+listings
+			at[line["head"]] = r
 		}
 		return at
 	}
 	before := logged()
-	created := c.read(t)
+	requested := l.read(t)
 	after := logged()
-	counted := map[string]runtimeHeadWatches{}
+	counted := map[string]runtimeHeadReads{}
 	for number, head := range heads {
-		w := after[head]
-		w.Consumers = counted[head].Consumers + created[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", bus.CIStateBucket, number, head)]
-		w.Crossed = before[head] != after[head]
-		counted[head] = w
+		r := after[head]
+		r.Requests = counted[head].Requests + requested[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", cievidence.BucketName, number, head)]
+		r.Crossed = before[head] != after[head]
+		counted[head] = r
 	}
 	return counted
 }

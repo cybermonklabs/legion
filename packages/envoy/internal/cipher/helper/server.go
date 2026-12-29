@@ -309,7 +309,9 @@ const noLauncherMsg = "pid %d is in no registered session and no session launche
 const coversMsg = "pid %d is above the live session rooted at pid %d, so a session rooted at it would hold that session's processes too; register from inside that session, or relaunch this one under agent-secrets register --exec -- omp …"
 
 // register makes pid a session root — unless pid is already inside a session, whose reply it
-// then gets — generating the key and starting enrollment in the background. Registry.Root and
+// then gets — generating the key and starting enrollment in the background. A service of an omp
+// session is inside the session that asked for it, and one that names no live session is refused
+// (Registry.Signer). Registry.Signer and
 // Registry.AdmitRoot both walk /proc ancestry from pid while peer's pidfd stays open; the kernel
 // can still reuse the pid number meanwhile (Peer's doc comment), so each walk's result is
 // trusted only once peer.PID() is re-read here and still names pid — otherwise this answers
@@ -334,13 +336,18 @@ const coversMsg = "pid %d is above the live session rooted at pid %d, so a sessi
 // never publishes a session another request or a Save beside it could see. An identity taken
 // by a registration that then fails is an identity nothing can ever reclaim, and a session
 // published before it is certain is one a restart could re-pin for a stranger.
-func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) Response {
-	if existing := s.Registry.Root(pid); existing != nil {
+func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID string, projects []string, attach bool, rootPID int, wait time.Duration) (resp Response) {
+	existing, service, refused := s.Registry.Signer(pid)
+	defer func() { resp.Service = service }()
+	if existing != nil || refused != nil {
 		if peer.PID() != pid {
 			peer.Close()
 			return Response{Code: CodeUnidentified, Error: "the peer no longer matches the identified pid"}
 		}
 		peer.Close()
+		if refused != nil {
+			return Response{Code: CodeServiceSession, Error: refused.Error()}
+		}
 		if resp, refused := projectsDiffer(existing, projects); refused {
 			return resp
 		}
@@ -385,10 +392,14 @@ func (s *Server) register(ctx context.Context, peer *Peer, pid int, sessionID st
 		orphans = takeLapsed(sess, got.Revoke, got.Blocking)
 		return sess, nil
 	}, func() bool { return peer.PID() == pid })
+	service = service || adm.Service
 	switch {
 	case adm.Draining:
 		peer.Close()
 		return drainingResponse
+	case adm.Refused != nil:
+		peer.Close()
+		return Response{Code: CodeServiceSession, Error: adm.Refused.Error()}
 	case adm.Err != nil:
 		peer.Close()
 		return Response{Code: CodeKeygen, Error: adm.Err.Error()}
@@ -575,7 +586,7 @@ func (s *Server) notEnrolled(st enrollmentState) Response {
 }
 
 func (s *Server) resolveDescendant(peer *Peer, pid int, notASession string) (*Session, Response, bool) {
-	sess, refused := s.Registry.Signer(pid)
+	sess, _, refused := s.Registry.Signer(pid)
 	if sess == nil && refused == nil {
 		peer.Close()
 		return nil, Response{Code: CodeNotASession, Error: notASession}, false
@@ -641,12 +652,16 @@ func (s *Server) signLauncher(peer *Peer, pid int, method, url string) Response 
 		peer.Close()
 		return Response{Code: CodeBadRequest, Error: s.operatorRouteRefusal(url)}
 	}
-	sess, unknown := s.Registry.RootOrUnknown(pid)
+	sess, _, refused := s.Registry.Signer(pid)
+	if refused != nil {
+		peer.Close()
+		return Response{Code: CodeInSession, Error: fmt.Sprintf("%v; run machine and grant commands from your own shell", refused)}
+	}
 	if sess != nil {
 		peer.Close()
 		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d is inside a registered machine session, which acts on itself alone; run machine and grant commands from your own shell", pid)}
 	}
-	if unknown != nil {
+	if _, unknown := s.Registry.RootOrUnknown(pid); unknown != nil {
 		peer.Close()
 		return Response{Code: CodeInSession, Error: fmt.Sprintf("pid %d may be inside a registered machine session: %v; run machine and grant commands from your own shell", pid, unknown)}
 	}

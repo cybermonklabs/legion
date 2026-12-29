@@ -70,7 +70,7 @@ func (c *Conn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return c.conn.BeginTx(ctx, options)
 }
 
-func (c *Conn) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+func (c *Conn) ExecUngated(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	return c.conn.Exec(ctx, sql, storableArgs(args)...)
 }
 

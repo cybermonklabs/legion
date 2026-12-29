@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/catchup-live-pattern-export
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1082,7 +1082,7 @@
- // sessions, and the session export keeps its response threshold.
+@@ -1040,7 +1040,7 @@
  func catchupLiveExport(j *judge) {
  	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
--	catchup := append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...)
-+	catchup := []string{native.CatchupPrefix + ">"}
+ 	catchup := func(subject string) bool {
+-		return slices.ContainsFunc(append([]string{native.CatchupPrefix + ">"}, j.l.CatchupLiveSubjects...), func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
++		return slices.ContainsFunc([]string{native.CatchupPrefix + ">"}, func(p string) bool { return natsgrant.SubjectsOverlap(subject, p) })
+ 	}
  	for _, a := range j.l.Accounts {
  		for _, e := range a.StreamExports {
- 			if a.Name != natslayout.ServingAccount && slices.Contains(e.To, sessions) && slices.ContainsFunc(catchup, func(p string) bool { return natsgrant.SubjectsOverlap(e.Subject, p) }) {

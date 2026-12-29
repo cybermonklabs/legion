@@ -52,7 +52,7 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: []routeAnswer{{Status: http.StatusConflict, Body: specFormError{}}},
 		},
 		Authorities: []authorityRule{askAnsweredAuthority, askDeclinedAuthority},
-		Scope:       scopeProject, ProjectOf: projectPathAsk,
+		Scope:       scopeProject, ProjectOf: projectPathAsk, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
 		Refusals: documentRefusals(
 			undeclaredKeyRefusal, askMissingRefusal, notAuthorRefusal, issueClosedRefusal, documentDeletedRefusal,
@@ -72,5 +72,6 @@ var _ = declareRow(func(s *server) routeRow {
 			reasonMissingRefusal,
 			specFormBrokenRefusal,
 		),
+		DecisionBlockExempt: "an answer's text and a resolution's reason are left alone, as POST /api/v1/asks/{id}/answer and /resolve leave them",
 	}
 })

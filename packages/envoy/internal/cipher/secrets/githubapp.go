@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -227,19 +228,19 @@ const unrevokableMessage = "broker: GitHub minted a token the broker cannot revo
 
 const revokedUnreleasedMessage = "broker: GitHub did not revoke a token a release minted and handed to nobody; it lapses at its expiry"
 
-func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, token string) error {
+func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry, token string, installationID int64) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
 	defer cancel()
-	return m.revokeToken(ctx, mint, token)
+	return m.revokeToken(ctx, mint, token, installationID)
 }
 
-func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string) error {
+func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string, installationID int64) error {
 	const what = "revoke GitHub App installation token"
 	request, err := githubRequest(ctx, http.MethodDelete, m.base()+"/installation/token", token, nil)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	_, err = mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusNoContent, mintResponseLimit, true, nil)
+	_, err = m.gitHubCall(mint, request, what, installationBudget(installationID), http.StatusNoContent, mintResponseLimit, true, nil)
 	var status *mintStatusError
 	if MintAttempts(err) > 1 && errors.As(err, &status) && !status.rateLimited &&
 		(status.code == http.StatusUnauthorized || status.code == http.StatusNotFound) {
@@ -303,7 +304,7 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
-	if revokeErr := m.revokeInstallationToken(ctx, mint, token); revokeErr != nil {
+	if revokeErr := m.revokeInstallationToken(ctx, mint, token, installationID); revokeErr != nil {
 		m.logger().Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
 }
@@ -314,7 +315,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 		if installation.Token == "" {
 			continue
 		}
-		if err := m.revokeInstallationToken(ctx, mint, installation.Token); err != nil {
+		if err := m.revokeInstallationToken(ctx, mint, installation.Token, installation.InstallationID); err != nil {
 			m.logger().Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
 		}
 	}
@@ -362,7 +363,7 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (Minted, error) {
 	if scope.Value == githubname.ValueApp {
 		return Minted{Value: jwt, Expires: githubappjwt.Expires(signedAt)}, nil
 	}
-	return m.mintInstallations(ctx, req, m.Retry.start(req.Type), secret.AppID, &appJWT{token: jwt})
+	return m.mintInstallations(ctx, req, m.Retry.startApp(req.Type, secret.AppID), secret.AppID, &appJWT{token: jwt})
 }
 
 var errMintNoScope = fmt.Errorf("%w: a github app mint needs the profile's scope it mints", ErrMintRefused)
@@ -372,7 +373,7 @@ func (m GitHubApp) MintKMS(ctx context.Context, req MintRequest) (Minted, error)
 	if err != nil {
 		return Minted{}, err
 	}
-	mint := m.Retry.start(req.Type)
+	mint := m.Retry.startApp(req.Type, secret.AppID)
 	jwt, err := m.kmsJWT(ctx, mint, req.Source, secret)
 	if err != nil {
 		return Minted{}, err
@@ -408,11 +409,11 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 	scope := req.GitHub
 	installations, listed := req.Listed.of(appID)
 	if !listed {
-		installations, err = m.installations(ctx, mint, jwt.token)
+		installations, err = m.installations(ctx, mint, appID, jwt.token)
 		if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
 			return Minted{}, renewErr
 		} else if again {
-			installations, err = m.installations(ctx, mint, jwt.token)
+			installations, err = m.installations(ctx, mint, appID, jwt.token)
 		}
 	}
 	if err != nil {
@@ -441,14 +442,14 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			return Minted{}, refusal(err, appID, one.owner, one.repositories, one.asked)
 		}
 		if req.Check {
-			if revokeErr := m.revokeToken(ctx, mint, token.Token); revokeErr != nil {
+			if revokeErr := m.revokeToken(ctx, mint, token.Token, one.installation.ID); revokeErr != nil {
 				m.logger().Warn(revokedCheckMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 			}
 			token.Token = ""
 		}
 		if err := heldBy(token, one.repositories, one.asked); err != nil {
 			if !req.Check {
-				if revokeErr := m.revokeInstallationToken(ctx, mint, token.Token); revokeErr != nil {
+				if revokeErr := m.revokeInstallationToken(ctx, mint, token.Token, one.installation.ID); revokeErr != nil {
 					m.logger().Warn(revokedWiderMessage, "app", appID, "installation", one.installation.ID, "expires_at", token.ExpiresAt, "error", revokeErr)
 				}
 			}
@@ -682,11 +683,11 @@ func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope,
 		if err != nil {
 			return Metadata{}, err
 		}
-		installations, err = m.installations(ctx, mint, jwt.token)
+		installations, err = m.installations(ctx, mint, appID, jwt.token)
 		if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
 			return Metadata{}, renewErr
 		} else if again {
-			installations, err = m.installations(ctx, mint, jwt.token)
+			installations, err = m.installations(ctx, mint, appID, jwt.token)
 		}
 		if err != nil {
 			return Metadata{}, err
@@ -712,7 +713,24 @@ func (m GitHubApp) base() string {
 	return cmp.Or(strings.TrimSuffix(m.Base, "/"), githubAPIBase)
 }
 
-func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
+// gitHubCall is mintCall to GitHub's API that also writes, for each attempt GitHub answers 403 or
+// 429, the lines Dispatch writes for it (githubrate.LogRefusal), under budget and the mint's App.
+// No githubrate counter observes the broker's own calls, and the refusal log metric reads those
+// lines from every process.
+func (m GitHubApp) gitHubCall(mint *mintRetry, request *http.Request, what, budget string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
+	return watchedMintCall(mint, m.HTTP, request, what, "GitHub", want, limit, resendLost, answered, func(status int, header http.Header, body []byte, whole bool) {
+		githubrate.LogRefusal(m.logger(), budget, mint.app, request.URL.Path, status, header, body, whole, m.now())
+	})
+}
+
+func installationBudget(id int64) string {
+	if id <= 0 {
+		return ""
+	}
+	return strconv.FormatInt(id, 10)
+}
+
+func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID int64) (bool, error) {
 	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
 		return false, err
@@ -722,13 +740,14 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
 	defer answer.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
 	switch answer.StatusCode {
-	case http.StatusOK:
-		return true, nil
-	case http.StatusUnauthorized:
-		return false, nil
+	case http.StatusOK, http.StatusUnauthorized:
+		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
+		return answer.StatusCode == http.StatusOK, nil
 	}
+	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
+	whole := readErr == nil && len(body) <= mintResponseLimit
+	githubrate.LogRefusal(m.logger(), installationBudget(installationID), "", request.URL.Path, answer.StatusCode, answer.Header, body, whole, m.now())
 	return false, fmt.Errorf("ask GitHub whether an installation token works: GitHub answered %d", answer.StatusCode)
 }
 
@@ -749,7 +768,7 @@ func githubRequest(ctx context.Context, method, target, bearer string, body []by
 	return request, nil
 }
 
-func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt string) ([]githubInstallation, error) {
+func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, appID, jwt string) ([]githubInstallation, error) {
 	const what = "list GitHub App installations"
 	var installations []githubInstallation
 	for page := 1; ; page++ {
@@ -757,7 +776,7 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt strin
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 		}
-		payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusOK, mintResponseLimit, true, nil)
+		payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(appID), http.StatusOK, mintResponseLimit, true, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -778,7 +797,7 @@ func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, 
 	if err != nil {
 		return githubInstallationToken{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusCreated, accessTokensResponseLimit, !check,
+	payload, err := m.gitHubCall(mint, request, what, githubrate.AppKey(appID), http.StatusCreated, accessTokensResponseLimit, !check,
 		m.giveBackHook(ctx, mint, appID, installationID))
 	if err != nil {
 		return githubInstallationToken{}, err

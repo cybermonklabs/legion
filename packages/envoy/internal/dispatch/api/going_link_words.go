@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/chips"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -24,9 +25,10 @@ const (
 	goingBlockFrame = "block"
 )
 
-func goingKeepLinkWords(ctx context.Context, q queryer, run string, caller model.Actor, frames []goingrun.Frame) error {
+func goingKeepLinkWords(ctx context.Context, q queryer, run string, caller model.Actor, viewer model.Viewer, frames []goingrun.Frame) error {
 	results := &goingRunResults{ctx: ctx, q: q, run: run}
-	items := &goingAnswerItems{ctx: ctx, q: q, run: run, reader: refs.VisibilityArg(caller)}
+	items := &goingAnswerItems{ctx: withHeldViewer(ctx, viewer), q: q, run: run,
+		reader: refs.VisibilityArg(caller), sees: access.VisibilityArgument(viewer)}
 	for at, frame := range frames {
 		var reply struct {
 			Text  string   `json:"text"`
@@ -143,15 +145,17 @@ func (r *goingRunResults) drawnFence(info, body string) bool {
 
 var (
 	goingAnswerIssueQuery = `select i.status, i.title from issues i where i.key = $1 and ` +
-		refs.VisibleKind("issue", "i.key", "$2")
+		refs.VisibleKind("issue", "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3")
 	goingAnswerDocumentQuery = `select a.name from artifacts a where a.ref_key = $1 and ` +
-		refs.VisibleKind("artifact", "a.ref_key", "$2")
+		refs.VisibleKind("artifact", "a.ref_key", "$2") + ` and ` + access.DocumentClause("a", "$3")
 	goingAnswerAskQuery = `select k.question from asks k where k.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("ask", "k.id::text", "$2")
-	goingAnswerCommentQuery = `select c.body from comments c where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
-		refs.VisibleKind("comment", "c.id::text", "$2")
+		refs.VisibleKind("ask", "k.id::text", "$2") + ` and ` + access.ItemClause("k", "$3")
+	goingAnswerCommentQuery = `select c.body, coalesce(c.author->>'kind', ''), coalesce(c.author->>'id', '') from comments c
+		where c.id = ` + store.CastableUUID("$1::text") + ` and ` +
+		refs.VisibleKind("comment", "c.id::text", "$2") + ` and ` + access.ItemClause("c", "$3")
 	goingAnswerMessageQuery = `select m.body from messages m where m.id = ` + store.CastableUUID("$1::text") +
-		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3")
+		` and coalesce(m.issue_key, '') = $2 and ` + refs.VisibleKind("message", "m.id::text", "$3") +
+		` and ` + access.MessageClause("m", "$4")
 )
 
 type goingAnswerItems struct {
@@ -159,6 +163,7 @@ type goingAnswerItems struct {
 	q      queryer
 	run    string
 	reader any
+	sees   []byte
 	rows   map[goingItemRead][]string
 	err    error
 }
@@ -186,7 +191,11 @@ func (r *goingAnswerItems) ItemText(kind, issue, id string) (string, bool) {
 	case "ask":
 		found = r.read(goingAnswerAskQuery, []*string{&written}, id)
 	case "comment":
-		found = r.read(goingAnswerCommentQuery, []*string{&written}, id)
+		var author model.Actor
+		found = r.read(goingAnswerCommentQuery, []*string{&written, &author.Kind, &author.ID}, id)
+		shown := []model.Comment{{Body: written, Author: author}}
+		projectStatusComments(r.ctx, shown)
+		written = shown[0].Body
 	case "message":
 		found = r.read(goingAnswerMessageQuery, []*string{&written}, id, issue)
 	}
@@ -208,7 +217,7 @@ func (r *goingAnswerItems) read(query string, into []*string, args ...any) bool 
 	for at, value := range into {
 		scanned[at] = value
 	}
-	err := r.q.QueryRow(r.ctx, query, append(args, r.reader)...).Scan(scanned...)
+	err := r.q.QueryRow(r.ctx, query, append(args, r.reader, r.sees)...).Scan(scanned...)
 	var row []string
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

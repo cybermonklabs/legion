@@ -53,26 +53,18 @@ func UpgradeSavedBranchPreparation(issue record.Issue, stored *record.StoredPlan
 	default:
 		return text, nil
 	}
-	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs}
+	w := Walk{Stored: true, Task: taskID, Branch: row.BranchOf(issue.Key), Steps: steps, Needs: row.Needs, Merges: stored.TaskMerges(taskID)}
 	told, err := planToldOf(issue, stored, taskID)
 	if err != nil {
 		return "", err
 	}
 	told.keepIssueBranchDeleted = keepIssueBranchDeleted(issue, w.Branch, own)
 	told.hasOwnPull = own != nil
-	if !told.implements {
-		merging, _ := stored.MergingTask()
-		w.Merges = taskID == merging
-	}
 	at, err := taskBranchStanding(issue, workPhase, nil, w, place, told)
 	if err != nil {
 		return "", err
 	}
 	if at.offerKind == readInputsOffer {
-		if told.implements {
-			merging, _ := stored.MergingTask()
-			w.Merges = taskID == merging
-		}
 		w.RetroBesideMerge = stored.RetroBesideMerge
 		at.offerHeader = taskStepText(w, plan.Words(record.NamedSteps(steps)), place)
 	}
@@ -372,9 +364,9 @@ func phaseTaskGuidance(at phase.Phase) string {
 			"If the plan does not exist, create it first with `dispatch artifact`. Preserve the architect's other edits. " +
 			"After plan review passes, use `dispatch plan-approve` for that exact version before completing the phase."
 	case phase.Implementing:
-		return "\n\nIf this repository skips CI on drafts, open the pull request as a draft with the first push. " +
-			"When work returns to implementation, make its open pull request a draft with `gh pr ready --undo`. " +
-			"Mark it ready at the point your task names, or before completion if it names none.\n\n" +
+		return "\n\nWhen the assignment calls for a pull request and this repository skips CI on drafts, open the pull request as a draft with the first push. " +
+			"When work returns to implementation and its assigned pull request is open, make it a draft with `gh pr ready --undo`. " +
+			"Mark that pull request ready at the point your task names, or before completion if it names none.\n\n" +
 			"Stack only for code you need from another open issue in this repository. " +
 			"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
 			"In the pull request body's `Chain` line, record the base branch and starting commit. " +
