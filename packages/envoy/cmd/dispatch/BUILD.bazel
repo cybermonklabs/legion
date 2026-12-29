@@ -569,6 +569,8 @@ _DISPATCH_TEST_PARTS = [
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
             "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
             "TestMergeBotResultsReadsRuntime",
+            "TestMergeBotRuntimeControlTextCheckNamesMissingAndRepeatedText",
+            "TestMergeBotRuntimeControlsFindTheirText",
             "TestMergeBotStagingRuntime",
         ],
         rule = dict(
