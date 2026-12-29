@@ -214,11 +214,13 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		return nil
 	}
 	logger := c.log()
-	info, err := readNotificationStream(ctx, logger, js)
+	read := func() (servedStream, error) { return readServedStream(js, Stream) }
+	served, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
 	eventline.APIError("Client.switchRetention", "STREAM.INFO", err)
 	if err != nil {
 		return err
 	}
+	info := served.info
 	ofThisBuild := func(info *nats.StreamInfo) bool {
 		return MetadataGeneration(info.Config.Metadata, streamGenerationKey) == streamConfigGeneration
 	}
@@ -244,10 +246,11 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 	if !switching {
 		return nil
 	}
-	info, err = readNotificationStream(ctx, logger, js)
+	served, err = readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), read)
 	if err != nil {
 		return err
 	}
+	info = served.info
 	if !ofThisBuild(info) {
 		return nil
 	}
@@ -267,7 +270,7 @@ func (c *Client) switchRetention(ctx context.Context, js nats.JetStreamContext, 
 		update.Retention = nats.InterestPolicy
 		return update, true
 	}
-	update, err := updateStream(ctx, logger, js, info, retained, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, retained, func(again *nats.StreamInfo) bool {
 		return again.Config.Retention == nats.InterestPolicy
 	})
 	switch {

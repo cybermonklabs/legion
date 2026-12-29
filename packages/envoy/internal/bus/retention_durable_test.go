@@ -434,6 +434,30 @@ func requireSwitchKeepsWhatWasWritten(t *testing.T, write func(*nats.StreamConfi
 	}
 }
 
+func TestTheRetentionSwitchKeepsABatchSettingEnabledWhileItWaits(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	uri, conn, js := ownServer(t)
+	relay := testnats.StartUnansweredRelayOn(t, uri, jsAPI("CONSUMER.INFO", Stream, RetentionDurable))
+	logs := captureLogs()
+	client := startOwning(t, relay.URL(), WithReplicas(1), WithInterestRetention(true), WithClock(fake), WithLogger(logs.logger))
+	requireAllowsBatches(t, conn, "the initial stream setup", false)
+
+	relay.Arm(1)
+	held := holdRetention(client)
+	awaitSent(t, relay, 1, "the switch's read of the retention durable, which the relay drops")
+	setStreamAllowsBatches(t, conn, true)
+	requireAllowsBatches(t, conn, "the write during the lost read", true)
+	moveToUnlessEnded(t, fake, start.Add(firstReadLimit), "the lost read's limit", held.ended)
+	requireRetentionHeld(t, held, logs)
+
+	if retention := readStream(t, js, Stream).Config.Retention; retention != nats.InterestPolicy {
+		t.Fatalf("the stream uses %s retention, want interest", retention)
+	}
+	requireAllowsBatches(t, conn, "the switch of retention", true)
+}
+
 func TestTheRetentionDurableKeepsCIReferencesAndReceiptsWithoutFollowers(t *testing.T) {
 	t.Parallel()
 	_, js := startClusterJetStream(t)

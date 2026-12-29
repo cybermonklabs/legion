@@ -50,7 +50,7 @@ func (s *server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
 		return
 	}
-	actor, err := recordedActor(r, caller, human, input.Actor)
+	actor, err := s.recordedActor(r, caller, human, input.Actor)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return
