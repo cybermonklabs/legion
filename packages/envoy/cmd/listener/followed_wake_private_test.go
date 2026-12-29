@@ -24,7 +24,7 @@ const (
 
 type followedWakeRig struct {
 	harness listenerDeliveryHarness
-	handler natsgo.MsgHandler
+	handler durableHandler
 	reports *natsgo.Subscription
 }
 
@@ -39,7 +39,7 @@ func startFollowedWakeRig(t *testing.T, harness listenerDeliveryHarness, known *
 	}
 	return followedWakeRig{
 		harness: harness,
-		handler: durableTestHandler(t, wireTestRoleForwarder(t, cfg)),
+		handler: jetStreamDeliveryHandler(wireTestRoleForwarder(t, cfg)),
 		reports: subscribeWakes(t, harness.client.Conn),
 	}
 }
@@ -55,7 +55,7 @@ func (r followedWakeRig) hand(t *testing.T, subject string, data []byte, woken .
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", subject, err)
 	}
-	handFollowedMessage(t, r.harness.client, r.handler, ack.Sequence)
+	handFollowedMessage(t, r.harness.client, onItsTopic(t, uncancelled(r.handler)), ack.Sequence)
 	r.requireWoken(t, subject, woken...)
 }
 

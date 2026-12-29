@@ -154,7 +154,7 @@ func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMess
 	}
 	now := cfg.now()
 	interval := now.Truncate(followedWakeInterval)
-	canRetry := message.metadata != nil && message.metadata.NumDelivered < consumerMaxDeliver
+	canRetry := !cfg.lastTry(message)
 	var reports errgroup.Group
 	started := false
 	var seen map[string]struct{}

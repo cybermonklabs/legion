@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -89,14 +90,14 @@ func TestADeliveryHandOffOnlyRemovesWhatTheDaemonsProjectMayNotSeeOfTheOriginalS
 			cfg.handoffGiveUpClock = heldToTheGiveUp(t)
 			handler := jetStreamDeliveryHandler(cfg)
 			began, resume, finished := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
-			run := startEnvelopeDeliveryThrough(t, harness, func(msg *nats.Msg) {
+			run := startEnvelopeDeliveryThrough(t, harness, func(delivery context.Context, msg *nats.Msg) {
 				began <- struct{}{}
 				select {
 				case <-resume:
 				case <-ctx.Done():
 					return
 				}
-				handler(msg)
+				handler(delivery, msg)
 				finished <- struct{}{}
 			}, target, item)
 			testwait.Receive(t, "the stored direct copy's first durable delivery", began)
