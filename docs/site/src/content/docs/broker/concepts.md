@@ -104,7 +104,8 @@ Missing or invalid validity reports the broker unavailable. Zero is expired, wit
 A passed not-held deadline remains a separate unavailable outcome, and a live held token remains held.
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
-The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after its decision began.
+The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
+It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
@@ -130,7 +131,7 @@ A revocation that the broker commits stops the shared verifier, a batch renewer 
 The verifier, which Dispatch and the Envoy listener run, and a batch renewer each count an answer's validity from their own send of its introspection.
 So an answer still on its way when the revocation commits holds no longer than 8 seconds from a send before the commit, and the 1-second clock skew the design assumes fits in the rest.
 An airlock request reads its grant on the primary database, so the first request after a grant's revocation is refused.
-A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the decision that admitted it.
+A NATS user that the auth service admitted is not one of these holders: with no kick, its open connection ends at the user's expiry, at most 900 seconds after the hub asked for its admission.
 `TestARevocationStopsEveryHolderWithinTenSeconds` (`packages/envoy/cmd/cipherd`) measures each holder's last admission on the compiled broker, with answers held on their way across the commit.
 `packages/envoy/internal/ciphertoken/revocation.qnt` states the bound as a Quint model, checked by bounded simulation and not by exhaustive verification.
 Its traces are replayed against the actual verifier, and a mutant that counts from the answer's arrival breaks the bound.
@@ -1393,14 +1394,14 @@ names what is carried:
   `channel` is an id starting with `C`;
 - a `GET` on `files.slack.com`, a file's download.
 
-Before such a post goes, the proxy asks Slack's `conversations.info` about its channel with the
-grant's real token, and refuses the post when Slack calls the conversation a direct message or a
-group direct message (`is_im` or `is_mpim`), or when its answer cannot be read: Slack says only
-those fields, and not an id's prefix, tell a group direct message from a channel, and a group
-direct message may have a `C` id. An answer that named a channel serves that token's posts to that
-channel for ten minutes. A grant a `project-channels` limit holds is asked about too, so a group
-direct message an owner listed by its `C` id posts nothing, and that limit still applies beside
-this rule.
+Before a post that carries the grant's placeholder goes, the proxy checks its channel by Slack's
+`conversations.info`, asked with the grant's real token, and refuses the post when Slack
+calls the conversation a direct message or a group direct message (`is_im` or `is_mpim`), or when
+its answer cannot be read: Slack says only those fields, and not an id's prefix, tell a group direct
+message from a channel, and a group direct message may have a `C` id. An answer that named a channel
+serves that token's posts to that channel for ten minutes. A grant a `project-channels` limit holds
+is asked about too, so a group direct message an owner listed by its `C` id posts nothing, and that
+limit still applies beside this rule.
 
 A request of a private project is the project's own: one for a secret of the project, one from a
 credential that names the project (the list above), or one whose reason names one of the
@@ -1542,8 +1543,9 @@ answer, the approval, the decline and the hand-on to another person of that pers
 close of another session's approval request, `403 PERSON_POD_TOKEN`, since each is the person's
 own decision, and the person makes it from their own box.
 
-The pod's login enrolls that pod alone, and the pod states no session name, so it never takes over
-a session of the person's box. The routes that list and revoke the person's machine logins and
+The pod's login enrolls that pod alone, and the pod states no session name. It takes over
+a session of the person only where the cluster proves that the pod runs that session
+(`BROKER_PERSON_POD_ATTESTED_AFTER`). The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
 service calls as itself refuse the pod's account `PERSON_ACCOUNT`. Dispatch's machine-login page
 lists the login to the person alone, and only that person may revoke it, also while a roster
@@ -1690,7 +1692,8 @@ The broker evaluates every name
   `UNKNOWN_SECRET`, and nothing is recorded. A secret `agent-secrets secret create` made and has not
   yet filled, in the ten minutes it waits for its value, refuses the request with `PENDING_VALUE`
   instead, which is not final: ask again once its owner has stored the value. A source asked for
-  by its own name while a profile of another name uses it refuses the request with `403`
+  by its own name while a profile of another name serves it in its place (any profile but a login
+  alias, or a login alias with `replacesSource`) refuses the request with `403`
   `SERVED_ONLY_AS_PROFILES`, naming the profiles of it the broker serves, to ask for instead, or,
   where the broker refuses each of them, saying so and naming them. A refused profile, a dotted
   App served through access words, or an App with no profile or words returns `403 PROFILE_REFUSED`
@@ -2084,7 +2087,8 @@ own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
-of that pair still holds.
+of that pair still holds, except that only another pod takes from a pod whose enrollment is not
+revoked.
 Its grants move to the new enrollment, with the requests it is still waiting on a person for and the
 names its operator withheld from it, and the move revokes and cancels none of them
 (`enroll.go`, `adopt`).
@@ -2342,7 +2346,8 @@ method and URL and nothing else
 So any holder of a launcher credential of the same person, or of the same Google account, can enrol
 under that session's name and take what the session holds.
 The session it takes from need not have ended: a carry takes from every enrollment of the pair that
-still holds something and has not been ended for good, a live one included
+still holds something and has not been ended for good, a live one included, but for that of
+a pod whose enrollment is not revoked, from which only another pod takes
 (`enroll.go`, `adopt`).
 The box it took from keeps its enrollment and loses the grant: the grant hangs off the new
 enrollment now, and the old enrollment's read of it is refused `NOT_YOURS`, or, for a grant of a
@@ -2352,7 +2357,8 @@ Taking a grant releases its values at once and asks nobody, where a request for 
 secret under a name of its own would wait for the person who owns the secret
 (`packages/envoy/internal/cipher/policy/policy.go`, `Evaluate`).
 So a holder of that person's or that account's credential who knows a session's name gets what that
-session was approved for, with no approval of its own.
+session was approved for, with no approval of its own, unless a pod whose enrollment is
+not revoked holds it.
 Within one principal what stands between a caller and a secret is the sign-in on a box, or the
 account, and never the session name.
 Three things bound it.

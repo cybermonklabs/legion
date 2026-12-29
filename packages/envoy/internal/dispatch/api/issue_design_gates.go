@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type issueDesignGate struct {
@@ -175,7 +176,8 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 		)`)
 		args = append(args, steps, documents, holds)
 	}
-	if !left.equal(found) {
+	changed := !left.equal(found)
+	if changed {
 		writes = append(writes, `changed as (insert into design_gate_changes (issue) values ($1::text))`)
 	}
 	with := ""
@@ -201,6 +203,15 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 	var open *bool
 	if err := tx.QueryRow(ctx, statement, args...).Scan(&publishedAt, &open); err != nil {
 		return nil, nil, err
+	}
+	scopeChanged, err := taskApprovalGateScopeChanged(ctx, tx, issue, found.gates, gates)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scopeChanged {
+		if err := workflowstore.TaskDesignReadinessChanged(ctx, tx, issue); err != nil {
+			return nil, nil, err
+		}
 	}
 	return &publishedAt, open, nil
 }

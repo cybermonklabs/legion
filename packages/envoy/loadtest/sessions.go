@@ -19,12 +19,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	envoysession "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/relaywire"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type natsSessions struct {
@@ -53,7 +53,7 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 	ns.relay = newRelaySessions(len(st.ids), len(ns.conns), os.Getenv("LOADTEST_NO_RESUME") == "1")
 	for i, id := range st.ids {
 		nc := ns.conns[i%len(ns.conns)]
-		if _, err := nc.Subscribe(bus.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
+		if _, err := nc.Subscribe(relaywire.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
 			return ns, err
 		}
 		ns.subs++
@@ -356,7 +356,7 @@ func readListenerPopulation(path string, live int, duration time.Duration) (*lis
 	if live < max(r.LiveSessions.Min, 1) || live > r.LiveSessions.Max || listed < r.ListedRows.Min || listed > r.ListedRows.Max {
 		return nil, fmt.Errorf("%s: -sessions %d plus %d unresponsive sessions does not fit the live/listed ranges", path, live, p.unresponsive)
 	}
-	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= envoysession.GoneHorizon {
+	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= roleresolution.GoneHorizon {
 		return nil, fmt.Errorf("%s: the unresponsive sessions would be gone by the end of this window", path)
 	}
 	if !finite(census.EndsPerMinute) || census.EndsPerMinute < 0 || (census.EndsPerMinute == 0 && r.EndedRows.Min > 0) {
@@ -441,7 +441,7 @@ func (r *censusRegistrar) start(ctx context.Context, stopped seedIssue) error {
 		go r.rotate(ctx, slots)
 	}
 	if p.stopped != 0 {
-		warmup = max(warmup, envoysession.GoneHorizon+6*time.Minute)
+		warmup = max(warmup, roleresolution.GoneHorizon+6*time.Minute)
 	}
 	stall := time.Duration(0)
 	if p.unresponsive != 0 {

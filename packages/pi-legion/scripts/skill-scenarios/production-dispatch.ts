@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type {
   Artifact,
@@ -223,12 +223,21 @@ function dispatchError(text: string): string {
 export function checkoutAbove(target: string): string | undefined {
   let current = resolveExisting(path.resolve(target));
   for (;;) {
-    if (existsSync(path.join(current, ".git")) || existsSync(path.join(current, ".jj"))) {
+    if (holdsRepository(path.join(current, ".git")) || holdsRepository(path.join(current, ".jj"))) {
       return current;
     }
     const parent = path.dirname(current);
     if (parent === current) return undefined;
     current = parent;
+  }
+}
+
+function holdsRepository(marker: string): boolean {
+  if (!existsSync(marker)) return false;
+  try {
+    return !lstatSync(marker).isDirectory() || readdirSync(marker).length > 0;
+  } catch {
+    return true;
   }
 }
 

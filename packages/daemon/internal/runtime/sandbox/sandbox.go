@@ -98,6 +98,7 @@ type Runtime struct {
 	slowCommandTimeout                       time.Duration
 	tokens                                   ProvisionTokens
 	newGitHubBundles                         func() *appauth.Bundles
+	githubRepositoryCredential               appauth.RepositoryCredential
 	controllerCredential                     runtime.ControllerCredential
 	gitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	store                                    Store
@@ -393,7 +394,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
-		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
+		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
 		gitHubDirs: opts.GitHubDirs,
 		store:      opts.Store, conns: opts.Conns, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
@@ -872,6 +873,49 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	defer cancel()
 	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
+	}
+	r.forgetIf(loc)
+	return nil
+}
+
+func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generation uint64) (bool, error) {
+	if err := r.checkLocator(loc); err != nil {
+		return false, err
+	}
+	if loc.Sandbox.Generation != generation {
+		return false, fmt.Errorf("task %s: a different sandbox generation was recorded", loc.Claim)
+	}
+	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
+	if connected {
+		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
+	}
+	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, loc.Sandbox.Name, metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
+	}
+	if string(pod.UID) != loc.Sandbox.PodUID {
+		return false, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID)
+	}
+	status := containerStatus(pod, loc.Sandbox.Container)
+	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, generation uint64) error {
+	ended, err := r.TaskScopeEnd(ctx, loc, generation)
+	if err != nil {
+		return err
+	}
+	if ended {
+		r.forgetIf(loc)
+		return nil
+	}
+	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
+	defer cancel()
+	command := r.stopFrame(generation)
+	command.ID = "prove-" + command.ID
+	command.ProveScope = true
+	if err := r.launchers.stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
+		return err
 	}
 	r.forgetIf(loc)
 	return nil

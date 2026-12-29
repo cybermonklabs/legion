@@ -256,7 +256,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		}
 		asks, askRanks = shapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
 		reader.resolve()
-		return s.inboxAtTheCutUnder(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
+		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
 	group.Go(func() error {
 		shaped := make([]displaymodel.MyReplyRow, len(page.Agents))
@@ -273,7 +273,7 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	for start := 0; start < len(page.Threads); start += meInboxDecodeRows {
 		end := min(start+meInboxDecodeRows, len(page.Threads))
 		group.Go(func() error {
-			decoded, ranks, err := s.decodeInboxThreads(inbox.ThreadRowsApart(page.Threads[start:end]))
+			decoded, ranks, err := s.decodeInboxThreads(ctx, inbox.ThreadRowsApart(page.Threads[start:end]))
 			if err != nil {
 				return err
 			}
@@ -394,6 +394,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (askThreadParts
 		if err != nil {
 			return askThreadParts{}, fmt.Errorf("scan inbox ask reply: %w", err)
 		}
+		comment.Body = shownCommentBody(ctx, comment.Author, comment.Body)
 		comment.Scope = model.ScopeNamed(bodyScope)
 		replyScopes[comment.ID] = model.ScopeNamed(blockScope)
 		parts.replies = append(parts.replies, comment)
@@ -466,11 +467,11 @@ const (
 	commentSideFields     = 13
 )
 
-func (s *server) decodeInboxThreads(rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
+func (s *server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))
 	ranks := make([]*meInboxPriorityRank, len(rows))
 	for index, row := range rows {
-		thread, answerWrite, err := scanMyReplyRow(row.Row, s.deps.Origins)
+		thread, answerWrite, err := scanMyReplyRow(ctx, row.Row, s.deps.Origins)
 		if err != nil {
 			return nil, nil, err
 		}
