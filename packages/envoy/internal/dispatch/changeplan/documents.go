@@ -93,7 +93,7 @@ func (p *planner) editDocument(asked intent) error {
 	if err != nil {
 		return err
 	}
-	if err := p.source.Note(p.ctx, "Read "+document.Name); err != nil {
+	if err := p.source.Note(p.ctx, "Read "+documentCalled(*document)); err != nil {
 		return err
 	}
 	if len(blocks) == 0 {
@@ -129,12 +129,15 @@ func (p *planner) editDocument(asked intent) error {
 			return err
 		}
 	}
-	name := document.Name
-	if document.Primary && document.Issue != "" {
-		name = "the spec of " + document.Issue
-	}
-	p.edited = append(p.edited, name)
+	p.edited = append(p.edited, documentCalled(*document))
 	return nil
+}
+
+func documentCalled(document Document) string {
+	if document.Primary && document.Issue != "" {
+		return "the spec of " + document.Issue
+	}
+	return document.Name
 }
 
 func (p *planner) missing(format string, args ...any) error {
@@ -563,7 +566,7 @@ func (p *planner) writeParts(document Document, blocks []DocumentBlock, work *bl
 	if left == 0 {
 		return ask("I found nothing to change in %s. What should be different?", document.Name)
 	}
-	return p.source.Note(p.ctx, "Wrote "+counted(left, "change")+" to "+document.Name)
+	return p.source.Note(p.ctx, "Planned "+counted(left, "change")+" to "+documentCalled(document))
 }
 
 func (p *planner) documentParts() []string {

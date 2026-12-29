@@ -71,7 +71,7 @@ func (p *planner) newDocument(asked intent) error {
 	} else {
 		arguments["project"] = owner
 	}
-	if err := p.source.Note(p.ctx, "Wrote the document "+name); err != nil {
+	if err := p.source.Note(p.ctx, "Planned a new document "+name); err != nil {
 		return err
 	}
 	return p.change("dispatch_artifact", arguments)

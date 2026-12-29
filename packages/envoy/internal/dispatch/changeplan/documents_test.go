@@ -412,3 +412,37 @@ func TestABlockInAQuestionIsNamedByItsPlaceNotItsText(t *testing.T) {
 		t.Fatalf("want the question %q, got %+v", want, outcome)
 	}
 }
+
+func TestAPlanningStepSaysWhatIsPlannedNotWhatIsWritten(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		source func() papers
+		words  string
+		want   string
+	}{
+		"a new document": {words: "write a one-page plan for the CSV fix", want: "Planned a new document csv-fix-plan.md", source: func() papers {
+			source := exportPapers()
+			source.yes = map[string]bool{"op:new_document": true}
+			source.choices = map[string]string{"owner": "DEMO-16"}
+			source.written = `{"name":"CSV fix plan","summary":"A plan for the fix.","body":"# CSV fix plan\n\nSplit the export."}`
+			return source
+		}},
+		"a change to a document": {words: "in the spec, say exports keep 30 days, not 7", want: "Planned 1 change to the spec of DEMO-16", source: func() papers {
+			source := exportPapers()
+			maps.Copy(source.choices, map[string]string{"do:1": "change"})
+			source.written = `{"parts":[{"id":"1","summary":"Exports keep 30 days.","blocks":[{"id":"b1","markdown":"Exports keep 30 days."}]}]}`
+			return source
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var notes []string
+			source := tc.source()
+			source.notes = &notes
+			suggested(t, source, Request{Words: tc.words, Issue: "DEMO-16", Project: "DEMO"})
+			if !slices.Contains(notes, tc.want) || slices.ContainsFunc(notes, func(note string) bool { return strings.HasPrefix(note, "Wrote") }) {
+				t.Fatalf("want the step %q and no step that says it wrote what is only planned, got %q", tc.want, notes)
+			}
+		})
+	}
+}
