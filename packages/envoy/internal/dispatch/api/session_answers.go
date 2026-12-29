@@ -75,6 +75,11 @@ func (s *server) listSessionAnswers(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		horizon, err = s.highestEventID(r.Context())()
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		position, err := sessionanswers.PositionAt(r.Context(), s.deps.Store.Pool, horizon)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
