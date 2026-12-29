@@ -214,19 +214,8 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
-func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
-	t.Parallel()
-	if _, err := exec.LookPath("pg_dump"); err != nil {
-		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
-	}
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the set the down files belong to: %v", err)
-	}
-	ranges := downRanges(migrations, 8)
-	if len(ranges) == 0 {
-		t.Fatal("the loaded migration set contains no down files")
-	}
+func walkDownRanges(t *testing.T, migrations []pgmigrate.Migration, ranges []downRange) [][]string {
+	t.Helper()
 	ladder := newDownFileLadder(t, migrations)
 	admin := adminDatabaseURL(t)
 	for _, r := range ranges {
@@ -249,6 +238,23 @@ func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 			})
 		}
 	})
+	return results
+}
+
+func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
+	t.Parallel()
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
+	}
+	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatalf("load the set the down files belong to: %v", err)
+	}
+	ranges := downRanges(migrations, 8)
+	if len(ranges) == 0 {
+		t.Fatal("the loaded migration set contains no down files")
+	}
+	results := walkDownRanges(t, migrations, ranges)
 	for _, ran := range results {
 		if ran == nil {
 			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
@@ -460,6 +466,39 @@ func TestDownFilesRefuseIncompleteTransactionBoundaries(t *testing.T) {
 				t.Fatalf("mode=%q without an error for an incomplete or unsupported transaction boundary", mode)
 			}
 		})
+	}
+}
+
+func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
+	t.Parallel()
+	migrations, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"migrations/0001_t.up.sql":   {Data: []byte("create table down_ranges_probe (a integer)")},
+		"migrations/0002_b.up.sql":   {Data: []byte("alter table down_ranges_probe add column b integer")},
+		"migrations/0002_b.down.sql": {Data: []byte("lock table down_ranges_probe in access exclusive mode nowait; alter table down_ranges_probe drop column b")},
+		"migrations/0003_i.up.sql":   {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists down_ranges_probe_b on down_ranges_probe (b)")},
+		"migrations/0003_i.down.sql": {Data: []byte("drop index concurrently if exists down_ranges_probe_b")},
+		"migrations/0004_c.up.sql":   {Data: []byte("alter table down_ranges_probe add column c integer")},
+		"migrations/0004_c.down.sql": {Data: []byte("begin; alter table down_ranges_probe drop column c; commit")},
+		"migrations/0005_k.up.sql":   {Data: []byte("alter table down_ranges_probe add constraint c_positive check (c > 0)")},
+		"migrations/0005_k.down.sql": {Data: []byte("alter table down_ranges_probe drop constraint c_positive")},
+	}, "migrations")
+	if err != nil {
+		t.Fatalf("load the crafted migrations: %v", err)
+	}
+	var modes []downRunMode
+	for _, migration := range migrations[1:] {
+		mode, err := downRunModeOf(migration.DownName, migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes = append(modes, mode)
+	}
+	if want := []downRunMode{downInOneTransaction, downOutsideATransaction, downOwnTransaction, downInOneTransaction}; !slices.Equal(modes, want) {
+		t.Fatalf("the crafted down files run as %v, want %v", modes, want)
+	}
+	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql"}, {"0004_c.down.sql", "0005_k.down.sql"}}
+	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
+		t.Fatalf("the ranges ran %v, want %v", ran, want)
 	}
 }
 
