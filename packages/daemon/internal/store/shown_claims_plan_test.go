@@ -15,16 +15,16 @@ func TestEveryClaimLookupReadsByAnIndex(t *testing.T) {
 	f := newPlanFixture(t, pgplan.HistoryFixture, `
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until)
 select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'ended', 'done', 0, 'done', n::text, 0, now() - interval '1 hour'
-from generate_series(1000,1049) n;
+from generate_series(1000,1049) n on conflict (key) do nothing;
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 select 'LEGION-'||n, 'LEGION-'||n, 'LEGION', 'closed', 'done', 0, 'done', n::text, 0
-from generate_series(20000,24999) n;
+from generate_series(20000,24999) n on conflict (key) do nothing;
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, linger_until) values
  ('LEGION-1','LEGION-1','LEGION','open','implementing',0,'in_progress','1',0,null),
  ('LEGION-2','LEGION-2','LEGION','lingering','done',0,'done','2',0,now()+interval '1 hour');
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
  ('live','legion','LEGION-1','LEGION-1','architect',0,'','','idle',0,0,0,0),
- ('retired','legion','LEGION-2','LEGION-2','tester',0,'','','retired',0,0,0,0);
+ ('over','legion','LEGION-2','LEGION-2','tester',0,'','','queued',0,0,0,0);
 analyze claims; analyze issues`)
 	ctx := context.Background()
 	now := time.Now().UTC()

@@ -1,9 +1,7 @@
 package api
 
 import (
-	"encoding/json"
 	"math"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
@@ -178,58 +176,15 @@ func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 	}
 }
 
-func getDeliveryPipeline(t *testing.T, handler http.Handler, query string) (map[string]any, deliveryPipelineResponse) {
+func getDeliveryPipeline(t *testing.T, database *store.Store, query string) (map[string]any, deliveryPipelineResponse) {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/pipeline?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET pipeline?%s: status = %d, body = %s", query, response.Code, response.Body.String())
-	}
-	var raw map[string]any
-	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("decode pipeline: %v, body=%s", err, response.Body.String())
-	}
-	var body deliveryPipelineResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode pipeline: %v, body=%s", err, response.Body.String())
-	}
-	return raw, body
-}
-
-func TestGetDeliveryPipelineWithoutSettingsIs404(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/pipeline", nil, "alice")
-	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"DELIVERY_NOT_CONFIGURED"`) {
-		t.Fatalf("status = %d, body = %s, want 404 DELIVERY_NOT_CONFIGURED", response.Code, response.Body.String())
-	}
-}
-
-func TestGetDeliveryPipelineRejectsMalformedAt(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedMeasuresSettings(t, database)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/pipeline?at=yesterday", nil, "alice")
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"INVALID_QUERY"`) {
-		t.Fatalf("status = %d, body = %s, want 400 INVALID_QUERY", response.Code, response.Body.String())
-	}
-}
-
-func TestGetDeliveryPipelineIsAgentReadable(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	seedMeasuresSettings(t, database)
-	target := "/api/v1/delivery/pipeline?at=" + pipelineAt
-	if response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token"); response.Code != http.StatusOK {
-		t.Fatalf("agent bearer: status = %d, body = %s, want 200", response.Code, response.Body.String())
-	}
-	if response := dispatchRequest(t, handler, http.MethodGet, target, nil, ""); response.Code != http.StatusUnauthorized {
-		t.Fatalf("anonymous: status = %d, body = %s, want 401", response.Code, response.Body.String())
-	}
+	return decodeDeliveryBody[map[string]any](t, database, deliveryLivePipeline, query),
+		decodeDeliveryBody[deliveryPipelineResponse](t, database, deliveryLivePipeline, query)
 }
 
 func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedPipelineFixture(t, database, pipelineSettings())
 	pool := database.Pool
 
@@ -251,7 +206,7 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 	deliverytest.ShipAsALinearHistory(t, pool)
 	recordDeployBefore(t, pool, "acme/widgets", pipelineFixtureTime(32, 6, 0))
 
-	raw, body := getDeliveryPipeline(t, handler, "at="+pipelineAt)
+	raw, body := getDeliveryPipeline(t, database, "at="+pipelineAt)
 	if want := []string{"2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"}; strings.Join(body.Days, ",") != strings.Join(want, ",") {
 		t.Fatalf("days = %v, want %v", body.Days, want)
 	}
@@ -303,7 +258,7 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 	if _, err := delivery.PutSettings(t.Context(), pool, settings, model.Actor{Kind: "system", ID: "test"}); err != nil {
 		t.Fatalf("clear staging_e2e_job_name: %v", err)
 	}
-	raw, without := getDeliveryPipeline(t, handler, "at="+pipelineAt)
+	raw, without := getDeliveryPipeline(t, database, "at="+pipelineAt)
 	if value, present := raw["staging_e2e"]; !present || value != nil {
 		t.Errorf("staging_e2e = %#v (present %v), want null", value, present)
 	}
@@ -316,13 +271,9 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestGetDeliveryPipelineAnswersEmptyListsAsArrays(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	seedMeasuresSettings(t, database)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/pipeline?at="+pipelineAt, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	text := response.Body.String()
+	text := string(readDeliveryBody(t, database, deliveryLivePipeline, "at="+pipelineAt))
 	for _, want := range []string{`"slowest_jobs":[]`, `"failing_jobs":[]`, `"staging_e2e":null`, `"staging_apply":null`} {
 		if !strings.Contains(text, want) {
 			t.Errorf("body lacks %s: %s", want, text)

@@ -12,7 +12,9 @@ import (
 
 const launchReplaySource = "supervise"
 
-const launchSeed = `update claims set state = 'retired' where token = 'legion-other-other-2-implementer';
+const launchSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('OTHER-2', 'OTHER-2', 'other', 'an issue of project other that left the workflow done', 'done', 1, 'done', 'other-000002', 0);
+update claims set state = 'queued' where token = 'legion-other-other-2-implementer';
 insert into claim_launches (claim, generation, role_profile) select token, 1, 'default' from claims;
 insert into processed_events (source, event_id) select 'supervise', 'launch-started:' || token || ':1' from claims;
 insert into claim_launches (claim, generation, role_profile) values

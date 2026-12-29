@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -18,6 +20,23 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A signal a round already served earns no second round. Each turn holds the loop under a pause
+// inside a pass, before the pass reads whether a signal came (holdIfPaused), and while it holds,
+// owes an issue and signals the loop's wake. The wake's goroutine records the signal (worked) and
+// forwards it to the merged wake, where it waits, since the held loop takes nothing. Once resumed,
+// the held pass reads the signal and runs the round, which counts the issue and clears worked; the
+// forwarded signal then earns one more pass, with worked clear and nothing due. That pass is the one
+// a notification forwarded after the round that served it earns, here certain to come after that
+// round: the test drains the loop's recorded waits before the resume, while the held loop records
+// none, then waits for the first attempt after the resume, which is that pass's, since the held
+// pass's round leaves nothing due, and for the rest after it, which the loop reports only once that
+// pass has returned and no wake waits (duty.WokenLoop.Waiting). At that rest the worker must have
+// ended one round for each turn. Where the wake's goroutine records the signal only after the held
+// pass read worked, the held pass runs no round and the forwarded signal's pass runs it; the count
+// at the rest is the same.
+//
+// Control: with every pass after the boot running a round (the skip rule removed), the forwarded
+// signal's pass ends a round more, and the test fails at its first turn, in every run.
 func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -52,20 +71,16 @@ func TestASignalARoundAlreadyServedEarnsNoRound(t *testing.T) {
 func tracedTaskProgressService(t *testing.T, database *store.Store) (*Service, *storetest.StatementCounter, *clocktest.Fake) {
 	t.Helper()
 	counter := &storetest.StatementCounter{}
-	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
-	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service, fake := newTaskProgressServiceOn(t, &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)})
 	return service, counter, fake
 }
 
+// A service built without Deps.TestHooks refuses each of the worker's hooks, ErrTestHooksOff, and
+// runs its rounds with no worker to record them.
 func TestTheTaskProgressWorkerHooksAreOffWithoutTheTestHooks(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	_, logger := testLogger(slog.LevelInfo)
-	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, Logger: logger})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	service, _ := taskProgressService(t, database)
 	if _, err := service.ReadTaskProgressWorker(); !errors.Is(err, ErrTestHooksOff) {
 		t.Errorf("the read answered %v, want ErrTestHooksOff", err)
 	}
@@ -92,7 +107,10 @@ func hookedTaskProgressService(t *testing.T, database *store.Store, deps Deps) (
 	logs, logger := testLogger(slog.LevelInfo)
 	deps.Store, deps.Events, deps.Settle, deps.Logger, deps.TestHooks = worker, events.NewBroker(), time.Hour, logger, true
 	service := New(deps)
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	return service, logs
 }
 

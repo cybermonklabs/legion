@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// The normalized SQL texts of this change's four rewritten statements. Both oracle and plan tests
+// match traced statements against these exact texts.
 const (
 	headReadSessionIssuesSQL = `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`
 	headReadRoleEventsSQL    = `select issue_key, session_id, first_at from issue_sessions where issue_key = any($1::text[])`
@@ -29,21 +31,27 @@ const (
 	headReadStatusMarksSQL   = `select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`
 )
 
+// mainStatementsDir holds main's eight frozen statements at commit 6fe28d84 of cybermonklabs/legion,
+// one file each.
 var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
 
+// firstIssueSessionsMigration is the first of this change's five migrations,
+// 20261204124950_issue_sessions.up.sql through 20261204124954_events_issue_status_marks.up.sql.
 const firstIssueSessionsMigration = 20261204124950
 
-const lastIssueSessionsMigration = 20261204124954
-
+// dropNewPartialIndexes drops the two partial indexes added by this change inside a rolled-back
+// transaction so main's frozen statements run as they run on main's schema.
 var dropNewPartialIndexes = []string{
 	`drop index if exists events_issue_ask_turns`,
 	`drop index if exists events_issue_status_marks`,
 }
 
+// normalizedSQL collapses every run of whitespace in statement to a single space.
 func normalizedSQL(statement string) string {
 	return strings.Join(strings.Fields(statement), " ")
 }
 
+// readMainStatement reads one frozen SQL text of main from mainStatementsDir.
 func readMainStatement(t *testing.T, name string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join(mainStatementsDir, name))
@@ -53,11 +61,13 @@ func readMainStatement(t *testing.T, name string) string {
 	return string(text)
 }
 
+// tracedStatement is one SQL statement executed on a traced pool, with a clone of its arguments.
 type tracedStatement struct {
 	sql  string
 	args []any
 }
 
+// metricsStatementTracer records every SQL statement and its arguments on a storetest.Traced pool.
 type metricsStatementTracer struct {
 	mu         sync.Mutex
 	statements []tracedStatement
@@ -85,15 +95,6 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 	return tracedStatement{}
 }
 
-func versionBeforeIssueSessions(t *testing.T) int {
-	t.Helper()
-	before, err := migrationBeforeIssueSessions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return before
-}
-
 func migrationBeforeIssueSessions() (int, error) {
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
 	if err != nil {
@@ -116,6 +117,8 @@ func migrationBeforeIssueSessions() (int, error) {
 	return before, nil
 }
 
+// beforeIssueSessionsFrom is the pre-trigger schema that TestMain makes once. Its clones still
+// run this change's real migrations after writing pre-trigger events.
 func beforeIssueSessionsFrom() storetest.From {
 	return storetest.From{
 		Key: "this tree's runner before issue_sessions (openBeforeIssueSessions)",
@@ -129,18 +132,22 @@ func beforeIssueSessionsFrom() storetest.From {
 			if err != nil {
 				return fmt.Errorf("open the database: %w", err)
 			}
+			storetest.WithBuildDeadline(database)
 			defer database.Pool.Close()
 			return database.MigrateThrough(ctx, before)
 		},
 	}
 }
 
+// openBeforeIssueSessions opens a clone of the schema before this change's first migration, so a
+// test can write pre-trigger events before issue_sessions exists and apply the real migrations.
 func openBeforeIssueSessions(t *testing.T) *store.Store {
 	t.Helper()
 	from := beforeIssueSessionsFrom()
 	return storetest.OpenFrom(t, from.Key, from.Migrate)
 }
 
+// rowsQueryer runs a statement with args on a transaction or a pool.
 type rowsQueryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -212,6 +219,19 @@ func scanRoleEvents(t *testing.T, ctx context.Context, q rowsQueryer, sql string
 	return out
 }
 
+func firstSessionRows(t *testing.T, ctx context.Context, pool *store.Pool, keys []string) []roleEventRow {
+	t.Helper()
+	events, err := legion.FirstSessionEvents(ctx, pool, keys)
+	if err != nil {
+		t.Fatalf("FirstSessionEvents: %v", err)
+	}
+	rows := make([]roleEventRow, len(events))
+	for index, event := range events {
+		rows[index] = roleEventRow{issue: event.Issue, session: event.Session, firstAt: event.FirstAt.UTC()}
+	}
+	return rows
+}
+
 func scanAskTurns(t *testing.T, ctx context.Context, q rowsQueryer, sql string, args ...any) []askTurnRow {
 	t.Helper()
 	rows, err := q.Query(ctx, sql, args...)
@@ -256,6 +276,7 @@ func scanStatusMarks(t *testing.T, ctx context.Context, q rowsQueryer, sql strin
 	return out
 }
 
+// diffMultiset compares got and want as multisets (sorted copies that preserve duplicates).
 func diffMultiset[T comparable](got, want []T, compare func(a, b T) int) string {
 	a := slices.Clone(got)
 	b := slices.Clone(want)
@@ -268,6 +289,7 @@ func diffMultiset[T comparable](got, want []T, compare func(a, b T) int) string 
 		len(a), len(b), firstDiff(a, b))
 }
 
+// diffOrderedList compares got and want as ordered lists.
 func diffOrderedList[T comparable](got, want []T) string {
 	if slices.Equal(got, want) {
 		return ""
@@ -306,6 +328,8 @@ func compareRoleEventRow(a, b roleEventRow) int {
 	return a.firstAt.Compare(b.firstAt)
 }
 
+// runOnMainSchema runs fn inside a transaction that first drops this change's two partial indexes
+// and rolls back when fn returns, so main's frozen statements run as they run on main's schema.
 func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn func(tx pgx.Tx)) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -321,26 +345,29 @@ func runOnMainSchema(t *testing.T, ctx context.Context, pool *store.Pool, fn fun
 	fn(tx)
 }
 
+// TestEachFactsReadAnswersMainsRows (R2, ca-same-reads): each of the four rewritten statements
+// answers the exact rows main's frozen statement (testdata/main-6fe28d84/) answers, for every
+// caller and key set — a narrow pass (ReadIssues: P = placedKeys(scope) and Q = scope), every key
+// of the project (ReadProject), and the board's keys (legion.PhaseWorkOf over the issues the
+// daemon reports nothing of, api/legion_board.go:861-879) — over pairs the triggers on events write:
+// those of the fixture's history, of four events beside it, of WriteOneTreeCases, of updates of
+// created_at, actor and issue_key, and of deferred-constraint transactions combining inserts and
+// updates.
+//
+// Controls (each required to fail): for each of the four reads, dropping one row, adding a fresh
+// extra row, and repeating an existing row (proving duplicates fail the multiset check); plus a
+// moved first_at for readRoleEvents and a moved created_at for readAskTurns and readStatusMarks.
 func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	ctx := t.Context()
-	database := openBeforeIssueSessions(t)
+	database := storetest.Open(t)
 	now := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
 
 	fixture := legiontest.SeedOneTree(t, database.Pool, now)
 
-	reportedRows, err := database.Pool.Query(ctx,
-		`select distinct issue_key from legion_current where project = $1 and (value <> 'null' or field = 'phase')`,
-		fixture.Project)
+	// Find issues the daemon reports nothing of (the board's PhaseWorkOf walk climbs onto these).
+	current, err := legion.ReadCurrent(ctx, database.Pool, fixture.Project)
 	if err != nil {
 		t.Fatalf("read daemon-reported issues: %v", err)
-	}
-	reportedKeys, err := pgx.CollectRows(reportedRows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read daemon-reported issues: %v", err)
-	}
-	current := struct{ Reported map[string]bool }{Reported: map[string]bool{}}
-	for _, key := range reportedKeys {
-		current.Reported[key] = true
 	}
 	var unobserved []string
 	for _, key := range fixture.Keys {
@@ -353,6 +380,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	}
 	u0, u1, u2, u3 := unobserved[0], unobserved[1], unobserved[2], unobserved[3]
 
+	// Helper to append one event to an issue and advance its last_seq.
 	appendEvent := func(tx pgx.Tx, issue, kind, actor, payload string, at time.Time) int64 {
 		t.Helper()
 		var lastSeq int32
@@ -388,30 +416,14 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	appendPoolEvent(u0, "comment.created", `{"kind":"session","id":""}`, `{}`, now.Add(-12*time.Hour))
 	daemonActor := fmt.Sprintf(`{"kind":"session","id":%q}`, ciphertoken.LegionDaemonSessionPrefix+fixture.Project)
 	appendPoolEvent(u0, "comment.created", daemonActor, `{}`, now.Add(-11*time.Hour))
-	splitActor := `{"kind":"session","id":"s-split-batch"}`
-	appendPoolEvent(u1, "comment.created", splitActor, `{}`, now.Add(-10*time.Hour))
-	for i := range 3 {
-		appendPoolEvent(u1, "comment.created", `{"kind":"user","id":"alice"}`, `{}`, now.Add(-10*time.Hour).Add(time.Duration(i+1)*time.Minute))
-	}
-	appendPoolEvent(u1, "comment.created", splitActor, `{}`, now.Add(-14*time.Hour))
-
-	if err := database.MigrateThrough(ctx, lastIssueSessionsMigration); err != nil {
-		t.Fatalf("migrate through issue_sessions and its read indexes: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `alter table legion_current add column changed_at timestamptz`); err != nil {
-		t.Fatalf("add legion_current.changed_at: %v", err)
-	}
-	database.IssueSessionsFillRows = 3
-	written, err := database.FillIssueSessions(ctx)
-	if err != nil {
-		t.Fatalf("fill issue_sessions: %v", err)
-	}
-	if written == 0 {
-		t.Fatal("FillIssueSessions wrote 0 rows over pre-trigger history")
-	}
+	// The later event carries an earlier created_at, so the pair must keep that earlier time.
+	loweredActor := `{"kind":"session","id":"s-lowered-first-at"}`
+	appendPoolEvent(u1, "comment.created", loweredActor, `{}`, now.Add(-10*time.Hour))
+	appendPoolEvent(u1, "comment.created", loweredActor, `{}`, now.Add(-14*time.Hour))
 
 	cases := legiontest.WriteOneTreeCases(t, database.Pool, fixture)
 
+	// One session event each changing its created_at, its actor, and its issue_key.
 	timeEvent1 := appendPoolEvent(u2, "comment.created", `{"kind":"session","id":"s-mut-time"}`, `{}`, now.Add(-20*time.Hour))
 	appendPoolEvent(u2, "comment.created", `{"kind":"session","id":"s-mut-time"}`, `{}`, now.Add(-18*time.Hour))
 	if _, err := database.Pool.Exec(ctx, `update events set created_at = $1 where id = $2`, now.Add(-15*time.Hour), timeEvent1); err != nil {
@@ -439,6 +451,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Fatalf("update issue_key: %v", err)
 	}
 
+	// Deferred transaction 1: insert a pair's only event at 09:00 and update it to 10:00 before commit.
 	at09 := time.Date(2026, 11, 11, 9, 0, 0, 0, time.UTC)
 	at10 := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -449,6 +462,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Fatalf("deferred insert+update transaction: %v", err)
 	}
 
+	// Deferred transaction 2: update a pair's event to 11:00 and then insert a later event of the pair.
 	at0930 := time.Date(2026, 11, 11, 9, 30, 0, 0, time.UTC)
 	at11 := time.Date(2026, 11, 11, 11, 0, 0, 0, time.UTC)
 	at12 := time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -463,10 +477,33 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Fatalf("deferred update+insert transaction: %v", err)
 	}
 
+	threeIssues := seedIssues(t, ctx, database.Pool, "INFRA", 3)
+	mustExec(t, ctx, database.Pool, "write the three issues' implementer events", `
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
+		select 'INFRA-' || issue, n, 'comment.created',
+			case when n % 2 = 0
+				then jsonb_build_object('kind', 'session', 'id', 's-INFRA-' || issue || '-' || n,
+					'origin', jsonb_build_object('session_title', 'Legion implementer · INFRA-' || issue))
+				else '{"kind":"user","id":"alice"}'::jsonb end,
+			'{}'::jsonb, false, $1::timestamptz, $1::timestamptz - make_interval(mins => n)
+		from generate_series(1, 3) issue, generate_series(1, 50) n
+	`, now)
+
+	// Capture real callers' statements and arguments on traced pools.
 	narrowTracer := &metricsStatementTracer{}
 	narrowPool := storetest.Traced(t, database.Pool, narrowTracer, nil)
-	if _, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now, nil); err != nil {
+	population, err := ReadIssues(ctx, narrowPool, fixture.Project, []string{cases.Child}, fixture.Keys, now, nil)
+	if err != nil {
 		t.Fatalf("ReadIssues: %v", err)
+	}
+	for _, key := range fixture.Keys[1:4] {
+		issue := population.Issues[key]
+		if issue == nil {
+			t.Fatalf("ReadIssues holds %v, want %s among them", population.Keys, key)
+		}
+		if _, worked := issue.FirstRoleEvent["implementer"]; !worked {
+			t.Errorf("%s holds no first implementer event: %v", key, issue.FirstRoleEvent)
+		}
 	}
 	narrowSessionIssues := narrowTracer.find(t, "ReadIssues", headReadSessionIssuesSQL)
 	narrowRoleEvents := narrowTracer.find(t, "ReadIssues", headReadRoleEventsSQL)
@@ -489,11 +526,42 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	}
 	boardSessionIssues := boardTracer.find(t, "PhaseWorkOf(board)", headReadSessionIssuesSQL)
 
+	// Load main's four frozen SQL texts.
 	mainSessionIssuesSQL := readMainStatement(t, "read_session_issues.sql")
 	mainRoleEventsSQL := readMainStatement(t, "read_role_events.sql")
 	mainAskTurnsSQL := readMainStatement(t, "read_ask_turns.sql")
 	mainStatusMarksSQL := readMainStatement(t, "read_status_marks.sql")
 
+	three := &Population{Issues: map[string]*Issue{}}
+	for _, key := range threeIssues {
+		three.Issues[key] = newIssue(key)
+	}
+	if err := three.readRoleEvents(ctx, database.Pool, threeIssues); err != nil {
+		t.Fatalf("read the three issues' implementer events: %v", err)
+	}
+	earliest := map[string]time.Time{}
+	counts := map[string]int{}
+	frozenThree := scanRoleEvents(t, ctx, database.Pool, mainRoleEventsSQL, threeIssues)
+	if diff := diffMultiset(firstSessionRows(t, ctx, database.Pool, threeIssues), frozenThree, compareRoleEventRow); diff != "" {
+		t.Errorf("the three issues' implementer sessions differ from the frozen query: %s", diff)
+	}
+	for _, row := range frozenThree {
+		counts[row.issue]++
+		if at, seen := earliest[row.issue]; !seen || row.firstAt.Before(at) {
+			earliest[row.issue] = row.firstAt
+		}
+	}
+	for _, key := range threeIssues {
+		if counts[key] != 25 {
+			t.Fatalf("%s has %d implementer sessions, want 25", key, counts[key])
+		}
+		if at, worked := three.Issues[key].FirstRoleEvent["implementer"]; !worked || !at.Equal(earliest[key]) {
+			t.Errorf("%s: first implementer event = %v (%t), want the frozen query's %v", key, at, worked, earliest[key])
+		}
+	}
+
+	// No writes remain in the fixture. Read all nine oracle answers in one main-schema
+	// transaction, so dropping and rolling back its two indexes is paid once, not per comparison.
 	type mainAnswers struct {
 		sessionIssues []sessionIssueRow
 		roleEvents    []roleEventRow
@@ -514,6 +582,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		boardAnswer = scanSessionIssues(t, ctx, tx, mainSessionIssuesSQL, boardSessionIssues.args...)
 	})
 
+	// Compare each new statement with main's frozen statement across all three key sets.
 	compareSessionIssues := func(label string, stmt tracedStatement, want []sessionIssueRow) {
 		t.Helper()
 		got := scanSessionIssues(t, ctx, database.Pool, stmt.sql, stmt.args...)
@@ -527,7 +596,14 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	}
 	compareRoleEvents := func(label string, stmt tracedStatement, want []roleEventRow) {
 		t.Helper()
-		got := scanRoleEvents(t, ctx, database.Pool, stmt.sql, stmt.args...)
+		if len(stmt.args) != 1 {
+			t.Fatalf("%s: role query has %d arguments, want one issue-key array", label, len(stmt.args))
+		}
+		keys, ok := stmt.args[0].([]string)
+		if !ok {
+			t.Fatalf("%s: role query argument is %T, want []string", label, stmt.args[0])
+		}
+		got := firstSessionRows(t, ctx, database.Pool, keys)
 		if len(want) == 0 {
 			t.Fatalf("%s: main returned 0 rows, fixture is empty", label)
 		}
@@ -559,11 +635,13 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("%s: matched %d status-mark rows in order", label, len(got))
 	}
 
+	// 1. Narrow pass (ReadIssues: P = placedKeys(scope) for readSessionIssues, Q = scope for the other three).
 	compareSessionIssues("ReadIssues/readSessionIssues (P)", narrowSessionIssues, narrowAnswers.sessionIssues)
 	compareRoleEvents("ReadIssues/readRoleEvents (Q)", narrowRoleEvents, narrowAnswers.roleEvents)
 	compareAskTurns("ReadIssues/readAskTurns (Q)", narrowAskTurns, narrowAnswers.askTurns)
 	compareStatusMarks("ReadIssues/readStatusMarks (Q)", narrowStatusMarks, narrowAnswers.statusMarks)
 
+	// 2. Whole project (ReadProject: every key of the project).
 	compareSessionIssues("ReadProject/readSessionIssues (all project keys)", tracedStatement{
 		sql:  headReadSessionIssuesSQL,
 		args: projectRoleEvents.args,
@@ -572,8 +650,10 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 	compareAskTurns("ReadProject/readAskTurns", projectAskTurns, projectAnswers.askTurns)
 	compareStatusMarks("ReadProject/readStatusMarks", projectStatusMarks, projectAnswers.statusMarks)
 
+	// 3. Board's keys (legion.PhaseWorkOf over the fixture's issues the daemon reports nothing of).
 	compareSessionIssues("PhaseWorkOf/readSessionIssues (board unobserved keys)", boardSessionIssues, boardAnswer)
 
+	// Negative controls: every required perturbation must fail the comparison.
 	requireDiff := func(name, diff string) {
 		t.Helper()
 		if diff == "" {
@@ -583,6 +663,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		t.Logf("control %q failed the comparison as required: %s", name, diff)
 	}
 
+	// Controls for readSessionIssues: drop one row, add a fresh extra row, repeat an existing row.
 	for _, ctrl := range []struct {
 		name string
 		sql  string
@@ -595,19 +676,29 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		requireDiff(ctrl.name, diffMultiset(got, narrowAnswers.sessionIssues, compareSessionIssueRow))
 	}
 
-	for _, ctrl := range []struct {
+	for _, read := range []struct {
 		name string
-		sql  string
+		stmt tracedStatement
+		want []roleEventRow
 	}{
-		{"readRoleEvents/drop one row", `with base(issue_key, session_id, first_at) as (` + narrowRoleEvents.sql + `) select issue_key, session_id, first_at from base offset 1`},
-		{"readRoleEvents/add a fresh extra row", `with base(issue_key, session_id, first_at) as (` + narrowRoleEvents.sql + `) select issue_key, session_id, first_at from base union all select '__extra_issue__', '__extra_session__', '2026-11-11T00:00:00Z'::timestamptz`},
-		{"readRoleEvents/repeat an existing row", `with base(issue_key, session_id, first_at) as (` + narrowRoleEvents.sql + `) select issue_key, session_id, first_at from base union all (select issue_key, session_id, first_at from base limit 1)`},
-		{"readRoleEvents/moved first_at", `with base(issue_key, session_id, first_at) as (` + narrowRoleEvents.sql + `) select issue_key, session_id, first_at + interval '1 second' from base`},
+		{"issue read", narrowRoleEvents, narrowAnswers.roleEvents},
+		{"project read", projectRoleEvents, projectAnswers.roleEvents},
 	} {
-		got := scanRoleEvents(t, ctx, database.Pool, ctrl.sql, narrowRoleEvents.args...)
-		requireDiff(ctrl.name, diffMultiset(got, narrowAnswers.roleEvents, compareRoleEventRow))
+		for _, ctrl := range []struct {
+			name string
+			sql  string
+		}{
+			{"readRoleEvents/drop one row", `with base(issue_key, session_id, first_at) as (` + read.stmt.sql + `) select issue_key, session_id, first_at from base offset 1`},
+			{"readRoleEvents/add a fresh extra row", `with base(issue_key, session_id, first_at) as (` + read.stmt.sql + `) select issue_key, session_id, first_at from base union all select '__extra_issue__', '__extra_session__', '2026-11-11T00:00:00Z'::timestamptz`},
+			{"readRoleEvents/repeat an existing row", `with base(issue_key, session_id, first_at) as (` + read.stmt.sql + `) select issue_key, session_id, first_at from base union all (select issue_key, session_id, first_at from base limit 1)`},
+			{"readRoleEvents/moved first_at", `with base(issue_key, session_id, first_at) as (` + read.stmt.sql + `) select issue_key, session_id, first_at + interval '1 second' from base`},
+		} {
+			got := scanRoleEvents(t, ctx, database.Pool, ctrl.sql, read.stmt.args...)
+			requireDiff(ctrl.name+" ("+read.name+")", diffMultiset(got, read.want, compareRoleEventRow))
+		}
 	}
 
+	// Controls for readAskTurns: drop one row, add a fresh extra row, repeat an existing row, moved created_at.
 	for _, ctrl := range []struct {
 		name string
 		sql  string
@@ -621,6 +712,7 @@ func TestEachFactsReadAnswersMainsRows(t *testing.T) {
 		requireDiff(ctrl.name, diffOrderedList(got, narrowAnswers.askTurns))
 	}
 
+	// Controls for readStatusMarks: drop one row, add a fresh extra row, repeat an existing row, moved created_at.
 	for _, ctrl := range []struct {
 		name string
 		sql  string

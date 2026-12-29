@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+// An expired intent must stop without a send whether or not an earlier relay tried it.
 func TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot(t *testing.T) {
 	t.Parallel()
 	tried := time.Now()

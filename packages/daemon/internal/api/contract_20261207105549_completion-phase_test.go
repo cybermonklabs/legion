@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -142,7 +141,7 @@ func completionShapeRecords(state State, claims []supervise.Claim) (record.Store
 		records.issues[key] = record.Issue{Key: key, Tree: key, Phase: issue.Phase, Generation: issue.Generation}
 		c := supervise.Claim{
 			Token: completionShapeClaim(key), Project: "legion", Issue: key, Tree: key,
-			Role: claim.RoleArchitect, State: supervise.StateRetired,
+			Role: claim.RoleArchitect, State: supervise.StateQueued,
 		}
 		if issue.CompletionRetroReport != nil && *issue.CompletionRetroReport {
 			c.ServingRetroRun = 1
@@ -215,16 +214,16 @@ type completionRecordSource struct {
 	key    string
 }
 
-func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+func (s completionRecordSource) Record(ctx context.Context, tx pgx.Tx, _ string) (State, error) {
 	issue, err := record.NewStore().Issue(ctx, tx, s.key)
 	if err != nil {
-		return State{}, nil, err
+		return State{}, err
 	}
 	state := State{Issues: map[string]Issue{}}
 	if issue != nil {
 		state.Issues[s.key] = Issue{Key: issue.Key, Tree: issue.Tree, Generation: issue.Generation, Phase: issue.Phase}
 	}
-	return state, nil, nil
+	return state, nil
 }
 
 func (s completionRecordSource) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
@@ -251,10 +250,10 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 		want          string
 	}{
 		{name: "stored tester on implementer token", accepted: true},
-		{name: "retired reviewer", change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleReviewer, supervise.StateRetired }, accepted: true},
-		{name: "retired merger in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleMerger, supervise.StateRetired }, accepted: true},
+		{name: "retired reviewer", change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleReviewer, supervise.StateQueued }, accepted: true},
+		{name: "retired merger in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleMerger, supervise.StateQueued }, accepted: true},
 		{name: "stored architect on implementer token", change: func(c *supervise.Claim) { c.Role = claim.RoleArchitect }, accepted: true, want: "accepting"},
-		{name: "retired architect in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleArchitect, supervise.StateRetired }, accepted: true, want: "verifying"},
+		{name: "retired architect in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleArchitect, supervise.StateQueued }, accepted: true, want: "verifying"},
 		{name: "unknown token", query: "legion-legion-legion-208-reviewer"},
 		{name: "malformed unknown token", query: "not-a-claim"},
 		{name: "wrong issue in same tree", change: func(c *supervise.Claim) { c.Issue = "LEGION-209" }},

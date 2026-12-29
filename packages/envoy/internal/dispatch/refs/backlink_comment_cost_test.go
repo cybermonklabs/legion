@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// The comment-block arm must not probe every block's visibility separately.
+// The unrelated references keep the target selective under the planner's statistics.
 func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -78,6 +80,8 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Errorf("the old visibility control touched %.0f shared buffers, within the 2000 bound", controlBlocks)
 	}
 
+	// The per-source control exceeds the buffer bound on 300 links. Only
+	// the production query and the source-key control need the full fixture.
 	if _, err := database.Pool.Exec(ctx, insertLinks, controlLinks+1, totalLinks); err != nil {
 		t.Fatal(err)
 	}

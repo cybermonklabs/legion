@@ -12,11 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -53,30 +53,24 @@ func writtenAuthor(node graphstore.Node) *reasoningAuthor {
 }
 
 type reasoningCaller struct {
-	proving, recorded model.Actor
+	proving, recorded, reader model.Actor
 }
-
-func (c reasoningCaller) reader() model.Actor { return c.proving.Recorded() }
 
 func (s *server) reasoningCallerOf(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (reasoningCaller, bool) {
-	proving, resolved, ok := s.resolveCaller(w, r)
+	proving, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return reasoningCaller{}, false
 	}
-	recorded, ok := s.requireActor(w, resolved, supplied)
+	recorded, ok := s.requireActor(w, r, supplied)
 	if !ok {
 		return reasoningCaller{}, false
 	}
-	return reasoningCaller{proving: proving, recorded: recorded}, true
-}
-
-func (s *server) resolveCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *http.Request, bool) {
-	actor, human, err := s.optionalActor(r)
+	reader, err := s.graphReader(r.Context(), proving)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return model.Actor{}, nil, false
+		s.writeHandlerError(w, r, err)
+		return reasoningCaller{}, false
 	}
-	return actor, r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human})), true
+	return reasoningCaller{proving: proving, recorded: recorded, reader: reader.Reader()}, true
 }
 
 type storedEnd struct{ kind, id string }
@@ -287,11 +281,11 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	if input.Verdict != nil {
-		verdict := pmdoc.LineFeeds(*input.Verdict)
+		verdict := lineending.ToLF(*input.Verdict)
 		input.Verdict = &verdict
 	}
 	for index, text := range input.Findings {
-		input.Findings[index] = pmdoc.LineFeeds(text)
+		input.Findings[index] = lineending.ToLF(text)
 	}
 	if blankText(input.Kind) {
 		writeError(w, r, apicode.LensKindRequired,
@@ -313,7 +307,7 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -408,7 +402,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input.Text = pmdoc.LineFeeds(input.Text)
+	input.Text = lineending.ToLF(input.Text)
 	if blankText(input.Text) {
 		writeError(w, r, apicode.FindingInput, "text is required: the finding's text")
 		return
@@ -429,7 +423,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	lens, _, err := findWrittenNode(ctx, tx, caller.reader(), key, r.PathValue("id"))
+	lens, _, err := findWrittenNode(ctx, tx, caller.reader, key, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -490,9 +484,9 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	input.Heading = pmdoc.LineFeeds(input.Heading)
-	input.EarlyWarning = pmdoc.LineFeeds(input.EarlyWarning)
-	input.Prevention = pmdoc.LineFeeds(input.Prevention)
+	input.Heading = lineending.ToLF(input.Heading)
+	input.EarlyWarning = lineending.ToLF(input.EarlyWarning)
+	input.Prevention = lineending.ToLF(input.Prevention)
 	for _, required := range []struct{ name, value string }{
 		{"lens", input.Lens}, {"heading", input.Heading},
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},
@@ -506,7 +500,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader()
+	ctx, key, reader := r.Context(), r.PathValue("key"), caller.reader
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -515,6 +509,9 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(ctx)
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nodeNotFound(key, input.Lens)
+			}
 			s.writeHandlerError(w, r, err)
 			return
 		}

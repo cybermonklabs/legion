@@ -124,6 +124,7 @@ func TestATesterStartsWithTwoInputRevisionsAndStaysStarted(t *testing.T) {
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskPassed, place: stepPlace(1)},
 		planTask{id: "x", steps: []string{"tester"}, agents: []claim.Agent{"tester-x"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "x", "tester-x")
 	seedRecord(t, f.pool, func(tx pgx.Tx) error {
 		return record.NewStore().SetJoinedHeads(t.Context(), tx, f.issue.Key, f.issue.Generation, "x", "", nil)
 	})

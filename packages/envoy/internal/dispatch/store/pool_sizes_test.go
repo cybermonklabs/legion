@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
+// PoolLimits holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
 // the same size: the health probe's pool and retirement allowance, the registry's pool of one
 // connection, the HNSW freeze's direct connection and the listener connections
 // (ListenerConnections). A pool added to the sum and not here would open at production's size in a
@@ -22,10 +22,17 @@ import (
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
 	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + ListenerConnections + HNSWFreezeConnections; got != ConnectionsPerProcess {
-		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
+		t.Fatalf("production's PoolLimits and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
 
+// A budget scales every pool between its minimum and its production size and uses the whole
+// budget, the test hooks' listener counted; a budget that holds production's sizes gets exactly
+// them; and one below the minimums is refused. One connection above MinBudget holds every pool at
+// the minimum its own argument names (minimumPoolSizes), the four connections the lease pool needs
+// for three intake take-overs at once among them, and gives the one connection left over to the
+// shared pool, which gives up the most of production's size. The sizes are written out, so a
+// minimum lowered below its argument fails here.
 func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	t.Parallel()
 	production := ConnectionsPerTestProcess
@@ -48,7 +55,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 		}
 	}
 
-	minPlusOne := PoolSizes{
+	minPlusOne := PoolLimits{
 		Shared: 3, Rooms: 1, RoomAppends: 1, Leases: 4, Outbox: 1, Relay: 1, Compaction: 1, TextTrees: 1, Horizon: 1,
 		GitHubGraphQLBulk: 1, GitHubGraphQLTargeted: 1,
 	}
@@ -60,6 +67,10 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 	}
 }
 
+// WithPoolBudget opens each pool PoolLimits names at the size its budget gives, keeps the URL's
+// nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
+// finds the lease pool's LeasePoolSize declared callers complete, the wiring a deployment runs,
+// whatever connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	budget := MinBudget()
@@ -75,10 +86,14 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	testURL := testDatabaseURL(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
+	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
+	// so it is given the one pgx connects to, which such a pair names over the path.
 	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
+		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
@@ -101,6 +116,10 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	callers, err := pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.pool.Pool()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +158,7 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		"shared":                  {pool.Config().MaxConns, want.Shared},
 		"rooms":                   {rooms.Config().MaxConns, want.Rooms},
 		"room appends":            {appends.Config().MaxConns, want.RoomAppends},
-		"leases":                  {callers.pool.pool.Config().MaxConns, want.Leases},
+		"leases":                  {leases.Config().MaxConns, want.Leases},
 		"outbox":                  {outbox.Config().MaxConns, want.Outbox},
 		"relay":                   {relay.Config().MaxConns, want.Relay},
 		"compaction":              {compaction.Config().MaxConns, want.Compaction},
@@ -163,12 +182,16 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		}
 	}
 
-	reserveLeaseCallers(t, callers, LeasePoolSize)
-	if err := callers.Complete(); err != nil {
+	declared := reserveLeaseCallers(t, callers, LeasePoolSize)
+	if err := callers.Complete(declared); err != nil {
 		t.Errorf("%d callers of a lease pool scaled to %d: %v, want the wiring check to pass", LeasePoolSize, want.Leases, err)
 	}
 }
 
+// WithMaxConnIdleTime refuses non-positive durations, keeps the URL's nondefault idle time and
+// health-check period when omitted, propagates MaxConnIdleTime and HealthCheckPeriod=max(idle/5,1s)
+// to the shared pool and every copied separate pool independently of or alongside WithPoolBudget,
+// and observably retires idle connections and opens fresh ones for subsequent queries.
 func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testing.T) {
 	t.Parallel()
 	for _, invalid := range []time.Duration{0, -time.Second} {
@@ -180,15 +203,21 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	testURL := testDatabaseURL(t)
 	parsed, err := url.Parse(testURL)
 	if err != nil {
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
 	}
+	// DatabaseURL replaces the path and any dbname or database pair with the database it is given,
+	// so it is given the one pgx connects to, which such a pair names over the path.
 	connConfig, err := pgx.ParseConfig(testURL)
 	if err != nil {
+		// pgx's error can wrap one that quotes the URL's password, so none of it is printed.
 		t.Fatal("pgx does not parse the test database URL")
 	}
 	databaseURL := testdb.DatabaseURL(*parsed, connConfig.Database, "pool_max_conn_idle_time=7m", "pool_health_check_period=13s")
 	ctx := testwait.Context(t)
 
+	// Omitted option keeps the URL's nondefault idle time and health-check period on the shared
+	// pool and copied separate pools.
 	plain, err := Open(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("open with default options: %v", err)
@@ -208,6 +237,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
+	// Configured idle time alone preserves production pool sizes and sets HealthCheckPeriod=idle/5
+	// across the shared pool and every copied separate pool.
 	const idle15s = 15 * time.Second
 	wantPeriod15s := 3 * time.Second
 	withIdle, err := Open(ctx, databaseURL, WithMaxConnIdleTime(idle15s))
@@ -227,7 +258,11 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases15, err := withIdle.Pool.Leases()
+	leaseCallers15, err := withIdle.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases15, err := leaseCallers15.pool.Pool()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +290,7 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		"shared":       withIdle.Pool.Config(),
 		"rooms":        rooms15.Config(),
 		"room appends": appends15.Config(),
-		"leases":       leases15.pool.pool.Config(),
+		"leases":       leases15.Config(),
 		"outbox":       outbox15.Config(),
 		"compaction":   compaction15.Config(),
 		"text trees":   textTrees15.Config(),
@@ -268,12 +303,15 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 		}
 	}
 
+	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
+	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
 	budget := MinBudget()
 	const shortIdle = 100 * time.Millisecond
 	wantScaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// This store must retire to zero even when the input DSN asks to retain idle connections.
 	retirementURL := testdb.DatabaseURL(*parsed, connConfig.Database,
 		"pool_max_conn_idle_time=7m", "pool_health_check_period=13s", "pool_min_conns=0", "pool_min_idle_conns=0")
 	both, err := Open(ctx, retirementURL, WithPoolBudget(budget), WithMaxConnIdleTime(shortIdle))

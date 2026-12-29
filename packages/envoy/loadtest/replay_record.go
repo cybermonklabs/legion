@@ -309,7 +309,7 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 			rec.DrainCPUS = &drain
 		}
 	}
-	rec.SaturationCores, rec.SaturationCoresFrom = saturationCores(rec.Inputs.GOMAXPROCS, runtime.NumCPU(), rr.meta.CgroupCPUQuota)
+	rec.SaturationCores, rec.SaturationCoresFrom = saturationCores(rec.Inputs.GOMAXPROCS, processCPUs(rr.pid), rr.meta.CgroupCPUQuota)
 	rec.Saturated, rec.SaturatedReasons = replaySaturation(dispatchCoreSamples(ss), rec.SaturationCores, rec.Timeouts, rec.InflightAtEnd)
 	return rec
 }

@@ -35,6 +35,8 @@ func TestPostAttemptsShareInstallationBudgetRollingHour(t *testing.T) {
 	other := replica(h.Evaluator)
 	other.GitHub = h.GitHubClient()
 	other.Repos = []string{"o/other"}
+	// A pass a minute apart, alternating between the replicas, one more than the hour's bound lets
+	// post at the minute's bound.
 	passes := mergewindow.PostsPerHour/mergewindow.PostsPerMinute + 1
 	for n := range passes {
 		e := h.Evaluator
@@ -128,6 +130,7 @@ func TestPostAttemptsShareInstallationBudgetLocallyHeld(t *testing.T) {
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	limits := ratelimit.New(h.Store.Pool)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithLimits(limits))
+	// Cache the scoped writer without posting, so the hold stops the write, not the mint.
 	h.Evaluator.Load = groupLoad(0)
 	h.Pass()
 	other := replica(h.Evaluator)

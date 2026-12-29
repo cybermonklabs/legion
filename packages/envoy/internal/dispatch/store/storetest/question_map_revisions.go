@@ -12,6 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
+// questionMapRevisionsVersion is the migration that keeps the question map's revisions, and
+// questionMapRevisionTriggersLast the last of the nine right above it that create its triggers,
+// one table each (20261203165019 to 20261203165027): the pending history leaves out every version
+// from the one to the other.
 const (
 	questionMapRevisionsVersion      = "20261203165018"
 	questionMapRevisionTriggersLast  = "20261203165027"
@@ -20,9 +24,20 @@ const (
 	questionMapRevisionsFirstTextKey = "this tree's runner with e46dcf5c's text through " + questionMapRevisionsVersion + " (storetest.OpenAtQuestionMapRevisionsFirstText)"
 )
 
+// questionMapRevisionsFirstText is the exact forward migration main shipped at e46dcf5c. The
+// runner accepts its recorded row only while the embedded migration names these bytes' checksum
+// in its replaces line, so a test's later Migrate checks that identity as well as the schema.
+//
 //go:embed testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql
 var questionMapRevisionsFirstText []byte
 
+// OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
+// 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
+// 20261203165027, and versions at or after readRoleColumnsVersion. Later column grants must run
+// after that version replaces the former grants. Each call clones a template
+// made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
+// (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
+// skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsPendingKey, func(databaseURL string) error {
@@ -34,6 +49,12 @@ func OpenAtQuestionMapRevisionsPending(t testing.TB) *store.Store {
 	})
 }
 
+// OpenAtQuestionMapRevisionsFirstText returns a store carrying the embedded migrations through
+// 20261203165018, with that version's first text as main shipped it at e46dcf5c, which created the
+// nine tables' triggers itself, and none of the nine trigger migrations above it. Each call clones
+// a template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
+// (migrateWith). A later Migrate judges its recorded identity and applies later versions as the
+// next release's boot does. It skips t when DISPATCH_TEST_DATABASE_URL is unset.
 func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 	t.Helper()
 	return OpenFrom(t, questionMapRevisionsFirstTextKey, func(databaseURL string) error {
@@ -57,7 +78,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
-		if !firstText && version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast {
+		if !firstText && (version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast || version >= readRoleColumnsVersion) {
 			leftOut[version] = true
 			continue
 		}
@@ -79,8 +100,8 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	if firstText && !replaced {
 		return nil, fmt.Errorf("the embedded migrations hold no %s forward file to replace with its first text", questionMapRevisionsVersion)
 	}
-	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast]) {
-		return nil, fmt.Errorf("the embedded migrations hold no file of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast)
+	if !firstText && (!leftOut[questionMapRevisionsVersion] || !leftOut[questionMapRevisionTriggersLast] || !leftOut[readRoleColumnsVersion]) {
+		return nil, fmt.Errorf("the embedded migrations hold no file of %s, of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast, readRoleColumnsVersion)
 	}
 	return set, nil
 }

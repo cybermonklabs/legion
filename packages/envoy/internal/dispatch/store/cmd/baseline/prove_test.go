@@ -33,6 +33,7 @@ func TestTheProveRefusesItsInputs(t *testing.T) {
 	onMain := repo.commit(set)
 	repo.setMain(onMain)
 	side := repo.sideCommit(onMain, set)
+	// The proof refuses both inputs before it connects, so the server is never reached.
 	args := []string{"--database-url", "postgres://prove@127.0.0.1:1/unreached", "--repo", repo.dir}
 	prove := func(t *testing.T, set crafted) (int, string) {
 		t.Helper()
@@ -70,7 +71,10 @@ func checkoutRoot(t *testing.T) string {
 
 var embeddedSources = &sourceBuilds{}
 
-var embeddedHistoryRepo string
+var (
+	embeddedHistoryRepo    string
+	embeddedHistoryDrivers string
+)
 
 func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 	t.Helper()
@@ -80,15 +84,13 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 		t.Fatalf("the embedded set: %v", err)
 	}
 	repo := embeddedHistoryRepo
-	toolchain := "local"
 	if repo == "" {
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatal("the Bazel proof requires its BASELINE_HISTORY runfile")
 		}
 		repo = checkoutRoot(t)
-		toolchain = "auto"
 	}
-	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, toolchain: toolchain}
+	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, drivers: embeddedHistoryDrivers}
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)

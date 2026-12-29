@@ -41,9 +41,11 @@ type restCall struct {
 	cancel  context.CancelFunc
 	request *http.Request
 
+	refused  *restPermitRefusal
 	answer   *restAnswer
 	readErr  error
 	terminal bool
+	replayed bool
 }
 
 type restAnswer struct {
@@ -56,9 +58,12 @@ type restAnswer struct {
 	primary  bool
 }
 
+// QuotaBodySnapshot reports whether the buffered bytes ended at a real EOF.
 func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.complete }
 func (*restAnswer) Close() error                        { return nil }
 
+// ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
 type ResponseReadError struct {
 	Status int
 	err    error
@@ -78,6 +83,10 @@ func (e *restPermitRefusal) Unwrap() error { return e.error }
 
 type restRequestPermitKey struct{}
 
+// WithRESTRequestPermit asks for a permit before each REST transport attempt on ctx,
+// including retries, redirects and token requests. A refused permit sends nothing, and the call
+// answers the permit's error, also where the permit ended ctx: go-github answers an ended
+// context's own error in place of the transport's.
 func WithRESTRequestPermit(ctx context.Context, permit func(context.Context) error) context.Context {
 	return context.WithValue(ctx, restRequestPermitKey{}, permit)
 }
@@ -141,7 +150,11 @@ func (c *Client) buildREST() error {
 				if req.Body != nil {
 					_ = req.Body.Close()
 				}
-				return nil, &restPermitRefusal{err}
+				refused := &restPermitRefusal{err}
+				if call != nil {
+					call.refused = refused
+				}
+				return nil, refused
 			}
 		}
 		if call == nil {
@@ -162,7 +175,7 @@ func (c *Client) buildREST() error {
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
-		response, err := counted.RoundTrip(req.WithContext(bounded))
+		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
 			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)
@@ -310,6 +323,8 @@ type noAnswerError struct{ error }
 
 func (e *noAnswerError) Unwrap() error { return e.error }
 
+// NoAnswer reports whether a REST request failed before receiving a response or while reading
+// a successful response body. It does not report status errors, body size limits or decode errors.
 func NoAnswer(err error) bool {
 	var noAnswer *noAnswerError
 	return errors.As(err, &noAnswer)
@@ -454,9 +469,8 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 }
 
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
-	var refused *restPermitRefusal
-	if errors.As(err, &refused) {
-		return nil, 0, nil, refused
+	if call.refused != nil {
+		return nil, 0, nil, call.refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && !call.raw {

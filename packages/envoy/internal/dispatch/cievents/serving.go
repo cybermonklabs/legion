@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -8,17 +7,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const ServingChannel = "dispatch_ci_serving"
 
+// ServingSelect ends a statement that reads the operator's selection (Serving) as its last value:
+// `select ` + ServingSelect reads it alone, and a statement that reads other values in the same
+// round trip names them first.
+const ServingSelect = `serving from ci_lane_serving`
+
 // Serving reads the operator's selection for the current activation, not the intake's readiness.
 func Serving(ctx context.Context, q store.Queryer) (bool, error) {
 	var serving bool
-	err := q.QueryRow(ctx, `select serving from ci_lane_serving`).Scan(&serving)
+	err := q.QueryRow(ctx, `select `+ServingSelect).Scan(&serving)
 	return serving, err
 }
 
@@ -53,7 +57,7 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 		c.backfill_completed_at is not null and exists (
 			select from ci_event_positions p where p.durable = $1 and p.worker = 0 and p.stream_epoch = c.stream_epoch
 		), c.serving from ci_lane_controls c order by c.generation desc limit 1`,
-		bus.DispatchCINotificationsDurable).Scan(&current, &op, &backed, &serving)
+		cievidence.NotificationsDurable).Scan(&current, &op, &backed, &serving)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

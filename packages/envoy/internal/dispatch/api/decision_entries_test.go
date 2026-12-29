@@ -857,11 +857,29 @@ func (r cliRun) String() string {
 
 func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 	t.Helper()
+	return runDispatchCLIAs(t, url, decidingSession, args...)
+}
+
+func dispatchCLIEntry(t *testing.T) string {
+	t.Helper()
+	runfiles := os.Getenv("TEST_SRCDIR")
+	if runfiles == "" {
+		return testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
+	}
+	bundle := os.Getenv("DISPATCH_TEST_CLI")
+	if bundle == "" {
+		t.Fatal("DISPATCH_TEST_CLI is unset; under Bazel the target declares the built dispatch command and names it there")
+	}
+	return filepath.Join(runfiles, filepath.FromSlash(bundle), "dispatch.js")
+}
+
+func runDispatchCLIAs(t *testing.T, url, session string, args ...string) cliRun {
+	t.Helper()
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)
 	}
-	entry := testcheckout.In(t, filepath.Join("..", "..", "..", "..", "envoy-client", "bin", "dispatch.ts"))
+	entry := dispatchCLIEntry(t)
 	home := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
@@ -872,7 +890,7 @@ func runDispatchCLI(t *testing.T, url string, args ...string) cliRun {
 		"HOME=" + home,
 		"DISPATCH_STATE_DIR=" + home,
 		"DISPATCH_HOST=omp",
-		"DISPATCH_SESSION_ID=" + decidingSession,
+		"DISPATCH_SESSION_ID=" + session,
 		"DISPATCH_URL=" + url,
 		"DISPATCH_TOKEN=agent-token",
 	}

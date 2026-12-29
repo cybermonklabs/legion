@@ -14,6 +14,7 @@ import (
 )
 
 func TestRemovedHoldRetryDoesNotReadOrMutate(t *testing.T) {
+	t.Parallel()
 	h, facts, statuses := newArchitectHarness(t, nil, nil)
 	const root, issue = "LEGION-208", "LEGION-209"
 	seedTree(t, h, root, issue)

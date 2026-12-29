@@ -28,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -620,7 +621,7 @@ func judgeFactsChanges(r *report, changes []factsChange, frames []frame) float64
 	return longest
 }
 
-var recomputeLine = regexp.MustCompile(`dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)
+var recomputeLine = regexp.MustCompile(`^dispatch: delivery live recompute view=legion cause=(\S+) elapsed_ms=(\d+)`)
 
 func readRecomputes(path string, from, to int64) ([]recompute, error) {
 	file, err := os.Open(path)
@@ -638,15 +639,23 @@ func readRecomputes(path string, from, to int64) ([]recompute, error) {
 	})
 	var lines []recompute
 	for scanner.Scan() {
-		match := recomputeLine.FindSubmatch(scanner.Bytes())
+		raw := scanner.Text()
+		line, readErr := dispatchlog.CloudLine(raw)
+		if readErr != nil {
+			line, readErr = dispatchlog.TextLine(raw)
+		}
+		if readErr != nil {
+			continue
+		}
+		match := recomputeLine.FindStringSubmatch(line.Message)
 		if match == nil {
 			continue
 		}
-		elapsed, err := strconv.ParseFloat(string(match[2]), 64)
+		elapsed, err := strconv.ParseFloat(match[2], 64)
 		if err != nil {
 			continue
 		}
-		lines = append(lines, recompute{Cause: string(match[1]), ElapsedMs: elapsed})
+		lines = append(lines, recompute{Cause: match[1], ElapsedMs: elapsed})
 	}
 	return lines, scanner.Err()
 }

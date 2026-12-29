@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750}
+var VersionFormMigrations = []int{20261222010748, 20261222010749, 20261222010750, 20261224144057}
 
 const beforeVersionFormKey = "this tree's runner without the version form's migrations (storetest.OpenBeforeVersionForm)"
 
@@ -34,7 +34,7 @@ func beforeVersionFormSet() (fs.FS, error) {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
 	set := fstest.MapFS{}
-	leftOut := map[int]bool{}
+	leftOut, readRoleLeftOut := map[int]bool{}, false
 	for _, entry := range entries {
 		name := entry.Name()
 		digits, _, _ := strings.Cut(name, "_")
@@ -44,6 +44,10 @@ func beforeVersionFormSet() (fs.FS, error) {
 		}
 		if slices.Contains(VersionFormMigrations, version) {
 			leftOut[version] = true
+			continue
+		}
+		if digits >= readRoleColumnsVersion {
+			readRoleLeftOut = readRoleLeftOut || digits == readRoleColumnsVersion
 			continue
 		}
 		data, err := fs.ReadFile(embedded, "migrations/"+name)
@@ -56,6 +60,9 @@ func beforeVersionFormSet() (fs.FS, error) {
 		if !leftOut[version] {
 			return nil, fmt.Errorf("the embedded migrations hold no file of %d to leave out", version)
 		}
+	}
+	if !readRoleLeftOut {
+		return nil, fmt.Errorf("the embedded migrations hold no file of %s to leave out", readRoleColumnsVersion)
 	}
 	return set, nil
 }

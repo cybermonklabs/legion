@@ -29,6 +29,7 @@ The image stays on the box after the run, as a build cache of that commit; remov
 The ports are picked free on that address just before compose binds them, since compose takes no held socket, and no other stack binds there.
 
 Its Postgres is a docker container of its own ([`lib/rig-services.sh`](lib/rig-services.md)'s `start_docker_postgres`), and its Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, every process carrying its mark (`LEGION_E2E_RUN`).
+The Postgres container publishes no host port: the run reaches it at its address on Docker's default bridge network, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine, and refuses a `DOCKER_HOST`, or with none set the current Docker context's endpoint, that is not a local socket.
 Each container's name ends in the driver's pid, which [`lib/leftovers.sh`](lib/leftovers.md) reads its owner from.
 Nothing is shared with another run but the test repository, the secrets broker, and the operator's Rust toolchain and Cargo homes, which every pane gets as `RUSTUP_HOME` and `CARGO_HOME` (by default `~/.rustup` and `~/.cargo`, resolved before the daemon's `HOME` moves).
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -27,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// rig is a database holding two projects, PRIV private and PUB public, and a NATS server on which
+// the writer connects as a user holding grant, with the test's own administrator beside it.
 type rig struct {
 	database *store.Store
 	bucket   *envoybus.PrivateProjects
@@ -34,6 +37,8 @@ type rig struct {
 	logs     *logtest.Buffer
 }
 
+// dispatchAnswer is what the auth service answers Dispatch with: natsgrant.Dispatch, then the
+// private-projects bucket's writes.
 func dispatchAnswer() natsgrant.Permissions {
 	grant := natsgrant.Dispatch("example-dispatch")
 	grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
@@ -78,10 +83,13 @@ func (r *rig) provision(t *testing.T) {
 	require.NoError(t, bustest.ProvisionPrivateProjects(r.admin, 1))
 }
 
+// writer is a Writer of the rig's bucket and database, passing each interval and on wake, its
+// lines in the rig's log.
 func (r *rig) writer(interval time.Duration, wake <-chan struct{}) *Writer {
 	return &Writer{Bucket: r.bucket, DB: r.database.Pool, Wake: wake, Interval: interval, Logger: slog.New(slog.NewTextHandler(r.logs, nil))}
 }
 
+// run runs a Writer of the rig's bucket, passing each interval and on wake, until the test ends.
 func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -93,6 +101,8 @@ func (r *rig) run(t *testing.T, interval time.Duration, wake <-chan struct{}) {
 	})
 }
 
+// keys are the project keys the bucket holds - every key but the writer's completion marker
+// (bus.PrivateProjectsSyncedKey) - and false where there is no bucket.
 func (r *rig) keys(t *testing.T) ([]string, bool) {
 	t.Helper()
 	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
@@ -110,6 +120,7 @@ func (r *rig) keys(t *testing.T) ([]string, bool) {
 	return keys, true
 }
 
+// awaitKeys waits until the bucket holds exactly want.
 func (r *rig) awaitKeys(t *testing.T, want ...string) {
 	t.Helper()
 	testwait.Eventually(t, "the private-projects bucket to hold exactly "+strings.Join(want, ", "), func() bool {
@@ -124,6 +135,7 @@ func (r *rig) exec(t *testing.T, statement string) {
 	require.NoError(t, err, statement)
 }
 
+// A provisioned bucket receives the private project's key and no key for the public project.
 func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -145,6 +157,8 @@ func TestAPrivateProjectGetsItsKeyInTheProvisionedBucket(t *testing.T) {
 	})
 }
 
+// A project made public by a statement alone, which appends no event and wakes no pass, loses its
+// key at the writer's next timed pass.
 func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -155,6 +169,8 @@ func TestAProjectSwitchedPublicLosesItsKey(t *testing.T) {
 	logtest.AwaitLogged(t, r.logs, "the line naming the key removed", "removed a project that is not private", "project=PRIV")
 }
 
+// In a bucket that is already there, the writer deletes the key of a project that is public and the
+// key of one the database does not hold, and keeps the private project's.
 func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -169,6 +185,8 @@ func TestAKeyOfAProjectThatIsNotPrivateIsRemoved(t *testing.T) {
 	r.awaitKeys(t, "PRIV")
 }
 
+// A wake brings a switch to the bucket at once: with the timed pass an hour away, a project made
+// private after the first pass gets its key on the wake that follows.
 func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -180,6 +198,7 @@ func TestAWakeBringsASwitchToTheBucket(t *testing.T) {
 	r.awaitKeys(t, "PRIV", "PUB")
 }
 
+// A deleted bucket stays missing until the provisioner creates it again.
 func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
 	r.provision(t)
@@ -197,6 +216,7 @@ func TestADeletedBucketWaitsForProvisioning(t *testing.T) {
 	r.awaitKeys(t, "PRIV")
 }
 
+// A writer whose NATS user holds only Dispatch's static grant logs the refusal once.
 func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	r := newRig(t, natsgrant.Dispatch("example-dispatch"))
 	writer := r.writer(time.Hour, nil)
@@ -212,9 +232,10 @@ func TestARefusedBucketIsLoggedOnceAndTheWriterRunsOn(t *testing.T) {
 	require.False(t, ok, "a refused writer made the bucket")
 }
 
+// Missing provisioning is logged once per state change, and a later provision lets the writer run.
 func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	r := newRig(t, dispatchAnswer())
-	writer := r.writer(time.Hour, nil)
+	writer := r.writer(Interval, nil)
 	for range 3 {
 		writer.pass(t.Context())
 	}
@@ -240,4 +261,36 @@ func TestAMissingBucketIsRetriedAndLoggedOncePerChange(t *testing.T) {
 	require.NoError(t, r.admin.DeleteKeyValue(bus.PrivateProjectsBucket))
 	writer.pass(t.Context())
 	require.Equal(t, 2, strings.Count(r.logs.String(), missing))
+}
+
+func TestTheWriterNamesAMissingBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		cause error
+		line  string
+		want  []time.Duration
+	}{
+		{"a missing bucket", nats.ErrBucketNotFound, "waits for topology provisioning", []time.Duration{0, time.Minute, 2 * time.Minute}},
+		{"a refused bucket, which is not missing", envoybus.ErrRefused, "refuses Dispatch the private-projects bucket", []time.Duration{0}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				logs := &logtest.Buffer{}
+				logger := slog.New(slog.NewTextHandler(logs, nil))
+				writer := &Writer{}
+				start := time.Now()
+				var named []time.Duration
+				for written := 0; time.Since(start) <= 2*time.Minute; synctest.Sleep(Interval) {
+					writer.report(logger, row.cause)
+					if got := strings.Count(logs.String(), row.line); got > written {
+						written = got
+						named = append(named, time.Since(start))
+					}
+				}
+				require.Equal(t, row.want, named, logs.String())
+			})
+		})
+	}
 }

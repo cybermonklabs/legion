@@ -79,8 +79,102 @@ func goJSON(ctx context.Context, dir string, args []string, value any) error {
 	return nil
 }
 
+func ModuleDirectory(root, directory string) (string, error) {
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", err
+	}
+	return moduleDirectory(root, directory, nil)
+}
+
+func moduleDirectory(root, directory string, record func(string)) (string, error) {
+	root = filepath.Clean(root)
+	full := directory
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(root, full)
+	}
+	full = filepath.Clean(full)
+	if !Within(root, full) {
+		return "", outside(directory)
+	}
+	info, err := os.Stat(full)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("Go working directory %s is not a directory", directory)
+	}
+	for dir := full; ; dir = filepath.Dir(dir) {
+		pin := filepath.Join(dir, "go.mod")
+		if record != nil {
+			record(pin)
+		}
+		info, err := os.Stat(pin)
+		if err == nil {
+			resolved, err := filepath.EvalSymlinks(pin)
+			if err != nil {
+				return "", err
+			}
+			if !Within(root, resolved) {
+				name, _ := filepath.Rel(root, pin)
+				return "", fmt.Errorf("Go module file %s resolves to %s, outside the repository", name, resolved)
+			}
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("Go module file %s is not a regular file", pin)
+			}
+			return filepath.Rel(root, dir)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if dir == root {
+			return "", fmt.Errorf("Go working directory %s has %w", directory, errNoModule)
+		}
+	}
+}
+
+var errNoModule = errors.New("no enclosing go.mod within the repository")
+
+func ToolsModule(root string) (string, error) {
+	owner, err := ModuleDirectory(root, "tools")
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errNoModule) {
+		return "", nil
+	}
+	return owner, err
+}
+
 func Workspace(ctx context.Context, root string, modules ...string) (GoWorkspace, error) {
-	return workspace(ctx, root, "", nil, nil, modules...)
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return GoWorkspace{}, err
+	}
+	root, err = filepath.EvalSymlinks(root)
+	if err != nil {
+		return GoWorkspace{}, err
+	}
+	owners := make([]string, 0, len(modules))
+	for _, directory := range modules {
+		full := directory
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(root, full)
+		}
+		if link, err := linkOn(root, full); err != nil {
+			return GoWorkspace{}, err
+		} else if link != "" {
+			name, _ := filepath.Rel(root, full)
+			return GoWorkspace{}, memberUnderLink(name, link)
+		}
+		owner, err := moduleDirectory(root, directory, nil)
+		if err != nil {
+			return GoWorkspace{}, err
+		}
+		owners = append(owners, owner)
+	}
+	return workspace(ctx, root, "", nil, nil, owners...)
 }
 
 func (w GoWorkspace) InTree(ctx context.Context, tree string, fill func(path string) ([]string, error)) (GoWorkspace, error) {
@@ -131,8 +225,12 @@ func memberUnderLink(member, link string) error {
 
 func linkedMember(root, module string, uses func() ([]string, error)) error {
 	members := []string{module}
-	if RegularFile(filepath.Join(root, "tools", "go.mod")) {
-		members = append(members, "tools")
+	tools, err := ToolsModule(root)
+	if err != nil {
+		return err
+	}
+	if tools != "" {
+		members = append(members, tools)
 	}
 	used, err := uses()
 	if err != nil {
@@ -572,7 +670,21 @@ func (w GoWorkspace) Write(tree, base string) error {
 			fmt.Fprintf(&text, " => %s\n", strconv.Quote(filepath.ToSlash(filepath.Join(base, replace.directory))))
 		}
 	}
-	return os.WriteFile(filepath.Join(tree, "go.work"), []byte(text.String()), 0o600)
+	// A staged go.work can retain a read-only mode or be a link. Replace
+	// its directory entry without writing through it or changing its mode.
+	tmp, err := os.CreateTemp(tree, ".go.work-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.WriteString(text.String()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(tree, "go.work"))
 }
 
 func (w GoWorkspace) absoluteReplacement(path, directory, base string) (string, error) {

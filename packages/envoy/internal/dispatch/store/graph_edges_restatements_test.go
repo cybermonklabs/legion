@@ -9,6 +9,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -26,6 +27,7 @@ const (
 	kindsRestatement          = "20261222162113_component_depends_kind"
 )
 
+// The ids of the rows writeEveryGraphEdgesArm writes that the tests read back.
 const (
 	restatedSpec            = "aaaaaaaa-0000-4000-8000-000000000001"
 	restatedNotes           = "aaaaaaaa-0000-4000-8000-000000000002"
@@ -54,12 +56,31 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	upgraded := openMigratedTestStore(t, migrationBefore(t, 20261126050002))
-	if err := upgraded.migrate(ctx, migrationsWithout(t, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)); err != nil {
-		t.Fatalf("migrate without %s, %s, %s and %s: %v", storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement, err)
+	migrateGraphBeforeReaderGrant(t, upgraded, storeClassRestatement, storeClassLastRestatement, probeRestatement, kindsRestatement)
+	fresh := openTestStore(t)
+	const readKind = "select kind from component_depends limit 0"
+	reader := readerTx(t, upgraded)
+	role := readerProbeRole(t, reader)
+	if err := readAs(t, reader, role, readKind); !ReadSQLState(err).Is(pgerrcode.UndefinedColumn) {
+		t.Fatalf("before the graph upgrade, %s as a member of dispatch_reader: %v, want undefined column", readKind, err)
+	}
+	if err := reader.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	if err := upgraded.Migrate(ctx); err != nil {
 		t.Fatalf("apply the outstanding graph restatements: %v", err)
 	}
+	reader = readerTx(t, upgraded)
+	role = readerProbeRole(t, reader)
+	for _, query := range []string{readKind, "select dependency_kind from graph_edges limit 0"} {
+		if err := readAs(t, reader, role, query); err != nil {
+			t.Errorf("after the graph upgrade, %s as a member of dispatch_reader: %v", query, err)
+		}
+	}
+	if err := reader.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
 	answers := func(database *Store) []graphEdgeAnswer {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
@@ -72,13 +93,13 @@ func TestGraphEdgesMatchOnFreshAndUpgradedStores(t *testing.T) {
 		requireGraphEdgeRelationships(t, edges)
 		return edges
 	}
-	fresh, afterUpgrade := answers(openTestStore(t)), answers(upgraded)
-	if len(fresh) != len(afterUpgrade) {
-		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(fresh), len(afterUpgrade))
+	freshEdges, afterUpgrade := answers(fresh), answers(upgraded)
+	if len(freshEdges) != len(afterUpgrade) {
+		t.Fatalf("graph_edges returned %d rows on a fresh store and %d after upgrade", len(freshEdges), len(afterUpgrade))
 	}
 	for i, got := range afterUpgrade {
-		if got != fresh[i] {
-			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, fresh[i])
+		if got != freshEdges[i] {
+			t.Fatalf("edge %d after upgrade = %v; want %v from a fresh store", i, got, freshEdges[i])
 		}
 	}
 }
@@ -109,11 +130,14 @@ func TestTheKindsRestatementAnswersWhatTheProbeRestatementAnswered(t *testing.T)
 func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 	t.Helper()
 	for _, row := range [][5]string{
+		// The tuple arm's classes that consult a projection row, each row naming its node.
 		{"block", restatedStoredBlock, "part_of", "artifact", "CORE-1/spec"},
 		{"block", restatedStoredBlock, "mentions", "issue", "CORE-2"},
 		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1"},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec"},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes"},
+		// An ask's relations, from the tuple arm for the ask whose row names its node and from
+		// the asks and ask_followers arms for the asks whose rows name none.
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower},
@@ -121,6 +145,7 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"ask", restatedBlockAsk, "anchored_to", "artifact", "CORE-1/spec"},
 		{"ask", restatedOwnedAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedPartedAsk, "followed_by", "session", restatedSession},
+		// The class `store`.
 		{"lens", restatedLens, "changed_by_run", "interaction", restatedRun},
 		{"lens", restatedLens, "has_kind", "lens_kind", "pre-mortem"},
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens},
@@ -173,6 +198,20 @@ func graphEdgeAnswers(t *testing.T, tx pgx.Tx) []graphEdgeAnswer {
 	return edges
 }
 
+// Leave the read-role migration pending because its grants name columns the graph fixture omits.
+func migrateGraphBeforeReaderGrant(t *testing.T, database *Store, pending ...string) {
+	t.Helper()
+	if err := database.migrateThrough(t.Context(), migrationsWithout(t, pending...), migrationBefore(t, readerGrantVersion)); err != nil {
+		t.Fatalf("migrate before the read-role grants with %v pending: %v", pending, err)
+	}
+}
+
+// migrationsWithout is the embedded set without every file of the migrations it names, each
+// named by its file's stem (<version>_<name>), and without its baselines
+// (pgmigrate.WithoutBaselines), since the database it stands for applied each file it holds; a
+// baseline that covers a file it leaves out would also make Load refuse the set. It names at least
+// one: the whole set is Store.Migrate's. A name that matches no file fails the test: such a set
+// would be the whole set under another name.
 func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 	t.Helper()
 	if len(names) == 0 {
@@ -206,6 +245,12 @@ func migrationsWithout(t *testing.T, names ...string) fstest.MapFS {
 	return set
 }
 
+// writeEveryGraphEdgesArm writes, in tx, at least one row each arm of graph_edges answers, and
+// tuples of every kind the tuple arm and the arm over a finding read: the kinds whose class
+// consults a projection row, each row of which names its node, the kinds of the class `store`,
+// a finding's relations, newer tuples of a relation that retract it and assert it again, and
+// tuples neither view answers - out of a node that is gone, retracted, of a kind no class holds,
+// a finding's mention, a mention no block_refs row names, and a value.
 func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -232,6 +277,8 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		}
 	}
 
+	// The rows the arms over Dispatch's own tables answer, and the rows that name a node of the
+	// store, which the tuple arm's classes consult.
 	rows := strings.NewReplacer(
 		"@spec", restatedSpec,
 		"@notes", restatedNotes,
@@ -346,6 +393,7 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		t.Fatalf("write the rows of the view's arms: %v", err)
 	}
 
+	// The tuples, in the order the store appends them: a later tuple of one relation is the newer.
 	for index, tuple := range []struct {
 		fromKind, fromID, kind, toKind, toID string
 		asserted                             bool
@@ -380,8 +428,10 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		{"block", restatedFinding, "authored_by", "person", restatedAuthor, true, 0},
 		{"block", restatedFinding, "changed_by_run", "interaction", restatedRun, true, 0},
 
+		// A relation retracted and asserted again, answered at its newest tuple.
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens, false, 0},
 		{"lens", restatedTriggeredLens, "triggered_by", "lens", restatedLens, true, 0},
+		// Tuples neither view answers.
 		{"lens", restatedGoneLens, "part_of", "issue", "CORE-1", true, 0},
 		{"constraint", restatedConstraint, "part_of", "issue", "CORE-2", true, 0},
 		{"constraint", restatedConstraint, "part_of", "issue", "CORE-2", false, 0},
@@ -401,6 +451,8 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 	}
 }
 
+// requireEveryGraphEdgesArmAnswers runs each arm of graph_edges as the database states it
+// (pg_get_viewdef) on its own and fails the test for each that answers no row.
 func requireEveryGraphEdgesArmAnswers(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()
@@ -436,6 +488,7 @@ func graphEdgesInOrder(t *testing.T, tx pgx.Tx) []string {
 	return edges
 }
 
+// graphEdgesAnswered is each (from_kind, from_id, kind, to_kind, to_id) graph_edges answers.
 func graphEdgesAnswered(t *testing.T, tx pgx.Tx) map[[5]string]bool {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `select from_kind, from_id, kind, to_kind, to_id from graph_edges`)
@@ -457,6 +510,7 @@ func graphEdgesAnswered(t *testing.T, tx pgx.Tx) map[[5]string]bool {
 	return answered
 }
 
+// rowsMissingFrom is each row of rows that other does not hold.
 func rowsMissingFrom(rows, other []string) []string {
 	var missing []string
 	for _, row := range rows {

@@ -12,19 +12,62 @@ var myRepliesNotOpenAsk = `
 		  and ` + AskedOfPersonExpression + ` = $1
 	  )`
 
+// MyRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
+// login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
+// less an open ask the Inbox already lists in Waiting on you, whose row there shows its reply
+// (api/inbox.go). What that leaves out is an open ask on an open issue that waits on the caller,
+// which AskedOfPersonExpression decides: the explicit recipient, the assignee of its issue
+// when no recipient is named, and its project's default assignee while the issue holds nobody.
+// The issue is reached by a left join, deliberately, and so are the ask's own document and
+// their project, so an ask on a project document is tested too: it waits on its explicit
+// recipient, else on that project's default, and either way it is that person's Inbox row
+// and not their Reply row. An ask on another person's issue is a Reply row here the same way. A
+// close withdraws its issue's open asks, so an open ask on a closed issue is one a close by an
+// older release left during a roll; it stays too.
+//
+// The ask is excluded by a test keyed on the thread's own id rather than by two left joins over
+// the row's kind and issue, so every column this filter reads of user_threads is one the state's
+// own index holds and the read above it can answer from that index alone (myRepliesPage). An ask's
+// thread id is the ask's own id, which is what makes the id enough to key the test on. The ask is
+// open as the Inbox picks it (AskOpenOf: its row's state and its node's), so the two lists leave
+// out and list the same asks.
+//
+// It and the statements built on it are vars, not consts, because AskOpenOf builds its read of
+// the ask's node from graphstore.CurrentTupleRead.
 var MyRepliesOwner = `
 	from user_threads u
 	where u.login = $1
 	  and ($2::text = '' or u.issue_key = $2::text)
 	  and ($3::uuid is null or u.artifact_id = $3::uuid)` + myRepliesNotOpenAsk
 
+// MyRepliesUnread, MyRepliesInbox and MyRepliesDismissed are the three states of that filter,
+// spelled as three statements over the one base above rather than as one bound parameter. A
+// parameter defeats every partial index: `case when $n then u.dismissed_at is null else u.unread
+// end` leaves the planner nothing to imply any index's predicate from, and on PostgreSQL 18
+// `explain (generic_plan)` of that form reads user_threads_pkey with the state as a filter, while
+// each statement below reads its own index. A prepared statement reaches a generic plan after five
+// executions, so the parameter would cost every Inbox read a scan of every row of the caller's.
+//
+// "Dismissed" is exactly `dismissed_at is not null`: user_threads_record clears the mark when
+// somebody else writes again (migration 20261105093501), so no read compares the two marks.
 var (
 	MyRepliesUnread    = MyRepliesOwner + ` and u.unread`
 	MyRepliesInbox     = MyRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`
 	MyRepliesDismissed = MyRepliesOwner + ` and u.dismissed_at is not null`
 )
 
-var MyRepliesPageRest = `
+// MyRepliesPageRestFor is what every state selects over the rows the cut kept. The unread count
+// reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
+// asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
+// issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
+// for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
+// issue of every row, an issue twice where two of its threads are on the page: the terms answer
+// one row per issue whatever they start from, and a distinct here is a sort the planner may put
+// over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
+// ask's type (AskThreadTypeOf). The subject and newest write resolve against documents for
+// the reader whose credential param binds.
+func MyRepliesPageRestFor(param string) string {
+	return `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
 	), ` + refs.IssuePriorityTerms + `,
@@ -56,7 +99,13 @@ var MyRepliesPageRest = `
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
 	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
-	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type
+	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type,
+	       ` + refs.ScopeColumnByKind(`p.kind`, `p.thread_id`, param) + `,
+	       ` + refs.ScopeColumnByKind(`case
+	         when p.kind = 'message' then 'message'
+	         when p.kind = 'ask' and p.last_reply_id = p.thread_id then 'ask'
+	         else 'comment'
+	       end`, `p.last_reply_id`, param) + `
 	from page p
 	-- The thread's own root and the reply the row shows, each read by its id. They are laterals
 	-- with an offset-0 fence rather than joins because a join leaves the planner free to hash the
@@ -124,3 +173,4 @@ var MyRepliesPageRest = `
 	left join issues i on i.key = p.issue_key
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
+}

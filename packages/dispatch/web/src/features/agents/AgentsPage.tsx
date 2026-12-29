@@ -24,7 +24,6 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { CappedGroup, useOpenedGroups } from "../../components/CappedGroup";
-import { ControlRow } from "../../components/ControlRow";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
@@ -40,6 +39,8 @@ import {
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { Timestamp } from "../../components/list/age";
+import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";
 import { LabelPill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
@@ -70,7 +71,11 @@ import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
 import { ReplyTurn, ThreadReplies } from "../conversation/ReplyTurn";
-import { capabilitiesForTarget, TargetedMessageCard } from "../conversation/TargetedMessageCard";
+import {
+  capabilitiesForTarget,
+  RoleTarget,
+  TargetedMessageCard,
+} from "../conversation/TargetedMessageCard";
 import { type MeasuredHeights, rowWindow, withMeasuredHeights } from "../delivery/lib/rowWindow";
 import { placeInView } from "../doc/readers-place";
 import { buildInboxPath } from "../inbox/inbox-route";
@@ -83,7 +88,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { buildMachinePath } from "../refs/routes";
 import { sessionMachine, sessionMachineAndHost } from "../refs/session-machine";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -202,7 +206,7 @@ function AgentExchangeReply({
               taskComments={WHOLE_TEXT}
               deleted={postDeletion(reply)}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("message", reply.id, reply.issue_key, reply.question_document)}
               surface="agents-row-reply"
               tree={reply.body_tree}
               wholeText
@@ -233,7 +237,12 @@ function AgentExchangeReply({
               edited: parent.edited_at,
               excerpt: parent.body,
               excerptTree: parent.body_tree,
-              source: textSourceOf("message", parent.id, parent.issue_key),
+              source: textSourceOf(
+                "message",
+                parent.id,
+                parent.issue_key,
+                parent.question_document
+              ),
               ...(parent.issue_key === null
                 ? {}
                 : {
@@ -264,8 +273,9 @@ function AgentTargetedMessage({
       answeredBy={answer?.author}
       body={
         <>
-          <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
             <AgentName actor={read.message.author} className="font-semibold" inline />
+            <RoleTarget target={read.message.target} />
             <span>
               <Timestamp at={read.message.created_at} />
               <EditedMark at={read.message.edited_at} deleted={postDeletion(read.message)} />
@@ -283,7 +293,12 @@ function AgentTargetedMessage({
                 taskComments={WHOLE_TEXT}
                 deleted={postDeletion(read.message)}
                 markdown={read.message.body}
-                source={textSourceOf("message", read.message.id, read.message.issue_key)}
+                source={textSourceOf(
+                  "message",
+                  read.message.id,
+                  read.message.issue_key,
+                  read.message.question_document
+                )}
                 surface="agents-row-message"
                 tree={read.message.body_tree}
                 wholeText

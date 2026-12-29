@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
 
+// Delivery is one attempt GitHub recorded for the App's webhook
+// (`GET /app/hook/deliveries`). A redelivery is a new attempt under the original GUID.
 type Delivery struct {
 	ID           int64     `json:"id"`
 	GUID         string    `json:"guid"`
@@ -29,6 +31,8 @@ type Delivery struct {
 	RepositoryID int64     `json:"repository_id"`
 }
 
+// DeliveryPage is one page of the App webhook's attempts, newest first, and the link of the page
+// after it, empty at the last page.
 type DeliveryPage struct {
 	Attempts []Delivery
 	Next     string
@@ -38,8 +42,22 @@ const deliveriesPath = "/app/hook/deliveries"
 
 const deliveriesPerPage = 100
 
+// ErrPageLink is a page link DeliveryPage does not follow: one it cannot parse, one that names
+// anything but the deliveries listing at the client's own API origin, or one that names no cursor.
 var ErrPageLink = errors.New("not a link to this API's webhook delivery listing")
 
+// DeliveryPage reads one page of up to 100 attempts the App webhook made, newest first, whatever
+// their status: GitHub's own redelivery script needs them all, since a GUID with an OK attempt is
+// delivered whatever its failures, and GitHub's status=failure filter takes only status codes from
+// 400 to 599, which leaves out an attempt that got no HTTP answer. It reads the first page when
+// link is empty, and otherwise the page at the cursor link names, as an earlier page's Next gave
+// it. A caller may have kept the link since, and the page is read with the App's JWT, so a link
+// that names anything but the deliveries listing at the client's API origin, or names no cursor, is
+// refused as ErrPageLink before any request. The request is never the link itself: it is the
+// listing's own path with the link's cursor, as every listing reads the page a Link names. Next is
+// that request for the cursor of the next page GitHub's Link names. GitHub keeps three days of
+// attempts. A rate-limited answer is a *RateLimitError, and any other answer but 200 a
+// *StatusError, so a caller tells GitHub's refusal of a link from a failure of the network.
 func (c *Client) DeliveryPage(ctx context.Context, link string) (DeliveryPage, error) {
 	if c == nil {
 		return DeliveryPage{}, ErrNoAppKey
@@ -98,8 +116,14 @@ func (c *Client) deliveriesCursor(link string) (string, error) {
 	return cursor, nil
 }
 
+// ErrNoDelivery is GitHub's 404 for a redelivery request: it no longer has the delivery (GitHub
+// keeps a delivery three days), so no later request can succeed.
 var ErrNoDelivery = errors.New("GitHub no longer has the delivery")
 
+// Redeliver asks GitHub to attempt a recorded delivery again
+// (`POST /app/hook/deliveries/{id}/attempts`). GitHub answers 202 and delivers asynchronously;
+// the outcome appears in the listing as a new attempt under the delivery's GUID. A rate-limited
+// answer is a *RateLimitError, and a 404 is ErrNoDelivery.
 func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	if c == nil {
 		return ErrNoAppKey
@@ -122,6 +146,24 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	return nil
 }
 
+// RateLimitError is GitHub refusing a request because the App is over a rate limit. Wait is how
+// long GitHub asks for before the next request. GitHub warns that requests made while limited
+// may get the integration banned.
+//
+// Body is GitHub's refusal, the body it answered the request with, and the error's text carries
+// it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
+// for, which can be a private repository's, and the text reaches GET /healthz as a cause however a
+// loop wraps it. At a 2xx the text carries wording in Body's place, whoever builds the error:
+// GitHub's limit wording or headers, leaving Body empty there.
+//
+// A held error is a limit already recorded for Scope in the limits every process shares
+// (Limits): the request was never sent, Status and Body are empty, Wait is what the recorded
+// limit has left, and Recorded is when that limit was last recorded.
+//
+// A held error's text names the limit by Scope and Recorded, never by Wait: a caller that keeps
+// the text and compares it with the last one (the architecture importer's one sync_failed event
+// per failure) reads one limit as one failure however much of it has passed, and a new or
+// extended limit as a new failure. Anything that needs the remaining wait reads Wait.
 type RateLimitError struct {
 	Status   int
 	Wait     time.Duration
@@ -147,16 +189,24 @@ func limitAnswered(status int, wait time.Duration) string {
 	return fmt.Sprintf("rate-limited by GitHub (status %d), next request in %s", status, wait)
 }
 
+// Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
+// body that is not JSON or names none, as a held error's empty Body does, and so does the empty
+// Body of a 2xx GraphQL limit (responseMessage).
 func (e *RateLimitError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
+// AsRateLimit is errors.As(err, &limited) collapsed to one line: delivery's reconcile.go,
+// github_prs.go and intake.go each repeated the same three-line var/errors.As idiom at every
+// point a *RateLimitError must be told apart from every other per-item failure.
 func AsRateLimit(err error) (*RateLimitError, bool) {
 	var limited *RateLimitError
 	ok := errors.As(err, &limited)
 	return limited, ok
 }
 
+// RateLimit reads a GitHub REST rate limit and its wait against the wall clock.
+// A Client uses its own clock instead.
 func RateLimit(status int, header http.Header, body []byte) *RateLimitError {
 	return rateLimitAt(status, header, body, time.Now())
 }
@@ -174,6 +224,49 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 	return &RateLimitError{Status: status, Wait: wait, Body: string(body)}, kind
 }
 
+// GraphQLRateLimit reads whether the response asks Dispatch to wait before the next query and
+// whether that wait is secondary. A delivered answer can ask for a wait without being refused.
+// A query past its installation's primary GraphQL budget is answered HTTP 200
+// with an `errors` entry of type RATE_LIMITED and a null `data`, so a caller reading the status
+// alone sees a good answer and a caller reading `data` alone sees an empty one. The request that
+// spends the last point is answered with its data and `x-ratelimit-remaining: 0`. A secondary
+// limit -- too many points a minute, too many queries at once -- is answered either 200 or 403,
+// with a `retry-after` header, or with GitHub's wording about a secondary rate limit and no
+// header at all. That wording comes in an `errors` entry, and at 403 in the REST-shaped body
+// whose top-level `message` carries it, which GitHub answers a query with as readily as it
+// answers a REST call with one.
+//
+// Every one of them is read here, at either status, and the wait is Retry-After's when GitHub
+// gives one, else the time until x-ratelimit-reset when no requests remain, else the minute GitHub
+// asks for when it gives neither (githubrate.LimitWait).
+//
+// githubrate.ClassifyLimit reads the answer first: it covers the two statuses GitHub answers a
+// REST-style limit with, 403 and 429, and reads no limit at every other status, 200 among them.
+// What it cannot see is a limit GitHub spells in the envelope alone -- the RATE_LIMITED
+// entry, or the secondary wording with no header beside it -- so the error is built here for an
+// answer it read as no limit that the query's own signals say is one. A header alone counts only at
+// 200, the status GitHub answers the query itself with: at any other status GitHub is refusing
+// the request rather than answering it, and the headers on that refusal say nothing about the
+// budget. A limit read in a 200 has an empty Body and a text that carries GitHub's wording of
+// the limit and nothing of the query's data.
+//
+// Nothing here is read from a repository's own data. The answer to a query is the data GitHub
+// holds, and that data is the names people give their check runs and their pull requests: a body
+// searched whole for GitHub's secondary-limit wording calls a perfectly good page of a
+// repository that holds a check run of that name a rate limit, every pass, so the cursor never
+// moves past that page and the heads behind it are never reconciled. GitHub's own envelope is
+// the entries of `errors`, the top-level `message` of the REST-shaped body it refuses a request
+// with, and the response headers, and those are the whole of what is read.
+//
+// secondary tells the two limits apart, which the caller records under different scopes
+// (Client.GraphQL): GitHub budgets each installation's GraphQL points apart from its REST calls,
+// while the secondary limits are shared between the two. GitHub's own wording in the envelope makes
+// the limit secondary wherever the answer carries it, since GitHub writes that sentence for nothing
+// else. Otherwise, for an answer githubrate.ClassifyLimit reads as a limit, its kind decides, as it
+// does for the rate counter (githubrate.Counter), unless a RATE_LIMITED entry says the GraphQL
+// budget is spent, which the classifier cannot read. For an answer it does not read, the two
+// statements that the primary budget is spent, the RATE_LIMITED entry and no requests remaining,
+// make it primary, and a `retry-after` at 200 makes it secondary.
 func GraphQLRateLimit(status int, header http.Header, body []byte) (limited *RateLimitError, secondary bool) {
 	return graphQLRateLimitAt(status, header, body, time.Now())
 }
@@ -275,6 +368,9 @@ func (c *Client) limitNow() time.Time {
 	return c.limitClock.Now()
 }
 
+// StatusError is GitHub answering a request with a status other than 200 that is no rate limit
+// (CheckResponse): the status, and the whole body GitHub answered. Its text is StatusText's, which
+// leaves out the body of an answer at a 2xx status and shows any other body as ShownBody does.
 type StatusError struct {
 	Status int
 	Body   string
@@ -284,12 +380,40 @@ func (e *StatusError) Error() string {
 	return StatusText(e.Status, e.Body)
 }
 
+// Message is the `message` of Body, the JSON GitHub answers a refused request with, and "" for a
+// body that is not JSON or names none (responseMessage).
 func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
 const shownBodyRunes = 512
 
+// ShownBody is body, text GitHub gave, as a line or an error shows it: whole where it is at most
+// shownBodyRunes runes long, and otherwise its first shownBodyRunes runes and `… (<n> bytes)`, n
+// the length of the whole body. A line that logs an error writes the error's text whole, and a
+// body may be as long as its call's bound (1 MiB by responseLimit, 16 MiB for a token mint or a
+// polled read), which put 1,048,697 bytes into one field of a WARN line. So the errors of this
+// package cut each text of GitHub's once, where it enters an error, and n is the size of the text
+// that was cut:
+//
+//   - A refusal's body is cut alone, with the body's size. Every error of this package whose text
+//     holds a body GitHub answered holds it as this shows it (withBody). A reader that finds the
+//     body at the end of such a text (api's gitHubErrorText) finds it as this shows it.
+//   - A value an answer could not decode, in a time parse error or a JSON type error, is cut
+//     alone, with the value's size. The error still names the layout, or the field and the type
+//     (ShownErr). The reason of a time parse error quotes the text after a valid time, and it is
+//     cut alone too, with the reason's size.
+//   - A transport error of send cuts its URL, with the URL's size, and its cause (ShownErr). A
+//     line the cause quotes is cut with the cause's text, with the size of the cause's text.
+//   - Any other error that quotes GitHub's text, such as a bucket error that quotes a key
+//     (redeliver's bucketErr), is cut whole, with the size of its text (ShownErr).
+//   - A request target or a rejected pagination link is cut alone, with its size.
+//   - A time parse error, a JSON type error or a transport error whose text is still longer than
+//     shownErrMost (4,414 bytes) after the cuts above is cut whole, with the size of that text
+//     (ShownErr).
+//
+// It reads at most shownBodyRunes × 4 bytes of body, the most that many runes take, and never
+// splits a rune. A byte that is no UTF-8 counts as one rune.
 func ShownBody[Body ~string | ~[]byte](body Body) string {
 	head := string(body[:min(len(body), shownBodyRunes*utf8.UTFMax)])
 	runes := 0
@@ -307,6 +431,51 @@ func ShownBody[Body ~string | ~[]byte](body Body) string {
 
 const shownErrMost = 2*(shownBodyRunes*utf8.UTFMax+len("… (9223372036854775807 bytes)")) + 256
 
+// ShownErr is err as the errors of this package show it, cut once where it enters such an error,
+// and nil for nil. The text of its answer is never longer than shownErrMost. ShownErr is err
+// itself where ShownBody shows each text in err whole and err's text is at most shownErrMost, so
+// err keeps its own type and every method a caller type-asserts, such as net.Error's Timeout.
+// Otherwise it cuts the text of GitHub's that err holds as ShownBody shows it. Three types hold
+// that text in a field of its own, and ShownErr cuts that field alone and keeps the type, so
+// errors.As reaches the answer as it reaches err. ShownErr reads the type of err itself (a type
+// switch), not of the errors that err wraps:
+//
+//   - A *url.Error, the transport error of send's request, has the text `<Op> "<URL>": <cause>`.
+//     ShownErr answers a new *url.Error with the same Op, the URL as ShownBody shows it, with the
+//     URL's size, and the cause (Err) as ShownErr shows it. So a long URL never pushes the cause
+//     out of the text. A cause that quotes a long line of an answer (net/http's `malformed MIME
+//     header`) is cut with the cause's text, with the size of the cause's text.
+//   - A *time.ParseError is a time in an answer that JSON could not decode. ShownErr answers a
+//     copy whose Value, ValueElem and Message are as ShownBody shows them, each with its own
+//     size. Message is the reason. For a valid time with text after it, the reason quotes that
+//     text (`: extra text: "<text>"`). Layout and LayoutElem stay, so the error still names the
+//     layout and the reason. Package time quotes each value in the error's text and writes each
+//     byte past ASCII as \xNN, so the `…` of the cut shows as \xe2\x80\xa6 there.
+//   - A *json.UnmarshalTypeError is a value in an answer that its Go type cannot take. Its Value
+//     is the JSON kind of the value ("number"), and after a space the literal the decode copies
+//     where it copies one (a number past the range of int64). ShownErr answers a copy whose
+//     literal is as ShownBody shows it, with the literal's size. A Value with no space is cut
+//     whole. Field, Struct, Type, Offset and Err stay, so the error still names the field and the
+//     type.
+//
+// Any other error is cut whole: ShownErr answers an error whose text is err's text as ShownBody
+// shows it, with the size of err's text, and whose Unwrap is err, so errors.Is and errors.As still
+// reach err (shownError). Go's own words take part of the shownBodyRunes runes there.
+//
+// An error of the three types is cut whole too where its text is longer than shownErrMost after
+// ShownErr cuts its fields. ShownErr then answers an error whose text is that text as ShownBody
+// shows it, with the size of that text, and whose Unwrap is err (shownError). So errors.Is and
+// errors.As still reach err, and Timeout and Temporary still answer through err's chain. A field
+// that ShownErr keeps can make such a text, for example a url.Error's Op, a time.ParseError's
+// Layout, or a json.UnmarshalTypeError's Struct, Field or Err. A cut field can make one too where
+// package time writes it past ASCII: each such byte takes four bytes in time's quotes, so a
+// time.ParseError whose Value and ValueElem are cut to 512 runes of four bytes is about 16,500
+// bytes long.
+//
+// The package cuts with it the error of every JSON decode of an answer GitHub gave whose error it
+// returns, the error of send's request, and the error of send's read of the answer. Another
+// package cuts with it an error whose text quotes GitHub's text (redeliver's bucketErr, for a
+// bucket error that quotes a key).
 func ShownErr(err error) error {
 	shown, _ := shownErr(err)
 	return shown
@@ -358,10 +527,18 @@ func (e *shownError) Error() string { return e.text }
 
 func (e *shownError) Unwrap() error { return e.err }
 
+// Timeout is whether any error in err's chain has a Timeout method that answers true
+// (nettimeout.InChain), in either shape net/http gives a read that timed out. So a cut error
+// answers net.Error's Timeout even where a *url.Error sits above a read-loop-wrapped timeout, and
+// a url.Error whose Err is a cut error also answers it (url.Error's Timeout asks only its Err, by
+// a type assertion, and does not read the chain).
 func (e *shownError) Timeout() bool {
 	return nettimeout.InChain(e.err)
 }
 
+// Temporary is what the first error in err's chain that has a Temporary method answers, and false
+// where no error in the chain has one, so a url.Error whose Err is a cut error still answers
+// Temporary.
 func (e *shownError) Temporary() bool {
 	var temporary interface{ Temporary() bool }
 	return errors.As(e.err, &temporary) && temporary.Temporary()
@@ -391,6 +568,8 @@ func withBody[Body string | []byte](head string, body Body) string {
 	return head + ": " + ShownBody(body)
 }
 
+// CheckResponse turns a raw response into a *RateLimitError or *StatusError when
+// GitHub returns a status other than 200. It reads rate-limit waits against time.Now.
 func CheckResponse(status int, header http.Header, body []byte) error {
 	if limited := RateLimit(status, header, body); limited != nil {
 		return limited

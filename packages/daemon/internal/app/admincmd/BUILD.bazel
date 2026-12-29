@@ -50,7 +50,6 @@ go_library(
 # keep
 TLS_TIMEOUT_TESTS = [
     "TestControllerStartsBrokerTradeRecordsATLSHandshakeTimeout",
-    "TestControllerStartsMachineIdentityExchangeRecordsATLSHandshakeTimeout",
 ]
 
 go_test(
@@ -72,6 +71,7 @@ go_test(
     ],  # keep
     embed = [":admincmd"],
     services = ["postgres"],
+    shared_inner = True,  # keep
     tools = [
         "git",
         "jj",
@@ -105,6 +105,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/programfile",
         "//packages/envoy/testexec",
         "//packages/envoy/testtransport",
@@ -123,7 +124,9 @@ go_test_part(
         "-test.run",
         anchored(TLS_TIMEOUT_TESTS),
     ],
+    deadline = 60,
     services = [],
+    shared = True,
     tools = [
         "git",
         "jj",

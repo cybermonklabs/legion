@@ -18,6 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+// This file holds what the down-file test and the apply-order test compare two databases with: a
+// dump of each schema and its diff, and a digest of every table's rows and the first row of a table
+// that differs.
+
+// schemaDump is dbcompare.SchemaDump of the database databaseURL names. Where pg_dump is missing
+// from PATH the test skips naming it, and in CI, where store_test's postgresql tool puts
+// PostgreSQL 18's client on PATH, it fails. Any other error of the dump fails the test with its
+// message.
 func schemaDump(t *testing.T, databaseURL string) string {
 	t.Helper()
 	dump, err := dbcompare.SchemaDump(t.Context(), databaseURL)
@@ -30,25 +38,43 @@ func schemaDump(t *testing.T, databaseURL string) string {
 	return dump
 }
 
+// schemaDiffLines is how many lines of a schema diff a failure prints before it counts the rest
+// (dbcompare.SchemaDiffLines).
 const schemaDiffLines = dbcompare.SchemaDiffLines
 
+// schemaDiff is dbcompare.SchemaDiff of before and after.
 func schemaDiff(before, after string) string {
 	return dbcompare.SchemaDiff(before, after)
 }
 
+// rowDigest is one table's rows as a comparison reads them (comparedRows): how many there are, and
+// the md5 of their texts sorted and joined by line ends.
 type rowDigest struct {
 	rows int64
 	md5  string
 }
 
+// runVaryingColumns names, by table, the columns whose values a migration fills with something
+// that changes at each run (now(), gen_random_uuid()): a comparison reads each as whether it is
+// null, never as its value. The graph tuple sequence is excluded because comparedRows applies
+// its predicate history rule. Tables use the regclass name, unqualified where the search path
+// finds them (`t`, `issues`), as rowDigests names them.
 type runVaryingColumns map[string]map[string]bool
 
+// comparedRelations is dbcompare.ComparedRelations, the filter of pg_class c and pg_namespace n
+// that dbcompare.TableNames lists its tables by, which the apply order's seed (seedTables) reads
+// its tables by too, so the seed fills the tables a comparison reads.
 const comparedRelations = dbcompare.ComparedRelations
 
+// comparedTableNames is every table dbcompare.TableNames lists, in name order.
 func comparedTableNames(ctx context.Context, q pgmigrate.Querier) ([]string, error) {
 	return dbcompare.TableNames(ctx, q)
 }
 
+// rowDigests digests every table dbcompare.TableNames lists (rowDigest), each read by comparedRows
+// with varying's columns of that table read as whether they are null, and returns the tables it
+// read, in name order, for requireEveryTable. varying naming a table or a column the database
+// lacks is an error, since a misspelt name would leave that column compared by value.
 func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColumns) (map[string]rowDigest, []string, error) {
 	tables, err := comparedTableNames(ctx, q)
 	if err != nil {
@@ -75,6 +101,16 @@ func rowDigests(ctx context.Context, q pgmigrate.Querier, varying runVaryingColu
 	return digests, tables, nil
 }
 
+// comparedRows is the select of table's rows as every comparison reads them: each column in the
+// table's order, each column of varying as (<column> is null), and the runner's version table on
+// its version and recorded identity (name, checksum) alone, without applied_at, whose default is
+// now(), and without applied_checksum, the checksum of the text each database applied: a
+// prose-only edit with its replaces line gives the base's text and the head's two checksums under
+// one identity, so two databases can record two of them for one version, and the apply-order test
+// holds each database's to the text it applied instead (appliedChecksumMismatches).
+// A graph predicate with only schema value facts and no source event uses positions in its
+// history in place of global sequence numbers. Other graph sequences are compared as stored.
+// Each resulting row is compared by its composite text (t.*::text).
 func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varying map[string]bool) (string, error) {
 	var schema, name string
 	var columns []string
@@ -91,35 +127,56 @@ func comparedRows(ctx context.Context, q pgmigrate.Querier, table string, varyin
 		}
 	}
 	selected := make([]string, 0, len(columns))
+	window := ""
 	for _, column := range columns {
 		quoted := pgx.Identifier{column}.Sanitize()
 		switch {
 		case table == versionTable && (column == "applied_at" || column == "applied_checksum"):
+			// Left out: the time each migration was recorded differs between any two databases,
+			// and the text each applied is held to that database's own files.
 			continue
+		case table == "graph_tuples" && column == "seq":
+			selected = append(selected, `case
+				when bool_and(from_kind in ('attribute', 'supertag') and to_kind = 'value' and source_event = 0)
+					over graph_history
+				then row_number() over (graph_history order by seq)
+				else seq
+			end as seq`)
+			window = " window graph_history as (partition by from_kind, from_id, kind)"
 		case varying[column]:
 			selected = append(selected, "("+quoted+" is null) as "+quoted)
 		default:
 			selected = append(selected, quoted)
 		}
 	}
-	return "select " + strings.Join(selected, ", ") + " from " + pgx.Identifier{schema, name}.Sanitize(), nil
+	return "select " + strings.Join(selected, ", ") + " from " + pgx.Identifier{schema, name}.Sanitize() + window, nil
 }
 
+// requireEveryTable fails the test when read, the tables a comparison digested, is not every table
+// of the catalog outside the system's schemas, as pg_tables lists them: a comparison that passed
+// over a table would otherwise pass for one that compared it. It reads pg_tables rather than the
+// query rowDigests lists its tables with, so a fault in that query fails here.
 func requireEveryTable(t *testing.T, ctx context.Context, q pgmigrate.Querier, read []string) {
 	t.Helper()
+	if err := checkEveryTable(ctx, q, read); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkEveryTable(ctx context.Context, q pgmigrate.Querier, read []string) error {
 	listed, err := q.Query(ctx, `select format('%I.%I', schemaname, tablename)::regclass::text from pg_tables
 		where schemaname <> 'information_schema' and schemaname !~ '^pg_'`)
 	if err != nil {
-		t.Fatalf("list the catalog's tables: %v", err)
+		return fmt.Errorf("list the catalog's tables: %w", err)
 	}
 	catalog, err := pgx.CollectRows(listed, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("list the catalog's tables: %v", err)
+		return fmt.Errorf("list the catalog's tables: %w", err)
 	}
 	slices.Sort(catalog)
 	compared := slices.Sorted(slices.Values(read))
 	if slices.Equal(compared, catalog) {
-		return
+		return nil
 	}
 	var missed, extra []string
 	for _, table := range catalog {
@@ -132,10 +189,15 @@ func requireEveryTable(t *testing.T, ctx context.Context, q pgmigrate.Querier, r
 			extra = append(extra, table)
 		}
 	}
-	t.Fatalf("the comparison read %d tables and the catalog holds %d: it passed over %q, and read %q, which the catalog does not list (pg_tables)",
+	return fmt.Errorf("the comparison read %d tables and the catalog holds %d: it passed over %q, and read %q, which the catalog does not list (pg_tables)",
 		len(compared), len(catalog), missed, extra)
 }
 
+// firstRowDifference names table's first row that differs between the deployed-order database
+// and the fresh-order one: each side's rows, read as rowDigests reads them (comparedRows), sorted
+// by their text, and the first place where the two lists differ, with "no row" for the side that
+// has fewer. "" when the rows are equal; a read that fails is named in the text, since the text
+// goes into a failure.
 func firstRowDifference(ctx context.Context, deployed, fresh pgmigrate.Querier, table string, varying runVaryingColumns) string {
 	read := func(q pgmigrate.Querier) ([]string, error) {
 		rows, err := comparedRows(ctx, q, table, varying[table])
@@ -180,6 +242,9 @@ func applyStatements(ctx context.Context, conn *pgx.Conn, statements []string) e
 	return nil
 }
 
+// pgdumpFixture is one dump of testdata/pgdump: PostgreSQL 18's pg_dump of a database holding one
+// shape (column, default, index or function) before or after one change, taken with
+// dbcompare.SchemaDump's restrict key.
 func pgdumpFixture(t *testing.T, name string) string {
 	t.Helper()
 	text, err := os.ReadFile(filepath.Join("testdata", "pgdump", name))
@@ -189,10 +254,18 @@ func pgdumpFixture(t *testing.T, name string) string {
 	return string(text)
 }
 
+// A schema difference prints the lines only one side's dump holds, each under its side's sign, so
+// a failure of the down-file or the apply-order test names the column, the default, the index or
+// the function body that one database has and the other has not. The dumps are fixtures of
+// PostgreSQL 18's pg_dump (pgdumpFixture), so no database is read. An added column is the case the
+// whole diff is for: pg_dump writes `    a integer` before `add column b integer` and
+// `    a integer,` then `    b integer` after it, so the first differing line names the column a.
+// The control is each dump against itself, which prints nothing.
 func TestTheSchemaDiffNamesWhatOnlyOneSideHolds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		shape string
+		// lines are lines the diff prints, each with the sign of the side that holds it.
 		lines []string
 	}{
 		{"column", []string{"+    b integer"}},
@@ -220,6 +293,8 @@ func TestTheSchemaDiffNamesWhatOnlyOneSideHolds(t *testing.T) {
 	}
 }
 
+// A schema diff longer than schemaDiffLines prints its first lines and counts the rest, so a
+// failure whose schemas differ everywhere is still a message one can read.
 func TestTheSchemaDiffStopsAfterFortyLinesSayingHowManyMore(t *testing.T) {
 	t.Parallel()
 	var before, after strings.Builder
@@ -227,6 +302,8 @@ func TestTheSchemaDiffStopsAfterFortyLinesSayingHowManyMore(t *testing.T) {
 		fmt.Fprintf(&before, "line %d\n", line)
 		fmt.Fprintf(&after, "line %d changed\n", line)
 	}
+	// The whole diff is 203 lines: its two file lines, one hunk line, and each of the 100 lines
+	// removed and added.
 	diff := schemaDiff(before.String(), after.String())
 	printed := strings.Split(strings.TrimSuffix(diff, "\n"), "\n")
 	if len(printed) != schemaDiffLines+1 || printed[0] != "--- before" || printed[schemaDiffLines] != "… and 163 more lines" {

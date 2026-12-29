@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// pictureAsk is an ask whose question holds a picture line and links, and one of whose options'
+// descriptions holds a link. Its options carry no id, as the ask's row holds them (AskSubject).
 func pictureAsk() Text {
 	return Text{
 		Kind: KindAsk,
@@ -25,6 +27,8 @@ func pictureAsk() Text {
 	}
 }
 
+// Each rule of what a rewrite keeps: a rewrite that breaks it is not applied, with its reason,
+// and one that keeps every rule applies.
 func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	ask := pictureAsk()
 	edit := func(change func(*Text)) Text {
@@ -84,6 +88,8 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	if got := Preserve(Record{Text: ask}, "", kept); got != nil {
 		t.Errorf("a rewrite that keeps every rule: %v", got)
 	}
+	// An option's id is the server's (OptionWords), so Preserve weighs none: a rewrite, which
+	// writes no id, of an ask whose options carry the part ids a read shows keeps every rule.
 	read := pictureAsk()
 	read.Options[0].ID, read.Options[1].ID = "b-2", "b-3"
 	if got := Preserve(Record{Text: read}, "", kept); got != nil {
@@ -91,6 +97,8 @@ func TestEachBreakOfWhatARewriteKeepsIsNotApplied(t *testing.T) {
 	}
 }
 
+// The first line is kept only where the question has more than one line and that line has 12
+// words or fewer; a comment keeps its first line by the same rule.
 func TestTheFirstLineIsKeptWhereItIsShortAndNotAlone(t *testing.T) {
 	long := "This first line holds thirteen words, one more than the bound of twelve here\nThe rest."
 	for _, test := range []struct {
@@ -117,6 +125,9 @@ func TestTheFirstLineIsKeptWhereItIsShortAndNotAlone(t *testing.T) {
 	}
 }
 
+// A rewrite of fewer than a third of the text's words is a stub in place of the text, of any
+// kind, and is not applied, before any other rule is weighed; a rewrite that keeps half of the
+// words, or a third, is applied.
 func TestARewriteOfFewerThanAThirdOfTheWordsIsNotApplied(t *testing.T) {
 	long := strings.TrimSpace(strings.Repeat("The test node fails on its first call, so the release waits for the store to answer. ", 5))
 	words := strings.Fields(long)
@@ -142,6 +153,8 @@ func TestARewriteOfFewerThanAThirdOfTheWordsIsNotApplied(t *testing.T) {
 			}
 		}
 	}
+	// An ask counts its options with its question, and a stub of its question is refused for
+	// its words before its options are weighed.
 	ask := pictureAsk()
 	stub := ask
 	stub.Body, stub.Options = "placeholder", nil
@@ -157,6 +170,8 @@ func TestARewriteOfFewerThanAThirdOfTheWordsIsNotApplied(t *testing.T) {
 	}
 }
 
+// A decision block keeps each option line its document's ask-edit route does not rewrite: one
+// that holds a link, bold, code or a picture, or lines below it (docs.LostOptionWords).
 func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 	markdown := "# Plan\n\n:::ask{#blk urgency=\"med\" multiple=\"false\"}\nShould we ship?\n\n" +
 		"- Ship: Release it\n- Hold: see [the memo](https://memo.test)\n:::\n"
@@ -183,6 +198,7 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 	if got := Preserve(record, "", fewer); got == nil || got.Rule != KeepOptionCount {
 		t.Errorf("Preserve = %+v, want the option count", got)
 	}
+	// A record without the block's document weighs no option line; the write weighs it again.
 	if got := Preserve(Record{Text: record.Text}, "", marked); got != nil {
 		t.Errorf("Preserve with no document = %v", got)
 	}
@@ -193,6 +209,9 @@ func TestADecisionBlockKeepsTheOptionLinesItsDocumentHolds(t *testing.T) {
 	}
 }
 
+// A rewrite that holds a tag of the record that the text does not hold pasted the record, or a
+// part of it, into the text, and is not applied, for every kind. A tag the text holds as its own
+// words stays in its rewrite.
 func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 	body := "The store keeps one row for each run, and the test waits for the store to answer."
 	for _, test := range []struct{ name, rewrite, reason string }{
@@ -237,6 +256,8 @@ func TestARewriteThatHoldsTheRecordsTagsIsNotApplied(t *testing.T) {
 	}
 }
 
+// recordTags names each tag a call's user message writes, so a rewrite that pastes in any part
+// of it is weighed.
 func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	full := askRecord()
 	full.Project = "Project One"
@@ -254,6 +275,7 @@ func TestRecordTagsAreTheTagsOfTheInput(t *testing.T) {
 	}
 }
 
+// pastedSpec is a spec of runs well past recordRunWords words, as a record's document holds it.
 func pastedSpec() string {
 	var b strings.Builder
 	b.WriteString("## Problem\n\n")
@@ -263,6 +285,10 @@ func pastedSpec() string {
 	return b.String()
 }
 
+// A rewrite may not paste the record: it holds no run of more than recordRunWords words in a row
+// that a text of the record holds and the text does not, wherever in the record the run stands
+// and with its marks changed. A short phrase of the record, a run the text itself holds, a run
+// the writer's answer holds, and the document a document's text is, are no paste.
 func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 	spec := pastedSpec()
 	specWords := runWords(spec)
@@ -300,6 +326,7 @@ func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 	if got := Preserve(quoting, "", Text{Kind: KindComment, Body: "The design is at dispatch://PRJ-1/artifact/design.\n\n" + spec}); got != nil {
 		t.Errorf("a rewrite that keeps the text's own quote of the record: %v", got)
 	}
+	// The writer's answer holds the run: the writer put those words in, not the model.
 	if got := Preserve(record, "The spec says: "+spec, with(spec)); got != nil {
 		t.Errorf("a rewrite that takes the run from the writer's answer: %v", got)
 	}
@@ -307,12 +334,15 @@ func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 		!strings.Contains(got.Reason, "that neither the text nor the writer's answer holds") {
 		t.Errorf("a rewrite with an answer that holds no run of the record: Preserve = %+v", got)
 	}
+	// A document's text is the document the record holds; the call shows it once, as the text.
 	document := Record{Text: Text{Kind: KindDocument, Body: "# Design\n\nNothing is cut until you answer."}, Document: &Document{Name: "spec.md", Markdown: spec, Holds: true}}
 	if got := Preserve(document, "", Text{Kind: KindDocument, Body: "# Design\n\nNothing is cut until you answer.\n\n" + spec}); got != nil {
 		t.Errorf("a document's rewrite weighed against itself: %v", got)
 	}
 }
 
+// A rewrite keeps each line of the text that starts with ":::", a typed block's fence, byte for
+// byte and as often as the text holds it, for every kind; it may change the words in the block.
 func TestARewriteKeepsEachFenceLine(t *testing.T) {
 	check := ":::check{#c1 kind=\"ci\"}\nThe server builds at the head.\n:::\n"
 	text := "The run checks the store.\n\n" + check + "\n:::requirement{#r1}\nThe store keeps one row for each run.\n:::\n"
@@ -343,6 +373,13 @@ func TestARewriteKeepsEachFenceLine(t *testing.T) {
 	}
 }
 
+// A text that starts with a byte order mark is read past it, as its reader reads it: a fence on
+// its first line is a fence line, and the rewrite keeps that line byte for byte, the mark
+// included, so a rewrite that turns the block into prose, or drops the mark before the fence, is
+// not applied, while one that changes only the words in the block is. A second mark is the first
+// line's text, so the line behind two is no fence line and only the block's close is kept; the
+// kinds are those that keep no first line, which would weigh that line by a rule of its own. An
+// ask's one line behind the mark is a `Ref: ` line, kept byte for byte too.
 func TestARewriteKeepsAFenceLineBehindAByteOrderMark(t *testing.T) {
 	block := ":::check{#c1 kind=\"ci\"}\nThe server builds at the head.\n:::\n"
 	text := "\ufeff" + block

@@ -6,13 +6,17 @@ CHECK_STATES_TESTS = [
     "TestTheIntakeDecodesACheckStateChangedEvent",
 ]
 
-_SOURCE_WALK = ["TestTheVocabularyNamesEveryFactType"]
+_SOURCE_WALK = [
+    "TestTheIntakeReadsTheStreamsInfoOnlyInItsTwoFunctions",
+    "TestTheVocabularyNamesEveryFactType",
+]
 
 go_library(
     name = "intake",
     srcs = [
         "ackprogress.go",
         "attestation.go",
+        "claim_generation.go",
         "consume.go",
         "copies.go",
         "decode.go",
@@ -24,6 +28,7 @@ go_library(
         "facts.go",
         "fixed_names.go",
         "giveup.go",
+        "goal_check.go",
         "handoff.go",
         "kept.go",
         "label_setter.go",
@@ -35,18 +40,16 @@ go_library(
         "rank.go",
         "reads.go",
         "replay.go",
+        "scoped_read.go",
         "settle.go",
         "status_change.go",
         "statuses.go",
         "wait.go",
-        "watched_workflows.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/intake",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/config",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/engine",
         "//packages/daemon/internal/fault",
@@ -67,7 +70,9 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/eventline",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/subjectforms",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -106,6 +111,8 @@ go_test(
         "checks_statuses_test.go",
         "ci_copies_test.go",
         "commit_outcome_test.go",
+        "consumer_lag_held_test.go",
+        "consumer_lag_reads_test.go",
         "consumer_lag_test.go",
         "converted_store_test.go",
         "cut_test.go",
@@ -119,6 +126,7 @@ go_test(
         "dispatch_readback_inventory_test.go",
         "dispatch_readback_rig_test.go",
         "dispatch_readback_test.go",
+        "dispatch_target_test.go",
         "drain_test.go",
         "dropped_settlement_test.go",
         "duplicate_log_test.go",
@@ -132,6 +140,7 @@ go_test(
         "durable_names_store_test.go",
         "durable_names_test.go",
         "envelope_role_field_test.go",
+        "event_lines_test.go",
         "event_log_test.go",
         "fact_issue_test.go",
         "facts_test.go",
@@ -166,11 +175,13 @@ go_test(
         "outdated_redelivery_test.go",
         "own_write_asker_test.go",
         "owners_test.go",
+        "per_session_copies_test.go",
         "person_actor_test.go",
         "plan_refusals_test.go",
         "position_test.go",
         "previous_consumers_test.go",
         "priority_decode_test.go",
+        "protected_names_test.go",
         "rank_readback_test.go",
         "rank_test.go",
         "reads_test.go",
@@ -181,6 +192,8 @@ go_test(
         "replay_test.go",
         "resolved_decode_test.go",
         "review_kind_test.go",
+        "scoped_intake_test.go",
+        "scoped_read_test.go",
         "status_change_test.go",
         "status_changed_test.go",
         "stream_decode_test.go",
@@ -189,7 +202,6 @@ go_test(
         "wake_project_test.go",
         "wake_retry_test.go",
         "wake_test.go",
-        "watched_workflows_test.go",
         "withdrawn_decode_test.go",
         "write_id_test.go",
     ],
@@ -212,11 +224,11 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
+    shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/admit",
-        "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -249,6 +261,8 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
@@ -263,7 +277,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_server_v2//server",
-        "@org_golang_google_api//option",
         "@org_golang_x_sync//errgroup",
         "@org_golang_x_tools//go/packages",
     ],
@@ -278,8 +291,9 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/intake/intake_check_states_test.tsv",
-    data = _INTAKE_TEST_DATA + ["//packages/contracts:check_state_contract"],
-    race = "on",
+    data = ["//packages/contracts:check_state_contract"],
+    deadline = 300,
+    shared = True,
 )
 
 # keep
@@ -343,6 +357,7 @@ exports_files(
         "testdata/dispatch/server-started.json",
     ],
     visibility = [
+        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
     ],
 )

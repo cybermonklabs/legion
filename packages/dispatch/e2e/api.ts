@@ -22,7 +22,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, GatedStep } from "../web/src/api/types";
-import { harnessPorts } from "./harness-ports";
+import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -32,10 +32,6 @@ import {
   verifiedPersonOf,
   verifiedSessionCookies,
 } from "./verified-identity";
-
-export function baseUrlOf(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${harnessPorts(env).dispatch.port}`;
-}
 
 export const baseUrl = baseUrlOf();
 export const dashboardOrigin = new URL(baseUrl).origin;
@@ -571,16 +567,13 @@ export function createAsk(
 export async function seedAskWithQuestion(
   issue: string,
   input: Body<"/api/v1/issues/{key}/asks", "post">,
-  options: ApiOptions = {}
+  options: ApiOptions = {},
+  opening = "What should this test display?"
 ) {
   if (input.question.length <= DISPATCH_ASK_QUESTION_MAX_UNITS) {
     return createAsk(issue, input, options);
   }
-  const ask = await createAsk(
-    issue,
-    { ...input, question: "What should this test display?" },
-    options
-  );
+  const ask = await createAsk(issue, { ...input, question: opening }, options);
   return editAsk(ask.id, { question: input.question }, options);
 }
 

@@ -30,6 +30,7 @@ var productionTreeShapes = []productionTreeShape{
 func TestTreeProductionFixtureBounds(t *testing.T) {
 	for _, shape := range productionTreeShapes {
 		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
 			db := storetest.Open(t)
 			ctx := t.Context()
 			tx, err := db.Pool.Begin(ctx)

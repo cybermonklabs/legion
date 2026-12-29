@@ -253,7 +253,8 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 	}
 	s := &reviewStage{
 		self: self, state: state, origin: filepath.Join(plan.Mount, "origin"), review: review, gitPath: gitPath,
-		cover:   RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot},
+		cover: RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot, TempDir: filepath.Join(plan.Mount, "role-tmp"),
+			HomeLayers: filepath.Join(plan.Mount, "role-homes", "pod")},
 		located: located, runner: fixturegit.Runner{TB: t, Env: env},
 	}
 	if err := os.MkdirAll(s.origin, 0o755); err != nil {
@@ -294,7 +295,6 @@ func layOutReviewStage(t *testing.T, plan reviewStagePlan, copies ...string) (*r
 		name, _, _ := strings.Cut(pair, "=")
 		return slices.Contains(podsafety.ScratchVariables, name)
 	})
-	roleInitLaunch = roleInitHelperLaunch(t, self)
 	return s, nil
 }
 
@@ -340,7 +340,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	generation := func(role, label, workspaceDir, head string) error {
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: s.cover, Role: role, Generation: 1,
-			Argv: []string{s.self, "-test.run=^TestReviewAgentHelper$"},
+			Argv:   []string{s.self, "-test.run=^TestReviewAgentHelper$"},
+			launch: roleInitHelperLaunch(t, s.self),
 		}, s.roleEnv(workspaceDir, head, reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(s.state)), os.Stdout, os.Stdout)
 		if err != nil {
 			return err
@@ -595,7 +596,8 @@ func runReviewLeftoverStage(t *testing.T, plan reviewLeftoverPlan) error {
 	var stdout, stderr bytes.Buffer
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: s.cover, Role: "reviewer", Generation: 1, MicroVM: plan.MicroVM,
-		Argv: []string{filepath.Join(plan.Mount, "no-such-shim")},
+		Argv:   []string{filepath.Join(plan.Mount, "no-such-shim")},
+		launch: roleInitHelperLaunch(t, s.self),
 	}, s.roleEnv(s.located.Dir, head, told...), &stdout, &stderr)
 	if err != nil {
 		return err
@@ -669,7 +671,7 @@ const (
 	setupProbeFailure   = "the setup's git probe fails the setup's first fetch"
 )
 
-const setupChildScript = `echo $$ >"$1"; exec /bin/sleep 600`
+const setupChildScript = `echo $$ >"$1"; exec /bin/sleep 600 >/dev/null`
 
 const setupChildWait = 30 * time.Second
 
@@ -726,20 +728,32 @@ func startSetupChild(dir string, ignoreTerm bool) error {
 	if ignoreTerm {
 		signal.Ignore(syscall.SIGTERM)
 	}
-	child := exec.Command("/bin/sh", "-c", setupChildScript, "sh", pidFile)
-	child.Dir = "/"
-	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := child.Start(); err != nil {
+	written, wrote, err := os.Pipe()
+	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(setupChildWait)
-	for {
-		if written, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(written), "\n") {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("it wrote no pid in %s within %s", pidFile, setupChildWait)
-		}
-		time.Sleep(10 * time.Millisecond)
+	child := exec.Command("/bin/sh", "-c", setupChildScript, "sh", pidFile)
+	child.Dir = "/"
+	child.Stdout = wrote
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	err = child.Start()
+	_ = wrote.Close()
+	if err != nil {
+		_ = written.Close()
+		return err
 	}
+	read := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, written)
+		_ = written.Close()
+		close(read)
+	}()
+	select {
+	case <-read:
+	case <-time.After(setupChildWait):
+	}
+	if pid, err := os.ReadFile(pidFile); err != nil || !strings.HasSuffix(string(pid), "\n") {
+		return fmt.Errorf("it wrote no pid in %s within %s", pidFile, setupChildWait)
+	}
+	return nil
 }

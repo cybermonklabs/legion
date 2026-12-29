@@ -45,32 +45,46 @@ var sweepBatch = 1000
 
 var sweepMaxBatches = 10
 
-// selects its batch by primary key through 0016's, 0018's, 0021's, 0042's or 0070's *_expires
-// index, 0046's approve_grants_expires or 0052's result_grants_expires, on the predicate it sweeps
-// by, oldest first, so a table of mostly live rows is never read whole.
+// sweepStatements lists the per-table expiry deletes that Sweep runs before its separate
+// refresh-token pass. Each selects its batch by primary key through 0016's, 0018's, 0021's, 0042's
+// or 0070's *_expires index, 0046's approve_grants_expires or 0052's result_grants_expires, on the
+// predicate it sweeps by, oldest first, so a table of mostly live rows is never read whole. The
+// outer delete repeats the expiry predicate so PostgreSQL tests the updated row's expiry if another
+// transaction renews it while the delete waits for the row lock.
 var sweepStatements = []struct{ what, sql string }{
 	{"device codes", `delete from oauth_device_codes where signature in (select signature from oauth_device_codes
-		where expires_at < now() - interval '1 hour' order by expires_at limit $1)`},
+		where expires_at < now() - interval '1 hour' order by expires_at limit $1)
+		and expires_at < now() - interval '1 hour'`},
 	{"DPoP proofs", `delete from oauth_dpop_proofs where (jti, htu) in (select jti, htu from oauth_dpop_proofs
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"DPoP nonces", `delete from oauth_dpop_nonces where nonce in (select nonce from oauth_dpop_nonces
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"access tokens", `delete from oauth_access_tokens where signature in (select signature from oauth_access_tokens
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"narrowed access tokens", `delete from oauth_narrowed_access_tokens where signature in (select signature from oauth_narrowed_access_tokens
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"session bindings", `delete from oauth_session_bindings where session in (select session from oauth_session_bindings
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"exchanged JWT ids", `delete from oauth_exchange_jtis where jti in (select jti from oauth_exchange_jtis
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"pod session registrations", `delete from oauth_pod_sessions where (pod_uid, session) in (select pod_uid, session from oauth_pod_sessions
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"pane session registrations", `delete from oauth_pane_sessions where (machine, session) in (select machine, session from oauth_pane_sessions
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"result grants", `delete from result_grants where id in (select id from result_grants
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 	{"approve grants", `delete from approve_grants where id in (select id from approve_grants
-		where expires_at <= now() order by expires_at limit $1)`},
+		where expires_at <= now() order by expires_at limit $1)
+		and expires_at <= now()`},
 }
 
 const sweepRefreshCandidates = `select signature, expires_at from oauth_refresh_tokens
@@ -157,6 +171,8 @@ type Store struct {
 	sweepAt sweepCursor
 }
 
+// New answers a store on db, which is the broker store's pool (store.Open): its connections open
+// at read committed, which the store's writes need where the database's default is another level.
 func New(db *pgxpool.Pool) *Store {
 	return &Store{pool: db}
 }
@@ -1035,11 +1051,23 @@ func (s *Store) Secret(ctx context.Context) ([]byte, error) {
 	if _, err := rand.Read(fresh); err != nil {
 		return nil, fmt.Errorf("generate OAuth provider secret: %w", err)
 	}
-	if _, err := s.db(ctx).Exec(ctx, `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`, fresh); err != nil {
+	if err := s.storeProviderSecret(ctx, fresh); err != nil {
 		return nil, fmt.Errorf("store OAuth provider secret: %w", err)
 	}
 	if secret, err = s.issuerSigner(ctx); err != nil {
 		return nil, fmt.Errorf("read the OAuth issuer signer: %w", err)
 	}
 	return secret, nil
+}
+
+func (s *Store) storeProviderSecret(ctx context.Context, secret []byte) error {
+	const insert = `insert into oauth_provider_secret (secret) values ($1) on conflict do nothing`
+	if tx, ok := TxFrom(ctx); ok {
+		_, err := tx.Exec(ctx, insert, secret)
+		return err
+	}
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, insert, secret)
+		return err
+	})
 }

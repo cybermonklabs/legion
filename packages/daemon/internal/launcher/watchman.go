@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -59,7 +60,7 @@ const (
 	watchmanPrimeBound   = 30 * time.Minute
 )
 
-var watchmanRestartDelay = 30 * time.Second
+const watchmanRestartDelay = 30 * time.Second
 
 const (
 	watchmanRestartMax = 15 * time.Minute
@@ -96,7 +97,7 @@ func (c WatchmanConfig) say(format string, args ...any) {
 	}
 }
 
-var watchmanLaunch = func(cfg WatchmanConfig) (argv, env []string, err error) {
+func watchmanLaunch(cfg WatchmanConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)
@@ -127,7 +128,7 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 		close(done)
 		return "", done
 	}
-	if !containerInit() {
+	if !cfg.firstProcess() {
 		return off("the launcher is pid %d, not the container's first process, so it does not hold the pod's life", os.Getpid())
 	}
 	dir := cfg.Workspace
@@ -156,7 +157,13 @@ func serveWatchman(ctx context.Context, cfg Config, log *roleLog, guard *pidGuar
 	} else if !info.IsDir() {
 		return off("the image's %s for watchman's socket is no directory", stateDir)
 	}
-	delay, launch := watchmanRestartDelay, watchmanLaunch
+	delay, launch := cfg.watchmanRestartDelay, cfg.watchmanLaunch
+	if delay == 0 {
+		delay = watchmanRestartDelay
+	}
+	if launch == nil {
+		launch = watchmanLaunch
+	}
 	run := WatchmanConfig{RoleCover: cfg.cover(), MicroVM: cfg.MicroVM, Workspace: dir, StateDir: stateDir}
 	go func() {
 		defer close(done)
@@ -253,6 +260,9 @@ func Watchman(cfg WatchmanConfig) error {
 		return fmt.Errorf("watchman: %w", err)
 	}
 	defer release()
+	if err := coverWatchmanProjection(); err != nil {
+		return fmt.Errorf("watchman: cover the model gateway projection: %w", err)
+	}
 	config := filepath.Join(home, watchmanConfigName)
 	if err := os.WriteFile(config, []byte(watchmanConfig), 0o644); err != nil {
 		return fmt.Errorf("watchman: write watchman's configuration: %w", err)
@@ -325,6 +335,21 @@ func Watchman(cfg WatchmanConfig) error {
 	}
 	cfg.say("watchman: watchman ended (%s)", server.ProcessState)
 	return nil
+}
+
+func coverWatchmanProjection() error {
+	dir := filepath.Dir(runtime.CodexPodTokenFile)
+	info, err := os.Lstat(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("the gateway projection is not a directory")
+	}
+	return mountEmptyReadOnlyDir(dir)
 }
 
 func publishWatchman(dir string) error {

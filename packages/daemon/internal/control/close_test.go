@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) {
@@ -20,27 +21,24 @@ func TestCloseWaitsForTheServingGoroutineBeforeReleasingTheSocket(t *testing.T) 
 		t.Fatal(err)
 	}
 	gate := make(chan struct{})
+	var opened sync.Once
+	open := func() { opened.Do(func() { close(gate) }) }
+	t.Cleanup(func() { _ = listener.Close(); open() })
 	done := make(chan struct{})
 	s := &Server{server: &http.Server{}, listener: listener, done: done}
 	go func() { <-gate; _ = s.server.Serve(listener); close(done) }()
 	closed := make(chan error, 1)
 	go func() { closed <- s.Close() }()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("listener did not close")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "Close to remove the socket", func() bool {
+		_, err := os.Lstat(path)
+		return os.IsNotExist(err)
+	})
 	select {
 	case err := <-closed:
 		t.Fatalf("Close returned before Serve finished: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	close(gate)
+	open()
 	if err := <-closed; err != nil {
 		t.Fatal(err)
 	}

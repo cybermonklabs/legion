@@ -32,8 +32,12 @@ func runLinearRow(t *testing.T) {
 			}
 			runCountedLeaf(t, row, leaf)
 		})
+		if leaf.stepsFull != 0 {
+			t.Run(name+"/"+leaf.operation+" steps", func(t *testing.T) {
+				runCountedSteps(t, row, leaf)
+			})
+		}
 	}
-	runTimedRow(t, row)
 }
 
 type linearReading struct {
@@ -121,6 +125,12 @@ func renderGrowthShape(shape, unit string, body func(int) string, label string) 
 	return leaf
 }
 
+// TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText counts work in Goldmark and the
+// bytes read by standard-library searches. A reader that walks back over a delimiter run for
+// each closer is quadratic, as is a renderer that searches the remaining text from each opener.
+// ParseRendering exercises shapes that the write's element limit would reject at large sizes.
+// Each shape runs at two sizes, and the a_b& render runs again in counted steps up to 512 KiB
+// (stepsFull).
 func TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText(t *testing.T) {
 	runLinearRow(t)
 }
@@ -167,8 +177,11 @@ func delimiterAndOpenerShapes() []countedShape {
 		}
 	}
 	for _, repeat := range []string{"[a", "a_b&", "<a", "[^a"} {
-		shapes = append(shapes, renderGrowthShape(repeat, "repeat",
-			func(n int) string { return strings.Repeat(repeat, n) }, ""))
+		shape := renderGrowthShape(repeat, "repeat", func(n int) string { return strings.Repeat(repeat, n) }, "")
+		if repeat == "a_b&" {
+			shape.stepsFull = (512 << 10) / len(repeat)
+		}
+		shapes = append(shapes, shape)
 	}
 	return withLinearReadings(shapes, delimiterAndOpenerReadings)
 }
@@ -206,6 +219,10 @@ func refusedForItsMarks(err error) bool {
 	return errors.Is(err, ErrTooManyElements) || errors.As(err, &nesting) && nesting.inline
 }
 
+// TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds guards against scanning a whole delimiter
+// run from each character and case-folding a footnote label from each `[^` before one `]`.
+// It also guards against joining the remaining text at each line feed to check for whitespace
+// and against Goldmark's strikethrough parser rescanning a run from each `~`.
 func TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds(t *testing.T) {
 	runLinearRow(t)
 }
@@ -246,6 +263,9 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }
 
+// TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every
+// escaped pipe in the document. Each table row holds an escaped pipe in a code span.
+// ParseRendering lets the parser reach the escaped pipes without a write element limit.
 func TestParseIsLinearInATableOfEscapedPipes(t *testing.T) {
 	runLinearRow(t)
 }
@@ -262,6 +282,9 @@ var escapedPipeTableReadings = map[string]linearReading{
 	"a table of \\| cells/ParseRendering": {409, countedReading{past: 2010.03108627314, most: 2022.9388753056235, scanMost: 5.034229828850855, pastMost: 8040.12434509256, bytesPastMost: 11338.192804750262, targetC: 2.5, bytesTargetC: 2.5}},
 }
 
+// TestNoReaderRegistersGoldmarksTableASTTransformer checks the display and inline readers as
+// well as the document reader. Goldmark's transformer compares every escaped pipe with every
+// code span; pmdoc's unescapeTablePipes does the same job in one walk of the cells.
 func TestNoReaderRegistersGoldmarksTableASTTransformer(t *testing.T) {
 	t.Parallel()
 	const table = "| a | b |\n| --- | --- |\n| `\\|` | x |\n"
@@ -330,6 +353,11 @@ func astTransformerTypes(t *testing.T, p parser.Parser) []reflect.Type {
 	return types
 }
 
+// TestParseIsLinearInFootnoteReferences counts one paragraph referring to each definition,
+// many paragraphs with their own definitions, and references that match only up to case.
+// Walking every definition for each reference is quadratic. pmdoc's footnoteReferenceParser
+// looks up definitions in a map it builds once per parse.
+// The number of definitions grows with the number of references.
 func TestParseIsLinearInFootnoteReferences(t *testing.T) {
 	runLinearRow(t)
 }
@@ -370,6 +398,18 @@ var footnoteReferenceReadings = map[string]linearReading{
 	"references that match their definitions up to case/ParseRendering":      {1168, countedReading{past: 4197.015655577299, most: 4189.929794520548, scanMost: 30.644798801369863, pastMost: 16788.062622309197, bytesPastMost: 25449.21722113503, targetC: 15.5, bytesTargetC: 15.5}},
 }
 
+// TestBareURLShapesParseAndRenderLinearly counts a read and its render as one operation.
+// The tokenizer reads markdown and the transform reads decoded text. A line can try an
+// address after whitespace, punctuation, an escape, a character reference or a letter outside
+// ASCII, and refuse it only at the domain, its `@` or its previous character. Nothing scanned
+// on a refused read may be scanned again from the next opening.
+//
+// A text `<` before each address can open a comment, a processing instruction, a declaration,
+// a CDATA section or a tag. The renderer searches to the closer at the end of the run, past the
+// next `<` in a quoted attribute value. It escapes each such `<`, so the readers do not repeat
+// those searches. A paragraph that reads back in no spelling is written in every spelling
+// runSpellings lists; unreadableRun needs all the families. Each writing includes the plain
+// text after the prefix and is read back once (TestRenderReadsEachWritingBackUnderAReaderOnce).
 func TestBareURLShapesParseAndRenderLinearly(t *testing.T) {
 	runLinearRow(t)
 }
@@ -427,6 +467,15 @@ var bareURLReadings = map[string]linearReading{
 	"éhttps://-a./ParseRendering+Render":                              {32, countedReading{past: 2548, most: 2795.46875, scanMost: 26.15625, pastMost: 2997.6789340087894, bytesPastMost: 286.8156254464286, targetC: 1.7348724305894645, bytesTargetC: 0.3113897433810765}},
 }
 
+// TestUnclosedRawHTMLShapesParseAndRenderLinearly counts a read and its render as one operation.
+// A declaration opens at `<!` and an ASCII letter and closes at `>`, possibly on a later line.
+// Comments close at `-->`, processing instructions at `?>`, and CDATA sections at `]]>`.
+// Walking to the end of the block from each opener without a closer is quadratic.
+// unclosedRawHTML records a missing closer by kind so later openers do not repeat the walk.
+// inlineRawHTMLParser handles declarations itself so Goldmark does not repeat the walk for `<!A`.
+//
+// Each `[` in the CDATA shape can open a link. ParseRendering avoids a write refusal that
+// would stop the parser before it reaches all the openers.
 func TestUnclosedRawHTMLShapesParseAndRenderLinearly(t *testing.T) {
 	runLinearRow(t)
 }
@@ -454,6 +503,15 @@ func readAndRenderShape(name, head, repeat, tail string) countedShape {
 		func(n int) string { return head + strings.Repeat(repeat, n) + tail + "._\n" }, false)
 }
 
+// A cut fragment of many `<!--` that no `-->` closes is balanced (balanceCutMarkdown), and its tags
+// read (headlineTags), in work linear in its length. A comment runs to the first `-->` past its
+// `<!--`, and the reader searches for that `-->` once over any byte: where a search finds none, a
+// search from a later `<!--` reads nothing (headlineTagReader). Each `<!--` below opens no tag, and
+// each `*` pairs with the next, so the text holds no tag and the balancer keeps every byte of it.
+// The search is one call into the standard library, and the bytes it reaches are counted in
+// ScanWork (commentCloser), so each reader is a counted leaf: were a failed search not remembered,
+// each `<!--` would search the rest of the text, and the larger size would reach about growthStep²
+// times the bytes.
 func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing.T) {
 	runLinearRow(t)
 }
@@ -489,6 +547,15 @@ var unclosedCommentCutReadings = map[string]linearReading{
 	"<!--*<!--*/headlineTags":       {256, countedReading{past: 32, most: 32.1171875, scanMost: 9.998046875, pastMost: 128, bytesPastMost: 1, targetC: 5, bytesTargetC: 5}},
 }
 
+// A search hit's snippet is answered in work linear in its source, up to the most characters a
+// source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
+// lines whose cut draws code, and a cut of many code spans the balancer takes leftovers from
+// between. SearchSnippet reads a hit three times at most, each read one display parse of a text no
+// longer than the source (TestASearchSnippetReadsAHitThreeTimesAtMost), and the rest of its work
+// is walks of the source, so its work grows with the source alone. Each shape is a counted leaf
+// (searchSnippetShapes): the display parse is goldmark's, which the counted build counts, and the
+// calls into the standard library and its regular expressions are made once a hit, not once a
+// line.
 func TestSearchSnippetIsLinearInItsSource(t *testing.T) {
 	runLinearRow(t)
 }
@@ -580,6 +647,16 @@ func searchSnippetCostRows() []searchSnippetCostRow {
 	return rows
 }
 
+// TestUpdateIsLinearInTheBlockCount counts the work of seeding or replacing contiguous blocks.
+// Inserting contiguous children one at a time is quadratic if ygo walks to each index.
+// A rebuild writes the stored rendering whole, whatever its block count.
+//
+// Replacing every other block requires a separate delete and insert at each index. ygo finds each
+// index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker, in the pinned
+// fork), which the run before left beside it, so those calls grow linearly, as the growth leaf
+// "replacing every other heading with a paragraph" holds. A traversal of the live fragment for
+// each replaced block makes the write quadratic. The test counts the items Update reaches and
+// compares Update's statement count with ygo's count for the same edits.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }

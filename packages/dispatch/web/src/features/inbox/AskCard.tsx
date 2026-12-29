@@ -1,5 +1,6 @@
 import type { MutationKey } from "@tanstack/react-query";
 import {
+  memo,
   type ReactNode,
   useCallback,
   useContext,
@@ -10,12 +11,13 @@ import {
 } from "react";
 
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
+import type { AskRead, OpenAskOwner } from "../../api/types";
+import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
@@ -33,7 +35,6 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -50,6 +51,7 @@ export interface AskCardProps {
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
@@ -60,14 +62,7 @@ export interface AskCardProps {
   threadOn?: OpenAskOwner | null;
 }
 
-const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
-  blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
-  low: "border-l-page-hair",
-  med: "border-l-page-question",
-};
-
-export function AskCard({
+export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
   owner,
@@ -78,6 +73,7 @@ export function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  showHighUrgency = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -234,6 +230,7 @@ export function AskCard({
       quote={{ answer: answerQuoteKey, record: settledRef }}
       renderText={markdownText}
       rewrite={rewriteAsk}
+      showHighUrgency={showHighUrgency}
       thread={completed === null ? threadNode : undefined}
     />
   );
@@ -262,10 +259,12 @@ export function AskCard({
         className={
           inBlock
             ? "relative mt-3"
-            : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+            : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+              `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
         }
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
+        {...(!inBlock ? urgencyMarks("accent") : {})}
         ref={setArticle}
         tabIndex={article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined}
       >
@@ -281,4 +280,4 @@ export function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
     </>
   );
-}
+});

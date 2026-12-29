@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 const defaultKeepInterval = 30 * time.Second
@@ -28,6 +29,10 @@ func WithPullClock(c clock.Clock) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.pullClock = c })
 }
 
+func WithPullExpires(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.pullExpires = d })
+}
+
 func withKeeperStepGuard(guard time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.keeperStepGuard = guard })
 }
@@ -39,7 +44,7 @@ func WithStartHangGuard(d time.Duration) ConnectOption {
 func (c *Client) startKeeper(cfg nats.StreamConfig, buckets []string, interval time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stopped() {
+	if c.stopped() || c.operatorMade {
 		return
 	}
 	c.keeperDone = make(chan struct{})
@@ -217,6 +222,7 @@ func (c *Client) awaitKeeper() {
 
 func keepStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool) ([]string, error) {
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	eventline.APIError("keepStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, err
 	}

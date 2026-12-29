@@ -1,0 +1,14 @@
+# nats-verify-disjoint-cover-at-least-one: disjoint-pair takes a form covered by at least one of the pair's imports, in place of exactly one.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/disjoint-form-covered-twice
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -835,7 +835,7 @@
+ 			j.refuse(RuleDisjointPair, d.Account, d.Second, "its forms %s and %s share a subject", d.FirstForm, d.SecondForm)
+ 		}
+ 		for _, form := range []string{d.FirstForm, d.SecondForm} {
+-			if n := btoi(subjectUnder(form, d.First)) + btoi(subjectUnder(form, d.Second)); n != 1 {
++			if n := btoi(subjectUnder(form, d.First)) + btoi(subjectUnder(form, d.Second)); n < 1 {
+ 				j.refuse(RuleDisjointPair, d.Account, form, "the form lies under %d of the imports %s and %s, not exactly one", n, d.First, d.Second)
+ 			}
+ 		}

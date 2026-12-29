@@ -360,8 +360,9 @@ func TestAnOwningStartListsTheConsumersOnTheConnectionItIsInstalling(t *testing.
 		err    error
 	}
 	start := make(chan started, 1)
+	options := answered(t, WithName(t.Name()))
 	go func() {
-		client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithName(t.Name()))...)
+		client, err := ConnectOwningStream([]string{relay.URL()}, options...)
 		start <- started{client, err}
 	}()
 	// The row's end releases the page and closes the client the start returns, whenever the row

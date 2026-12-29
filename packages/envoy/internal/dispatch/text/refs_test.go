@@ -72,22 +72,8 @@ func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
 	}
 }
 
-func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
-	got := Extract("[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
-func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
-	got := Extract("(dispatch://LEGION-1/spec)", NewOrigins("https://dispatch.example"))
-	want := []Ref{{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("Extract() = %#v; want %#v", got, want)
-	}
-}
-
+// Offsets are byte positions of the reference's first character, unmoved by the punctuation and
+// closing delimiters the grammar trims, so a caller can map a mention to the block around it.
 func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
 	got := ExtractAt(body, NewOrigins("https://dispatch.example"))
@@ -101,6 +87,37 @@ func TestExtractAtReportsByteOffsets(t *testing.T) {
 	}
 }
 
+func TestReferenceSpansKeepByteOffsetsAndGreedyCandidates(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		body string
+		want [][]int
+	}{
+		{"", nil},
+		{"ordinary :// prose http:// https:// dispatch://", nil},
+		{"é🙂 https://x dispatch://CORE-1", [][]int{{7, 16}, {17, 34}}},
+		{"http://x/dispatch://CORE-1 https://y", [][]int{{0, 26}, {27, 36}}},
+		{"dispatch://http://x", [][]int{{0, 19}}},
+		{"ftp://http://x", [][]int{{6, 14}}},
+		{"http:// https://x", [][]int{{8, 17}}},
+		{"dispatch://[https://x]", [][]int{{12, 21}}},
+		{"http://[::1]", nil},
+		{"http://[::1]/x", [][]int{{0, 14}}},
+		{"https://[2001:db8::1]:9/x", [][]int{{0, 25}}},
+		{"http://[not-ip]https://x", [][]int{{15, 24}}},
+		{"https://x\u00a0dispatch://CORE-1", [][]int{{0, 9}, {11, 28}}},
+		{"https://x\v\u0085\ufeffz", [][]int{{0, 16}}},
+		{"https://x\xffdispatch://CORE-1", [][]int{{0, 27}}},
+	} {
+		if got := ReferenceSpans(row.body); !reflect.DeepEqual(got, row.want) {
+			t.Errorf("ReferenceSpans(%q) = %v, want %v", row.body, got, row.want)
+		}
+	}
+}
+
+// ReferenceAt cuts the reference at a located offset as Extract cut it: without a `*`, `_` or `~`
+// after it, on past a vertical tab and U+0085, which end no reference, and with a bracketed IPv6
+// host. Where no reference starts, it is empty.
 func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 	const server = "http://[::1]:8766"
 	for _, test := range []struct{ body, want string }{
@@ -119,8 +136,10 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 			t.Errorf("ReferenceAt(%q, %d) = %q, want %q", test.body, located[0].Offset, got, test.want)
 		}
 	}
-	if got := ReferenceAt("See CORE-1.", 0); got != "" {
-		t.Errorf("ReferenceAt where no reference starts = %q, want none", got)
+	for _, body := range []string{"See CORE-1.", "not https://example.com", "http:// https://example.com"} {
+		if got := ReferenceAt(body, 0); got != "" {
+			t.Errorf("ReferenceAt(%q, 0) = %q, want none", body, got)
+		}
 	}
 }
 
@@ -165,6 +184,10 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 	}
 }
 
+// A `dispatch://` address's span runs from its first byte to the end of the reference as
+// SpanReference leaves it, whether or not it names anything - a link's address to the link's own
+// `)`, so an email typed straight after the link is outside it; a `dispatch://` inside a URL is
+// part of that URL's span, never an address of its own, and a text holding no address has no span.
 func TestDispatchSpansAreTheTrimmedAddresses(t *testing.T) {
 	person := "dispatch://person/john.doe@example.com"
 	rows := []struct {
@@ -317,6 +340,14 @@ func TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation(t *testing.T) {
 	}
 }
 
+// The Go reader's half of the shared text table: each body cites the references its row lists, in
+// order of first appearance, and nothing else, so the reference graph and the dashboard composer
+// agree on what a text cites. The table is generated from `DISPATCH_TEXT_REFERENCES` in
+// `@legion/contracts`, which `packages/contracts/src/dispatch-text-references.test.ts` holds this
+// file to; the composer walks the same rows. A row's block reference is written canonically, so
+// its fragment is the parsed block id as EncodeBlockID writes it and the parsed pin. The
+// references its `inCode` column names, and no others, are read as written in a code context
+// (inCodeRefs), which is the fact the delivering parties of a comment are dropped by.
 func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-text-references.json")
 	if err != nil {
@@ -338,6 +369,7 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 
 	for _, row := range rows {
 		if row.Grammar {
+			// Only mentions.Mentions, which reads a bare key, a `#id` and an id prefix, cites these.
 			continue
 		}
 		t.Run(row.Body, func(t *testing.T) {
@@ -373,6 +405,8 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 	}
 }
 
+// blockFragment writes a parsed block reference's fragment canonically: `#b-`, the id as
+// EncodeBlockID writes it, and `@v<N>` for a pinned one.
 func blockFragment(ref Ref) string {
 	fragment := "#b-" + EncodeBlockID(ref.Block)
 	if ref.Pin != 0 {
@@ -381,6 +415,8 @@ func blockFragment(ref Ref) string {
 	return fragment
 }
 
+// tableRefs is each reference a row of the shared table writes, parsed as Extract reads that
+// address on its own.
 func tableRefs(t *testing.T, written []string, server string) []Ref {
 	t.Helper()
 	refs := []Ref{}
@@ -394,6 +430,10 @@ func tableRefs(t *testing.T, written []string, server string) []Ref {
 	return refs
 }
 
+// inCodeRefs is the distinct references of located that a code context holds, in the order they
+// are first read. A reference written both inside code and outside it is not one of them: the
+// party set keeps a party named anywhere outside code (api.commentPartiesOf), so the row's
+// column names only what nothing outside code names.
 func inCodeRefs(located []Located) []Ref {
 	refs := []Ref{}
 	outside := []Ref{}
@@ -412,6 +452,9 @@ func inCodeRefs(located []Located) []Ref {
 	return slices.DeleteFunc(refs, func(ref Ref) bool { return slices.Contains(outside, ref) })
 }
 
+// Every writer of a `#b-` fragment writes the block id one way, the way the contracts' table
+// says; the table is generated from `DISPATCH_BLOCK_ID_ENCODINGS` in `@legion/contracts`, which
+// `packages/contracts/src/dispatch-block-ref.test.ts` holds this file to.
 func TestEncodeBlockIDMatchesTheSharedTable(t *testing.T) {
 	raw, err := os.ReadFile("testdata/dispatch-block-id-encodings.json")
 	if err != nil {
@@ -434,6 +477,10 @@ func TestEncodeBlockIDMatchesTheSharedTable(t *testing.T) {
 	}
 }
 
+// A block reference is written one way for each kind of document: an issue's primary document as
+// `/spec`, any other document of an issue or a project as `artifact/<slug>` (a project document
+// whose slug is spec too), the id as EncodeBlockID writes it, and a pin after the fragment. A
+// document, an issue or an agent conversation's document has no block reference.
 func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 	cases := []struct {
 		ref  Ref
@@ -467,6 +514,12 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 	}
 }
 
+// A dashboard page's `#b-` fragment names the block the page lands on, read with any
+// percent-encoding. A pin is written only as a `dispatch://` reference, so a raw `@` in a page's
+// fragment names no block; an item in the query or a version page is what it names today. The
+// dashboard writes a document block's fragment beside a `?comment=` or an `?ask=`, so the
+// fragment there names no block of the item, on any version of the page: an ask's parts are
+// named by the ask's own page and reference.
 func TestExtractReadsADashboardPageBlockFragment(t *testing.T) {
 	const server = "https://dispatch.test"
 	cases := []struct {
@@ -495,6 +548,14 @@ func TestExtractReadsADashboardPageBlockFragment(t *testing.T) {
 	}
 }
 
+// A block of an ask, a comment or an issue message is addressed under its item, by a
+// `dispatch://` reference or the item's dashboard page, and its target id is `<item kind>/<item
+// id>#<block id>`. An ask's part can be pinned to a revision of the ask's parts and a comment's
+// block to a revision of its comment; a message records no revisions, so a pinned message block
+// names nothing, nor does a block of a project document's message, which no reference addresses. A
+// page's raw `@` is no pin: the page names the item. A project document's page names its ask or
+// comment, never a block of it: the fragment beside a `?comment=` or an `?ask=` is the
+// document's.
 func TestExtractParsesItemBlockReferences(t *testing.T) {
 	const server = "https://dispatch.test"
 	const comment, message = "11111111-1111-4111-8111-111111111111", "33333333-3333-4333-8333-333333333333"
@@ -547,6 +608,9 @@ func TestExtractParsesItemBlockReferences(t *testing.T) {
 	}
 }
 
+// A comment block's id past MaxBlockIDBytes is cited by no text: the `dispatch://` text names
+// nothing and the comment's page names the comment. A request (ParseRef) reads the block whatever
+// the length of its id.
 func TestAnItemBlockIDPastTheBoundIsCitedByNoText(t *testing.T) {
 	const server = "https://dispatch.test"
 	const comment = "11111111-1111-4111-8111-111111111111"
@@ -567,6 +631,11 @@ func TestAnItemBlockIDPastTheBoundIsCitedByNoText(t *testing.T) {
 	}
 }
 
+// A block reference names a block in text only while its target id, `<owner>/<slug>#<block id>`
+// as TargetID writes it, holds at most MaxTargetBytes, the id counted in its decoded bytes: one
+// byte more and the `dispatch://` text is no reference, and a dashboard page whose fragment names
+// that block is its document. The bound is the whole target's, for an issue's document and a
+// project's alike. A request naming the block (ParseRef) reads it whatever its length.
 func TestABlockReferenceIsBoundedByItsWholeTargetID(t *testing.T) {
 	const server = "https://dispatch.test"
 	const id, encoded = "é", "%C3%A9"
@@ -610,9 +679,15 @@ func TestABlockReferenceIsBoundedByItsWholeTargetID(t *testing.T) {
 	}
 }
 
+// A block id one byte past MaxBlockIDBytes, decoded, is cited by no text: the `dispatch://` text
+// is no reference, and a dashboard page whose fragment names it is its document. A request naming
+// the block (ParseRef) reads it whatever the length of its id, by the reference and by the page,
+// pinned or not; the index keys no such block, so the read finds no node rather than failing. An
+// id at the bound is cited.
 func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 	const server = "https://dispatch.test"
 	document := Ref{Kind: "artifact", IssueKey: "CORE-1", ID: "spec"}
+	// `é` is two bytes, written %C3%A9: the count is of the decoded id's bytes.
 	atBound := strings.Repeat("é", MaxBlockIDBytes/2)
 	for _, test := range []struct {
 		name, id string
@@ -648,6 +723,13 @@ func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 	}
 }
 
+// Every reference names its target in text only while the target id TargetID writes for it holds
+// at most MaxTargetBytes: an issue's key, a document's `<owner>/<slug>` or
+// `agent/<session id>/<slug>`, an item's id (counted decoded) and a component's `<project>/<id>`.
+// One character more (a byte, or the two of a decoded `é`) and the `dispatch://` text is no
+// reference and the dashboard page is only a URL, whatever part of it is long: the issue number,
+// the slug, the session id or the item id, in the page's path or query. A request naming the
+// target (ParseRef) reads it whatever its length.
 func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 	const server = "https://dispatch.test"
 	for _, test := range []struct {
@@ -716,6 +798,16 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 	}
 }
 
+// A body near the 1 MiB request cap that trails a reference with a run of closing parentheses,
+// alone or between the emphasis delimiters the trim also drops, or with a run of square brackets
+// after a dashboard URL, still cites that reference, in one pass over the run: the trim reads the
+// body's bytes no more than three times over (trimWork), where a trim that recounts the
+// parentheses for every character it drops reads them once for each. It reads the reference it
+// trims more than once over too, its two parenthesis counts beside its walk back: a trim whose
+// counts went uncounted - strings.Count called in its loop for every byte it drops, which the upper
+// bound alone would pass - reads its walk back alone, about once over. The reference is the whole
+// body where the run continues it, and the dashboard URL alone where a square bracket ends it
+// (referenceEnd).
 func TestExtractTrimsALongClosingRunInLinearTime(t *testing.T) {
 	const server = "https://dispatch.example"
 	const size = 1 << 20
@@ -779,6 +871,8 @@ func TestExtractParsesProjectDocumentReferences(t *testing.T) {
 	}
 }
 
+// A component is addressed under its project: dispatch://<PROJECT>/component/<id>, the id in
+// the architecture importer's slug charset. Anything else after component/ is not a reference.
 func TestExtractParsesComponentReferences(t *testing.T) {
 	body := "dispatch://CORE/component/dispatch-server dispatch://CORE/component/Web dispatch://CORE/component/web/extra dispatch://CORE/component/ (dispatch://CORE/component/web)."
 	want := []Ref{
@@ -790,6 +884,11 @@ func TestExtractParsesComponentReferences(t *testing.T) {
 	}
 }
 
+// An artifact an agent's conversation owns is addressed under the session id, as written, with an
+// optional version, inside a picture's syntax as anywhere else; its dashboard page names the same
+// artifact, and writing the reference back from what was parsed reads the same artifact again. An
+// id holding a `/`, `?`, `#` or whitespace, or an empty one, names nothing. (The session on its
+// own is the agent, a party, which the shared text table holds both readers to.)
 func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 	const server = "https://dispatch.example"
 	want := Ref{Kind: "artifact", Session: "01a1058e-f14f", ID: "shot-png"}
@@ -833,6 +932,13 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 	}
 }
 
+// A node the store addresses by its own id carries no issue key in its address (D7 of the
+// plan): `dispatch://interaction/<uuid>`, `dispatch://lens/<uuid>`,
+// `dispatch://risk/<uuid>` and `dispatch://constraint/<uuid>`, the uuid as the store writes it,
+// `dispatch://lens_kind/<slug>`, and a finding of a lens, `dispatch://lens/<uuid>#b-<id>`, which no
+// pin names. A request (ParseRef) and text (Extract) read each the same way, and each target id is
+// the one the store keys the node by: the uuid or the slug, and a finding's `lens/<uuid>#<id>`.
+// Anything else after the kind names nothing.
 func TestParseRefReadsTheStoreAddresses(t *testing.T) {
 	server := NewOrigins("https://dispatch.example")
 	const lens = "7c1e0000-0000-4000-8000-000000000002"
@@ -890,6 +996,10 @@ func TestParseRefReadsTheStoreAddresses(t *testing.T) {
 	}
 }
 
+// A party names a reader of the record rather than a record: the three kinds a reference names
+// one by answer IsParty and no other kind does. It is what keeps the graph from keying a node
+// for a party (refs.TargetOf) and what a comment reads its delivering parties by
+// (api.commentPartiesOf), so a fourth party kind is one edit here.
 func TestIsPartyNamesTheThreePartyKinds(t *testing.T) {
 	const server = "https://dispatch.example"
 	for reference, party := range map[string]bool{

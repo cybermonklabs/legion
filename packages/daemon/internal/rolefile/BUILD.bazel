@@ -20,6 +20,7 @@ go_test(
         "rename_test.go",
         "rolefile_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/rolefile/rolefile_test.tsv",
     embed = [":rolefile"],
     tags = ["x86_64"],
     deps = [
@@ -27,5 +28,4 @@ go_test(
         "//packages/daemon/internal/testwait",
         "@org_golang_x_sys//unix",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/rolefile/rolefile_test.tsv",
 )

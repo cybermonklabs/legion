@@ -177,11 +177,11 @@ func TestEveryDeleteOfDeleteAtAndDeleteAtReadGoesUnderItsCallersContext(t *testi
 			if len(sent) != tc.deletes {
 				t.Fatalf("%s: the jetstream handle saw %d deletes, want %d", tc.name, len(sent), tc.deletes)
 			}
-			want := deadline.Add(-noStreamMargin)
+			want := deadline.Add(-NoStreamMargin)
 			for i, ctx := range sent {
 				got, ok := ctx.Deadline()
 				if ctx.Value(callerMark{}) != tc.name || !ok || !got.Equal(want) {
-					t.Fatalf("%s: delete %d of %d was sent under a context carrying %v with deadline %v (%v), want the caller's value and the caller's deadline less noStreamMargin, %v: a context that does not end with its caller's",
+					t.Fatalf("%s: delete %d of %d was sent under a context carrying %v with deadline %v (%v), want the caller's value and the caller's deadline less NoStreamMargin, %v: a context that does not end with its caller's",
 						tc.name, i+1, len(sent), ctx.Value(callerMark{}), got, ok, want)
 				}
 			}

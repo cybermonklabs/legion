@@ -13,12 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// written is one write Drafts made: the draft, whether it was the run's first, and when.
 type written struct {
 	draft string
 	first bool
 	at    time.Duration
 }
 
+// draftWrites is a Drafts on fake that keeps every write it makes, and the writes so far.
 func draftWrites(fake *clocktest.Fake) (*modelrun.Drafts, func() []written) {
 	start := fake.Now()
 	var (
@@ -38,6 +40,8 @@ func draftWrites(fake *clocktest.Fake) (*modelrun.Drafts, func() []written) {
 	}
 }
 
+// Drafts writes the first draft at once and then at most one draft each 150 ms, the newest it
+// holds; Flush writes the draft still held, and nothing is written after it.
 func TestDraftsWriteAtMostOncePerPeriodAndFlushTheLast(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
@@ -65,6 +69,8 @@ func TestDraftsWriteAtMostOncePerPeriodAndFlushTheLast(t *testing.T) {
 	}
 }
 
+// Reset starts a new try: it writes null at once and drops the draft it held, so a draft of the try
+// before is never written after it; the next draft is written as no first one.
 func TestDraftsResetWritesNull(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
@@ -89,6 +95,7 @@ func TestDraftsResetWritesNull(t *testing.T) {
 	}
 }
 
+// Beat writes a heartbeat each period until it is stopped, and none after.
 func TestBeatWritesUntilStopped(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))

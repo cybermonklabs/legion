@@ -58,11 +58,6 @@ func advanceRemote(t *testing.T, remote string) {
 
 func provisionTwice(t *testing.T, plant func(t *testing.T, run *recordingRunner, clone string)) error {
 	t.Helper()
-	return provisionTwiceThen(t, plant, func(*testing.T) {})
-}
-
-func provisionTwiceThen(t *testing.T, plant func(t *testing.T, run *recordingRunner, clone string), arm func(t *testing.T)) error {
-	t.Helper()
 	run := newLocalRunner(t)
 	req := provisionRequest(t)
 	if _, err := Provision(context.Background(), run, req); err != nil {
@@ -70,7 +65,6 @@ func provisionTwiceThen(t *testing.T, plant func(t *testing.T, run *recordingRun
 	}
 	plant(t, run, filepath.Join(req.StateDir, "repos", "github.com", "acme", "widgets"))
 	advanceRemote(t, run.remote)
-	arm(t)
 	req.Issue = "WIDGETS-43"
 	_, err := Provision(context.Background(), run, req)
 	return err
@@ -85,29 +79,30 @@ func requireAbsent(t *testing.T, sink, what string) {
 	}
 }
 
-//nolint:paralleltest // one row plants GIT_CONFIG_PARAMETERS with t.Setenv.
 func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
-		plant func(t *testing.T, clone, sink string)
+		plant func(t *testing.T, run *recordingRunner, clone, sink string)
 	}{
-		{"in .git/hooks", func(t *testing.T, clone, sink string) {
+		{"in .git/hooks", func(t *testing.T, _ *recordingRunner, clone, sink string) {
 			plantHooks(t, filepath.Join(clone, ".git", "hooks"), sink)
 		}},
-		{"under core.hooksPath", func(t *testing.T, clone, sink string) {
+		{"under core.hooksPath", func(t *testing.T, _ *recordingRunner, clone, sink string) {
 			hooks := filepath.Join(t.TempDir(), "hooks")
 			plantHooks(t, hooks, sink)
 			runSetup(t, clone, "git", "--git-dir="+filepath.Join(clone, ".git"), "config", "core.hooksPath", hooks)
 		}},
-		{"under a core.hooksPath GIT_CONFIG_PARAMETERS names", func(t *testing.T, _, sink string) {
+		{"under a core.hooksPath GIT_CONFIG_PARAMETERS names", func(t *testing.T, run *recordingRunner, _, sink string) {
 			hooks := filepath.Join(t.TempDir(), "hooks")
 			plantHooks(t, hooks, sink)
-			t.Setenv("GIT_CONFIG_PARAMETERS", "'core.hooksPath'="+shellprefix.Literal(hooks))
+			run.env = []string{"GIT_CONFIG_PARAMETERS='core.hooksPath'=" + shellprefix.Literal(hooks)}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			sink := filepath.Join(t.TempDir(), "hooks-ran")
-			if err := provisionTwice(t, func(t *testing.T, _ *recordingRunner, clone string) { tc.plant(t, clone, sink) }); err != nil {
+			if err := provisionTwice(t, func(t *testing.T, run *recordingRunner, clone string) { tc.plant(t, run, clone, sink) }); err != nil {
 				t.Fatalf("second provision: %v", err)
 			}
 			requireAbsent(t, sink, "hooks the tree planted")
@@ -115,14 +110,15 @@ func TestProvisionRunsNoHookTheTreePlanted(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // records git's trace through the process GIT_TRACE2_EVENT environment variable.
 func TestProvisionStartsNoGitMaintenance(t *testing.T) {
+	t.Parallel()
 	trace := filepath.Join(t.TempDir(), "trace2.json")
-	err := provisionTwiceThen(t, func(t *testing.T, _ *recordingRunner, clone string) {
+	err := provisionTwice(t, func(t *testing.T, run *recordingRunner, clone string) {
 		for _, pair := range [][2]string{{"gc.auto", "1"}, {"gc.autoPackLimit", "1"}, {"maintenance.auto", "true"}} {
 			runSetup(t, clone, "git", "--git-dir="+filepath.Join(clone, ".git"), "config", pair[0], pair[1])
 		}
-	}, func(t *testing.T) { t.Setenv("GIT_TRACE2_EVENT", trace) })
+		run.env = []string{"GIT_TRACE2_EVENT=" + trace}
+	})
 	if err != nil {
 		t.Fatalf("second provision: %v", err)
 	}

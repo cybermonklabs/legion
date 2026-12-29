@@ -41,6 +41,7 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 	}
 	switch {
 	case flags.NArg() > 0:
+		// The arguments are not printed: a URL given without its flag would be one of them.
 		_, _ = fmt.Fprintf(stderr, "prove: it takes no argument but its flags, and was given %d\n", flags.NArg())
 		return exitNoAnswer
 	case *server == "" || *repo == "":
@@ -96,13 +97,13 @@ func runProve(args []string, stdout, stderr io.Writer, head func() (headSet, err
 }
 
 type proof struct {
-	log       io.Writer
-	server    string
-	repo      string
-	head      headSet
-	scratch   string
-	sources   *sourceBuilds
-	toolchain string
+	log     io.Writer
+	server  string
+	repo    string
+	head    headSet
+	scratch string
+	sources *sourceBuilds
+	drivers string
 }
 
 func (p *proof) baselines(ctx context.Context) ([]pgmigrate.Migration, error) {
@@ -149,9 +150,13 @@ func (p *proof) sourceBuild(ctx context.Context, commit string) (sourceBuild, er
 		return built, nil
 	}
 	began := time.Now()
-	driver, err := buildDriverMain(ctx, p.repo, commit, filepath.Join(sources.dir, "source-driver-"+commit), sourceDriverMain, p.toolchain)
-	if err != nil {
-		return sourceBuild{}, err
+	driver := filepath.Join(p.drivers, "source-driver-"+commit)
+	if p.drivers == "" {
+		var err error
+		driver, err = buildSourceDriver(ctx, p.repo, commit, filepath.Join(sources.dir, "source-driver-"+commit))
+		if err != nil {
+			return sourceBuild{}, err
+		}
 	}
 	applied, err := driverAppliedTexts(ctx, driver)
 	if err != nil {
@@ -162,7 +167,7 @@ func (p *proof) sourceBuild(ctx context.Context, commit string) (sourceBuild, er
 	}
 	built := sourceBuild{driver: driver, applied: applied}
 	sources.built[commit] = built
-	_, _ = fmt.Fprintf(p.log, "prove: built the source driver of %s and read %d applied texts in %s\n", commit, len(applied), time.Since(began).Round(time.Millisecond))
+	_, _ = fmt.Fprintf(p.log, "prove: read %d applied texts from the source driver of %s in %s\n", len(applied), commit, time.Since(began).Round(time.Millisecond))
 	return built, nil
 }
 
@@ -197,9 +202,12 @@ func (p *proof) sourceSet(ctx context.Context, commit, dir string) (fs.FS, []pgm
 	return files, set, built, nil
 }
 
-func (p *proof) build(ctx context.Context, commit, dir string) (string, error) {
+func (p *proof) releaseDriver(ctx context.Context, commit, dir string) (string, error) {
+	if p.drivers != "" {
+		return filepath.Join(p.drivers, "release-driver-"+commit), nil
+	}
 	began := time.Now()
-	driver, err := buildDriverMain(ctx, p.repo, commit, dir, driverMain, p.toolchain)
+	driver, err := buildDriver(ctx, p.repo, commit, dir)
 	if err != nil {
 		return "", err
 	}
@@ -243,6 +251,11 @@ func (p *proof) migrate(ctx context.Context, database scratchDatabase, label str
 	return nil, nil
 }
 
+// history is the history half of baseline: A1 and A2, empty databases its source commit's runner
+// migrated, against B, an empty database this binary's runner migrated over that commit's files
+// and the baseline with the source driver's explicit texts (store.Store.MigrateSetWithAppliedTexts),
+// compared by compareHistory. Its error is a proof it could not make; its findings, a proof that
+// fails.
 func (p *proof) history(ctx context.Context, baseline pgmigrate.Migration) ([]finding, error) {
 	from := baseline.Baseline.From
 	_, _ = fmt.Fprintf(p.log, "prove: the history of %s, cut from %s\n", baseline.Name, from)
@@ -287,7 +300,7 @@ func (p *proof) upgrade(ctx context.Context, newest pgmigrate.Migration) ([]find
 	release := newest.Baseline.Release
 	_, _ = fmt.Fprintf(p.log, "prove: the upgrade from %s, the release of %s\n", release, newest.Name)
 	dir := filepath.Join(p.scratch, "upgrade")
-	driver, err := p.build(ctx, release, filepath.Join(dir, "driver"))
+	driver, err := p.releaseDriver(ctx, release, filepath.Join(dir, "driver"))
 	if err != nil {
 		return nil, err
 	}

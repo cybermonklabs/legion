@@ -16,6 +16,8 @@ type planQueryer interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }
 
+// PlanOf returns the owner's latest saved plan, or nil if no plan is visible to them.
+// The public route also checks the run's retention window through goingrun.Read.
 func PlanOf(ctx context.Context, q planQueryer, run, login string) (*Plan, error) {
 	return readGoingPlan(ctx, q, run, login, nil)
 }
@@ -72,6 +74,8 @@ func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	return r, err
 }
 
+// KeepPlan replays the original proposal or builds and inserts a new one. The caller
+// holds the live lease and grant and rechecks saved rows' visibility before release.
 func KeepPlan(ctx context.Context, tx pgx.Tx, run, login string, step int, proposal agentwire.PlanProposal, build func() (Plan, error)) (plan *Plan, inserted bool, err error) {
 	input, err := json.Marshal(proposal)
 	if err != nil {
@@ -91,6 +95,14 @@ func KeepPlan(ctx context.Context, tx pgx.Tx, run, login string, step int, propo
 		return saved, false, err
 	case !errors.Is(err, pgx.ErrNoRows):
 		return nil, false, err
+	}
+	var pending bool
+	if err := tx.QueryRow(ctx, `select coalesce((select state = 'approved' from going_plans
+		where run_id = $1::uuid order by plan desc limit 1), false)`, run).Scan(&pending); err != nil {
+		return nil, false, err
+	}
+	if pending {
+		return nil, false, refusal("the approved rows must run before a new plan")
 	}
 	built, err := build()
 	if err != nil {

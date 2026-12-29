@@ -136,7 +136,7 @@ func TestServerChange(t *testing.T) {
 }
 
 func runServerChange(t *testing.T, run serverChangeRun) {
-	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
+	cluster := testnats.StartCluster(t, 3)
 	binary := cmdtest.Build(t, "envoy-listener")
 	urls := cluster.URLs()
 	env := []string{"ENVOY_NATS_REPLICAS=" + strconv.Itoa(serverChangeReplicas)}
@@ -414,6 +414,11 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+func consumerDrained(info *natsgo.ConsumerInfo) bool {
+	defaultState := info.Delivered.Stream == 0 && info.AckFloor.Stream == 0
+	return !defaultState && info.NumPending == 0 && info.NumAckPending == 0
 }
 
 func (s *serverChangeSoak) heartbeat(registration []byte) {

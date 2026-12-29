@@ -17,6 +17,16 @@ func AcceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 	return err
 }
 
+// A waiting worker can outlive its admission slot. Retain each confirmed
+// delivery in this generation even if the evidence expires before the next one.
+func AcceptWaitMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issue record.Issue, now time.Time) error {
+	if !store.BlockerMergesEnabled() {
+		return nil
+	}
+	_, err := acceptMerges(ctx, tx, store, rows, issue, true, now)
+	return err
+}
+
 func AcceptStartedMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[string]Row, issues []record.Issue, slots []record.Slot, facts record.LineFacts, now time.Time) (bool, error) {
 	if !store.BlockerMergesEnabled() {
 		return false, nil

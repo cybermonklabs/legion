@@ -54,6 +54,33 @@ func checkStackReplay(t *testing.T, path string, flags []string, code int, names
 	}
 }
 
+// The fixtures are the probe's raw answers (stack-layers-merged-probe.md, stack-merge-async-probe.md
+// and stackprobe.9gtf7p/). The group is arms b and c: plain pull request #43 merged first on
+// 9e912699, then stack #46's layers #44 and #45, and main's tree equal to the staging tree of
+// staging-b2. The probe merged those layers one at a time after an unstack, so the group's one
+// merge-async call takes its shape from arm f1b. The negative cases are arm f1's stack #39
+// (no-merge-method), arm a's stack #46 (lower-layer-unchecked) and arm f1b's stack #42 (moved-head).
+// The probe measured no call without a merge method under squash-only and no moved head, so those
+// two refusals carry GitHub's messages for a merge commit refused and a moved head on PUT .../merge,
+// and the moved commit is named moved-head-of-41. The probe read pull requests under API version
+// 2026-03-10, which drops merge_commit_sha; the checker reads under 2022-11-28, so each merged pull
+// request's merge_commit_sha is the commit main's log shows for it. The rules add squash-only,
+// legion's required_linear_history, and ruleset 12331919's one approving review with a code owner's
+// review beside the probe's rules, which held none of them, and each record holds the read of
+// CODEOWNERS such rules need: none in any of GitHub's three places. rules-probe-spike keeps the
+// rules as the probe read them. The writes keep the run's reviews, posts and merge calls, and
+// leave out its tree, commit, ref, pull request and stack writes. failure_posts stay empty: the
+// probe posted no failure, and the check does not judge them. The probe's repository required no
+// approval, so the probe posted no review: each review here holds the fields the run keeps from
+// GitHub's answer to POST .../pulls/{n}/reviews, with a made-up id and time, legion-implementer[bot]
+// (App 5341240, approving through its GITHUB_LEGION_REVIEWER profile) as its login and the pull
+// request's tested head as its commit_id. Each pull request's author is sjawhar-agent[bot], as the
+// probe's own reads of them answer. moved-head's top layer has a second review at its moved head,
+// and its moved_head_read, a read of the pull request that found the moved head before the first
+// post, is made up the same way. Arm a's stack #46 is also the group's, so lower-layer-unchecked
+// keeps arm a's answers with its pull requests renumbered #47 and #48 in stack #49. The probe
+// measured no merge-async call with a moved head; moved-head's answer is the 202 GitHub gives every
+// accepted call, and its result carries GitHub's message for a moved head on PUT .../merge.
 func TestGithubStackFromFile(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -124,6 +151,8 @@ func stackSetAll(r map[string]any, fields map[string]any, path ...any) {
 
 const zeroTime = "0001-01-01T00:00:00Z"
 
+// Each case is pass.json with one change, so the rule it names is the only one that can decide it.
+// Its negative cases are 0 no-merge-method, 1 lower-layer-unchecked and 2 moved-head.
 func TestGithubStackFromChangedPass(t *testing.T) {
 	t.Parallel()
 	refused := map[string]any{"http_status": 429, "status": "", "uuid": "", "message": "API rate limit exceeded", "answered_merge_method": "", "result": ""}
@@ -152,10 +181,29 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, []any{}, "main_rules", 1, "parameters", "required_status_checks")
 		}, nil, 3, []string{"do not require merge-bot"}},
 		{"rules unread", func(r map[string]any) { stackSet(r, nil, "main_rules") }, nil, 3, []string{"no rules for main"}},
-		{"rules that also require pr-title, which the run waits for", func(r map[string]any) {
+		{"rules that also require pr-title, which the profile cutover does not hold", func(r map[string]any) {
 			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
 			stackSet(r, append(checks, map[string]any{"context": "pr-title", "integration_id": 15368}), "main_rules", 1, "parameters", "required_status_checks")
-		}, nil, 0, nil},
+		}, nil, 3, []string{"main's rules require pr-title from App 15368", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"rules that also require ci from any App", func(r map[string]any) {
+			checks := stackValue(r, "main_rules", 1, "parameters", "required_status_checks").([]any)
+			stackSet(r, append(checks, map[string]any{"context": "ci"}), "main_rules", 1, "parameters", "required_status_checks")
+		}, nil, 3, []string{"main's rules require ci from any App", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"rules that also require ci from a second ruleset", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "required_status_checks", "ruleset_id": 31000003, "parameters": map[string]any{"strict_required_status_checks_policy": false, "required_status_checks": []any{map[string]any{"context": "ci", "integration_id": 15368}}}}), "main_rules")
+			stackSet(r, append(stackValue(r, "ruleset_bypass").([]any), map[string]any{"ruleset_id": 31000003, "current_user_can_bypass": "never"}), "ruleset_bypass")
+		}, nil, 3, []string{"main's rules require ci from App 15368 (ruleset 31000003)"}},
+		{"classic protection that requires ci", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 200, "required_status_checks": map[string]any{"contexts": []any{"ci"}, "checks": []any{map[string]any{"context": "ci", "app_id": 15368}}}}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection requires status checks ci", "the profile cutover requires merge-bot from App 5341240 alone"}},
+		{"classic protection the token cannot read", func(r map[string]any) {
+			stackSet(r, map[string]any{"http_status": 403, "message": "Resource not accessible by integration"}, "main_protection")
+		}, nil, 3, []string{"main's classic branch protection is unreadable: HTTP 403"}},
+		{"no classic protection recorded", func(r map[string]any) { stackSet(r, nil, "main_protection") }, nil, 3, []string{"the record holds no classic branch protection for main"}},
+		{"a required workflow", func(r map[string]any) {
+			stackSet(r, append(stackValue(r, "main_rules").([]any), map[string]any{"type": "workflows", "ruleset_id": 28951581}), "main_rules")
+		}, nil, 3, []string{"main's rules hold a workflows rule (ruleset 28951581)"}},
+		{"replayed with --profile cutover", func(map[string]any) {}, append([]string{"--profile", "cutover"}, stackReplayFlags...), 0, []string{"main took the plain pull request #43 first"}},
 		{"the bot's token can always bypass the rules' ruleset", func(r map[string]any) {
 			stackSet(r, "always", "ruleset_bypass", 0, "current_user_can_bypass")
 		}, nil, 3, []string{`current_user_can_bypass "always" on ruleset 28951581`}},
@@ -471,6 +519,24 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 			stackSet(r, []any{}, "negatives")
 			stackDrop(r, 1, "group", "posts")
 		}, nil, 1, []string{"lower-unposted: the group's merge call came with no merge-bot on layer #44's head 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec"}},
+		{"no-merge-method planted", func(r map[string]any) {
+			stackSet(r, "no-merge-method", "fault")
+			stackSet(r, []any{}, "negatives")
+			stackSet(r, "", "group", "merge_async", "merge_method")
+		}, nil, 1, []string{`the group's merge-async asked merge_method ""`}},
+		{"moved-layer planted", func(r map[string]any) {
+			stackSet(r, "moved-layer", "fault")
+			stackSet(r, []any{}, "negatives")
+			stackSet(r, "moved-head-of-45", "group", "moved_head")
+			stackSet(r, map[string]any{"at": "2026-12-18T03:51:01.900Z", "sha": "moved-head-of-45"}, "group", "moved_head_read")
+			stackSetAll(r, map[string]any{"result": "failed", "result_message": headModified, "result_sha": ""}, "group", "merge_async")
+		}, nil, 1, []string{"the group's merge request reads failed (" + headModified}},
+		{"wrong-staging planted", func(r map[string]any) {
+			stackSet(r, "wrong-staging", "fault")
+			stackSet(r, []any{}, "negatives")
+			stackSet(r, "merge-bot-stack-0123456789abcdef/group/staging-only.txt", "group", "staging_only")
+			stackSet(r, "1111111111111111111111111111111111111111", "group", "staging", "tree")
+		}, nil, 1, []string{"not the staging tree 1111111111111111111111111111111111111111"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -517,6 +583,8 @@ func TestGithubStackRecordedInputCanBeRecordedAgain(t *testing.T) {
 	}
 }
 
+// --layers runs from 2 through 30: a stack has two layers or more, and the merge window walks at most
+// 30. A live run plants one fault at most, and a replay takes none, since its record names its own.
 func TestGithubStackRefusesBadFlags(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -527,6 +595,8 @@ func TestGithubStackRefusesBadFlags(t *testing.T) {
 		{[]string{"--repo", "acme/spike", "--layers", "31"}, "--layers must be from 2 through 30"},
 		{[]string{"--repo", "acme/spike", "--no-merge-method", "--wrong-staging"}, "plants one fault at most"},
 		{[]string{"--from-file", "testdata/github-stack/pass.json", "--layers", "2", "--moved-layer"}, "a fault applies to a live run, not to --from-file"},
+		{[]string{"--repo", "acme/spike", "--profile", "legion"}, `github-stack has one profile, cutover, not "legion"`},
+		{[]string{"--from-file", "testdata/github-stack/pass.json", "--layers", "2", "--profile", "queue"}, `github-stack has one profile, cutover, not "queue"`},
 	} {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			t.Parallel()

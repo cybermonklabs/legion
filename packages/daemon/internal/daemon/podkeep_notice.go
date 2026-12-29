@@ -117,16 +117,6 @@ func podMadeList(waiters []podWaiter) string {
 	return strings.Join(made, ", and ")
 }
 
-func podWaitPauseHeldWords(issue, pod string, waiters []podWaiter) string {
-	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
-		"The pause of the project ended, but its hold of the pod stands, because no role of the pod has become ready in it since then. "+
-		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
-		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
-		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
-		"You are told this once.",
-		podWaitLead(issue, pod, waiters))
-}
-
 func podWaitLimitHeldWords(issue, pod string, waiters []podWaiter, limit podUpdateLimit, number int) string {
 	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
 		"The project's %s (%d) holds back that round now. The daemon opens the round at a later sweep, when the limit lets it. "+

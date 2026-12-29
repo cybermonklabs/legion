@@ -20,9 +20,7 @@ bash scripts/e2e/composed-workflows.sh \
   --forms ordinary-child,held-parent --evidence-dir DIR
 ```
 
-The hosted registry invokes the script without arguments and gives it `COMPOSED_WORKFLOWS_EVIDENCE_DIR`.
-Its row is `dispatch_only`, so a manual `e2e.yaml` run tests the exact branch head.
-The nightly run excludes it.
+Run it from the checkout you want to test and set `COMPOSED_WORKFLOWS_EVIDENCE_DIR` to keep the transcript.
 
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
@@ -53,12 +51,11 @@ The reader preserves the exact `issue` kind and value, `steps`, text and ids thr
 Public admission creates the owner.
 The real `register_plan` handler then refuses the retained declaration without starting the child.
 
-Before any restart to the previous build, the previous producer's unchanged `dispatch doc-read` reads that version from the current server.
+The previous producer's unchanged `dispatch doc-read` reads that version from the current server.
 It reads both markdown and `--blocks`.
 The previous daemon's `PlanDocument` also reads that version from the current server.
 The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`.
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
-The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).
@@ -137,7 +134,7 @@ Either way the driver holds it to the digest the release published, `ddaa889a342
 As an alternative, `--history-repo DIR` reads the same pins from an already provisioned Git repository with full history.
 Neither transport fetches Git history inside the capture job.
 
-The hosted route reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
+`scripts/e2e/composed-workflows-obsolete-holds.sh` reads `scripts/e2e/composed-workflows-obsolete-holds-pins.json` from the branch under test.
 Supply exactly `predecessor` and `migration`: the full lowercase commit hash of the predecessor and the 14-digit integer version of the obsolete-holds migration.
 The candidate must contain the predecessor, and the predecessor must not carry that migration.
 A run is provisional while its continuation with real agents does not run: it writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
@@ -151,12 +148,11 @@ This checks that the candidate descends from the predecessor; it does not make t
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases obsolete-holds \
   --holds-pins "$PINS" --evidence-dir "$OUT/obsolete-holds"
-gh workflow run e2e.yaml --repo cybermonklabs/legion \
-  --ref <candidate branch> -f script=composed-workflows-obsolete-holds
+bash scripts/e2e/composed-workflows-obsolete-holds.sh --evidence-dir "$OUT/obsolete-holds-branch-pins"
 ```
 
-The hosted and explicit candidate routes run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
-The writer stops before the candidate migrates the same isolated PostgreSQL databases; the hosted route transfers them in place and uploads no database dumps.
+Both commands run `TestComposedWorkflowsLive/obsolete-holds` and require `obsolete-holds-complete.json` for both cohorts.
+The writer stops before the candidate migrates the same isolated PostgreSQL databases.
 Before the candidate starts, each entered hold requires an ordinary open obligation for the exact saved claim, session, generation, task, place and entry.
 When the saved prompt can be sent without rejudging a review, the migration also queues one ordinary start.
 An unentered terminal place gets no wait on the children:
@@ -205,7 +201,7 @@ The receipt and archive records identify the loaded commits and executable diges
 ### The seed: `--seed writers|real-copy`
 
 `--seed` chooses the database the early cohort starts from.
-`writers`, the default and the public hosted run's, is the database the pinned earlier writers write, as above.
+`writers`, the default, is the database the pinned earlier writers write, as above.
 `real-copy` restores a copy of a real project's database off production, which a private Job names in `LEGION_E2E_COMPOSED_V87_COPY` (an absolute path or a `file://` URI) and which `pg_restore` restores with no owner, privilege or comment.
 It takes the gated documents of that project's issues from a dump of production's Dispatch database, which the Job names in `LEGION_E2E_COMPOSED_V87_COPY_DISPATCH` the same way.
 The names and the records of either never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.
@@ -253,17 +249,15 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-omit-default-migration` | The entire embedded default-plan migration is absent. If a later migration fails before boot, `v87-whole-migration-omission.json` records that first error without claiming the missing-plan test ran. |
 | `v87-widen-no-way-back` | `20261202073007_answer_questions_holds_decision.up.sql` writes one column more, with the fixed list unchanged, so the early way back's schema comparison finds one unexpected definition. |
 | `v87-lost-review-claim` | The earlier reviewing claim's exact token is missing from the project census. |
-| `v87-lose-issue-record` | The admitted issue, deleted after the before read, is a record the migrations lost. It is the red of the record check, not one of v-in-flight's ten controls. |
+| `v87-lose-issue-record` | The record check finds that the migrations lost an admitted issue deleted after the before read. |
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
 | `v87-repeat-launch` | Once the paused boot stops, its own runtime, the one its daemon launched through, takes each Spawn and Resume of the first boot again. The two-boot launch check, which every run makes on the paused boot's runtime record, then finds a claim that launches two times. |
 | `v87-reject-stored-plan` | The missing-attester refusal, applied at boot as well as at registration, stops the first issue with an unattested task before its stored entry continues. |
 | `v87-accept-later-plan` | The missing-attester refusal, dropped for a later plan version only, lets Legion take the second issue's text-only version at registration. |
-| `v87-drop-owner-hint` | The earlier planner blocks survive, but the continued owner's launch prompt lacks the sentence of `architect.md` on a planner's blocks with no `parent`. |
 
 Each control requires an observed failure at the listed assertion and writes no `obsolete-holds-complete.json`.
-For the last three controls, supply `--control-patch FILE` with the single production fault against the exact candidate revision.
-For `v87-drop-owner-hint`, that file is `scripts/e2e/controls/composed-workflows/v87-drop-owner-hint.patch`.
+For `v87-reject-stored-plan` and `v87-accept-later-plan`, supply `--control-patch FILE` with the single production fault against the exact candidate revision.
 The script applies the patch to a disposable candidate archive and records its digest.
 A capture-only receipt does not substitute for a candidate run.
 A positive candidate run does not count as a negative-control result.

@@ -1,0 +1,77 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//packages/envoy/cmd/dispatch:server_variants.bzl", "dispatch_planted_migration_builds")
+load(":analysis.bzl", "refused_test", "variant")
+
+variant(
+    name = "accepted",
+    library = "//bazel/varianttest/program/greeting",
+    program = "//bazel/varianttest/program",
+    tags = ["manual"],
+)
+
+build_test(
+    name = "accepted_test",
+    size = "small",
+    targets = [":accepted"],
+)
+
+variant(
+    name = "linkopts",
+    library = "//bazel/varianttest/program/greeting",
+    program = "//bazel/varianttest/program:program_with_linkopts",
+    tags = ["manual"],
+)
+
+refused_test(
+    name = "linkopts_refused_test",
+    size = "small",
+    message = "gives gc_linkopts = [\"-w\"], which link_variant does not carry over",
+    target_under_test = ":linkopts",
+)
+
+variant(
+    name = "static",
+    library = "//bazel/varianttest/program/greeting",
+    program = "//bazel/varianttest/program:program_static",
+    tags = ["manual"],
+)
+
+refused_test(
+    name = "static_refused_test",
+    size = "small",
+    message = "gives static = \"on\", which link_variant does not carry over",
+    target_under_test = ":static",
+)
+
+variant(
+    name = "own_package",
+    library = "//bazel/varianttest/program:program_lib",
+    program = "//bazel/varianttest/program",
+    tags = ["manual"],
+)
+
+refused_test(
+    name = "own_package_refused_test",
+    size = "small",
+    message = "link_variant changes only a package it imports",
+    target_under_test = ":own_package",
+)
+
+dispatch_planted_migration_builds(
+    name = "nested_migration",
+    plants = {"0003_planted.up.sql": "select 3;"},
+    server = "//bazel/varianttest/program",
+    store = "//bazel/varianttest/program/greeting",
+    tags = ["manual"],
+)
+
+refused_test(
+    name = "nested_migration_refused_test",
+    size = "small",
+    message = "migrations/nested/0002_nested.up.sql below it",
+    target_under_test = ":nested_migration",
+)
+
+# keep
+all_files()

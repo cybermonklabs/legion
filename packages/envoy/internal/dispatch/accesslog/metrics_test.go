@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -129,6 +130,11 @@ func (rig observedRig) serve(w http.ResponseWriter, request *http.Request, route
 	HandlerOn(route, handler, rig.clock, nil, nil).ServeHTTP(w, request.WithContext(WithObserver(request.Context(), rig.observer)))
 }
 
+// The state table of the request series (envoy_dispatch_http_request_duration_seconds): each
+// answered request is observed once, a reply at the end of its last write and a response that
+// streams at its first byte, before it ends, on the clock its line reads; the labels stay
+// bounded. Every moment is one the row moves the fake clock to, and a streaming row holds its
+// handler on a barrier while it reads the series, so nothing here sleeps.
 func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	t.Run("a reply is timed to the end of its last write, not to its handler's return", func(t *testing.T) {
 		rig := newObservedRig()
@@ -136,7 +142,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 		rig.serve(w, httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(w http.ResponseWriter, _ *http.Request) {
 			rig.clock.Advance(30 * time.Millisecond)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"ok":true}`)) // ends at t+40 ms
+			_, _ = w.Write([]byte(`{"ok":true}`))
 			rig.clock.Advance(10 * time.Millisecond)
 		})
 		requireObserved(t, rig.registry, http.MethodGet, "/r", "2xx", 0.04)
@@ -191,6 +197,26 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		})
 		requireObserved(t, rig.registry, http.MethodGet, "/r", "4xx", 0.075)
+	})
+	t.Run("a panic after its client closed stays a 4xx rather than a server fault", func(t *testing.T) {
+		rig := newObservedRig()
+		closed, cancel := context.WithCancel(context.Background())
+		cancel()
+		func() {
+			defer func() { _ = recover() }()
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", func(w http.ResponseWriter, _ *http.Request) {
+				rig.clock.Advance(75 * time.Millisecond)
+				if !ClosedByClient(w, context.Canceled) {
+					t.Errorf("the closed request did not read as closed by its client")
+				}
+				w.WriteHeader(http.StatusInternalServerError)
+				panic(http.ErrAbortHandler)
+			})
+		}()
+		requireObserved(t, rig.registry, http.MethodGet, "/r", "4xx", 0.075)
+		if _, found := requestSeries(t, rig.registry, http.MethodGet, "/r", "5xx"); found {
+			t.Fatalf("the client-closed request was observed as a server fault:\n%s", rig.registry.Text(RequestDurationMetric))
+		}
 	})
 	t.Run("an event stream is timed to its first flush, before it ends", func(t *testing.T) {
 		rig := newObservedRig()
@@ -338,6 +364,8 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 }
 
+// Once a method, route and status class has a series, observing another request in it allocates
+// nothing, so timing a request adds no allocation to the request.
 func TestAWarmObservationAllocatesNothing(t *testing.T) {
 	observer := NewObserver(metrics.New(), []string{http.MethodGet})
 	observer.observe(http.MethodGet, "/r", http.StatusOK, time.Millisecond)
@@ -347,6 +375,9 @@ func TestAWarmObservationAllocatesNothing(t *testing.T) {
 	}
 }
 
+// Once a method, route and status class has a series, observing another request in it takes no
+// lock of the observer's: it returns while another goroutine holds the observer's lock, as the
+// first request of a new series does while it adds that series.
 func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	registry := metrics.New()
 	observer := NewObserver(registry, []string{http.MethodGet})
@@ -368,6 +399,10 @@ func TestAWarmObservationDoesNotWaitOnTheObserversLock(t *testing.T) {
 	}
 }
 
+// The first observations of several series at once each make their own series, and every
+// observation is counted: the goroutines race on the snapshot, and one that copies the snapshot
+// while another stores its own must not drop either series. Some observe one key together, so
+// the row also covers two first observations of one series.
 func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 	registry := metrics.New()
 	observer := NewObserver(registry, []string{http.MethodGet})
@@ -398,6 +433,9 @@ func TestFirstObservationsAtOnceKeepEverySeriesAndItsCount(t *testing.T) {
 	}
 }
 
+// Mount is safe beside concurrent observations: every request is counted once, under OtherMethod
+// or under its own method, and one observed after Mount returns is under its own method. Under
+// -race, a Mount that mutates a published set is reported.
 func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
@@ -434,6 +472,9 @@ func TestMountWhileRequestsAreObservedCountsEveryRequest(t *testing.T) {
 	}
 }
 
+// A handler can write any status net/http takes, 100 to 999, and each is labelled one of the five
+// classes: a status of 600 and above, which no standard names, is 5xx, so no status a handler
+// writes adds a code label of its own.
 func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 	for status := 100; status <= 999; status++ {
 		want := "5xx"
@@ -444,4 +485,163 @@ func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 			t.Errorf("status %d is labelled %q, want %q", status, got, want)
 		}
 	}
+}
+
+func prioritiesSeries(t *testing.T, registry *metrics.Registry, api, form, code string) (accesslogtest.Series, bool) {
+	t.Helper()
+	return accesslogtest.HistogramSeries(t, string(registry.Text(PrioritiesRequestDurationMetric)),
+		PrioritiesRequestDurationMetric, `{api="`+api+`",form="`+form+`",code="`+code+`"}`)
+}
+
+func requirePrioritiesObserved(t *testing.T, registry *metrics.Registry, api, form, code string, seconds float64) {
+	t.Helper()
+	series, found := prioritiesSeries(t, registry, api, form, code)
+	if !found || series.Count != 1 || math.Abs(series.Sum-seconds) > 1e-9 {
+		t.Fatalf("%s %s %s: series found %v with count %d and sum %g, want one observation of %g s\n%s",
+			api, form, code, found, series.Count, series.Sum, seconds, registry.Text(PrioritiesRequestDurationMetric))
+	}
+}
+
+func TestAPrioritiesReadThatFailsIsTimedUnderItsForm(t *testing.T) {
+	rig := newObservedRig()
+	const route = "/api/v2/priorities"
+	w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
+	rig.serve(w, httptest.NewRequest(http.MethodGet, route+"?limit=0", nil), route, func(w http.ResponseWriter, r *http.Request) {
+		NotePrioritiesForm(r.Context(), PrioritiesV2, PrioritiesSummary)
+		rig.clock.Advance(20 * time.Millisecond)
+		http.Error(w, "could not read priorities", http.StatusServiceUnavailable)
+		rig.clock.Advance(time.Second)
+	})
+	requirePrioritiesObserved(t, rig.registry, "v2", "summary", "5xx", 0.03)
+}
+
+func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
+	read := func(handler http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			NotePrioritiesForm(r.Context(), PrioritiesV1, PrioritiesFull)
+			handler(w, r)
+		}
+	}
+	t.Run("a reply is timed to the end of its last write, not to its handler's return", func(t *testing.T) {
+		rig := newObservedRig()
+		w := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock, per: 10 * time.Millisecond}
+		rig.serve(w, httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(30 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			rig.clock.Advance(10 * time.Millisecond)
+		}))
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+	})
+	t.Run("a 304 with no body is timed to its header", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(20 * time.Millisecond)
+			w.WriteHeader(http.StatusNotModified)
+			rig.clock.Advance(10 * time.Millisecond)
+		}))
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "3xx", 0.02)
+	})
+	t.Run("a handler that wrote nothing is timed to its return", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(http.ResponseWriter, *http.Request) {
+			rig.clock.Advance(40 * time.Millisecond)
+		}))
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+	})
+	t.Run("a write before its handler noted its form is not timed, so the read is timed to its return", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(w http.ResponseWriter, r *http.Request) {
+			rig.clock.Advance(10 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+			NotePrioritiesForm(r.Context(), PrioritiesV1, PrioritiesFull)
+			rig.clock.Advance(30 * time.Millisecond)
+		})
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "2xx", 0.04)
+	})
+	t.Run("a 404 is a 4xx", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(5 * time.Millisecond)
+			http.Error(w, "no", http.StatusNotFound)
+		}))
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "4xx", 0.005)
+	})
+	t.Run("a panic is a 5xx whatever its handler wrote", func(t *testing.T) {
+		rig := newObservedRig()
+		func() {
+			defer func() { _ = recover() }()
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				rig.clock.Advance(25 * time.Millisecond)
+				panic(http.ErrAbortHandler)
+			}))
+		}()
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "5xx", 0)
+		if _, found := prioritiesSeries(t, rig.registry, "v1", "full", "2xx"); found {
+			t.Fatalf("the panicked request was observed under 2xx too:\n%s", rig.registry.Text(PrioritiesRequestDurationMetric))
+		}
+	})
+	t.Run("a request its client closed is a 4xx, as its line's 499", func(t *testing.T) {
+		rig := newObservedRig()
+		closed, cancel := context.WithCancel(context.Background())
+		cancel()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil).WithContext(closed), "/r", read(func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(75 * time.Millisecond)
+			if !ClosedByClient(w, context.Canceled) {
+				t.Errorf("the closed request did not read as closed by its client")
+			}
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		requirePrioritiesObserved(t, rig.registry, "v1", "full", "4xx", 0.075)
+	})
+	t.Run("each form is observed under its own labels", func(t *testing.T) {
+		rig := newObservedRig()
+		forms := []struct {
+			api       prioritiesAPI
+			form      PrioritiesForm
+			apiLabel  string
+			formLabel string
+		}{
+			{PrioritiesV1, PrioritiesFull, "v1", "full"},
+			{PrioritiesV1, PrioritiesSummary, "v1", "summary"},
+			{PrioritiesV2, PrioritiesFull, "v2", "full"},
+			{PrioritiesV2, PrioritiesSummary, "v2", "summary"},
+		}
+		for i, noted := range forms {
+			rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", func(_ http.ResponseWriter, r *http.Request) {
+				NotePrioritiesForm(r.Context(), noted.api, noted.form)
+				rig.clock.Advance(time.Duration(i+1) * time.Millisecond)
+			})
+		}
+		for i, noted := range forms {
+			requirePrioritiesObserved(t, rig.registry, noted.apiLabel, noted.formLabel, "2xx", float64(i+1)/1000)
+		}
+	})
+	t.Run("a read of 300 ms is counted at the 300 ms bound, the read's limit", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil), "/r", read(func(http.ResponseWriter, *http.Request) {
+			rig.clock.Advance(300 * time.Millisecond)
+		}))
+		text := string(rig.registry.Text(PrioritiesRequestDurationMetric))
+		for _, want := range []string{
+			PrioritiesRequestDurationMetric + `_bucket{api="v1",form="full",code="2xx",le="0.25"} 0`,
+			PrioritiesRequestDurationMetric + `_bucket{api="v1",form="full",code="2xx",le="0.3"} 1`,
+		} {
+			if !strings.Contains(text, want+"\n") {
+				t.Errorf("the series lacks %q:\n%s", want, text)
+			}
+		}
+	})
+	t.Run("a request whose handler noted no form is not observed", func(t *testing.T) {
+		rig := newObservedRig()
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil), "/api/v1/whoami", func(w http.ResponseWriter, _ *http.Request) {
+			rig.clock.Advance(time.Millisecond)
+			_, _ = w.Write([]byte("{}"))
+		})
+		if text := string(rig.registry.Text(PrioritiesRequestDurationMetric)); strings.Contains(text, "_count") {
+			t.Fatalf("a request that noted no form was observed:\n%s", text)
+		}
+	})
 }

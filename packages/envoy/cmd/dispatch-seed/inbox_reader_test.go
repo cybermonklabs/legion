@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -15,14 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// TestInboxReaderSeedsAHeavyReadersInbox seeds the expert-press profile at --scale 0.001 with
+// --inbox-reader, and reads the reader's Inbox with the one read: 50 open asks of each type wait
+// on the reader, 600 threads are in the Inbox (80 unread), 40 agent conversations (10 unread),
+// and the reader's 1,000 dismissed threads and 300 answered asks are in no entry.
 func TestInboxReaderSeedsAHeavyReadersInbox(t *testing.T) {
 	t.Parallel()
 	const reader = "inbox-reader@example.com"
 	ctx := t.Context()
 	database := storetest.Open(t)
+	output := seedOutputFile(t, 1)
 	var stdout, stderr bytes.Buffer
 	if code := run(ctx, []string{"--database-url", databaseURLOf(t, database), "--profile", "expert-press",
-		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, &stdout, &stderr); code != 0 {
+		"--scale", "0.001", "--no-migrate", "--inbox-reader", reader}, io.MultiWriter(&stdout, output), &stderr); code != 0 {
 		t.Fatalf("seed exited %d: %s\n%s", code, stderr.String(), stdout.String())
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into people (email, member_kind) values ($1, 'full')`, reader); err != nil {

@@ -1,6 +1,5 @@
 """Extract the renderer that drew the visual baselines without starting a container."""
 
-
 def _visual_runtime_impl(ctx):
     output = ctx.actions.declare_file(ctx.label.name + ".tar")
     ctx.actions.run_shell(
@@ -20,5 +19,5 @@ visual_runtime = rule(
         "image": attr.label(allow_single_file = True, mandatory = True),
         "_extract": attr.label(default = ":e2e/visual-runtime.py", allow_single_file = True),
     },
-    doc = "Extracts Chromium, fonts and font libraries from the pinned Playwright image.",
+    doc = "Extracts Chromium, its browser libraries and fonts from the pinned Playwright image.",
 )

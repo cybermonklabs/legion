@@ -31,8 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const scratchAgentKeyLogin = "agent-token"
-
 const expireScratchKey = `update request_keys set created_at = now() - interval '25 hours'
 	where login = $1 and idempotency_key = $2`
 
@@ -55,7 +53,7 @@ func readScratchKey(ctx context.Context, database, key string) (scratchKeyRow, e
 	var row scratchKeyRow
 	var status *int
 	if err := conn.QueryRow(ctx, `select status, committed_at is not null, created_at < now() - interval '24 hours'
-		from request_keys where login = $1 and idempotency_key = $2`, scratchAgentKeyLogin, key).Scan(&status, &row.committed, &row.expired); err != nil {
+		from request_keys where login = $1 and idempotency_key = $2`, scratchBrokerOperator, key).Scan(&status, &row.committed, &row.expired); err != nil {
 		return scratchKeyRow{}, fmt.Errorf("read the row of the key %s: %w", key, err)
 	}
 	if status != nil {
@@ -70,7 +68,7 @@ func updateScratchKey(ctx context.Context, database, statement, key string) (int
 		return 0, fmt.Errorf("connect to Dispatch's database: %w", err)
 	}
 	defer conn.Close(ctx)
-	tag, err := conn.Exec(ctx, statement, scratchAgentKeyLogin, key)
+	tag, err := conn.Exec(ctx, statement, scratchBrokerOperator, key)
 	if err != nil {
 		return 0, fmt.Errorf("update the row of the key %s: %w", key, err)
 	}
@@ -390,11 +388,38 @@ func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispa
 	if len(d.sent) != 1 || !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
 		return written, err
 	}
-	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
-		return written, err
+	marked, markErr := updateScratchKey(ctx, d.database, `update request_keys set committed_at = coalesce(committed_at, now())
+		where login = $1 and idempotency_key = $2 and status = 409`, write.Key)
+	if markErr != nil {
+		d.lostErr = markErr
+		return written, markErr
 	}
-	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil || d.lost != 1 {
-		return written, err
+	if marked != 1 {
+		d.lostErr = fmt.Errorf("mark the close's key committed: %d rows, want exactly its one saved 409", marked)
+		return written, d.lostErr
+	}
+	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
+		return written, d.lostErr
+	}
+	if d.kept.status != http.StatusConflict || !d.kept.committed || d.kept.expired {
+		d.lostErr = fmt.Errorf("the close's key before losing its answer = %+v, want a committed, unexpired key with its saved 409", d.kept)
+		return written, d.lostErr
+	}
+	shown, readErr := d.Client.IssueRow(ctx, write.Issue)
+	if readErr != nil {
+		d.lostErr = readErr
+		return written, readErr
+	}
+	if shown.Status != "in_progress" || shown.LastSeq <= write.Sequence {
+		d.lostErr = fmt.Errorf("the issue before losing the close's answer = %+v, want in_progress past %d by the settlement alone", shown, write.Sequence)
+		return written, d.lostErr
+	}
+	if d.lost, d.lostErr = updateScratchKey(ctx, d.database, loseScratchAnswer, write.Key); d.lostErr != nil {
+		return written, d.lostErr
+	}
+	if d.lost != 1 {
+		d.lostErr = fmt.Errorf("lose the close's saved answer: %d rows, want exactly its one committed key", d.lost)
+		return written, d.lostErr
 	}
 	return dispatch.Issue{}, errCloseAnswerLost
 }
@@ -485,7 +510,7 @@ func newKeyCommittedRig(t *testing.T) (*causalRig, string) {
 			pending, mnwRoot, asks)
 	}
 	seq := d.patch(mnwRoot, map[string]any{"status": "in_progress", "labels": []string{"legion"}})
-	client := dispatch.New(server.base, api.DaemonAPIVersion(), dispatch.BearerTransport(server.token, nil))
+	client := dispatch.New(server.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, mnwProject, nil))
 	shown, err := client.IssueRow(context.Background(), mnwRoot)
 	if err != nil || shown.LastSeq != seq || shown.Status != "in_progress" {
 		t.Fatalf("Dispatch's %s after the person's move = %+v, %v; want in_progress at %d", mnwRoot, shown, err, seq)
@@ -520,7 +545,7 @@ func newAdmittedCloseRootRig(t *testing.T, d *mnwDispatch, client *dispatch.HTTP
 	sup, _ := newOutboxSupervisor(t, mnwToken, t.TempDir())
 	machine, _, err := createPinnedForTest(t, sup, r.ctx, supervise.Claim{Token: owner, Project: mnwToken, Tree: root, Issue: root,
 		Role: claim.RoleArchitect, State: supervise.StateReady, Session: "ses-key-committed-owner",
-		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()}, "")
+		CapabilityHash: []byte("key-committed-owner-capability"), PluginContract: api.DaemonAPIVersion()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,6 +724,10 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 
 	answer := closeRoot()
 	sent, kept, lost, lostErr := remote.outcome()
+	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
+		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the saved 409 explicitly marked committed by the fixture, then its answer lost",
+			kept, lost, lostErr)
+	}
 	if answer.Code != http.StatusBadGateway || failureOf(t, answer).Code != "DISPATCH_FAILED" {
 		t.Fatalf("the close whose key Dispatch answered KEY_COMMITTED = %d %s after the requests %+v; want 502 DISPATCH_FAILED: its status uncertain",
 			answer.Code, answer.Body, sent)
@@ -714,10 +743,6 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 	var refusal *dispatch.Error
 	if !errors.As(first.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
 		t.Fatalf("Dispatch's first answer to the close = %v, want its fresh ISSUE_CHANGED", first.err)
-	}
-	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
-		t.Fatalf("the first request's key row = %+v, lost %d rows, %v; want the 409 kept beside the commit its own settlement marked, then its answer lost",
-			kept, lost, lostErr)
 	}
 	var committed *dispatch.Error
 	if !errors.As(retried.err, &committed) || committed.Code != dispatch.IdempotencyKeyCommitted || !committed.Echoed ||

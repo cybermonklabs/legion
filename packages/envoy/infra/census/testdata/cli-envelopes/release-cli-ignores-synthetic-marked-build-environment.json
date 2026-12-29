@@ -1,0 +1,1 @@
+{"schemaVersion":1,"runId":"9007199254740993","attempt":"2","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reading":null,"reason":{"code":"server_build","message":"server hub-2 build 2.15.4 at commit abc1234 does not carry fix-closed-client-teardown"}}

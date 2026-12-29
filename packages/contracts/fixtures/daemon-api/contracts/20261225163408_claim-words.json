@@ -1,0 +1,131 @@
+{
+  "answers": [
+    {
+      "answer": "agent-action",
+      "addValues": {
+        "state": [
+          "failed to start",
+          "running",
+          "starting"
+        ]
+      }
+    },
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "architect.inTurn",
+        "claims.*.claim.inTurn",
+        "workers.*.claim.inTurn"
+      ],
+      "addValues": {
+        "architect.state": [
+          "failed to start",
+          "running",
+          "starting"
+        ],
+        "claims.*.claim.state": [
+          "failed to start",
+          "running",
+          "starting"
+        ],
+        "workers.*.claim.state": [
+          "failed to start",
+          "running",
+          "starting"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.architect.inTurn",
+        "issues.*.claims.*.claim.inTurn",
+        "issues.*.workers.*.claim.inTurn"
+      ],
+      "addValues": {
+        "issues.*.architect.state": [
+          "failed to start",
+          "running",
+          "starting"
+        ],
+        "issues.*.claims.*.claim.state": [
+          "failed to start",
+          "running",
+          "starting"
+        ],
+        "issues.*.workers.*.claim.state": [
+          "failed to start",
+          "running",
+          "starting"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.architect.state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "architect.state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    },
+    {
+      "answer": "agent-action",
+      "keyPath": "state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.claims.*.claim.state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "claims.*.claim.state",
+      "values": [
+        "failed to start",
+        "running",
+        "starting"
+      ]
+    }
+  ]
+}

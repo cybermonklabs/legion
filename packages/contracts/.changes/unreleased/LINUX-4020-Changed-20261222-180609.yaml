@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The reading list's `agent-turn-reasoning` row names
-  `packages/dispatch/web/src/features/agent-view/reasoning-body.tsx`, the file that now mounts the
-  renderer for a live turn's reasoning.
-time: 2026-12-22T18:06:09Z
-custom:
-  Issue: LINUX-4020

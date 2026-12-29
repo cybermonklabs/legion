@@ -8,10 +8,6 @@ set -euo pipefail
 case $PORT in
   "" | *[!0-9]*) echo "pg_server.sh: PORT=$PORT is no port number" >&2; exit 2 ;;
 esac
-scram_iterations=${SCRAM_ITERATIONS:-1}
-case $scram_iterations in
-  "" | *[!0-9]*) echo "pg_server.sh: SCRAM_ITERATIONS=$scram_iterations is no count of iterations" >&2; exit 2 ;;
-esac
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:-}}
 if [ -z "$runfiles" ]; then
   echo "pg_server.sh: neither RUNFILES_DIR nor TEST_SRCDIR is set, so the archive is not found" >&2
@@ -32,14 +28,9 @@ for locale in en_US.utf8 en_US.UTF8 en_US.UTF-8 C.utf8 C.UTF8 C.UTF-8; do
   done
 done
 data=$TEST_TMPDIR/pg-$PORT
-locale_bin="$TEST_TMPDIR/pg-$PORT-locale-bin"
-mkdir -p "$locale_bin"
-rm -f -- "$locale_bin/locale"
-printf '%s\n' '#!/bin/sh' \
-  '[ "$#" -eq 1 ] && [ "$1" = "-a" ] || exit 2' \
-  "printf '%s\\n' C C.utf8 en_US.utf8 POSIX" >"$locale_bin/locale"
-chmod 0555 "$locale_bin/locale"
-if [ "$("$locale_bin/locale" -a)" != "$(printf '%s\n' C C.utf8 en_US.utf8 POSIX)" ]; then
+# initdb asks for the locales from inside its data directory, so a relative directory would give the machine's.
+locale_bin=$(cd -- "$(dirname -- "$0")" && pwd)/bin
+if [ ! -x "$locale_bin/locale" ]; then
   echo "pg_server.sh: cannot enumerate the pinned locales" >&2
   exit 1
 fi
@@ -71,18 +62,45 @@ timing() {
 }
 
 rm -rf -- "$data" "$data.started" "$data.timed"
-printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
-if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
-  -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
-  echo "pg_server.sh: initdb failed; its output is above, or in $log" >&2
-  if [ "$log" != /dev/stderr ]; then
-    tail -n 20 -- "$log" >&2
+if [ -n "${PG_SNAPSHOT_ARCHIVE:-}" ]; then
+  mkdir -m 0700 -- "$data"
+  "$runfiles/${PG_SNAPSHOT_TAR:?pg_server.sh: PG_SNAPSHOT_TAR is unset}" -xf "$runfiles/$PG_SNAPSHOT_ARCHIVE" \
+    --no-same-owner -C "$data"
+  timing snapshot_restore "$began"
+  # PostgreSQL would start, and then refuse each clone of the template.
+  made_with=$(cat -- "$data/made-with-libc")
+  here=$(LC_ALL=C getconf GNU_LIBC_VERSION)
+  if [ "$made_with" != "$here" ]; then
+    echo "pg_server.sh: the prepared database was made with $made_with, but this machine has $here, so PostgreSQL refuses to clone it: build the archive and run its tests on machines with one version (bazel/remote/README.md)" >&2
+    exit 1
   fi
-  exit 1
+  # Every copy has the archive's system identifier, so testdb's connection slots go by the directory too.
+  set -- -c "legion_test.snapshot_data_directory=$data" "$@"
+else
+  printf 'ci\n' >"$data.pwfile"
+  if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
+    --auth-host=scram-sha-256 -c dynamic_shared_memory_type=mmap \
+    -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
+    echo "pg_server.sh: initdb failed; its output is above, or in ${log##*/}" >&2
+    if [ "$log" != /dev/stderr ]; then
+      tail -n 20 -- "$log" >&2
+    fi
+    exit 1
+  fi
+  timing initdb "$began"
 fi
-timing initdb "$began"
+
+if [ -n "${INIT_SQL:-}" ]; then
+  if ! "$bin/postgres" --single -D "$data" -c exit_on_error=on -c fsync=off template1 \
+    <"$runfiles/$INIT_SQL" >>"$log" 2>&1; then
+    echo "pg_server.sh: a statement of $INIT_SQL failed; its output is above, or in ${log##*/}" >&2
+    if [ "$log" != /dev/stderr ]; then
+      tail -n 20 -- "$log" >&2
+    fi
+    exit 1
+  fi
+fi
 
 started=$(now_us)
 printf '%s %s\n' "$server" "$started" >"$data.started"

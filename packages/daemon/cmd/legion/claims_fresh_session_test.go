@@ -18,12 +18,12 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	d.ready(architectClaim)
 	const workerClaim = legionclaim.Token("legion-legion-legion-209-implementer")
 	d.succeed(append(append([]string{"spawn"}, d.reach()...), "--tree", "LEGION-208", "--issue", "LEGION-209",
-		"--role", "implementer", "--prompt-file", writeFile(t, "implementer.md", "Implement."))...)
+		"--role", "implementer")...)
 	d.ready(workerClaim)
 
 	stopped := d.succeed(append(append([]string{"stop"}, d.reach()...), "--claim", string(workerClaim))...)
-	if !strings.Contains(stopped, " retired ") {
-		t.Fatalf("stop stdout = %q, want the worker retired", stopped)
+	if !strings.Contains(stopped, " queued ") {
+		t.Fatalf("stop stdout = %q, want the worker queued, its session ended", stopped)
 	}
 	m, ok := d.claimSupervisor.Machine(workerClaim)
 	if !ok {
@@ -41,8 +41,8 @@ func TestClaimsRetryFreshSessionStartsAStoppedClaimInANewSession(t *testing.T) {
 	if want := `{"freshSession":true}`; string(seen.Body) != want {
 		t.Fatalf("retry --fresh-session sent %q, want %q", seen.Body, want)
 	}
-	if !strings.Contains(out, " launching ") {
-		t.Fatalf("retry --fresh-session stdout = %q, want the claim launching again", out)
+	if !strings.Contains(out, " starting ") {
+		t.Fatalf("retry --fresh-session stdout = %q, want the claim starting again", out)
 	}
 	started := runtimeCallsOf(t, d.runtime, "Spawn", spawns+1)
 	if got := len(d.runtime.CallsOf("Resume")); got != resumes {

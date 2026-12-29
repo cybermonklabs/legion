@@ -140,12 +140,12 @@ func TestASetStatusAtASequenceNotTheIssuesLastSeqIsRefusedIssueChanged(t *testin
 			"The status write of LEGION-213 at sequence 7 did not land: 7 is not LEGION-213's last_seq in Dispatch, " +
 				"because LEGION-213 changed after the reading at that sequence or 7 is not a sequence of LEGION-213. " +
 				"Dispatch showed another sequence before the write, or refused the write, so nothing was written. " +
-				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
+				"Read LEGION-213 again (dispatch api --path '/api/v1/issues/LEGION-213?referenced_by_count=none'), decide again, and call with its last_seq."},
 		{"a sequence above the issue's last_seq", 12,
 			"The status write of LEGION-213 at sequence 12 did not land: 12 is not LEGION-213's last_seq in Dispatch, " +
 				"because LEGION-213 changed after the reading at that sequence or 12 is not a sequence of LEGION-213. " +
 				"Dispatch showed another sequence before the write, or refused the write, so nothing was written. " +
-				"Read LEGION-213 again (dispatch api --path /api/v1/issues/LEGION-213), decide again, and call with its last_seq."},
+				"Read LEGION-213 again (dispatch api --path '/api/v1/issues/LEGION-213?referenced_by_count=none'), decide again, and call with its last_seq."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h, _, statuses := statusHarness(t)

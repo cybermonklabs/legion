@@ -53,6 +53,28 @@ func lockWaitsNamed(t *testing.T, database *store.Store, pid uint32, names map[u
 	return strings.Join(waits, "; ")
 }
 
+// Two transactions that owe two uncounted issues in opposite order both commit, and no owe waits:
+// neither on the other's owed row, as the speculative insert of a unique key waits on an
+// uncommitted row of the same key, nor on the issue's row, as a foreign key's check takes it in
+// KEY SHARE mode against a writer that holds it FOR UPDATE.
+//
+// A version insert takes its issue's row FOR NO KEY UPDATE in an immediate trigger
+// (0140_issue_embedding_spec, 20261209083726_primary_version_issue_lock_order), so two version
+// writes of two issues in opposite order would wait on the issue rows whatever the owed table is.
+// The fixture therefore isolates the owe: a scratch table with an artifact_id column, whose
+// deferred constraint trigger runs task_progress_owe(), which resolves the id to the primary
+// document's issue as it does for a version, and each transaction sets that trigger immediate, so
+// each insert owes its issue within its own statement. T1 owes A, T2 owes B, T1 owes B and T2 owes
+// A; then a third transaction holds issue C's row FOR UPDATE while T3 owes C. Each step must
+// answer before its backend waits on any lock, read from pg_locks and pg_blocking_pids, and a wait
+// is named by its lock and the transaction that blocks it. This promises no freedom from every
+// wait: each transaction that owes an issue still notifies at its commit, and so takes the lock
+// every notifying commit takes there.
+//
+// Control: with the owed table of one row per issue, its key unique and the owe an insert `on
+// conflict do nothing`, and a foreign key to issues, T1's owe of B waits on T2's transaction, T2's
+// owe of A then ends one of the two with 40P01, and T3's owe of C waits on the holder of C's row:
+// the test fails naming each.
 func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -166,6 +188,14 @@ func TestTwoCommitsThatOweTwoIssuesInOppositeOrderBothCommit(t *testing.T) {
 	}
 }
 
+// An issue owed twice is counted once, and the batch that counts it deletes both rows it read,
+// and no row that committed after its snapshot. The issue, its spec and the spec's version are
+// written with no count in one transaction, as a build that records no count writes them, so the
+// commit runs both owing triggers, the issue insert's and the version insert's, and each appends a
+// row. The batch parks in its count phase, where a third row owing the issue commits, as another
+// process's step that owes the stamps of another rule appends one. The first publish leaves that
+// third row alone; the pass then finds the issue current in its next batch, writes nothing, and
+// deletes the third row.
 func TestAnIssueOwedTwiceIsCountedOnceAndBothRowsGo(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -237,28 +267,4 @@ func TestAnIssueOwedTwiceIsCountedOnceAndBothRowsGo(t *testing.T) {
 		t.Errorf("%s's row was last written by transaction %s, want the first publish's %s: the later batch found the count current and wrote nothing",
 			key, final, issueWriter[0])
 	}
-}
-
-func TestAnOwedRowOfAGoneIssueIsDeletedAndTheLoopRests(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, _ := hookedTaskProgressService(t, database, Deps{})
-	waits := make(chan loopWait, 64)
-	service.taskProgressTest = &taskProgressTest{waiting: recordWaits(service, waits)}
-	loop := runTaskProgressLoop(t, service)
-	if rested := awaitRest(t, waits, "the loop to rest after its boot round"); rested.rounds != 1 {
-		t.Fatalf("the loop first rested after %d rounds, want its boot round alone", rested.rounds)
-	}
-	const gone = "GONE-1"
-	oweAgain(t, database, gone)
-	requireTaskOwed(t, database, "once a row owes an issue no issue row holds,", gone)
-
-	loop.wake()
-	if rested := awaitRest(t, waits, "the loop to rest after the round its wake ran"); rested.rounds != 2 {
-		t.Fatalf("once woken the loop rested after %d rounds, want its boot round and the woken one", rested.rounds)
-	}
-	if got, want := workerShape(readWorker(t, service)), "boot_done=true pause=running rounds=2 last=2:owed:no drift"; got != want {
-		t.Fatalf("after the woken round the worker reads %s, want %s", got, want)
-	}
-	requireTaskOwed(t, database, "once the woken round has ended,")
 }

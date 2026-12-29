@@ -1,6 +1,28 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/go:srcs.bzl", "go_srcs")
+load("//bazel/images:oci_files.bzl", "oci_file")
 
 # gazelle:build_tags natslive
+
+# keep
+GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
+
+# keep
+POSTGRES = [
+    "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAMissingHoldRowFailsClosed",
+    "TestAPostgresOutageRefusesOnlyWhileItLasts",
+    "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
+]
+
+# keep
+CLUSTER = [
+    "TestTheBarrierIsAStream",
+    "TestTheHeldOperatorGetsTheFullList",
+    "TestThePrepareOperatorRaisesThresholdsAndWritesTheCohort",
+    "TestThePrepareOperatorReadsEveryProtectedStream",
+    "TestTheReleasedOperatorReadsAndBacksUp",
+]
 
 go_library(
     name = "natscallout",
@@ -12,6 +34,7 @@ go_library(
         "holdview.go",
         "hubclock.go",
         "metrics.go",
+        "placement.go",
         "report.go",
         "scope.go",
         "tokens.go",
@@ -34,6 +57,7 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nkeys//:nkeys",
@@ -54,6 +78,8 @@ go_test(
         "deadline_test.go",
         "decide_test.go",
         "deny_test.go",
+        "deps_test.go",
+        "early_family_test.go",
         "expiry_image_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
@@ -62,6 +88,7 @@ go_test(
         "issuers_test.go",
         "jsread_test.go",
         "liveness_test.go",
+        "move_rows_test.go",
         "open_test.go",
         "operator_held_test.go",
         "operator_prepare_test.go",
@@ -69,8 +96,10 @@ go_test(
         "operator_test.go",
         "operator_unknown_test.go",
         "ossv_find_test.go",
+        "placement_test.go",
         "private_projects_test.go",
         "proof_frontier_test.go",
+        "protected_test.go",
         "queue_test.go",
         "redial_test.go",
         "refusal_log_test.go",
@@ -82,9 +111,14 @@ go_test(
         "stream_owners_test.go",
         "tokens_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(GO_LIST + POSTGRES + CLUSTER),
+        "-test.parallel=4",
+    ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":natscallout"],
     race = "on",  # keep
-    services = ["postgres"],  # keep
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/testnats",
@@ -124,7 +158,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -164,7 +204,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -204,7 +250,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -244,7 +296,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -284,7 +342,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -324,7 +388,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -364,7 +434,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -404,7 +480,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -444,7 +526,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -484,7 +572,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -524,7 +618,13 @@ go_test(
             "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
+            "//packages/envoy/natslayout",
+            "//packages/envoy/natslayout/reviewed",
+            "//packages/envoy/testcheckout",
+            "//packages/envoy/testgo",
+            "//packages/envoy/testnatsstream",
             "//packages/envoy/testpool",
+            "//packages/envoy/topology",
             "@com_github_go_jose_go_jose_v4//:go-jose",
             "@com_github_jackc_pgx_v5//:pgx",
             "@com_github_jackc_pgx_v5//pgxpool",
@@ -537,15 +637,77 @@ go_test(
 )
 
 # keep
+go_test_part(
+    name = "natscallout_postgres_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    race = "on",
+    services = ["postgres"],
+)
+
+# keep
+go_test_part(
+    name = "natscallout_cluster_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(CLUSTER),
+        "-test.parallel=%d" % len(CLUSTER),
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_go_list_test",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(GO_LIST),
+    ],
+    data = [
+        ":go_list_go_srcs",
+    ],
+    race = "off",
+    tags = [],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# keep
+go_srcs(
+    name = "go_list_go_srcs",
+    deps = [
+        ":natscallout",
+        "//packages/envoy/natslayout/reviewed",
+    ],
+)
+
+# keep
+oci_file(
+    name = "hub_image_nats_server",
+    image = "@ci_nats_hub",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
+    data = [
+        ":hub_image_nats_server",
+        "//packages/envoy:go.mod",
+    ],
     deadline = 60,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
+    env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     services = [],
     tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    target_compatible_with = ["@platforms//os:linux"],
 )

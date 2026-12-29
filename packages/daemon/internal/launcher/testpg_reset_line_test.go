@@ -119,8 +119,8 @@ func assertNamesTheLargest(t *testing.T, line string, held []pgDiskDatabase, res
 	}
 }
 
-//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest(t *testing.T) {
+	t.Parallel()
 	r := newPGDiskRig(t)
 	held := r.makeDatabasesOfSizes(t, pgDiskNamed+1)
 	rest := r.restSize(t, held)
@@ -132,8 +132,8 @@ func TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest(t *tes
 	}
 }
 
-//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames(t *testing.T) {
+	t.Parallel()
 	r := newPGDiskRig(t)
 	held := r.makeDatabasesOfSizes(t, pgDiskNamed+4)
 	rest := r.restSize(t, held)
@@ -141,8 +141,8 @@ func TestPGDiskTheResetLineLeavesOutNoDatabaseLargerThanOneItNames(t *testing.T)
 	assertNamesTheLargest(t, r.assertReset(t), held, rest)
 }
 
-//nolint:paralleltest // it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 func TestPGDiskTheResetLineReplacesANewlineInADatabaseName(t *testing.T) {
+	t.Parallel()
 	r := newPGDiskRig(t)
 	name := "tpg_one\n" + testPGProgram + ": reset forged"
 	owner := "tpg_owner\n" + testPGProgram + ": reset forged by its owner"

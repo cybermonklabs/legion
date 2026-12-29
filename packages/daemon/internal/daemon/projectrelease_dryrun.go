@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.ProjectReleaseResponse, error) {
@@ -30,14 +29,8 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	run := &releaseRun{bound: startedAt.Add(bound), stop: stop, asked: map[claim.Token]releaseAsk{}}
 	pods, others := r.inventory(run, sandboxes)
 	reads := r.readAll(ctx, run, pods)
-	left := map[string]bool{}
 	for i, pod := range pods {
 		line := &run.result.Sandboxes[pod.line]
-		if pod.class == releaseLeaves {
-			line.Outcome, line.Reason = api.ReleaseLeft, pod.why
-			left[pod.sandbox.Issue] = true
-			continue
-		}
 		if pod.class == releaseReads {
 			held := reads[i]
 			if held.launcher {
@@ -61,10 +54,7 @@ func (r *projectReleaser) dryRun(ctx context.Context, bound time.Duration) (api.
 	}
 	for i := range run.result.Claims {
 		line := &run.result.Claims[i]
-		line.Ended, line.BootStarts = api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease), !bootLeaves[line.Token]
-		if left[line.Issue] {
-			line.Ended, line.BootStarts = api.ReleasedClaimEnd(supervise.SuspendedByOperator), false
-		}
+		line.Ended, line.BootStarts = api.ReleasedClaimStopped, !bootLeaves[line.Token]
 	}
 	finished := r.now().UTC()
 	return api.ProjectReleaseResponse{DryRun: true, StartedAt: startedAt, BoundAt: run.bound, Bound: bound.String(),

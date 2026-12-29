@@ -1,4 +1,7 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
 
 # The rows whose bound is on time, which run alone (exclusive-if-local) so nothing else loads their machine.
 # keep
@@ -59,6 +62,7 @@ go_test(
         "coverage_oracle_test.go",
         "coverage_rows_test.go",
         "coverage_scale_test.go",
+        "coverage_sources_hooks_test.go",
         "coverage_sources_test.go",
         "coverage_stale_statistics_test.go",
         "coverage_test.go",
@@ -78,6 +82,7 @@ go_test(
         "-test.skip",
         anchored(ALONE + MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
     data = glob(["testdata/**"]) + [
         "//:files_docs_all",  # keep
         "//docs/site:all_files",  # keep
@@ -92,7 +97,7 @@ go_test(
     ],
     package_test_files = False,  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -115,7 +120,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_test.tsv",
 )
 
 # keep
@@ -127,6 +131,7 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
     data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],
     deadline = 600,
     package_test_files = False,
@@ -135,28 +140,13 @@ go_test_part(
         "cpu:16",
         "exclusive-if-local",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_alone_test.tsv",
 )
 
-# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
 # keep
-go_test_part(
-    name = "embedqueue_measurements_test",
+go_test_by_hand(
+    name = "embedqueue_measurements",
     of = "embedqueue_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    env_inherit = [
-        "COVERAGE_SCALE_SERVE",
-        "DISPATCH_COVERAGE_SCALES",
-        "DISPATCH_COVERAGE_SCALE_URL",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
+    tests = MEASUREMENTS,
 )
 
 # Files the tests of other packages read, each named in the data of that test.

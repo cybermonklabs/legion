@@ -190,7 +190,7 @@ func (r *fleetRig) tick() {
 			claims[i].Locator = nil
 		}
 	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+	r.s.reconcilePodUpdates(r.ctx, withPodsAwaited(r.t, claims))
 }
 
 func (r *fleetRig) podless(issue string) {
@@ -492,9 +492,8 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 			r.t.Errorf("the round queued the Dispatch status %q for %s; it parks no issue", status, issue)
 		}
 		architect := r.claimOf(issue, claim.RoleArchitect)
-		if architect.State == supervise.StateSuspended || architect.SuspendedBy != "" || architect.SuspensionHeld {
-			r.t.Errorf("%s's architect is %s, suspended by %q (held %t); the round suspends no root",
-				issue, architect.State, architect.SuspendedBy, architect.SuspensionHeld)
+		if architect.State == supervise.StateQueued {
+			r.t.Errorf("%s's architect is %s; the round ends no root's session", issue, architect.State)
 		}
 	}
 }

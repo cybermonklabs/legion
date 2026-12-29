@@ -155,9 +155,9 @@ func goingContextFrom(input *goingContextInput) (*goingrun.Context, error) {
 }
 
 func (s *server) createGoingRun(w http.ResponseWriter, r *http.Request) {
-	grant, err := s.goingGrantOf(r)
+	grant, err := grantedRun(r)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if _, ok := s.actingPerson(w, r); !ok {
@@ -266,12 +266,20 @@ func (s *server) callGoingRun(w http.ResponseWriter, r *http.Request) (string, m
 	if !ok {
 		return "", model.Actor{}, false
 	}
+	id, ok := parseGoingRunID(w, r)
+	if !ok {
+		return "", model.Actor{}, false
+	}
+	return id, caller, true
+}
+
+func parseGoingRunID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	parsed, err := uuid.Parse(r.PathValue("id"))
 	if err != nil {
 		writeGoingRunNotFound(w, r)
-		return "", model.Actor{}, false
+		return "", false
 	}
-	return parsed.String(), caller, true
+	return parsed.String(), true
 }
 
 func (s *server) getGoingRun(w http.ResponseWriter, r *http.Request) {
