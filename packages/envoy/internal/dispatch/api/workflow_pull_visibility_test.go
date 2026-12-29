@@ -253,6 +253,17 @@ func TestWorkflowPullVisibilityOnlyTheLaunchConfirmationKeepsTheDaemonsPull(t *t
 	if !confirmed.HiddenFromProject {
 		t.Fatalf("the confirmation does not say that others may not see its pull: %+v", confirmed)
 	}
+	repeat := func(status int) *httptest.ResponseRecorder {
+		t.Helper()
+		return wantStatus(t, "repeat the confirmation", f.call(t, http.MethodPut, launch+durableReportBind, f.daemon, binding), status)
+	}
+	if again := decodeBody[report.Confirmation](t, repeat(http.StatusOK)); !reflect.DeepEqual(again, confirmed) {
+		t.Fatalf("the repeated confirmation = %+v, want %+v", again, confirmed)
+	}
+	const setAttempt = `update workflow_task_slots set attempt = $2::uuid where issue_key = $1 and task_key = 'default/work'`
+	seedExec(t, f.database, "end the attempt's custody", setAttempt, f.issue.Key, nil)
+	repeat(http.StatusConflict)
+	seedExec(t, f.database, "give the attempt its task back", setAttempt, f.issue.Key, attempt)
 	f.reportFor(t, attempt, binding["binding_id"].(string), worker, report.Facts{Summary: "Own words", Commit: taskWorkflowHead, Body: "{}"})
 	retired := decodeBody[report.Retirement](t, wantStatus(t, "retire the reported launch", f.call(t, http.MethodDelete, launch, f.daemon, nil), http.StatusOK))
 	if retired.Receipt == nil || retired.Receipt.Summary != "Own words" || retired.Receipt.PullRequest != nil || retired.Receipt.Commit != "" {
@@ -321,23 +332,27 @@ func TestWorkflowPullVisibilityALaunchOnAHiddenPullIsRefusedAsOnAnUnknownOne(t *
 
 func TestWorkflowPullVisibilityARepeatedLaunchIsRefusedOnceSomethingIsHidden(t *testing.T) {
 	const unknown = 999999
-	repeat := func(number int) (code int, body string) {
-		f := newTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
-		attempt := f.take(t, "work", f.team)
-		worker := f.worker(t, "session-repeated-launch")
-		binding := map[string]any{"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
-			"repository": settlementRepo, "pull_request": number, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}
-		launch := "/runs/" + attempt + "/launches/1" + durableReportBind
-		wantStatus(t, "launch while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
-		wantStatus(t, "repeat it while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
-		f.hidePull(t, settlementRepo, settlementPull, false)
-		answer := f.call(t, http.MethodPut, launch, f.daemon, binding)
-		return answer.Code, answer.Body.String()
-	}
-	hiddenCode, hiddenBody := repeat(settlementPull)
-	absentCode, absentBody := repeat(unknown)
-	if hiddenCode != http.StatusConflict || hiddenCode != absentCode || hiddenBody != absentBody {
-		t.Fatalf("the hidden pull answers %d %s, the unknown one %d %s", hiddenCode, hiddenBody, absentCode, absentBody)
+	for name, task := range tasksWithoutAPull {
+		t.Run(name, func(t *testing.T) {
+			repeat := func(number int) (code int, body string) {
+				f := newTaskSettlementFixture(t, task)
+				attempt := f.take(t, "work", f.team)
+				worker := f.worker(t, "session-repeated-launch")
+				binding := map[string]any{"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
+					"repository": settlementRepo, "pull_request": number, "revision": taskWorkflowHead, "readiness_revision": f.launchRevision(t, attempt)}
+				launch := "/runs/" + attempt + "/launches/1" + durableReportBind
+				wantStatus(t, "launch while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
+				wantStatus(t, "repeat it while nothing is hidden", f.call(t, http.MethodPut, launch, f.daemon, binding), http.StatusOK)
+				f.hidePull(t, settlementRepo, settlementPull, false)
+				answer := f.call(t, http.MethodPut, launch, f.daemon, binding)
+				return answer.Code, answer.Body.String()
+			}
+			hiddenCode, hiddenBody := repeat(settlementPull)
+			absentCode, absentBody := repeat(unknown)
+			if hiddenCode != http.StatusConflict || hiddenCode != absentCode || hiddenBody != absentBody {
+				t.Fatalf("the hidden pull answers %d %s, the unknown one %d %s", hiddenCode, hiddenBody, absentCode, absentBody)
+			}
+		})
 	}
 }
 
@@ -391,6 +406,21 @@ func TestWorkflowPullVisibilityAPreparedLaunchGoesOnBeforeItsPullIsRead(t *testi
 		f.launchCount(t, 1)
 		f.observePull(t, preparedFixtureRepo, preparedFixtureHead, "open", &f.issue.Key, true)
 		confirm(t, f, "2", f.binding(t), http.StatusOK)
+	})
+	t.Run("something is hidden after the first confirmation", func(t *testing.T) {
+		f := newPreparedPlacementFixture(t)
+		f.importWorkflow(t, 1)
+		binding := f.binding(t)
+		if first := decodeBody[report.Confirmation](t, confirm(t, f, "1", binding, http.StatusOK)); first.HiddenFromProject {
+			t.Fatalf("the confirmation is marked hidden while nothing is: %+v", first)
+		}
+		f.hidePull(t, preparedFixtureRepo, preparedPlacementNumber, false)
+		binding.Session = f.worker(t, "session-prepared-repeat").Token
+		repeated := decodeBody[report.Confirmation](t, confirm(t, f, "1", binding, http.StatusOK))
+		if repeated.Placement == nil || *repeated.Placement != f.want || !repeated.HiddenFromProject {
+			t.Fatalf("the repeated confirmation = %+v, want %+v marked hidden", repeated, f.want)
+		}
+		f.launchCount(t, 1)
 	})
 	t.Run("the repository is hidden", func(t *testing.T) {
 		f := newPreparedPlacementFixture(t)
