@@ -62,9 +62,11 @@ func nativeBuild(times string) cmdtest.Command {
 	}
 }
 
-func pathBuild(fromPathLasts string) cmdtest.Command {
-	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
-		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
+func pathBuild(fromPathLasts string) cmdtest.Command { return timedBuild("5s", "2s", fromPathLasts) }
+
+func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
+	return nativeBuild(" -X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=" + login +
+		" -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=" + reserve +
 		" -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=" + fromPathLasts)
 }
 
@@ -513,6 +515,11 @@ func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Clie
 
 func (p pathSession) program(t *testing.T, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
 	t.Helper()
+	return p.programAt(t, p.hub, client, options...)
+}
+
+func (p pathSession) programAt(t *testing.T, hub string, client *cipherclient.Client, options ...nats.Option) *nats.Conn {
+	t.Helper()
 	option, keeper := natscred.Session(client)
 	keptOnceIn := func(o *nats.Options) error {
 		connected := o.ConnectedCB
@@ -526,7 +533,7 @@ func (p pathSession) program(t *testing.T, client *cipherclient.Client, options 
 	}
 	options = append(options, nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second), keptOnceIn, option)
 	return p.letIn(t, func() (*nats.Conn, error) {
-		conn, err := nats.Connect(p.hub, options...)
+		conn, err := nats.Connect(hub, options...)
 		if err != nil {
 			keeper.Failed(err)
 		}
