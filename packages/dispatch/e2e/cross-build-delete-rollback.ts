@@ -132,8 +132,9 @@ function expectS1MergeVersions(missingInRelease: readonly string[]): void {
     "723e5a6f5a7f9e100793148c50355ecf8657618c"
   );
   const sha256 = createHash("sha256").update(readFileSync(binary)).digest("hex");
-  const builtDigest = readFileSync(join(dirname(binary), "SHA256"), "utf8").trim();
-  expect(sha256, "the versions control uses the archived executable").toBe(builtDigest);
+  expect(sha256, "the versions control uses the independently pinned S1 merge executable").toBe(
+    "179978af4739b167a17cca133b088b244b4d6eec6f4b35e8a21c2df90163cbc4"
+  );
   note("rollback S1 merge executable", JSON.stringify({ merge, sha256 }));
   const versions = runVersions(binary);
   expect(versions.status, "the S1 merge's versions exits 1").toBe(1);
