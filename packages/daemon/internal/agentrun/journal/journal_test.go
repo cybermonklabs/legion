@@ -161,8 +161,11 @@ func TestTheCallerCannotChangeTheJournalThroughAnAnswer(t *testing.T) {
 	last, err := r.EndTurn(turn, Ending{Reason: launcherwire.EndReasonFailed, Error: TurnError{Retryable: &retryable}})
 	r.must(err)
 	r.reopen()
-	newest, _ := r.LastEnd()
-	later, _ := r.EndsAfter(before.Turn)
+	newest, known := r.LastEnd()
+	later, after := r.EndsAfter(before.Turn)
+	if !known || !after || len(later) != 1 {
+		t.Fatalf("LastEnd = %+v, %v, and EndsAfter = %q, %v, want the failed end from both", newest, known, turnsOf(later), after)
+	}
 	for _, end := range append(later, last, newest, r.Unconfirmed()[1]) {
 		end.Saved[0] = "changed"
 		*end.Error.Retryable = false
@@ -385,9 +388,15 @@ func TestATurnWithASavedStopEndsAsStopped(t *testing.T) {
 			turn := r.begin("")
 			r.must(r.Stop(turn))
 			r.reopen()
-			end, err := r.EndTurn(turn, Ending{Reason: reason, NextTry: start.Add(time.Hour)})
-			if err != nil || end.Reason != launcherwire.EndReasonStopped || !end.NextTry.IsZero() {
-				t.Errorf("EndTurn = %+v, %v, want an end as stopped with no new try", end, err)
+			retryable := true
+			failure := TurnError{Code: "overloaded", Message: "try later", Retryable: &retryable, RetryAt: start.Add(time.Hour)}
+			end, err := r.EndTurn(turn, Ending{Reason: reason, Error: failure, NextTry: start.Add(time.Hour)})
+			if err != nil || end.Reason != launcherwire.EndReasonStopped || end.Error != (TurnError{}) || !end.NextTry.IsZero() {
+				t.Errorf("EndTurn = %+v, %v, want an end as stopped with no error and no new try", end, err)
+			}
+			r.reopen()
+			if ends := r.Unconfirmed(); len(ends) != 2 || !reflect.DeepEqual(ends[1], end) {
+				t.Errorf("the saved end is %+v, want %+v", ends, end)
 			}
 			if retry, failed := r.Retry(); failed {
 				t.Errorf("Retry after a stop = %+v", retry)
@@ -632,6 +641,29 @@ func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	}
 	if later, known := r.EndsAfter(turn(3)); !known || len(later) != 999 || later[0].Turn != turn(4) || later[998].Turn != turn(1002) {
 		t.Errorf("EndsAfter %s = %q, %v, want the 999 later ends in order", turn(3), turnsOf(later), known)
+	}
+}
+
+func TestTheLimitKeepsTheNewestEndOfTheConversation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	newest := r.end(r.begin(""), launcherwire.EndReasonInterrupted).Turn
+	r.must(r.Confirm(newest))
+	r.must(r.change(func(s *state, _ time.Time) error {
+		for number := range uint64(confirmedEnds) {
+			s.Ends = append(s.Ends, End{Turn: fmt.Sprintf("turn-%d", number+1), Number: number + 1, Conversation: "conversation-2",
+				At: start, Confirmed: number+1 < confirmedEnds, Ending: Ending{Reason: launcherwire.EndReasonCompleted}})
+		}
+		s.Ended["conversation-2"] = confirmedEnds
+		return nil
+	}))
+	r.must(r.Confirm(fmt.Sprintf("turn-%d", confirmedEnds)))
+	r.reopen()
+	if last, known := r.LastEnd(); !known || last.Turn != newest {
+		t.Errorf("back in the first conversation: LastEnd = %+v, %v, want %s", last, known, newest)
+	}
+	if got := len(r.state.Ends); got != confirmedEnds {
+		t.Errorf("the journal has %d confirmed ends, want %d", got, confirmedEnds)
 	}
 }
 
