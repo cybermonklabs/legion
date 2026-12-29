@@ -196,35 +196,40 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 
 	type failing struct {
 		page, prefix, out string
-		seeded            []string
+		cmd               *exec.Cmd
 		err               error
 	}
 	var runs []*failing
-	var running sync.WaitGroup
 	for i, page := range []string{`{not valid JSON}`, `{"items": [{"name": "events/2026`, `{"items": [{"name": 7}]}`, ``} {
 		run := &failing{page: page, prefix: fmt.Sprintf("%slater-page-%d/", backupPrefix, i)}
-		for _, name := range names[:2] {
-			run.seeded = append(run.seeded, run.prefix+strings.TrimPrefix(name, backupPrefix))
-			bucket.copyObject(names[2], run.seeded[len(run.seeded)-1])
+		for day := 1; day <= 3; day++ {
+			bucket.copyObject(names[2], fmt.Sprintf("%s2000010%dT000000Z.tar", run.prefix, day))
 		}
 		bucket.setLaterPage(run.prefix, page)
-		cmd := backupCommand(t, script, source, client, endpoint+strings.TrimPrefix(run.prefix, backupPrefix), bucket.URL, run.prefix, 1+i/3)
-		running.Go(func() { run.out, run.err = runBackup(t, cmd) })
+		run.cmd = backupCommand(t, script, source, client, endpoint+strings.TrimPrefix(run.prefix, backupPrefix), bucket.URL, run.prefix, 1+i/3)
 		runs = append(runs, run)
 	}
+	before := bucket.names()
+	var running sync.WaitGroup
+	for _, run := range runs {
+		running.Go(func() { run.out, run.err = runBackup(t, run.cmd) })
+	}
 	running.Wait()
+	made := slices.DeleteFunc(bucket.names(), func(n string) bool { return slices.Contains(before, n) })
 	for _, run := range runs {
 		require.Error(t, run.err, "a later page %q fails the run: %s", run.page, run.out)
 		require.NotContains(t, run.out, "DELETE", "the run deletes nothing, whether the first page lists more backups than it keeps or just as many")
-		made := slices.DeleteFunc(bucket.names(), func(n string) bool { return !strings.HasPrefix(n, run.prefix) || slices.Contains(run.seeded, n) })
-		require.Len(t, made, 1, "the run wrote its backup before it read the listing")
+		mine := slices.DeleteFunc(slices.Clone(made), func(n string) bool { return !strings.HasPrefix(n, run.prefix) })
+		require.Len(t, mine, 1, "the run wrote its backup before it read the listing")
 	}
+	require.Len(t, made, len(runs), "the failing runs wrote one object each, and no other object")
 	require.Equal(t, 1, bucket.deletes(), "no object was deleted after a later page: %v", bucket.names())
 	bucket.clearLaterPages()
 	source.stop(t)
 
+	synced := time.Now()
 	restorer.exec(t, "default", "", "SYSTEM SYNC DATABASE REPLICA events")
-	t.Logf("loading the schema on the second replica took %s, beside the backups' runs", time.Since(joined))
+	t.Logf("the second replica joined before the backups ran; SYSTEM SYNC DATABASE REPLICA then waited %s, %s after the join", time.Since(synced), time.Since(joined))
 	const later = 5
 	writer.exec(t, eventstore.BusWriterUser, passwords.BusWriter, fmt.Sprintf(
 		"INSERT INTO events.bus_in (stream, subject, body) SELECT 'ENVOY_NOTIFICATIONS', 'notifications.envoy.backup_test._', concat('{\"later\":', toString(number), '}') FROM numbers(%d)", later))
