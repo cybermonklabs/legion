@@ -1,6 +1,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQuery } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
+import { type MouseEvent, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
@@ -73,6 +73,15 @@ function DoneAskCard({ answered }: { answered: AnsweredAsk }): ReactNode {
   const view = useContext(DoneViewContext);
   const thread = useQuery(askThreadQuery(answered.id));
   const changing = view?.changing?.askId === answered.id ? view.changing : undefined;
+  const press = changing?.press;
+  const readFor = useRef(press);
+  const failed = thread.isError;
+  const { refetch } = thread;
+  useEffect(() => {
+    if (readFor.current === press) return;
+    readFor.current = press;
+    if (failed && press !== undefined) void refetch();
+  }, [failed, press, refetch]);
   if (thread.isPending) return <LoadingSkeleton label={WORDS.loadingAsk} />;
   if (thread.isError) {
     return (

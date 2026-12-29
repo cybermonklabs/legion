@@ -587,6 +587,33 @@ test("a second Change answer on an open form keeps the words typed into it", asy
   }
 });
 
+test("Change answer pressed again after a failed read of the question reads it again", async () => {
+  const widthWas = widenToReadingPane();
+  const user = userEvent.setup();
+  doneReads({ answers: () => answersPage([answerEntry({ event_id: 101 })]) });
+  const getAsk = spyOn(api, "getAsk").mockRejectedValue(
+    new ApiError(403, { code: "NOT_AUTHOR", error: "That question is not yours" })
+  );
+  restores.push(getAsk);
+  const { unmount } = renderInbox("/?show=done");
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
+    const change = () => within(row("ask-1")).getByRole("button", { name: "Change answer" });
+    await user.click(change());
+    const pane = await screen.findByTestId("inbox-pane");
+    await within(pane).findByText(/That question is not yours/);
+    const reads = getAsk.mock.calls.length;
+
+    getAsk.mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]));
+    await user.click(change());
+    await waitFor(() => expect(getAsk.mock.calls.length).toBeGreaterThan(reads));
+    await within(pane).findByRole("button", { name: "Save answer" });
+  } finally {
+    unmount();
+    widthWas();
+  }
+});
+
 test("a Change answer whose ask is still being read leaves the focus where the reader moved it", async () => {
   const widthWas = widenToReadingPane();
   const user = userEvent.setup();
