@@ -1522,3 +1522,35 @@ exports_files(
     ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+[dispatch_build_test(
+    name = name,
+    size = "large",
+    timeout = "long",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/wait_numbers.tsv",
+    data = _CURRENT_DATA,
+    deadline = 600,
+    declare = _CURRENT_DECLARE,
+    env = dict(_CURRENT_ENV, DISPATCH_TEST_LAZY_TEMPLATES = "1"),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "cpu:12",
+        "manual",
+        "x86_64",
+    ],
+    test = test,
+    tools = [
+        "bun",
+        "jq",
+    ],
+) for name, test in {
+    "wait_numbers_two_of_this_build_test": "TestWaitNumbersOnTwoProcessesOfThisBuild",
+    "wait_numbers_beside_previous_test": "TestWaitNumbersBesideThePreviousRelease",
+    "wait_numbers_quiet_alone_test": "TestWaitNumbersOfQuietIssuesAlone",
+    "wait_numbers_long_hold_test": "TestWaitNumbersOverOneLongHold",
+    "wait_numbers_moved_two_test": "TestWaitNumbersOfMovedWritesOnTwoProcesses",
+    "wait_numbers_moved_beside_previous_test": "TestWaitNumbersOfMovedWritesBesideThePreviousRelease",
+    "wait_numbers_full_reported_test": "TestWaitNumbersOfTheFullLoadReported",
+}.items()]
