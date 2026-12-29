@@ -22,19 +22,15 @@ var (
 )
 
 var (
-	// BrokerTokenKeyMismatch refuses a DPoP proof signed by a key other than the one bound to the token.
 	BrokerTokenKeyMismatch = both("BROKER_TOKEN_KEY_MISMATCH", http.StatusUnauthorized)
-	// BrokerTokenNotASession refuses an access token the secrets broker did not associate with a session.
 	BrokerTokenNotASession = both("BROKER_TOKEN_NOT_A_SESSION", http.StatusUnauthorized)
-	// BrokerTokenNotActive means the secrets broker does not hold the access token as live.
+
 	BrokerTokenNotActive = both("BROKER_TOKEN_NOT_ACTIVE", http.StatusUnauthorized)
-	// BrokerTokenProofInvalid refuses a missing or invalid DPoP proof.
+
 	BrokerTokenProofInvalid = both("BROKER_TOKEN_PROOF_INVALID", http.StatusUnauthorized)
-	// BrokerTokenRateLimited means too many access tokens were checked from the caller's address.
-	// Retry-After tells the caller when to try again.
+	// BrokerTokenRateLimited asks the caller to wait for Retry-After before trying again.
 	BrokerTokenRateLimited = both("BROKER_TOKEN_RATE_LIMITED", http.StatusTooManyRequests)
-	// BrokerUnavailable means the broker supplied no token judgment. brokerTokenActor carries
-	// a broker-provided wait in Retry-After, rounded up to whole seconds; otherwise none.
+
 	BrokerUnavailable = both("BROKER_UNAVAILABLE", http.StatusServiceUnavailable)
 )
 
@@ -53,17 +49,10 @@ var (
 )
 
 var (
-	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
-	// browser: a confirmed box sign-in's token on any route whose declaration carries
-	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
-	// decides a credential request or mints or changes a personal token).
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 )
 
 var (
-	// RestrictedMember refuses a restricted member a route that holds rows of projects it may not
-	// see and no rule of its own for them, among them every route whose rows are not yet held to
-	// what its caller sees (holdToSight, sightUntilPrivate), which admits every full member.
 	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
 	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
 	// record a broker token's proof, or not answering within its bound: the request was never
@@ -74,12 +63,10 @@ var (
 )
 
 var (
-	ResultsOnlyToken = both("RESULTS_ONLY_TOKEN", http.StatusForbidden) // a results token's call of a route that states neither ResultsScope nor CallerIntrospection (refuseLimitedToken)
+	ResultsOnlyToken = both("RESULTS_ONLY_TOKEN", http.StatusForbidden)
 )
 
 var (
-	// SessionScope refuses a caller whose credential proved one session a write addressed to
-	// another session's own rows.
 	SessionScope = both("SESSION_SCOPE", http.StatusForbidden)
 )
 
@@ -97,18 +84,12 @@ var (
 var (
 	SignInRequired = both(contracts.DispatchSignInRequired, http.StatusForbidden)
 	LoginChanged   = both(contracts.DispatchLoginChanged, http.StatusConflict)
-	// ReadOnlyToken is a read-only token's call of a route outside the read class and
-	// caller-introspection routes (refuseLimitedToken).
+
 	ReadOnlyToken = both(contracts.DispatchReadOnlyToken, http.StatusForbidden)
-	// ApproveOnlyToken is an approve-only token's call outside the approve list and
-	// caller-introspection routes (refuseLimitedToken), its send of a state of a route that takes
-	// several by state that the list does not give it (gateApproveOnlyStates), or its answer of
-	// an ask that is no approval request (approveOnlyAnswerRefusal, gateApproveOnlyAskAnswer).
+	// ApproveOnlyToken is checked before keyed replay so a limited token cannot receive the
+	// stored answer of a request that it may not make itself.
 	ApproveOnlyToken = both(contracts.DispatchApproveOnlyToken, http.StatusForbidden)
-	// DelegationOnlyToken is a delegated token's call of a route its delegation does not admit
-	// (delegationAdmits, refuseLimitedToken), or its write of a body, anchor, target or delivery
-	// outside its operation and project (gateDelegatedWrite, projectScopeRefusal); the message
-	// names the reason (delegationRefusal in api/delegation_policy.go).
+
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden)
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
 	// to another person or the close of another session's approval request, under a token the
@@ -119,9 +100,7 @@ var (
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden)
 )
 
-// The identity layer's codes, which an authenticated route answers a caller that does not
-// resolve with (identity.Refusal): no person, a sign-in issuer that cannot be reached, and any
-// other failure of the identity itself.
+// The codes of the identity layer.
 var (
 	NoIdentity        = both("NO_IDENTITY", http.StatusUnauthorized)
 	SigninUnavailable = both("SIGNIN_UNAVAILABLE", http.StatusServiceUnavailable)
@@ -129,38 +108,24 @@ var (
 )
 
 var (
-	// HostMismatch is dev sign-in mode's 421 for a request whose Host is not the dashboard's
-	// origin.
 	HostMismatch = both("HOST_MISMATCH", http.StatusMisdirectedRequest)
 )
 
 var (
-	// TokenProjectsInput refuses a personal token's list of projects: more than the most a token
-	// lists, a project the minting credential does not see or no project holds, or a list on a
-	// read-only token.
 	TokenProjectsInput = both("TOKEN_PROJECTS_INPUT", http.StatusBadRequest)
-	// ProjectsRequired refuses a restricted member's personal token that lists no project.
+
 	ProjectsRequired = both("PROJECTS_REQUIRED", http.StatusBadRequest)
 )
 
 var (
-	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
-	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
-	// path, whose set holds the repositories of private projects. The rule is the api package's
-	// provesServiceAlone (covered_repositories.go).
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
 var (
-	// SessionMoveConsumerRequired refuses POST /api/v2/session-moves/consume and /assign
-	// to an authenticated caller other than a verified service account in DISPATCH_SESSION_MOVE_CONSUMERS.
-	// The session watch uses both routes to retain a session's id on its Sandbox.
 	SessionMoveConsumerRequired = v2Only("SESSION_MOVE_CONSUMER_REQUIRED", http.StatusForbidden)
-	// SessionMoveNonPerson refuses a move whose confirmed registration names a service, not a person.
+
 	SessionMoveNonPerson = v2Only("SESSION_MOVE_NON_PERSON", http.StatusForbidden)
-	// SessionMoveNotFound is a consume of a Sandbox uid no reservation holds unconsumed and
-	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
-	// reservation serves.
+
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
 )
 
@@ -175,11 +140,7 @@ var (
 	SigninNotFound            = v2Only("SIGNIN_NOT_FOUND", http.StatusNotFound)
 )
 
-// The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes
-// call (brokerCall in the api package), which /api/v2 answers with the broker's message and the
-// members its refusal carries, under the name its error writer gives the code
-// (relayBrokerRefusalV2, refusalPair; dispatch://INFRA-4071/spec R7). /api/v1 names none of them:
-// it relays the broker's bytes, its code among them, as it always did.
+// The codes of the secrets broker's refusals under /api/v2.
 var (
 	// AgentSecretsRefusalUndeclared is a refusal the broker answered a call with under a code, or
 	// at a status, that the call does not declare: a code a broker newer than this Dispatch added
@@ -190,10 +151,6 @@ var (
 	// which this is, and the message names the broker's status, code and message.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway)
 
-	// The broker's own codes, each under the broker's name and at the broker's status. Its
-	// INTERNAL, REQUEST_TOO_LARGE and INVALID_DECISION are answered as InternalError,
-	// RequestTooLarge and InvalidDecision, which carry that name and status already, and its 404
-	// NOT_FOUND as the not-found code of the object the route's path names.
 	ApproverAccountInput     = v2Only("APPROVER_ACCOUNT_INPUT", http.StatusBadRequest)
 	ApproverIsGroup          = v2Only("APPROVER_IS_GROUP", http.StatusBadRequest)
 	ApproverReplaced         = v2Only("APPROVER_REPLACED", http.StatusForbidden)
@@ -233,9 +190,9 @@ var (
 	// Dispatch relays to refused Dispatch itself, as the deployment configures the two, which
 	// nothing the caller sends changes; a 403 would tell the caller its own credential may not.
 	AccountLacksPower = v2Only("ACCOUNT_LACKS_POWER", http.StatusBadGateway)
-	// AccountNotListed is the broker's 403 to a sound token naming an account its
-	// BROKER_API_ACCOUNTS does not list, Dispatch's own. It is answered 502 for the reason
-	// AccountLacksPower is: the broker refused Dispatch's configuration, not the caller.
+	// AccountNotListed is the broker's 403 to a sound token naming an account, Dispatch's own, that
+	// its BROKER_API_ACCOUNTS does not list or lists for another issuer. It is answered 502 for the
+	// reason AccountLacksPower is: the broker refused Dispatch's configuration, not the caller.
 	AccountNotListed = v2Only("ACCOUNT_NOT_LISTED", http.StatusBadGateway)
 	// AccountTokenExpired is the broker's 401 to Dispatch's own ServiceAccount token, expired. It
 	// is answered 502: the token that failed is the one Dispatch presented upstream, and a 401
@@ -254,14 +211,8 @@ var (
 	// is: the broker's configuration refused Dispatch, and a 401 would blame the caller's
 	// credential.
 	AccountTokensOff = v2Only("ACCOUNT_TOKENS_OFF", http.StatusBadGateway)
-	// IssuerUnavailable is the broker's 503 to Dispatch's call when it could not check Dispatch's
-	// own ServiceAccount token because the key set of the token's issuer could not be read: no
-	// refusal of the token, which may be sound, but an outage the broker asks to be waited out.
-	// It is answered at the broker's 503 with the broker's Retry-After, the spacing of its reads
-	// of that set, where AccountTokenInvalid is answered 502: nothing is wrong that a deployment
-	// must fix, the call succeeds once the broker reads the set again, and a 502 would carry no
-	// wait, so the caller would ask again sooner than the broker asked
-	// (dispatch://INFRA-6421/spec R2).
+	// IssuerUnavailable is an outage that the broker asks to be waited out: a 502 would carry
+	// no Retry-After.
 	IssuerUnavailable = v2Only("ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	// RateLimited is the broker's 429 to Dispatch's calls, whose requests, those of the callers
 	// of Dispatch together, spent the broker's bucket for the address they come from, which the

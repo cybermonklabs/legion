@@ -725,7 +725,6 @@
 ["TestAPagePublishedByTheStepBeforeItServesRetiresNoLivePage"]	300
 ["TestAPageThatAnswersNoPingLosesItsSocketWithNoCloseFrame"]	300
 ["TestAPagedListingFailsOnlyOnABadChainOfItsOwnRows"]	300
-["TestAPagedListingResolvesItsPageAlone"]	300
 ["TestAPanickingHandlerReleasesItsKey"]	300
 ["TestAParagraphEditBeforeTheAnswerDoesNotCarry"]	300
 ["TestAParentHeadsSettleReadsItsRowByItsOwnKey"]	300
@@ -1212,7 +1211,6 @@
 ["TestASearchAnswersBeforeItsRecordIsStored"]	300
 ["TestASearchAnswersWhenItsRecordCannotBeStored"]	300
 ["TestASearchAtACutAnswersAParagraphWhosePhraseNoItemHeldWithNothing"]	300
-["TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"]	300
 ["TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff"]	300
 ["TestASearchAtACutKeepsItsSplitOnAServerThatHedges"]	300
 ["TestASearchAtACutNamesItsKeyAndShape"]	300
@@ -1926,7 +1924,6 @@
 ["TestAnUnlistedParentCanCloseOverAnOpenListedChild"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
 ["TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView"]	300
-["TestAnUnpagedListingReadsEachResolvedTableOnce"]	300
 ["TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow"]	300
 ["TestAnUnreadPartsClaimKeepsItTheIssuesAndHoldsNoOtherPullRequest"]	300
 ["TestAnUnreadableApprovedDocumentRefusesEachRequestThatHoldsADefinition"]	300
@@ -3046,7 +3043,6 @@
 ["TestListIssuesOrdersByRankRegardlessOfPriority"]	300
 ["TestListIssuesOrdersTiesByKeyAmongOtherIssues"]	300
 ["TestListIssuesPinnedFilterAndLabels"]	300
-["TestListIssuesQueryUsesAsksOpenIndex"]	300
 ["TestListIssuesRefusesAPageItCannotServe"]	300
 ["TestListIssuesReportsLastSequenceAfterEvent"]	300
 ["TestListIssuesServesTheRequestedPage"]	300
@@ -4059,8 +4055,6 @@
 ["TestTheListedClosedIssueHoldsAnOpenAsk"]	300
 ["TestTheListingAnswersTheFaultLists"]	300
 ["TestTheListingAtACutAnswersWhatMainsGroupedJoinAnswered"]	300
-["TestTheListingReadsOpenAsksThroughTheirIndex"]	300
-["TestTheListingReadsTheMoveOnlyWhenAskedAndOnlyForParkedRows"]	300
 ["TestTheListsLeaveOutADeletedDocument"]	300
 ["TestTheListsPriorityFilterMatchesTheResolvedPriority"]	300
 ["TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle"]	300
@@ -4133,7 +4127,6 @@
 ["TestThePrioritiesReadLeavesOutTheReferencesItFailsToResolve"]	300
 ["TestThePrioritiesReadResolvesItsDescriptionsReferencesInStatementsPerKind"]	300
 ["TestThePrioritiesReadResolvesOneBatchOfReferencesAtMost"]	300
-["TestThePriorityFilterClimbsOnceFromItsProjectsIssues"]	300
 ["TestTheProjectArtifactListKeepsASecondaryDocumentsApproval"]	300
 ["TestTheProjectListCountsWhatMainsSubqueryDid"]	300
 ["TestTheProjectListRunsNoSubqueryPerProject"]	300

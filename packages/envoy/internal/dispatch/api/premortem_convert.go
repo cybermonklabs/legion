@@ -42,6 +42,7 @@ type PremortemReport struct {
 	Lens             PremortemLens     `json:"lens"`
 	Risks            []PremortemRisk   `json:"risks"`
 	Summary          string            `json:"summary"`
+	sends            docs.RoomSyncSends
 }
 
 type PremortemDocument struct {
@@ -596,15 +597,15 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	}
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
-	convert := func(q pgx.Tx) (model.Event, error) {
+	convert := func(q pgx.Tx) (docs.Retirement, error) {
 		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
 		if err != nil {
-			return model.Event{}, err
+			return docs.Retirement{}, err
 		}
 		if _, err := writeReasoningNodes(ctx, q, reasoningWrite{
 			reasoningCaller: reasoningCaller{proving: proving, recorded: recorded}, issue: key, at: at, nodes: nodes,
 		}); err != nil {
-			return model.Event{}, err
+			return docs.Retirement{}, err
 		}
 		return retired, nil
 	}
@@ -629,24 +630,24 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	if err != nil {
 		return PremortemReport{}, nil, refusedPrevention(err, document, preventions)
 	}
-	report.Lens.Address, report.Document.MovedTo = &lens, &lens
+	report.Lens.Address, report.Document.MovedTo, report.sends = &lens, &lens, retired.Sends
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
-	return report, []model.Event{retired}, nil
+	return report, []model.Event{retired.Event}, nil
 }
 
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (model.Event, error) {
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
 	if err := writeReasoningPointer(ctx, tx, reasoningPointer{issue: key, action: pointerAppend, pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
 		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
-		return model.Event{}, err
+		return docs.Retirement{}, err
 	}
 	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
 	if err != nil {
-		return model.Event{}, fmt.Errorf("retire %s: %w", source.address, err)
+		return docs.Retirement{}, fmt.Errorf("retire %s: %w", source.address, err)
 	}
-	return retirement.Event, nil
+	return retirement, nil
 }
 
 func refusedPrevention(err error, document premortem, preventions map[int]premortemPrevention) error {
@@ -776,6 +777,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.publish(ctx, events...)
+	s.deps.Docs.CountRoomSyncSends(report.sends)
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)
