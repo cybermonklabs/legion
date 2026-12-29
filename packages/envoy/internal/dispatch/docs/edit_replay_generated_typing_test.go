@@ -12,20 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestGeneratedTypingFindsItsPhraseInOneTextRun replays, warm and cold, two documents holding a
-// paragraph whose first words, read across the whole paragraph and joined by one space, stand in
-// none of its Yjs text runs, and has a browser type into that paragraph by the step generatedTyping
-// makes. One is generated/case-173 of the generated replay at seed 7430, through the three writes
-// the generator plans for it before the step it failed at: the first replaces "Hotel paragraph"
-// with "**iris** sage", and the second deletes "sage holds", which leaves two spaces after the bold
-// word, so the paragraph's text run reads "iris  amber and reed near Hotel." and does not hold
-// "iris amber and", the words a browser types beside before the third. The other is a paragraph
-// whose first text run, "Alpha note", ends at a footnote reference, so no run holds "Alpha note
-// near"; a browser types into it before a write and between the write's two operations. Each
-// browser step finds its phrase in a run and makes an update (browse fails the case otherwise),
-// every write of both documents runs, and none reports an operation lost or leaves a typed phrase
-// outside its block.
-//
 //nolint:paralleltest // the edits mint their block ids from pmdoc.SetBlockIDGenerator, which is the process's.
 func TestGeneratedTypingFindsItsPhraseInOneTextRun(t *testing.T) {
 	database := storetest.Open(t)
@@ -48,9 +34,6 @@ func TestGeneratedTypingFindsItsPhraseInOneTextRun(t *testing.T) {
 	}
 }
 
-// generatedTypingCase173 is generated/case-173 of the generated replay at seed 7430: its seed and
-// the first three writes generatedPlan makes for it. Before the third, a browser types "Browser
-// thistle typed, " into block 4, the paragraph the first two writes left.
 func generatedTypingCase173(t *testing.T) generatedReplayCase {
 	t.Helper()
 	const seed = "> Charlie quote holds fern.\n\n```\nGolf code holds fern\n```\n\n" +
@@ -133,9 +116,6 @@ func generatedTypingCase173(t *testing.T) generatedReplayCase {
 	)
 }
 
-// generatedTypingBesideAFootnote is a document whose first paragraph's first text run, "Alpha
-// note", ends at a footnote reference, and one write before which a browser types into that
-// paragraph and between whose two operations a browser types into it again.
 func generatedTypingBesideAFootnote(t *testing.T) generatedReplayCase {
 	t.Helper()
 	const seed = "Alpha note[^n-alpha] near Alpha.\n\nBravo paragraph holds basil near Bravo.\n\n" +
@@ -155,8 +135,6 @@ func generatedTypingBesideAFootnote(t *testing.T) generatedReplayCase {
 	})
 }
 
-// generatedTypingInto is the step generatedTyping makes into the top-level block at index, which it
-// has alone to choose from, so its draw from rng picks that block whatever rng holds.
 func generatedTypingInto(t *testing.T, rng *rand.Rand, live *pmdoc.Node, index int, typed string) generatedBrowse {
 	t.Helper()
 	touched := make(map[int]bool, len(live.Children))

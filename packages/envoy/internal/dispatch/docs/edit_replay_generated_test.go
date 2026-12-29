@@ -1085,12 +1085,6 @@ func generatedTyping(rng *rand.Rand, live *pmdoc.Node, touched map[int]bool, typ
 	}, true
 }
 
-// generatedPhrase is the phrase a browser finds its text run in block by: the first three words of
-// the block's first text run that holds a word, or all of its words where it holds fewer, spelled
-// as the run spells them. browse searches the room's Yjs text runs, and each run holds the text
-// between two of the block's inline nodes, such as a footnote reference, with its white space as
-// typed: words read across an inline node, or joined by one space where the run holds two, stand in
-// no run, and a step by them makes no update.
 func generatedPhrase(block *pmdoc.Node) string {
 	var run strings.Builder
 	for _, child := range block.Children {
@@ -1106,9 +1100,6 @@ func generatedPhrase(block *pmdoc.Node) string {
 	return generatedRunPhrase(run.String())
 }
 
-// generatedRunPhrase is run from its first word through its third, or through its last where it
-// holds fewer, with the white space between them as run holds it, and the empty string where run
-// holds no word.
 func generatedRunPhrase(run string) string {
 	run = strings.TrimLeftFunc(run, unicode.IsSpace)
 	end := 0
