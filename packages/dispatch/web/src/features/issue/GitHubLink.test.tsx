@@ -254,7 +254,7 @@ test("a remount inside thirty seconds reuses both GitHub answers", async () => {
   }
 });
 
-test("a mounted GitHub pull refreshes every thirty seconds while visible, never while hidden", () =>
+test("a mounted GitHub pull waits for focus when no event arrives", () =>
   inABrowser(async () => {
     jest.useFakeTimers();
     let title = "Before checks finished";
@@ -289,20 +289,15 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
       await within(view.container).findByText("checks: pending");
       title = "Checks finished";
       conclusion = "success";
-      await tick(29_000);
-      expect(within(view.container).queryByText("Checks finished")).toBeNull();
+      await tick(90_000);
       expect(reads).toBe(3);
-      await tick(1_000);
+      expect(within(view.container).queryByText("Checks finished")).toBeNull();
+      expect(within(view.container).getByText("checks: pending")).toBeDefined();
+      setPageHidden(true);
+      setPageHidden(false);
       await within(view.container).findByText("Checks finished");
       await within(view.container).findByText("checks: success");
       expect(reads).toBe(6);
-      setPageHidden(true);
-      title = "Changed while hidden";
-      await tick(60_000);
-      expect(within(view.container).queryByText("Changed while hidden")).toBeNull();
-      expect(reads).toBe(6);
-      setPageHidden(false);
-      await within(view.container).findByText("Changed while hidden");
     } finally {
       restorePageVisibility();
       view.unmount();
@@ -312,12 +307,11 @@ test("a mounted GitHub pull refreshes every thirty seconds while visible, never 
     }
   }));
 
-for (const [code, status, asksAgain] of [
-  ["GITHUB_APP_NOT_INSTALLED", 404, false],
-  ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
-  ["GITHUB_UPSTREAM", 502, true],
+for (const [code, status] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404],
+  ["GITHUB_TOKEN_UNAVAILABLE", 503],
 ] as const) {
-  test(`a shown link answered ${code} ${asksAgain ? "asks again on its interval" : "asks once"}`, () =>
+  test(`a shown link answered ${code} makes one read and shows that details are unavailable`, () =>
     inABrowser(async () => {
       jest.useFakeTimers();
       const githubRest = spyOn(api, "githubRest").mockRejectedValue(
@@ -336,15 +330,11 @@ for (const [code, status, asksAgain] of [
           ).toBe("error")
         );
         await tick(90_000);
-        if (asksAgain) {
-          expect(githubRest.mock.calls.length).toBeGreaterThan(1);
-        } else {
-          expect(githubRest).toHaveBeenCalledTimes(1);
-          expect(within(view.container).getByRole("link")).toHaveAttribute(
-            "title",
-            "GitHub details are unavailable for this repository."
-          );
-        }
+        expect(githubRest).toHaveBeenCalledTimes(1);
+        expect(within(view.container).getByRole("link")).toHaveAttribute(
+          "title",
+          "GitHub details are unavailable for this repository."
+        );
       } finally {
         view.unmount();
         client.clear();

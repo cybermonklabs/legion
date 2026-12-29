@@ -1,7 +1,7 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
 import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 
@@ -955,52 +955,59 @@ test("a remounted GitHub card reuses its fresh answer", async () => {
   }
 });
 
-test("a mounted GitHub card refreshes changed content on its own visible interval", () =>
-  inABrowser(async () => {
-    jest.useFakeTimers();
-    let title = "Before the update";
-    let reads = 0;
-    const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
-      reads += 1;
-      return new Response(JSON.stringify({ title }));
-    });
-    const client = appQueryClient();
-    const view = render(
-      <QueryClientProvider client={client}>
-        <Unfurl body="https://github.com/acme/widgets/issues/7" />
-      </QueryClientProvider>
-    );
-    try {
-      await within(view.container).findByText("Before the update");
-      title = "After the update";
-      await tick(29_000);
-      expect(within(view.container).queryByText("After the update")).toBeNull();
-      expect(reads).toBe(1);
-      await tick(1_000);
-      await within(view.container).findByText("After the update");
-      expect(reads).toBe(2);
-      setPageHidden(true);
-      title = "Updated while hidden";
-      await tick(60_000);
-      expect(within(view.container).queryByText("Updated while hidden")).toBeNull();
-      expect(reads).toBe(2);
-      setPageHidden(false);
-      await within(view.container).findByText("Updated while hidden");
-    } finally {
-      restorePageVisibility();
-      view.unmount();
-      client.clear();
-      githubRest.mockRestore();
-      realClock();
-    }
-  }));
+test.each(["idle", "reconnected"] as const)(
+  "a mounted GitHub issue unfurl that is %s waits for focus when no event arrives",
+  (scenario) =>
+    inABrowser(async () => {
+      jest.useFakeTimers();
+      const online = onlineManager.isOnline();
+      let title = "Before the update";
+      let reads = 0;
+      const githubRest = spyOn(api, "githubRest").mockImplementation(async () => {
+        reads += 1;
+        return new Response(JSON.stringify({ title }));
+      });
+      const client = appQueryClient();
+      const view = render(
+        <QueryClientProvider client={client}>
+          <Unfurl body="https://github.com/acme/widgets/issues/7" />
+        </QueryClientProvider>
+      );
+      try {
+        await within(view.container).findByText("Before the update");
+        title = "After the update";
+        if (scenario === "idle") {
+          await tick(90_000);
+        } else {
+          jest.setSystemTime(Date.now() + 90_000);
+          expect(reads).toBe(1);
+          act(() => onlineManager.setOnline(false));
+          act(() => onlineManager.setOnline(true));
+          await tick(0);
+        }
+        expect(reads).toBe(1);
+        expect(within(view.container).queryByText("After the update")).toBeNull();
+        setPageHidden(true);
+        setPageHidden(false);
+        await within(view.container).findByText("After the update");
+        expect(reads).toBe(2);
+      } finally {
+        restorePageVisibility();
+        view.unmount();
+        client.clear();
+        onlineManager.setOnline(online);
+        githubRest.mockRestore();
+        realClock();
+      }
+    })
+);
 
-for (const [code, status, asksAgain] of [
-  ["GITHUB_APP_NOT_INSTALLED", 404, false],
-  ["GITHUB_TOKEN_UNAVAILABLE", 503, false],
-  ["GITHUB_UPSTREAM", 502, true],
+for (const [code, status, reads] of [
+  ["GITHUB_APP_NOT_INSTALLED", 404, 1],
+  ["GITHUB_TOKEN_UNAVAILABLE", 503, 1],
+  ["GITHUB_UPSTREAM", 502, 3],
 ] as const) {
-  test(`a shown GitHub card answered ${code} ${asksAgain ? "asks again" : "asks once"}`, () =>
+  test(`a GitHub unfurl answered ${code} settles after ${reads} initial read attempts`, () =>
     inABrowser(async () => {
       jest.useFakeTimers();
       const githubRest = spyOn(api, "githubRest").mockRejectedValue(
@@ -1013,15 +1020,11 @@ for (const [code, status, asksAgain] of [
         </QueryClientProvider>
       );
       try {
-        await tick(90_000);
+        await tick(2_000);
         expect(client.getQueryState(["github", "/repos/acme/widgets/issues/7"])?.status).toBe(
           "error"
         );
-        if (asksAgain) {
-          expect(githubRest.mock.calls.length).toBeGreaterThan(3);
-        } else {
-          expect(githubRest).toHaveBeenCalledTimes(1);
-        }
+        expect(githubRest).toHaveBeenCalledTimes(reads);
       } finally {
         view.unmount();
         client.clear();

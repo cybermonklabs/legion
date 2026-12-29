@@ -1972,7 +1972,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
   ]);
 });
 
-test("closing a pull request does not refresh verification results", () => {
+test("closing a pull request refreshes its GitHub cards without refreshing verification results", () => {
   const targets = eventRefreshTargets(eventsByType["issue.pull_request_closed"], "alice");
   expect(targets).toEqual([
     { exact: true, queryKey: ["issue", "CORE-1"] },
@@ -1980,6 +1980,8 @@ test("closing a pull request does not refresh verification results", () => {
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
+    { queryKey: ["github-link"], when: expect.any(Function) },
+    { queryKey: ["github"], when: expect.any(Function) },
   ]);
 });
 
