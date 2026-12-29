@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -508,6 +509,35 @@ func AppendStoredChangeForTest(ctx context.Context, database *store.Store, artif
 		return fmt.Errorf("append crafted update: %w", err)
 	}
 	return nil
+}
+
+// RebuildStoredHistoryForTest replaces artifactID's stored history with one that holds markdown, as
+// a rebuild on another server does: no room of this process hears of it.
+func RebuildStoredHistoryForTest(ctx context.Context, database *store.Store, artifactID, markdown string) error {
+	tree, err := parseInput(markdown)
+	if err != nil {
+		return fmt.Errorf("parse the rebuilt document: %w", err)
+	}
+	seed, err := encodeDocumentTree(tree)
+	if err != nil {
+		return fmt.Errorf("encode the rebuilt document: %w", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin the rebuild: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return fmt.Errorf("lock the document: %w", err)
+	}
+	stored, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read the head and the generation the rebuild replaces: %w", err)
+	}
+	if _, err := NewPgVersioned(database).RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
+		return fmt.Errorf("rebuild the stored history: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 // StoredTreeForTest is artifactID's document tree as its stored history holds it now: the state a

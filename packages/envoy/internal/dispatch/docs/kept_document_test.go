@@ -4,7 +4,10 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -15,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -273,5 +277,340 @@ func TestAWriteThatRebuiltPublishesNothingOfTheOldHistory(t *testing.T) {
 	}
 	if stored := storedMarkdown(t, database, id); stored != want {
 		t.Errorf("the store holds %q, want %q", stored, want)
+	}
+}
+
+// onTwoServers answers two servers that share one stored document and do not hear each other:
+// neither runs its listener, so no signal of a stored row arrives.
+func onTwoServers(t *testing.T, markdown string) (here, there *Service, artifactID string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID = createDocument(t, database, "# First")
+	here, _ = newIdleClockService(t, database)
+	there, _ = newIdleClockService(t, storetest.SecondProcess(t, database))
+	seedServiceText(t, here, artifactID, markdown)
+	return here, there, artifactID
+}
+
+func loadBeforeLock(ctx context.Context, t *testing.T, service *Service, artifactID string, conditional bool) context.Context {
+	t.Helper()
+	loaded, release, err := service.LoadBeforeLock(ctx, artifactID, conditional)
+	if err != nil {
+		t.Fatalf("what the edit does before the lock: %v", err)
+	}
+	testcleanup.Add(t, release)
+	return loaded
+}
+
+func applyAfterLoad(loaded context.Context, service *Service, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition) error {
+	return joinedWriteContext(loaded, service, func(ctx context.Context) error {
+		_, err := service.ApplyOps(ctx, artifactID, ops, editingAgent, precondition)
+		return err
+	})
+}
+
+func insertAtEnd(markdown string) []model.EditOp {
+	return []model.EditOp{{Op: "insert", After: "end", Markdown: markdown}}
+}
+
+func requireStoredAndRead(t *testing.T, service *Service, artifactID, want string) {
+	t.Helper()
+	if stored := storedMarkdown(t, service.store, artifactID); stored != want {
+		t.Errorf("the store holds %q, want %q", stored, want)
+	}
+	if text, err := service.Text(context.Background(), artifactID); err != nil || text != want {
+		t.Errorf("a read answers %q (%v), want %q as the store holds it", text, err, want)
+	}
+}
+
+//nolint:paralleltest // CountStoredWorkForTest counts the decodes of the whole process.
+func TestAnEditTakesRowsThatLandBetweenItsLoadAndItsLock(t *testing.T) {
+	here, there, id := onTwoServers(t, "First.\n\nSecond.\n")
+	live := openByRead(t, here, id)
+	openByRead(t, there, id)
+	head := storedHead(t, here.store, id)
+
+	loaded := loadBeforeLock(context.Background(), t, here, id, false)
+	editWithVersion(t, there, id, "Another server's edit.")
+	var landed int64
+	if err := here.store.Pool.QueryRow(context.Background(),
+		`select sum(octet_length(update)) from doc_updates where artifact_id = $1 and version > $2`, id, head).Scan(&landed); err != nil {
+		t.Fatalf("read the bytes of the row that landed after the load: %v", err)
+	}
+	var decoded atomic.Int64
+	stop := CountStoredWorkForTest(func(work StoredWork) {
+		if work.Kind == StoredDecode {
+			decoded.Add(int64(work.Bytes))
+		}
+	})
+	err := applyAfterLoad(loaded, here, id, insertAtEnd("This edit."), nil)
+	stop()
+	if err != nil {
+		t.Fatalf("the edit after another server's row landed: %v", err)
+	}
+	if got := decoded.Load(); got != landed {
+		t.Errorf("the edit decoded %d bytes under the lock, want the %d of the row that landed after its load and no more", got, landed)
+	}
+	if here.srv.GetDoc(id) != live {
+		t.Error("the edit did not keep the open document that it started from")
+	}
+	requireStoredAndRead(t, here, id, "First.\n\nSecond.\n\nAnother server's edit.\n\nThis edit.\n")
+}
+
+func TestATableEditIsCheckedAgainstTheRowsOfAnotherServer(t *testing.T) {
+	t.Parallel()
+	here, there, id := onTwoServers(t, "| Key | Value |\n| --- | --- |\n| commented | row |\n| plain | row |\n")
+	comment := uuid.NewString()
+	anchored, err := joinedMarkQuote(here, id, MarkSpec{Kind: MarkComment, ID: comment, By: model.Actor{Kind: "user", ID: "alice"}}, "commented", nil)
+	if err != nil {
+		t.Fatalf("comment on the table's first row: %v", err)
+	}
+	anchor, err := json.Marshal(model.Anchor{ArtifactID: id, MarkID: comment, Version: 1, Quote: anchored.Quote, BlockID: &anchored.BlockID})
+	if err != nil {
+		t.Fatalf("encode the comment's anchor: %v", err)
+	}
+	if _, err := here.store.Pool.Exec(context.Background(), `
+		insert into comments (id, issue_key, author, body, anchor, resolved)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'About this row', $2, false)
+	`, comment, anchor); err != nil {
+		t.Fatalf("store the comment: %v", err)
+	}
+	table := openByRead(t, here, id)
+	openByRead(t, there, id)
+	ops := []model.EditOp{{Op: "delete_row", Block: liveTree(t, here, id).Children[0].ID(), Index: []byte("1")}}
+
+	loaded := loadBeforeLock(context.Background(), t, here, id, true)
+	added, err := pmdoc.Parse("| Key | Value |\n| --- | --- |\n| added | row |\n")
+	if err != nil {
+		t.Fatalf("parse the row that the other server adds: %v", err)
+	}
+	pmdoc.EnsureBlockIDs(added)
+	editAsBrowserPeer(t, there, id, 1, model.Actor{Kind: "user", ID: "bob"}, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children = slices.Insert(tree.Children[0].Children, 1, added.Children[0].Children[1])
+		return tree
+	})
+	waitForLandedAppends(t, there, id)
+	if err := applyAfterLoad(loaded, here, id, ops, &model.EditPrecondition{Document: tokenOfStored(t, here.store, id)}); err != nil {
+		t.Fatalf("delete the row that the other server added before the commented one: %v", err)
+	}
+	if here.srv.GetDoc(id) != table {
+		t.Error("the edit did not keep the open document that it started from")
+	}
+	if stored := storedMarkdown(t, here.store, id); strings.Contains(stored, "added") || !strings.Contains(stored, "commented") || !strings.Contains(stored, "plain") {
+		t.Errorf("the store holds %q, want the commented row and the plain one", stored)
+	}
+}
+
+func TestAnEditOfAReplacedDocumentIsNotRefusedAsReloading(t *testing.T) {
+	t.Parallel()
+	for name, replaced := range map[string]struct {
+		replace func(t *testing.T, here, there *Service, artifactID string)
+		find    string
+		want    string
+	}{
+		"rebuilt": {find: "Rebuilt.", want: "This edit.\n", replace: func(t *testing.T, here, _ *Service, artifactID string) {
+			t.Helper()
+			replaceStoredHistory(t, here.store, artifactID, "Rebuilt.\n")
+		}},
+		"compacted past what it holds": {find: "First.", want: "This edit.\n\nAnother server's edit.\n", replace: func(t *testing.T, here, there *Service, artifactID string) {
+			t.Helper()
+			editWithVersion(t, there, artifactID, "Another server's edit.")
+			if _, err := NewPgVersioned(there.store).Compact(context.Background(), artifactID, 1); err != nil {
+				t.Fatalf("compact the document on the other server: %v", err)
+			}
+			if low, _ := historyBounds(t, here.store, artifactID); low <= here.cursorOf(here.srv.GetDoc(artifactID)).heldThrough() {
+				t.Fatalf("the compaction left version %d first, which the open document holds, so nothing here is tested", low)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			here, there, id := onTwoServers(t, "First.\n")
+			live := openByRead(t, here, id)
+			replaced.replace(t, here, there, id)
+			reserved, asked, letClose := make(chan struct{}, 1), make(chan struct{}), make(chan struct{})
+			free := sync.OnceFunc(func() { close(letClose) })
+			here.afterRoomCloseReserved = func(string) {
+				signal(reserved)
+				<-letClose
+			}
+			lane := runCatchUpLane(t, here)
+			testcleanup.Add(t, free)
+
+			loaded := loadBeforeLock(context.Background(), t, here, id, false)
+			lane.push(func(context.Context) { close(asked) })
+			select {
+			case <-reserved:
+			case <-asked:
+				free()
+			case <-testwait.Context(t).Done():
+				t.Fatal("the lane never reached what the test asked of it after the load")
+			}
+			if err := applyAfterLoad(loaded, here, id, replaceOp(replaced.find, "This edit."), nil); err != nil {
+				t.Fatalf("the first try of an edit of a document whose history was replaced: %v", err)
+			}
+			testwait.Eventually(t, "the document of the old history to close after the edit", func() bool {
+				return here.srv.GetDoc(id) != live
+			})
+			requireStoredAndRead(t, here, id, replaced.want)
+		})
+	}
+}
+
+// runCatchUpLane runs what the service asks of its catch-ups, with no listener.
+func runCatchUpLane(t *testing.T, service *Service) *roomSyncLane {
+	t.Helper()
+	lane := newRoomSyncLane(roomSyncHandler{})
+	service.catchUps.attach(lane)
+	ctx, stop := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		lane.run(ctx)
+	}()
+	testcleanup.Add(t, func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the catch-ups to stop", stopped)
+	})
+	return lane
+}
+
+func TestAnEditAfterAFailedCommitIsStoredAtItsFirstTry(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	id := createDocuments(t, database, 1)[0]
+	service, _ := newIdleClockService(t, database)
+	openByRead(t, service, id)
+	failed, waits, letClose := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	free := sync.OnceFunc(func() { close(letClose) })
+	testcleanup.Add(t, free)
+	service.beforeFailedEviction = func(string) {
+		signal(failed)
+		<-letClose
+	}
+	service.awaitingRecovery = func(string) { signal(waits) }
+
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the first edit: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, lostCommitAnswerTx{Tx: tx})
+	defer ledger.Discard()
+	if _, err := service.ApplyOps(joined, id, insertAtEnd("The first edit."), editingAgent, nil); err != nil {
+		t.Fatalf("the first edit: %v", err)
+	}
+	if err := ledger.Commit(ctx); !errors.Is(err, errCommitAnswerLost) {
+		t.Fatalf("the first edit's commit = %v, want its lost answer", err)
+	}
+	testwait.Receive(t, "the document of the failed commit to start its close", failed)
+
+	answered := make(chan error, 1)
+	go func() {
+		loaded, release, err := service.LoadBeforeLock(ctx, id, false)
+		if err != nil {
+			answered <- err
+			return
+		}
+		defer release()
+		answered <- applyAfterLoad(loaded, service, id, insertAtEnd("The second edit."), nil)
+	}()
+	select {
+	case <-waits:
+		free()
+		err = testwait.Receive(t, "the second edit to answer once the failed document closes", answered)
+	case err = <-answered:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the second edit neither waited for the failed document's close nor answered")
+	}
+	if err != nil {
+		t.Fatalf("the first try of the edit after a failed commit: %v", err)
+	}
+	requireStoredAndRead(t, service, id, "Room cap probe.\n\nThe first edit.\n\nThe second edit.\n")
+}
+
+func TestAClientThatLeavesDuringItsEditFailsNoDocument(t *testing.T) {
+	t.Parallel()
+	const first, want = "First.\n", "First.\n\nAnother server's edit.\n"
+	here, there, id := onTwoServers(t, first)
+	page := connectWithScope(t, newTestServer(t, here).URL, id, "alice", "read-write", first)
+	live := here.srv.GetDoc(id)
+	editWithVersion(t, there, id, "Another server's edit.")
+	client, leave := context.WithCancel(context.Background())
+	defer leave()
+	here.catchUps.afterRead = func(string) { leave() }
+
+	_, release, err := here.LoadBeforeLock(client, id, false)
+	if err == nil {
+		release()
+	}
+	if client.Err() == nil {
+		t.Fatal("the edit read no rows of the other server, so nothing here is tested")
+	}
+	if err := here.roomFailure(id); err != nil || here.srv.GetDoc(id) != live {
+		t.Errorf("the document failed (%v) or closed when the client of an edit left", err)
+	}
+	if err := page.AwaitText(t, peerMarkdown, want); err != nil {
+		t.Errorf("the page never read %q: %v", want, err)
+	}
+}
+
+func TestACatchUpWaitsForNoConnectionOfAWaitingWrite(t *testing.T) {
+	t.Parallel()
+	here, there, id := onTwoServers(t, "First.\n")
+	instance := here.instanceOf(openByRead(t, here, id))
+	loaded := loadBeforeLock(context.Background(), t, here, id, false)
+	editWithVersion(t, there, id, "Another server's edit.")
+
+	pool := here.store.Pool
+	tx, err := pool.Begin(loaded)
+	if err != nil {
+		t.Fatalf("begin the write: %v", err)
+	}
+	defer tx.Rollback(context.Background())
+	joined, ledger := here.Join(loaded, tx)
+	defer ledger.Discard()
+	if err := lockDocumentRoom(joined, tx, id); err != nil {
+		t.Fatalf("take the document's lock: %v", err)
+	}
+	for pool.Stat().AcquiredConns() < pool.Config().MaxConns {
+		waiting, err := pool.Acquire(context.Background())
+		if err != nil {
+			t.Fatalf("take the connection of a write that waits for the lock: %v", err)
+		}
+		testcleanup.Add(t, waiting.Release)
+	}
+	caughtUp := make(chan struct{})
+	go func() {
+		defer close(caughtUp)
+		here.catchUps.catchUp(context.Background(), id)
+	}()
+	testwait.Eventually(t, "the signal's catch-up to end, or to hold the document's catch-up lock", func() bool {
+		select {
+		case <-caughtUp:
+			return true
+		default:
+		}
+		if !instance.catchUp.TryLock() {
+			return true
+		}
+		instance.catchUp.Unlock()
+		return false
+	})
+	committed := make(chan error, 1)
+	go func() {
+		if _, err := here.ApplyOps(joined, id, insertAtEnd("This edit."), editingAgent, nil); err != nil {
+			committed <- err
+			return
+		}
+		committed <- ledger.Commit(loaded)
+	}()
+	if err := testwait.Receive(t, "the write that has the document's lock to commit", committed); err != nil {
+		t.Fatalf("the write that has the document's lock: %v", err)
+	}
+	testwait.Receive(t, "the signal's catch-up to end", caughtUp)
+	if stored := storedMarkdown(t, here.store, id); stored != "First.\n\nAnother server's edit.\n\nThis edit.\n" {
+		t.Errorf("the store holds %q, want both servers' edits", stored)
 	}
 }

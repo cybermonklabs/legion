@@ -167,26 +167,8 @@ func rebuildAsTheBuildBefore(t *testing.T, database *store.Store, artifactID, ma
 
 func replaceStoredHistory(t *testing.T, database *store.Store, artifactID, markdown string) {
 	t.Helper()
-	seed := rebuiltSeed(t, markdown)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the rebuild: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
-		t.Fatalf("lock the document: %v", err)
-	}
-	persist := NewPgVersioned(database)
-	stored, err := readHistoryHead(ctx, tx, artifactID)
-	if err != nil {
-		t.Fatalf("read the head and the generation the rebuild replaces: %v", err)
-	}
-	if _, err := persist.RebuildTx(ctx, tx, artifactID, persistence.Version(stored.head), stored.generation, seed); err != nil {
-		t.Fatalf("rebuild the stored history: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the rebuild: %v", err)
+	if err := RebuildStoredHistoryForTest(context.Background(), database, artifactID, markdown); err != nil {
+		t.Fatal(err)
 	}
 }
 

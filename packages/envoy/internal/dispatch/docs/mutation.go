@@ -1620,7 +1620,15 @@ func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pm
 		return nil, err
 	}
 	if live != nil {
-		return s.liveTree(live)
+		ready := true
+		if tx, _ := txFromContext(ctx); mayReadyInTransaction(ctx, tx, artifactID) {
+			if ready, err = s.readyOpenRoom(ctx, tx, artifactID, live); err != nil {
+				return nil, editLoadError(err)
+			}
+		}
+		if ready {
+			return s.liveTree(live)
+		}
 	}
 	document, err := s.preloaded(ctx, write)
 	if err != nil {

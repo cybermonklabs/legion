@@ -233,7 +233,9 @@ func (s *Service) catchUpRoom(ctx context.Context, q store.Queryer, room string,
 	if applied == nil {
 		return catchUpApplied, nil
 	}
-	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(ctx)), room, applied); err != nil &&
+	// The document holds the rows by now. An edit brings the context of its request, and a client
+	// that leaves must not fail the document for every page on it.
+	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the stored updates a catch-up applied: %w", err)
 		s.failRoom(room, err)
@@ -248,6 +250,7 @@ func (s *Service) applyRemoteBatch(room string, live *crdt.Doc, batch, guarded [
 		return nil, false, nil
 	}
 	defer release()
+	countStoredWork(StoredDecode, len(batch)+len(guarded))
 	slot := s.prepareSuppressedPersistence(room)
 	origin := &remoteUpdateOrigin{slot: slot}
 	unsubscribe := live.OnUpdate(func(update []byte, updateOrigin any) {
@@ -472,7 +475,14 @@ func (c *roomCatchUps) catchUpFor(ctx context.Context, room string, cause catchU
 		service.hooks.keepForLoadingRoom(service, room, cause)
 		return
 	}
-	outcome, err := service.catchUpRoom(ctx, service.store.Pool, room, live)
+	// It waits for its connection with the document's catch-up lock held. A write that holds the
+	// document's advisory lock can wait for that lock, and the writes behind it can hold every
+	// connection of the shared pool.
+	var outcome catchUpOutcome
+	rooms, err := service.store.Pool.Rooms()
+	if err == nil {
+		outcome, err = service.catchUpRoom(ctx, rooms, room, live)
+	}
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

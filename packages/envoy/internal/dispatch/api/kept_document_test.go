@@ -160,8 +160,8 @@ func TestTheNextAgentsEditFindsItsDocumentOpen(t *testing.T) {
 			switch {
 			case wait.open && decoded > since:
 				t.Errorf("the second edit decoded %d bytes, want at most the %d stored since the first edit: it loaded the document again", decoded, since)
-			case !wait.open && decoded < history:
-				t.Errorf("the second edit decoded %d bytes, want the whole stored history of %d: the document closes 30 minutes after the last edit", decoded, history)
+			case !wait.open && decoded != history:
+				t.Errorf("the second edit decoded %d bytes, want the whole stored history of %d once: the document closes 30 minutes after the last edit", decoded, history)
 			}
 			awaitSettledDocuments(t, document.database)
 			requireReadsWhatIsStored(t, document.handler, document.database, document.artifactID, "One place holds the first edit and the second.")

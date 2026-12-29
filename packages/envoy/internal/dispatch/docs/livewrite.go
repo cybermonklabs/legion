@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -44,6 +45,7 @@ type liveWrite struct {
 	actor              *model.Actor
 	edited             bool
 	keepsOpen          bool
+	passedOpenRoom     bool
 	addedAskBlockIDs   map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
@@ -246,10 +248,32 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
+	if live == nil {
+		if live, err = s.readyRoomToForkFrom(ctx, tx, write, stored, deletes); err != nil {
+			return nil, err
+		}
+	}
 	if live != nil {
 		return s.warmFork(write, live)
 	}
 	return s.coldFork(ctx, write, stored, deletes)
+}
+
+// readyRoomToForkFrom is for the edit that found its document open before the lock and behind
+// under it: the rows that landed in between cost it no load of the whole history under the lock.
+func (s *Service) readyRoomToForkFrom(ctx context.Context, tx pgx.Tx, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
+	open := s.srv.GetDoc(write.artifactID)
+	if open == nil || closedIssueCommentMark(ctx, write) || carriesLoadedDocument(ctx, write.artifactID) || !mayReadyInTransaction(ctx, tx, write.artifactID) {
+		return nil, nil
+	}
+	ready, err := s.readyOpenRoom(ctx, tx, write.artifactID, open)
+	if err != nil {
+		return nil, editLoadError(err)
+	}
+	if !ready {
+		return nil, nil
+	}
+	return s.roomToForkFrom(ctx, write, stored, deletes)
 }
 
 func (s *Service) roomToForkFrom(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
@@ -325,6 +349,7 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored history
 	if live != nil {
 		return s.warmFork(write, live)
 	}
+	write.passedOpenRoom = s.srv.GetDoc(write.artifactID) != nil && !closedIssueCommentMark(ctx, write)
 	write.takeCold(document.Doc, document.Stamp.Version, document.Generation)
 	return document.Doc, nil
 }
@@ -640,4 +665,8 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	}
 	s.unlockState(write.artifactID, state)
 	close(write.done)
+	// readyOpenRoom asks for no close of a replaced document, and no signal has to come for one.
+	if write.passedOpenRoom {
+		s.catchUps.request(write.artifactID, catchUpAsked)
+	}
 }

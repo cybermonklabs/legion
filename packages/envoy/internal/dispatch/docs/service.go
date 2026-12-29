@@ -232,6 +232,7 @@ type Service struct {
 	afterRetireReserved         func(room string)
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
+	awaitingRecovery            func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	markTimer                   func(time.Duration) (<-chan time.Time, func() bool)
@@ -2380,6 +2381,9 @@ func (s *Service) awaitRoomRecovery(ctx context.Context, room string) error {
 	}
 	if ctx.Value(withoutRecoveryWait{}) != nil {
 		return fmt.Errorf("%w: %w", ErrServiceUnavailable, failure)
+	}
+	if s.awaitingRecovery != nil {
+		s.awaitingRecovery(room)
 	}
 	select {
 	case <-done:
