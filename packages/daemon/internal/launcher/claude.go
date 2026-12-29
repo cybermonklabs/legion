@@ -300,6 +300,11 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 }
 
 func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
+	if k.fence != nil && !k.placeholder {
+		if err := k.holdsClaim(ctx); err != nil {
+			return err
+		}
+	}
 	for i, held := range k.earlier {
 		if held.session == session {
 			k.earlier = slices.Delete(k.earlier, i, i+1)
@@ -308,11 +313,6 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		}
 	}
 	fence := k.fence
-	var held *ompsessions.KeeperFence
-	if fence != nil && !k.placeholder {
-		kept := *fence
-		held = &kept
-	}
 	k.keep(session)
 	k.unfenced, k.claimed, k.locals, k.rewrites = nil, nil, nil, 0
 	k.ordered, k.placeholder = false, false
@@ -323,14 +323,8 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 	if err := k.connect(ctx); err != nil {
 		return err
 	}
-	files := ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path}
-	var opening ompsessions.KeeperOpening
-	var err error
-	if held != nil {
-		opening, err = ompsessions.AcquireNextKeeper(ctx, k.conn, *held, *k.fence, files, k.unsaved)
-	} else {
-		opening, err = ompsessions.AcquireKeeper(ctx, k.conn, *k.fence, files, k.unsaved)
-	}
+	opening, err := ompsessions.AcquireKeeper(ctx, k.conn, *k.fence,
+		ompsessions.KeeperFiles{Phase: k.record.path, Records: k.hostRecords.path}, k.unsaved)
 	if err != nil {
 		return err
 	}
