@@ -1272,6 +1272,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const agentStreamPart = installAgentStream(
     {
       ...setup,
+      ...envoyClientPart,
       ...legionManagedPart,
       ...shownPicturesPart,
       ...inboundDialPart,
@@ -2880,8 +2881,11 @@ function installPersonTurns(
           owner.records.save("acceptance-attempt", { identity: input.identity, acceptedAt })
         );
         owner.attempts.set(key, acceptedAt);
+        const { message_id: messageID, attempt } = input.address;
+        owner.asking.set(key, { messageID, attempt });
       },
       handled: (key) => owner.attempts.has(key),
+      stoppedAt: () => owner.stoppedAt,
       rendered,
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
@@ -3004,7 +3008,9 @@ function installPersonTurns(
     frame: HandledFrame
   ): Promise<HandoffAcceptance | StoppedUserTurn | undefined> => {
     const { address, claim, identity } = input;
-    const accepted = await acceptedUserTurn(rendered, owner, input, frame);
+    const accepted = await acceptedUserTurn(rendered, owner, input, frame).finally(() =>
+      owner.asking.delete(handledAttemptKey(address.message_id, address.attempt))
+    );
     if (accepted === undefined || "stopped" in accepted) return accepted;
     const { turn, delivery } = accepted;
     if (turn.messageId !== address.message_id) {
@@ -3311,6 +3317,9 @@ interface Relay {
   readonly closing: AbortController;
   readonly tellUntold: () => Promise<void>;
   readonly attempts: Map<string, number>;
+  /** The attempts that Dispatch is being asked for. A copy of one waits for its answer. */
+  readonly asking: Map<string, StoppedAttempt>;
+  stoppedAt: number | undefined;
   handoff: Promise<void>;
   readonly waitingHandoffs: Map<FrameClaim, (() => void) | undefined>;
   readonly pendingInputs: Map<FrameClaim, PendingDispatchInput>;
@@ -5307,6 +5316,8 @@ function installDelivery(
             : [];
         })
       ),
+      asking: new Map(),
+      stoppedAt: undefined,
       delivery,
       handoff: Promise.resolve(),
       waitingHandoffs: new Map(),
@@ -5666,6 +5677,7 @@ interface StopWithdrawal {
 
 function installAgentStream(
   scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
     LegionManagedPart &
     ShownPicturesPart &
     InboundDialPart &
@@ -5704,6 +5716,7 @@ function installAgentStream(
     pruneAgentStreams,
     agentStreamOf,
     managedStreamSession,
+    serverClock,
   } = scope;
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
@@ -6419,6 +6432,7 @@ function installAgentStream(
     try {
       if (typeof context?.withdrawQueued !== "function") return { removed, unplaced, left };
       const owner = relayFor({ vars, session: turn.session });
+      if (owner !== undefined) owner.stoppedAt = Date.now() - (serverClock.offset() ?? 0);
       const typed = unwritten.typedTurns(turn.session);
       const pending = [...pendingInputsIn({ owner })];
       const held = [...heldInputsIn({ owner })];
@@ -6428,8 +6442,13 @@ function installAgentStream(
             input.state === "accepted" ||
             (input.state === "handed" && typed.has(input.address.message_id))
         ),
-        ...held.filter((input) => !answers.has(answerKey(input.address))),
+        ...held.filter(
+          ({ address }) =>
+            !answers.has(answerKey(address)) &&
+            owner?.asking.has(handledAttemptKey(address.message_id, address.attempt)) !== true
+        ),
       ]);
+      left.push(...(owner?.asking.values() ?? []));
       for (const input of [...pending, ...held]) {
         const { message_id: messageID, attempt } = input.address;
         if (!inputs.has(input)) left.push({ messageID, attempt });
