@@ -172,7 +172,10 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 			}
 		}
 	}
-	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? Choose any when it names none, or when it groups by person.")
+	if a.me != "" {
+		people[a.me] = "only issues assigned to " + a.person() + ", the person who asks"
+	}
+	questions[pickAssignee] = choice(people, "Which assignee does `request` limit the issues to? `you` in the state is the person who asks, so mine, my issues and assigned to me mean that person. Choose any when it names none, or when it groups by person.")
 	if agents := a.agentFilters(rows); len(agents) > 1 {
 		questions[pickAgent] = choice(agents, "Which one agent session does `request` limit the issues to, by the session their events route to or the session that holds their claim? When it says this agent, the session is the one of `page`. Choose any when it names no agent session.")
 	}

@@ -37,6 +37,59 @@ const (
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
 
+// meWords are the words a person uses for themselves, which Dispatch answers with their own login.
+var meWords = regexp.MustCompile(`(?i)\b(me|my|mine|myself|i|i'm|im|i've)\b`)
+
+type meRead struct {
+	Person *string `json:"person"`
+}
+
+type personRead struct {
+	Name  *string `json:"name"`
+	Email string  `json:"email"`
+}
+
+// namesMe says whether the question speaks of the person who asks it.
+func (a *answer) namesMe() bool { return meWords.MatchString(a.request.Words) }
+
+// readMe reads who is asking, and their name, so that "me" and "my" in a question mean one person
+// to the judgments and to the writer.
+func (a *answer) readMe(ctx context.Context) error {
+	if !a.namesMe() {
+		return nil
+	}
+	var me meRead
+	_, found, err := a.get(ctx, "Read who is asking", "/api/v2/me", &me)
+	if err != nil {
+		return err
+	}
+	if !found || me.Person == nil || *me.Person == "" {
+		a.facts = append(a.facts, `The question says "me", "my" or "I", and Dispatch could not read who is asking: say that it could not, and never answer for somebody else.`)
+		return nil
+	}
+	a.me = strings.ToLower(*me.Person)
+	var people []personRead
+	if _, found, err := a.get(ctx, "Read the people", "/api/v1/people", &people); err != nil {
+		return err
+	} else if found {
+		for _, person := range people {
+			if strings.EqualFold(person.Email, a.me) && person.Name != nil {
+				a.meName = strings.TrimSpace(*person.Name)
+			}
+		}
+	}
+	a.facts = append(a.facts, fmt.Sprintf(`The person asking is %s. "Me", "my" and "I" in the question mean that person.`, a.person()))
+	return nil
+}
+
+// person is the words for the person who asks: their name and login where Dispatch holds a name.
+func (a *answer) person() string {
+	if a.meName != "" {
+		return a.meName + " (" + a.me + ")"
+	}
+	return a.me
+}
+
 type projectRead struct {
 	Key  string `json:"key"`
 	Name string `json:"name"`
@@ -81,8 +134,11 @@ type answer struct {
 	roster      []rosterRow
 	listed      bool
 	missed      bool
+	missedReads []string
 	answering   []string
 	claimTitles map[string]string
+	me          string
+	meName      string
 }
 
 func newAnswer(run Run, request Request) *answer {
@@ -123,6 +179,9 @@ func (a *answer) unread(label, why string) {
 	said := fmt.Sprintf("This read did not answer: %q, because %s. Say in a few words that this part could not be read now, and answer from what the other reads hold. Never say that Dispatch holds nothing about it.", label, why)
 	if !slices.Contains(a.facts, said) {
 		a.facts = append(a.facts, said)
+	}
+	if !slices.Contains(a.missedReads, label) {
+		a.missedReads = append(a.missedReads, label)
 	}
 	a.missed = true
 }
@@ -167,6 +226,9 @@ func (a *answer) gather(ctx context.Context) error {
 		return err
 	}
 	a.projects = projects.Items
+	if err := a.readMe(ctx); err != nil {
+		return err
+	}
 	if err := a.judgeFirst(ctx); err != nil {
 		return err
 	}
@@ -293,6 +355,7 @@ type judgeState struct {
 	ThisIssue   string   `json:"this_issue,omitempty"`
 	ThisProject string   `json:"this_project,omitempty"`
 	Page        string   `json:"page,omitempty"`
+	You         string   `json:"you,omitempty"`
 	Earlier     []Turn   `json:"earlier,omitempty"`
 	Found       []string `json:"found_by_search,omitempty"`
 	Items       []string `json:"items,omitempty"`
@@ -300,6 +363,9 @@ type judgeState struct {
 
 func (a *answer) state() judgeState {
 	state := judgeState{Request: a.request.Words, ThisProject: a.request.Project, Page: a.request.Path, Earlier: a.request.Earlier}
+	if a.me != "" {
+		state.You = a.person()
+	}
 	if a.page != nil {
 		state.ThisIssue = a.page.Key + ": " + a.page.Title
 		state.ThisProject = projectOf(a.page.Key)
