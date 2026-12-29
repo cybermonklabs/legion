@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, existsSync, readdirSync, readFileSync, unwatchFile, watchFile } from "node:fs";
+import { accessSync, readFileSync, unwatchFile, watchFile } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
@@ -18,7 +18,7 @@ import {
   sessionDispatchSettings,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings";
-import { HOST_ABI_POINTER_PREFIX, HOST_ABI_POINTER_SUFFIX, HostAbiClient, HostAbiError, isDescendantOf } from "@legion/host-abi";
+import { HostAbiClient, HostAbiError, findHostAbiPointerFile } from "@legion/host-abi";
 import { acceptUserTurn, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn";
 import {
   type PersonTurnAccepted,
@@ -46,56 +46,28 @@ const DispatchToolArguments = z.object({
 const DISPATCH_TOOL_TIMEOUT_MS =
   2 * DISPATCH_TOOL_DEADLINE_MS + DISPATCH_WRITE_RETRY.runWithinMs + DISPATCH_WRITE_RETRY.silenceMs;
 
-function hostAbiClient(): HostAbiClient {
+async function hostAbiClient(): Promise<HostAbiClient> {
   // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
   const socket = process.env["HOST_ABI_SOCKET"]?.trim();
   // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
   const pointer = process.env["HOST_ABI_POINTER_FILE"]?.trim();
   const resolvedSocket = socket || undefined;
-  const resolvedPointer = pointer || discoverPointerFile() || undefined;
+  const resolvedPointer = pointer || (await discoverPointerFile()) || undefined;
   return new HostAbiClient({
     ...(resolvedSocket !== undefined ? { socketPath: resolvedSocket } : {}),
     ...(resolvedPointer !== undefined ? { pointerFile: resolvedPointer } : {}),
   });
 }
 
-function parsePointerPid(filename: string): number | undefined {
-  if (!filename.startsWith(HOST_ABI_POINTER_PREFIX)) return undefined;
-  if (!filename.endsWith(HOST_ABI_POINTER_SUFFIX)) return undefined;
-  const pidStr = filename.slice(
-    HOST_ABI_POINTER_PREFIX.length,
-    filename.length - HOST_ABI_POINTER_SUFFIX.length,
-  );
-  const pid = Number(pidStr);
-  return Number.isFinite(pid) && pid > 0 ? pid : undefined;
-}
-
-function findAncestorPointerSync(dir: string): string | undefined {
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return undefined;
-  }
-  for (const entry of entries) {
-    const pid = parsePointerPid(entry);
-    if (pid === undefined) continue;
-    if (!isDescendantOf(process.pid, pid)) continue;
-    const candidate = join(dir, entry);
-    if (existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-function discoverPointerFile(): string | undefined {
+async function discoverPointerFile(): Promise<string | undefined> {
   // biome-ignore lint/complexity/useLiteralKeys: noPropertyAccessFromIndexSignature in claude-envoy's tsconfig.
   const pluginData = process.env["PLUGIN_DATA"]?.trim();
   if (!pluginData) return undefined;
   const dataRoot = dirname(pluginData);
   try {
-    for (const entry of readdirSync(dataRoot)) {
+    for (const entry of await readdir(dataRoot)) {
       if (!entry.startsWith("codex-envoy")) continue;
-      const result = findAncestorPointerSync(join(dataRoot, entry));
+      const result = await findHostAbiPointerFile(join(dataRoot, entry));
       if (result !== undefined) return result;
     }
   } catch {}
@@ -605,7 +577,7 @@ async function runDispatchTool(
 }
 
 async function serve(): Promise<void> {
-  const abiClient = hostAbiClient();
+  const abiClient = await hostAbiClient();
 
   const configFile = sessionConfigFile("codex", process.env);
   const server = new Server(
