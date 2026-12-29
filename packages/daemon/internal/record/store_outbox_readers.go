@@ -255,7 +255,6 @@ func (s *Postgres) UnfinishedLanes(ctx context.Context, tx pgx.Tx, project strin
 var lifecycleSlotStartSQL = builtSQL(`outbox.kind = ` + sqlText(string(OutboxKindSupervise)) + ` and ` + startNeedsSlot)
 
 var lifecycleOverdueSinceSQL = builtSQL(`case
-	when outbox.deferred_until is not null and outbox.next_at > $2 then null
 	when ` + lifecycleSlotStartSQL + ` and slot_grant.at is null then null
 	else greatest(coalesce(outbox.failing_since, outbox.next_at), outbox.hold_released_at, held_pause.ended_at, slot_grant.at) end`)
 

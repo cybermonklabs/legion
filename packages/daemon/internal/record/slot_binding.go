@@ -52,11 +52,7 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 			slot_binding_at = null, slot_binding_owed = null
 		where `+string(by)+` = $1 and slot_binding_tree is not null returning key
 	), unmarked as (
-		update outbox set payload = payload - 'needsSlot',
-			hold_released_at = greatest(hold_released_at,
-				coalesce(case when lease_until > (select at from unmarked_at) then lease_slot_admitted_at end,
-					(select slots.admitted_at from slots where slots.issue = outbox.issue),
-					(select at from unmarked_at))) -- the clear statement's time, so the age includes no barrier wait
+		update outbox set payload = payload - 'needsSlot'
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
