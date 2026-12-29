@@ -74,3 +74,43 @@ func TestAnIncompleteParentListenerRecordAsksAWholeReadOfTheParentsPullRequest(t
 		})
 	}
 }
+
+// TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord: a settle after the
+// request already stands at the head (wholeRead == head.sha), where the parent's record is still
+// incomplete and the fork's is complete, clears nothing: the parent group asks no new read, since
+// the request it needs stands, and the fork group's clear of the same row would delete it before
+// the reconcile reads the parent (review round 6, blocker 1).
+//
+// Control: the parent's record complete too, where the row's request is cleared.
+//
+// Mutant: the merge filters clears against new asks alone (M-ClearOverStandingRequest).
+func TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		parentWhole bool
+		cleared     bool
+	}{{"the parent's record still incomplete", false, false}, {"control, the parent's record complete", true, true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			records := partialParentRecords{
+				strings.ToLower(matrixParent): partialParentState(matrixParent, row.parentWhole),
+				strings.ToLower(matrixFork):   partialParentState(matrixFork, true),
+			}
+			parentScoped := stateCheckBlock("k3", checkStatesJob)
+			parentScoped.CIRepo = matrixParent
+			forkScoped := stateCheckBlock("k4", checkStatesJob)
+			forkScoped.CIRepo = matrixFork
+			_, _, whole, err := checkStatesListenerCIAt(t.Context(), records, checkStateHead{repo: matrixFork, sha: eachHeadH1,
+				checks:       []displaymodel.CheckBlock{parentScoped, forkScoped},
+				pullRequests: []checkStatePullRequest{{number: 70, rowRepo: matrixParent, wholeRead: eachHeadH1}}})
+			if err != nil {
+				t.Fatalf("the second settle's read at %.7s: %v", eachHeadH1, err)
+			}
+			row70 := checkStatePRRow{repo: matrixParent, number: 70}
+			if cleared := slices.Contains(whole.clear, row70); cleared != row.cleared {
+				t.Errorf("the second settle clears the standing request of %+v: %v, want %v (clears %+v)", row70, cleared, row.cleared, whole.clear)
+			}
+		})
+	}
+}
