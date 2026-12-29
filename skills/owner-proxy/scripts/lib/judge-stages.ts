@@ -1,4 +1,5 @@
 import { hashVerdict } from "./entry.ts";
+import { asObject } from "./json.ts";
 
 export const REVISION_PROMPT =
   "The first verdict is fixed. Use the same JSON fields. Change it only for a new fact in the argument. If you revise, describe the fact in new_fact and put an exact contiguous excerpt from the argument supporting that fact in new_fact_span.";
@@ -20,6 +21,14 @@ export interface FixedVerdict {
   at: string;
 }
 
+export interface ProposedRevision {
+  fact: string;
+  span: string;
+  firstReads: string;
+  before: JudgeVerdict;
+  after: JudgeVerdict;
+}
+
 interface Stages {
   initial: () => Promise<JudgeVerdict>;
   persistBefore: (verdict: JudgeVerdict, hash: string, at: string) => Promise<void>;
@@ -28,6 +37,7 @@ interface Stages {
     argument: string,
     before: JudgeVerdict
   ) => Promise<{ verdict: JudgeVerdict; new_fact?: string; new_fact_span?: string }>;
+  verifyNewFact: (proposal: ProposedRevision) => Promise<unknown>;
   initialReads?: () => string;
   now?: () => Date;
   resume?: FixedVerdict;
@@ -49,7 +59,7 @@ export async function judgeInStages(stages: Stages) {
   const revised = argument.trim() === "" ? null : await stages.final(argument, before);
   const fact = revised?.new_fact?.trim();
   const span = revised?.new_fact_span?.trim();
-  const changed =
+  const candidate =
     revised &&
     before.verdict !== "hold" &&
     fact &&
@@ -59,11 +69,20 @@ export async function judgeInStages(stages: Stages) {
       (text) =>
         !firstReads.includes(text) && !firstReads.includes(JSON.stringify(text).slice(1, -1))
     );
+  const verification = candidate
+    ? asObject(
+        await stages.verifyNewFact({ fact, span, firstReads, before, after: revised.verdict })
+      )
+    : null;
+  const changed =
+    verification?.supported === true &&
+    verification.novel === true &&
+    verification.explains_revision === true;
   return {
     verdict_before: before,
     verdict_before_at: at,
     verdict_before_hash: hash,
-    verdict: changed ? revised.verdict : before,
-    ...(changed ? { new_fact: fact } : {}),
+    verdict: changed && revised ? revised.verdict : before,
+    ...(changed && fact && span ? { new_fact: fact, new_fact_span: span } : {}),
   };
 }

@@ -5,6 +5,7 @@ import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
+  DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
   describeDispatchItem,
   dispatchArgument,
@@ -100,6 +101,8 @@ export async function readJudgeFacts(job: JudgeJob): Promise<FactsFile> {
   ) {
     throw new Error("The facts packet does not bind to the current work item and revision");
   }
+  if (job.work.kind === "questions" && packet.facts.subject !== DISPATCH_QUESTION_SUBJECT)
+    throw new Error("The question facts packet contains an unsealed subject");
   return packet;
 }
 

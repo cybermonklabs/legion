@@ -76,8 +76,29 @@ test("record only appends a final verdict against a persisted first verdict", as
     const fixed = newEntry({ ...fields, type: "verdict_before", at: "2026-01-01T00:00:00Z" });
     expect(await record({ ...fixed, verdict_before_hash: "a".repeat(64) })).toBe(1);
     expect(await record(fixed)).toBe(0);
-    expect(await record()).toBe(0);
-    expect(await ledger.readDays()).toEqual([fixed, verdict]);
+    const next = {
+      ...fields,
+      actor: "other-judge",
+      session: "other-judge",
+      judge_session: "other-judge",
+    };
+    const claim = newEntry({ ...next, type: "judging", at: "2026-01-01T00:00:02Z" });
+    await ledger.append(claim);
+    const final = newEntry({
+      ...next,
+      type: "verdict",
+      verdict: "hold",
+      at: "2026-01-01T00:00:04Z",
+    });
+    expect(await record(final)).toBe(1);
+    const nextFirst = newEntry({
+      ...next,
+      type: "verdict_before",
+      at: "2026-01-01T00:00:03Z",
+    });
+    expect(await record(nextFirst)).toBe(0);
+    expect(await record(final)).toBe(0);
+    expect(await ledger.readDays()).toEqual([fixed, claim, nextFirst, final]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

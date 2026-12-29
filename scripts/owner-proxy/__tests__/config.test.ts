@@ -42,6 +42,7 @@ function config(text = base) {
 function round(fields: Partial<ProxyEntry> = {}) {
   return newEntry({
     type: "round",
+    measurement: "shadow",
     kind: "approvals",
     at: roundAt,
     state: "met",
@@ -50,6 +51,10 @@ function round(fields: Partial<ProxyEntry> = {}) {
     actor: "eval-agent",
     ...fields,
   });
+}
+
+function historicalRound(fields: Partial<ProxyEntry> = {}) {
+  return round({ measurement: "historical", at: "2026-05-31T00:00:00.000Z", ...fields });
 }
 
 function report(measured: ProxyEntry, fields: Partial<ProxyEntry> = {}) {
@@ -82,6 +87,8 @@ const projects = `projects:
     kinds: { approvals: decide }
   CLOSED:
     kinds: { approvals: off }
+  INHERITED:
+    kinds: { questions: decide }
 `;
 
 const liveGraph =
@@ -274,18 +281,80 @@ test("surfaces a graph parser error through the config loader", () => {
 test("requires a met round and the report answered before the same file was edited", () => {
   const measured = round();
   const receipt = report(measured);
+  const history = historicalRound();
   const path = writeConfig(base, roundAt);
   const first = loadConfig(path);
-  expect(effectiveMode(first, [measured, receipt], "approvals")).toBe("shadow");
+  expect(effectiveMode(first, [history, measured, receipt], "approvals")).toBe("shadow");
   writeConfig(base, editedAt, first.path);
   const loaded = loadConfig(first.path);
-  expect(effectiveMode(loaded, [receipt, measured], "approvals")).toBe("decide");
-  expect(effectiveMode(loaded, [measured], "approvals")).toBe("shadow");
-  expect(effectiveMode(loaded, [receipt], "approvals")).toBe("shadow");
-  expect(
-    effectiveMode(loaded, [measured, report(measured, { answered_at: editedAt })], "approvals")
-  ).toBe("shadow");
+  expect(effectiveMode(loaded, [receipt, history, measured], "approvals")).toBe("decide");
+  expect(effectiveMode(loaded, [history, measured], "approvals")).toBe("shadow");
+  expect(effectiveMode(loaded, [history, receipt], "approvals")).toBe("shadow");
+  const sameTime = report(measured, { answered_at: roundAt });
+  expect(effectiveMode(loaded, [history, measured, sameTime], "approvals")).toBe("decide");
+  for (const at of ["2026-05-31T23:00:00.000Z", editedAt, "2026-06-05T00:00:00.000Z"]) {
+    const records = [history, measured, report(measured, { answered_at: at })];
+    expect(effectiveMode(loaded, records, "approvals")).toBe("shadow");
+  }
 });
+
+test("a qualifying historical round and its own receipt cannot replace a shadow round", () => {
+  const history = historicalRound();
+  expect(effectiveMode(config(), [history, report(history)], "approvals")).toBe("shadow");
+});
+
+test("a met round without a measurement type cannot qualify as shadow", () => {
+  const measured = round({ measurement: undefined });
+  const records = [historicalRound(), measured, report(measured)];
+  expect(effectiveMode(config(), records, "approvals")).toBe("shadow");
+});
+
+test("a shadow round and receipt for the wrong kind cannot qualify", () => {
+  const measured = round({ kind: "questions" });
+  const records = [historicalRound(), measured, report(measured)];
+  expect(effectiveMode(config(), records, "approvals")).toBe("shadow");
+});
+
+test.each(["approvals", "questions"] as const)(
+  "%s requires a separate met historical round at owner scope",
+  (kind) => {
+    const loaded = config(base.replace("questions: shadow", "questions: decide"));
+    const measured = round({ kind });
+    const records = [measured, report(measured)];
+    expect(effectiveMode(loaded, records, kind)).toBe("shadow");
+    for (const history of [
+      historicalRound({ kind: kind === "approvals" ? "questions" : "approvals" }),
+      historicalRound({ kind, project: "LOCAL" }),
+      historicalRound({ kind, state: "unmet" }),
+    ]) {
+      expect(effectiveMode(loaded, [...records, history], kind)).toBe("shadow");
+    }
+    const history = historicalRound({ kind, at: "2026-06-03T00:00:00.000Z" });
+    expect(effectiveMode(loaded, [...records, history], kind)).toBe("decide");
+  }
+);
+
+test.each([
+  ["approvals", "unmet"],
+  ["approvals", "unmeasured"],
+  ["questions", "unmet"],
+  ["questions", "unmeasured"],
+] as const)("%s stays in shadow when the latest historical round is %s", (kind, state) => {
+  const loaded = config(base.replace("questions: shadow", "questions: decide"));
+  const measured = round({ kind });
+  const older = historicalRound({ kind });
+  const newer = historicalRound({ kind, state, at: "2026-06-03T00:00:00.000Z" });
+  expect(effectiveMode(loaded, [newer, measured, older, report(measured)], kind)).toBe("shadow");
+});
+
+test.each(["code_owner_reviews", "deployments"] as const)(
+  "%s can qualify from a shadow round and receipt alone",
+  (kind) => {
+    const loaded = config(base.replace(`${kind}: off`, `${kind}: decide`));
+    const measured = round({ kind, owner_answers: 10 });
+    expect(effectiveMode(loaded, [measured, report(measured)], kind)).toBe("decide");
+  }
+);
 
 test.each([{ state: "unmet" }, { state: "unmeasured" }, { owner_answers: 19 }])(
   "a newer invalid round %j supersedes the earlier met round",
@@ -294,55 +363,81 @@ test.each([{ state: "unmet" }, { state: "unmeasured" }, { owner_answers: 19 }])(
     const later = round({ at: "2026-06-01T12:00:00.000Z", ...fields });
     const result = effectiveModeResult(
       config(),
-      [later, report(later), earlier, report(earlier)],
+      [later, report(later), historicalRound(), earlier, report(earlier)],
       "approvals"
     );
     expect(result.mode).toBe("shadow");
     expect(result.reason).toBeTruthy();
+    expect(result).not.toHaveProperty("scope");
   }
 );
 
 test("rejects a report about another round, project or kind", () => {
   const measured = round();
   const other = round();
+  const history = historicalRound();
   const loaded = config();
   for (const receipt of [
     report(other),
     report(measured, { project: "LOCAL" }),
     report(measured, { kind: "questions" }),
   ]) {
-    expect(effectiveMode(loaded, [measured, receipt], "approvals")).toBe("shadow");
+    expect(effectiveMode(loaded, [history, measured, receipt], "approvals")).toBe("shadow");
   }
 });
 
-test("a project prefers its own round even when the owner round is met", () => {
+test("an explicit decide override requires a project shadow round", () => {
   const owner = round();
   const local = round({ project: "LOCAL", state: "unmet" });
   const loaded = config(base + projects);
-  const ownerRecords = [owner, report(owner)];
-  expect(effectiveMode(loaded, ownerRecords, "approvals", "LOCAL")).toBe("decide");
+  const ownerRecords = [historicalRound(), owner, report(owner)];
+  expect(effectiveMode(loaded, ownerRecords, "approvals", "LOCAL")).toBe("shadow");
   expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "LOCAL")).toBe(
     "shadow"
   );
-  expect(effectiveMode(loaded, [...ownerRecords, local, report(local)], "approvals", "OTHER")).toBe(
-    "decide"
-  );
+  const localMet = round({ project: "LOCAL" });
+  const qualified = [...ownerRecords, localMet, report(localMet)];
+  expect(effectiveModeResult(loaded, qualified, "approvals", "LOCAL")).toStrictEqual({
+    mode: "decide",
+    scope: "project",
+  });
   expect(effectiveMode(loaded, ownerRecords, "approvals", "CLOSED")).toBe("off");
+});
+
+test("a project that inherits a kind's mode uses the owner shadow round", () => {
+  const owner = round();
+  const local = round({ project: "INHERITED", state: "unmet" });
+  const loaded = config(base + projects);
+  const records = [historicalRound(), local, report(local), owner, report(owner)];
+  expect(effectiveModeResult(loaded, records, "approvals", "INHERITED")).toStrictEqual({
+    mode: "decide",
+    scope: "owner",
+  });
+  const localOnly = round({ project: "INHERITED" });
+  expect(
+    effectiveMode(
+      loaded,
+      [historicalRound(), localOnly, report(localOnly)],
+      "approvals",
+      "INHERITED"
+    )
+  ).toBe("shadow");
 });
 
 test("a met project round can enable its own decide override while the owner is in shadow", () => {
   const local = round({ project: "LOCAL" });
   const loaded = config(base.replace("approvals: decide", "approvals: shadow") + projects);
-  const records = [local, report(local)];
+  const records = [historicalRound(), local, report(local)];
   expect(effectiveMode(loaded, records, "approvals", "LOCAL")).toBe("decide");
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("shadow");
 });
 
 test("a project hold caps only that project until its own clear", () => {
   const measured = round();
+  const local = round({ project: "LOCAL" });
   const localHold = hold("mode_hold", "2026-06-03T00:00:00.000Z", "LOCAL");
   const loaded = config(base + projects);
-  const records = [localHold, measured, report(measured)];
+  const records = [localHold, historicalRound(), measured, report(measured), local, report(local)];
   expect(effectiveMode(loaded, records, "approvals", "LOCAL")).toBe("shadow");
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("decide");
   const localClear = hold("mode_hold_cleared", editedAt, "LOCAL");
@@ -351,11 +446,12 @@ test("a project hold caps only that project until its own clear", () => {
 
 test("an owner hold caps every decide override and leaves off overrides off", () => {
   const measured = round();
+  const local = round({ project: "LOCAL" });
   const ownerHold = hold("mode_hold", "2026-06-03T00:00:00.000Z");
   const localClear = hold("mode_hold_cleared", editedAt, "LOCAL");
   const loaded = config(base + projects);
-  const records = [measured, report(measured), ownerHold, localClear];
-  expect(effectiveMode(loaded, records, "approvals", "LOCAL")).toBe("shadow");
+  const records = [historicalRound(), measured, report(measured), local, report(local), ownerHold];
+  expect(effectiveMode(loaded, [...records, localClear], "approvals", "LOCAL")).toBe("shadow");
   expect(effectiveMode(loaded, records, "approvals", "OTHER")).toBe("shadow");
   expect(effectiveMode(loaded, records, "approvals", "CLOSED")).toBe("off");
   const ownerClear = hold("mode_hold_cleared", editedAt);

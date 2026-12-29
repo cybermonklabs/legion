@@ -1,5 +1,3 @@
-import { readJudgeAnswer } from "../owner-proxy/graph/answer.ts";
-import { answerOf, isolationFault } from "../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
 import {
   checkJudge,
   type JudgeRequest,
@@ -7,6 +5,11 @@ import {
   prepareJudgeHome,
   runJudge,
 } from "../../skills/owner-proxy/scripts/lib/graph-judge.ts";
+import {
+  answerOf,
+  isolationFault,
+} from "../../skills/owner-proxy/scripts/lib/graph-judge-output.ts";
+import { readJudgeAnswer } from "../owner-proxy/graph/answer.ts";
 import { GRAPH_JUDGE_LIMIT_MS } from "../owner-proxy/graph/listing.ts";
 import { OUTCOMES, type Outcome } from "../owner-proxy/graph/outcome.ts";
 

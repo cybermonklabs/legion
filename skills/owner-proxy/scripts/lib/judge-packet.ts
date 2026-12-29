@@ -4,8 +4,7 @@ import { field, stringField } from "./json.ts";
 
 export { dispatchAskTarget, dispatchGet } from "./dispatch-ask.ts";
 
-const FRAME =
-  /(?:^|\n|(?<=\.)\s)(?:\*\*)?(?:recommendation|recommended option|my recommendation|my preference|rationale|why i recommend)\b/i;
+export const DISPATCH_QUESTION_SUBJECT = "Answer the Dispatch question.";
 
 export type Revision = string | number | null | Record<string, unknown>;
 
@@ -77,13 +76,6 @@ export async function describeDispatchItem(item: string, get = dispatchGet): Pro
   return { ...target, item, kind: "approvals", arrived, revision, documents, evidence_at };
 }
 
-function statement(question: string): { subject: string; argument: string } {
-  const boundary = question.search(FRAME);
-  return boundary < 0
-    ? { subject: question.trim(), argument: "" }
-    : { subject: question.slice(0, boundary).trim(), argument: question.slice(boundary).trim() };
-}
-
 function readOptions(ask: Record<string, unknown>): { label: string; description: string }[] {
   return Array.isArray(ask.options)
     ? ask.options.map((option) => ({
@@ -118,7 +110,7 @@ export async function dispatchFacts(
   const subject =
     work.kind === "approvals"
       ? `Should every document in the approval request be approved? ${work.documents.map((doc) => doc.name).join(", ")}`
-      : statement(stringField(ask, "question")).subject;
+      : DISPATCH_QUESTION_SUBJECT;
   const evidence: JudgeFacts["evidence"] = [];
   try {
     const scope = work.issue ?? work.project;
@@ -176,11 +168,12 @@ export async function dispatchFacts(
   }
 }
 
-export async function dispatchArgument(work: DispatchItem): Promise<string> {
-  const { ask } = await readAsk(work);
-  if (work.kind === "approvals") return stringField(ask, "question");
+export async function dispatchArgument(work: DispatchItem, get = dispatchGet): Promise<string> {
+  const { ask } = await readAsk(work, get, work.evidence_at);
+  const question = stringField(ask, "question");
+  if (work.kind === "approvals") return question;
   return [
-    statement(stringField(ask, "question")).argument,
+    question,
     ...readOptions(ask)
       .filter(({ description }) => description)
       .map(({ label, description }) => `${label}: ${description}`),

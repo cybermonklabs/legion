@@ -96,6 +96,7 @@ for (const route of routes) {
       await writeFile(
         join(job, "job.json"),
         JSON.stringify({
+          configPath: config,
           ledger,
           session: judgeSession,
           started: new Date().toISOString(),

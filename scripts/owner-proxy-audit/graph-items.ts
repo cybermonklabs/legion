@@ -2,8 +2,8 @@
 import { writeFile } from "node:fs/promises";
 import {
   captureCommand,
-  dispatchApiAnswer,
   type DispatchGet,
+  dispatchApiAnswer,
   ghAnswer,
   Unreadable,
 } from "../../skills/owner-proxy/scripts/lib/commands.ts";

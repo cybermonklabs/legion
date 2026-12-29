@@ -31,6 +31,7 @@ export interface JudgeJob {
   checkout: string;
   started: string;
   standalone: boolean;
+  standaloneLedgerBase?: string;
 }
 
 export function readWork(value: unknown): JudgeWork {
