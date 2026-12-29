@@ -1,0 +1,296 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+const (
+	goingDocumentGone      = "the document no longer exists"
+	goingDocumentChanged   = "kept; someone changed the document after the run"
+	goingDocumentEditing   = "kept; someone is changing the document"
+	goingDocumentClosed    = "kept; its issue is closed"
+	goingDocumentCommented = "kept; someone commented on the document"
+	goingDocumentAsked     = "kept; someone asked a question on the document"
+	goingDocumentReviewed  = "kept; someone reviewed or checked the document"
+	goingDocumentCited     = "kept; something in Dispatch links to the document"
+	goingDocumentOfProject = "kept; Dispatch deletes no document of a project"
+)
+
+func (b *planBackend) newDocumentWords(ctx context.Context, args goingPostArguments) (goingplan.Words, error) {
+	if err := args.only("issue", "project", "name", "content", "summary"); err != nil {
+		return goingplan.Words{}, err
+	}
+	name, content := strings.TrimSpace(args.text("name")), args.text("content")
+	if name == "" || strings.TrimSpace(content) == "" {
+		return goingplan.Words{}, goingplan.Refusal{Reason: "a new document has a name and some text"}
+	}
+	var words goingplan.Words
+	switch {
+	case args.text("issue") != "" && args.text("project") == "":
+		issue, err := b.issue(ctx, args.text("issue"))
+		if err != nil {
+			return goingplan.Words{}, err
+		}
+		if issue.ClosedAt != nil {
+			return goingplan.Words{}, goingplan.Refusal{Reason: "a closed issue takes no new document"}
+		}
+		words.Item, words.Issue = issue.Key, issue.Key
+		words.Call.Path = "/api/v2/issues/" + url.PathEscape(issue.Key) + "/artifacts"
+	case args.text("project") != "" && args.text("issue") == "":
+		project, err := b.project(ctx, args.text("project"))
+		if err != nil {
+			return goingplan.Words{}, err
+		}
+		words.Item = project
+		words.Call.Path = "/api/v2/projects/" + url.PathEscape(project) + "/artifacts"
+	default:
+		return goingplan.Words{}, goingplan.Refusal{Reason: "a new document goes on one issue or on one project"}
+	}
+	body := map[string]string{"name": name, "content": content}
+	if summary := strings.TrimSpace(args.text("summary")); summary != "" {
+		body["summary"] = summary
+	}
+	words.Fields = []string{"document"}
+	words.After = map[string]string{"name": name, "body": content}
+	words.Call.Method, words.Call.Body = http.MethodPost, goingValue(body)
+	return words, nil
+}
+
+func (b *planBackend) newDocumentNameFree(ctx context.Context, words goingplan.Words, raw map[string]any) error {
+	target := artifactTarget{Project: words.Item}
+	if words.Issue != "" {
+		target = artifactTarget{IssueKey: &words.Issue}
+	}
+	name := strings.TrimSpace(goingPostArguments(raw).text("name"))
+	switch _, err := lookupArtifactByNameOrSlug(ctx, b.q, target, name); {
+	case err == nil:
+		return goingplan.Refusal{Reason: fmt.Sprintf(
+			"%s already has a document named %s; the command bar writes no new version of a document", words.Item, name)}
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	return nil
+}
+
+func goingMadeDocument(ctx context.Context, created bool, kind string, target artifactTarget) (func(context.Context, pgx.Tx, string, string) error, error) {
+	m := goingMutation(ctx)
+	if m == nil {
+		return nil, nil
+	}
+	owner, project := target.Project, target.Project != ""
+	if target.IssueKey != nil {
+		owner = *target.IssueKey
+	}
+	if m.post != "dispatch_artifact" || !created || kind != "doc" || target.Session != "" || owner == "" || m.item != owner {
+		return nil, errGoingMutation
+	}
+	return func(ctx context.Context, tx pgx.Tx, artifact, markdown string) error {
+		after := map[string]json.RawMessage{"text": goingValue(goingDocumentText(markdown))}
+		if project {
+			after["project"] = goingValue(owner)
+		}
+		m.answerBody = goingValue(struct {
+			ID string `json:"id"`
+		}{artifact})
+		return m.keep(ctx, tx, &goingplan.Effect{Kind: "document", Item: owner, Artifact: artifact, Fields: []string{"document"}, After: after},
+			http.StatusCreated)
+	}, nil
+}
+
+func goingDocumentText(markdown string) string {
+	sum := sha256.Sum256([]byte(markdown))
+	return hex.EncodeToString(sum[:])
+}
+
+func goingProjectAfter(project string) map[string]json.RawMessage {
+	return map[string]json.RawMessage{"project": goingValue(project)}
+}
+
+func goingOnProject(effect *goingplan.Effect) bool {
+	return effect.After["project"] != nil
+}
+
+func (b *planBackend) projectDocument(ctx context.Context, artifact model.Artifact) error {
+	if artifact.Project == "" || artifact.SessionID != nil || artifact.Kind != "doc" || artifact.Retired {
+		return planTargetRefusal()
+	}
+	_, err := b.project(ctx, artifact.Project)
+	return err
+}
+
+func goingSuggestionOwner(ctx context.Context, tx pgx.Tx, comment model.Comment) (string, bool, error) {
+	if comment.IssueKey != nil {
+		return *comment.IssueKey, false, nil
+	}
+	var project *string
+	if err := tx.QueryRow(ctx, `select project_key from artifacts where id = $1 and issue_key is null and session_id is null`,
+		comment.Anchor.ArtifactID).Scan(&project); err != nil || project == nil {
+		return "", false, errGoingMutation
+	}
+	return *project, true, nil
+}
+
+func goingSuggestionOf(comment model.Comment, effect *goingplan.Effect) bool {
+	if goingOnProject(effect) {
+		return comment.IssueKey == nil && comment.Anchor != nil && comment.Anchor.ArtifactID == effect.Artifact
+	}
+	return comment.IssueKey != nil && *comment.IssueKey == effect.Item
+}
+
+func (s *server) prepareGoingDocumentUndo(ctx context.Context, reader *planBackend, effect *goingplan.Effect, line *goingplan.UndoLine) (goingplan.Call, *goingRouteMutation, error) {
+	if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" {
+		return goingplan.Call{}, nil, errGoingMutation
+	}
+	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields, deletes: effect.Artifact, madeDocument: effect}
+	artifact, err := loadArtifactRowByID(ctx, reader.q, effect.Artifact)
+	var missing *apiError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) || errors.As(err, &missing) && missing.code == apicode.ArtifactNotFound:
+		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: goingDocumentGone})
+		return goingplan.Call{}, m, nil
+	case err != nil:
+		return goingplan.Call{}, nil, err
+	case artifact.DeletedAt != nil:
+		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: goingDocumentGone})
+		return goingplan.Call{}, m, nil
+	case artifact.IssueKey == nil:
+		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: goingDocumentOfProject})
+		return goingplan.Call{}, m, nil
+	}
+	var written string
+	if err := json.Unmarshal(effect.After["text"], &written); err != nil || written == "" {
+		return goingplan.Call{}, nil, errGoingMutation
+	}
+	if err := reader.q.QueryRow(ctx, `select coalesce((select doc_update_version from artifact_versions
+		where artifact_id = $1 order by number desc limit 1), 0)`, artifact.ID).Scan(&m.madeSettled); err != nil {
+		return goingplan.Call{}, nil, err
+	}
+	markdown, _, err := s.deps.Docs.TextWithToken(ctx, artifact.ID)
+	if err != nil {
+		return goingplan.Call{}, nil, err
+	}
+	if goingDocumentText(markdown) != written {
+		line.Fields = append(line.Fields, goingplan.UndoField{Field: "document", Message: goingDocumentChanged})
+		return goingplan.Call{}, m, nil
+	}
+	m.keptRejection = func(reason string) { line.Fields = []goingplan.UndoField{{Field: "document", Message: reason}} }
+	line.Fields = append(line.Fields, undoneGoingField("document"))
+	return goingplan.Call{Method: http.MethodDelete, Path: "/api/v2/artifacts/" + url.PathEscape(effect.Artifact)}, m, nil
+}
+
+func (s *server) goingDocumentRemoval(ctx context.Context, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool) (string, error) {
+	effect := m.madeDocument
+	if effect == nil || m.deletes != artifact.ID || effect.Artifact != artifact.ID || artifact.IssueKey == nil || *artifact.IssueKey != effect.Item ||
+		artifact.Kind != "doc" || artifact.Role != "" || artifact.Primary || artifact.SessionID != nil {
+		return "", errGoingMutation
+	}
+	if err := m.prepareIssueWrite(ctx, tx); err != nil {
+		return "", err
+	}
+	switch {
+	case artifact.DeletedAt != nil:
+		return goingDocumentGone, nil
+	case !open:
+		return goingDocumentClosed, nil
+	}
+	return s.goingDocumentUntouched(ctx, tx, artifact, m.madeSettled)
+}
+
+func (s *server) goingDocumentUntouched(ctx context.Context, tx pgx.Tx, artifact model.Artifact, read int64) (string, error) {
+	var versions int
+	var settled int64
+	if err := tx.QueryRow(ctx, `
+		select count(*)::int,
+		       coalesce((select latest.doc_update_version from artifact_versions latest
+		                 where latest.artifact_id = $1 order by latest.number desc limit 1), 0)
+		from artifact_versions v where v.artifact_id = $1
+	`, artifact.ID).Scan(&versions, &settled); err != nil {
+		return "", fmt.Errorf("read the versions of %s: %w", artifact.ID, err)
+	}
+	if versions != 1 || settled != read {
+		return goingDocumentChanged, nil
+	}
+	var comment, ask, reviewed bool
+	if err := tx.QueryRow(ctx, `
+		select exists(select 1 from comments c where c.artifact_id = $1 or c.anchor->>'artifact_id' = $2),
+		       exists(select 1 from asks k where k.artifact_id = $1 or k.block_artifact_id = $1 or k.anchor->>'artifact_id' = $2
+		              or jsonb_path_query_array(k.approval, '$."documents"[*]."artifact_id"') @> to_jsonb($2::text)),
+		       exists(select 1 from artifact_reviews w where w.artifact_id = $1)
+		       or exists(select 1 from check_results c where c.check_artifact_id = $1)
+	`, artifact.ID, artifact.ID).Scan(&comment, &ask, &reviewed); err != nil {
+		return "", fmt.Errorf("read what points at %s: %w", artifact.ID, err)
+	}
+	switch {
+	case comment:
+		return goingDocumentCommented, nil
+	case ask:
+		return goingDocumentAsked, nil
+	case reviewed:
+		return goingDocumentReviewed, nil
+	}
+	cited, err := refs.DocumentIsCited(ctx, tx, artifact.ID, artifact.RefKey)
+	if err != nil {
+		return "", err
+	}
+	if cited {
+		return goingDocumentCited, nil
+	}
+	var editing bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from doc_updates where artifact_id = $1 and version > $2)`,
+		artifact.ID, settled).Scan(&editing); err != nil {
+		return "", fmt.Errorf("read the unsettled edits of %s: %w", artifact.ID, err)
+	}
+	if editing {
+		return goingDocumentEditing, nil
+	}
+	return "", nil
+}
+
+func (s *server) keepGoingDocument(w http.ResponseWriter, r *http.Request, tx pgx.Tx, m *goingRouteMutation, artifact model.Artifact, open bool) bool {
+	ctx := r.Context()
+	if m.madeDocument == nil || m.deletes != artifact.ID {
+		s.writeHandlerError(w, r, errGoingMutation)
+		return true
+	}
+	if artifact.DeletedAt == nil && open {
+		if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return true
+		}
+	}
+	reason, err := s.goingDocumentRemoval(ctx, tx, m, artifact, open)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if reason == "" {
+		return false
+	}
+	m.keptRejection(reason)
+	if err := m.keep(ctx, tx, nil, http.StatusNoContent); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if err := commitUnderBound(ctx, tx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return true
+}

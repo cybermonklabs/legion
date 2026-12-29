@@ -39,7 +39,11 @@ func (b *planBackend) observeBlockEdits(ctx context.Context, issue model.Issue, 
 		return shown, err
 	}
 	base.Token = found.Token
-	after := goingplan.BlockEditsAfter{Summary: summary, Edits: make([]goingplan.BlockEdit, len(edits))}
+	title := "Suggest a change to " + artifact.Name
+	if isSpecDocument(artifact) {
+		title = "Suggest a change to the spec of " + issue.Key
+	}
+	after := goingplan.BlockEditsAfter{Title: title, Summary: summary, Edits: make([]goingplan.BlockEdit, len(edits))}
 	for at, edit := range edits {
 		after.Edits[at] = goingplan.BlockEdit{Block: edit.Block, Before: found.Now[at], After: edit.After}
 	}
@@ -85,7 +89,7 @@ func goingKeptSuggestion(comment model.Comment) string {
 }
 
 func goingKeptDocument(row goingplan.Row, reversal *goingplan.UndoLine) string {
-	if row.State != "done" || row.Class != goingtools.DocumentEdit || reversal == nil || len(reversal.Fields) == 0 ||
+	if row.State != "done" || row.Class != goingtools.DocumentEdit && row.Tool != "dispatch_artifact" || reversal == nil || len(reversal.Fields) == 0 ||
 		slices.ContainsFunc(reversal.Fields, func(field goingplan.UndoField) bool { return field.OK }) {
 		return ""
 	}

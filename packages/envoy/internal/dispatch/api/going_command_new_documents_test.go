@@ -1,0 +1,236 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+)
+
+const (
+	newDocumentName    = "csv-fix-plan.md"
+	newDocumentContent = "# CSV fix plan\n\nSplit the export into pages of 500 cards.\n"
+	newDocumentWords   = "write a short plan for the CSV fix"
+)
+
+type newDocumentFixture struct {
+	commandWitness
+	issue string
+}
+
+func seedNewDocument(t *testing.T) newDocumentFixture {
+	t.Helper()
+	w := newHeaderCommandWitness(t)
+	issue := createInteractionIssue(t, w.alice, commandWitnessProject, "CSV export times out", "# CSV export\n\nIt times out.\n")
+	return newDocumentFixture{commandWitness: w, issue: issue.Key}
+}
+
+func newDocumentChange(t *testing.T, owner, key string) agentwire.PlanChange {
+	t.Helper()
+	return agentwire.PlanChange{Tool: "dispatch_artifact", Arguments: commandJSON(t, map[string]string{
+		owner: key, "name": newDocumentName, "content": newDocumentContent, "summary": "A plan for the CSV fix.",
+	})}
+}
+
+func (f newDocumentFixture) documents(t *testing.T, path string) map[string]artifactV2 {
+	t.Helper()
+	res := dispatchRequest(t, f.alice, http.MethodGet, path+"?limit=50", nil, "")
+	requireCommandStatus(t, "list the documents", res, http.StatusOK)
+	found := map[string]artifactV2{}
+	for _, artifact := range decodeBody[page[artifactV2]](t, res).Items {
+		found[artifact.Name] = artifact
+	}
+	return found
+}
+
+func (f newDocumentFixture) markdown(t *testing.T, id string) string {
+	t.Helper()
+	res := dispatchRequest(t, f.alice, http.MethodGet, "/api/v2/artifacts/"+url.PathEscape(id)+"?include=text", nil, "")
+	requireCommandStatus(t, "read the new document", res, http.StatusOK)
+	return *decodeBody[artifactV2](t, res).Markdown
+}
+
+func (f newDocumentFixture) write(t *testing.T, change agentwire.PlanChange) (string, goingplan.Plan, agentwire.Client) {
+	t.Helper()
+	path, client := f.propose(t, newDocumentWords, change)
+	plan := f.readPlan(t, path)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	return path, plan, client
+}
+
+func requireUndoLine(t *testing.T, body string, ok bool, message string) {
+	t.Helper()
+	var undo goingplan.Undo
+	if err := json.Unmarshal([]byte(body), &undo); err != nil || len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 ||
+		undo.Lines[0].Fields[0].Field != "document" || undo.Lines[0].Fields[0].OK != ok || undo.Lines[0].Fields[0].Message != message {
+		t.Fatalf("want one document line, ok %t, saying %q; got %s (%v)", ok, message, body, err)
+	}
+}
+
+func TestCommandBarWritesANewDocumentThatOnlyItsPersonUndoes(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	path, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
+	row := plan.Rows[0]
+	var after struct{ Name, Body string }
+	if err := json.Unmarshal(row.After, &after); err != nil || row.Class != "text" || row.Item != f.issue || row.Issue != f.issue ||
+		after.Name != newDocumentName || after.Body != newDocumentContent {
+		t.Fatalf("want one new document row on %s showing its name and text, got %+v (%v)", f.issue, row, err)
+	}
+	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; held {
+		t.Fatal("the document exists before anyone ran the plan")
+	}
+	applyCommandRows(t, client, plan.Run, []int{0})
+	made, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]
+	if !held || f.markdown(t, made.ID) != newDocumentContent {
+		t.Fatalf("the run did not write the new document: %+v", made)
+	}
+
+	requireCommandStatus(t, "another person cannot undo", reverseCommand(f.bob, path), http.StatusNotFound)
+	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; !held {
+		t.Fatal("another person's Undo deleted the document")
+	}
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	requireUndoLine(t, res.Body.String(), true, "reversed")
+	if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; held {
+		t.Fatal("Undo kept a document nobody changed")
+	}
+	if read := f.readPlan(t, path); read.Rows[0].Result != "undone" || read.Rows[0].Reason != "" {
+		t.Fatalf("the plan does not show the row as undone: %+v", read.Rows[0])
+	}
+}
+
+func TestCommandBarKeepsANewDocumentThatSomeoneChangedAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		change func(t *testing.T, f newDocumentFixture, id string)
+		says   string
+	}{
+		{"a later version", func(t *testing.T, f newDocumentFixture, _ string) {
+			requireCommandStatus(t, "Bob writes a new version", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
+				map[string]string{"name": newDocumentName, "content": newDocumentContent + "\nBob adds a line.\n"}, ""), http.StatusCreated)
+		}, goingDocumentChanged},
+		{"a comment", func(t *testing.T, f newDocumentFixture, id string) {
+			requireCommandStatus(t, "Bob comments on the document", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/comments",
+				map[string]any{"body": "Why pages of 500?", "anchor": map[string]string{"artifact": id, "quote": "pages of 500 cards"}}, ""), http.StatusCreated)
+		}, goingDocumentCommented},
+	} {
+		t.Run(strings.ReplaceAll(test.name, " ", "_"), func(t *testing.T) {
+			t.Parallel()
+			f := seedNewDocument(t)
+			path, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
+			applyCommandRows(t, client, plan.Run, []int{0})
+			made := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]
+			test.change(t, f, made.ID)
+			res := reverseCommand(f.alice, path)
+			requireCommandStatus(t, "Undo after a change", res, http.StatusOK)
+			requireUndoLine(t, res.Body.String(), false, test.says)
+			if _, held := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]; !held {
+				t.Fatal("Undo deleted a document that someone changed")
+			}
+			if read := f.readPlan(t, path); read.Rows[0].Result != "" || read.Rows[0].Reason != test.says {
+				t.Fatalf("the plan row does not say why the document was kept: %+v", read.Rows[0])
+			}
+		})
+	}
+}
+
+func TestCommandBarWritesNoNewVersionOfADocumentThatHasItsName(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	created := dispatchRequest(t, f.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: newDocumentWords}, "")
+	requireCommandStatus(t, "start a run", created, http.StatusCreated)
+	client, request := e4Lease(t, f.server, decodeBody[struct{ ID string }](t, created).ID)
+	taken := newDocumentChange(t, "issue", f.issue)
+	taken.Arguments = commandJSON(t, map[string]string{"issue": f.issue, "name": "spec.md", "content": newDocumentContent})
+	request.Proposal = &agentwire.PlanProposal{Summary: newDocumentWords, Changes: []agentwire.PlanChange{taken}}
+	_, err := client.Call(t.Context(), request)
+	requireAgentCode(t, err, agentwire.CodeCallRefused)
+	if !strings.Contains(err.Error(), "already has a document named spec.md") {
+		t.Fatalf("the refusal does not name the taken document: %v", err)
+	}
+
+	_, plan, client := f.write(t, newDocumentChange(t, "issue", f.issue))
+	requireCommandStatus(t, "Bob writes a document of that name first", dispatchRequest(t, f.bob, http.MethodPost, "/api/v2/issues/"+f.issue+"/artifacts",
+		map[string]string{"name": newDocumentName, "content": "# Bob's plan\n"}, ""), http.StatusCreated)
+	run, step := claimCommandRows(t, client, plan.Run, []int{0})
+	_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+		Kind: agentwire.KindRoute, Row: &run.Rows[0].PlanRow, Tool: run.Rows[0].Tool, Arguments: run.Rows[0].Arguments})
+	if err == nil {
+		t.Fatal("the run wrote over a document that took the name after approval")
+	}
+	bobs := f.documents(t, "/api/v2/issues/"+f.issue+"/artifacts")[newDocumentName]
+	if got := f.markdown(t, bobs.ID); got != "# Bob's plan\n" {
+		t.Fatalf("the run changed Bob's document: %q", got)
+	}
+}
+
+func TestCommandBarWritesANewDocumentOfAProjectThatUndoKeeps(t *testing.T) {
+	t.Parallel()
+	f := seedNewDocument(t)
+	path, plan, client := f.write(t, newDocumentChange(t, "project", commandWitnessProject))
+	if row := plan.Rows[0]; row.Item != commandWitnessProject || row.Issue != "" {
+		t.Fatalf("want a row on project %s, got %+v", commandWitnessProject, row)
+	}
+	applyCommandRows(t, client, plan.Run, []int{0})
+	made, held := f.documents(t, "/api/v2/projects/"+commandWitnessProject+"/artifacts")[newDocumentName]
+	if !held || f.markdown(t, made.ID) != newDocumentContent {
+		t.Fatalf("the run did not write the project's document: %+v", made)
+	}
+	requireCommandStatus(t, "the delete route still refuses a project's document", dispatchRequest(t, f.alice, http.MethodDelete,
+		"/api/v2/artifacts/"+made.ID, nil, ""), http.StatusBadRequest)
+	requireCommandStatus(t, "another person cannot undo", reverseCommand(f.bob, path), http.StatusNotFound)
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	requireUndoLine(t, res.Body.String(), false, goingDocumentOfProject)
+	if _, held := f.documents(t, "/api/v2/projects/"+commandWitnessProject+"/artifacts")[newDocumentName]; !held {
+		t.Fatal("Undo deleted a project's document")
+	}
+	if read := f.readPlan(t, path); read.Rows[0].Result != "" || read.Rows[0].Reason != goingDocumentOfProject {
+		t.Fatalf("the plan row does not say why the project's document was kept: %+v", read.Rows[0])
+	}
+}
+
+func TestCommandBarSuggestsAChangeToAProjectDocumentThatUndoRejects(t *testing.T) {
+	t.Parallel()
+	w := newHeaderCommandWitness(t)
+	createInteractionIssue(t, w.alice, commandWitnessProject, "Exports", "# Exports\n")
+	uploaded := dispatchRequest(t, w.alice, http.MethodPost, "/api/v2/projects/"+commandWitnessProject+"/artifacts",
+		map[string]string{"name": "export-runbook.md", "content": blocksDocument}, "")
+	requireCommandStatus(t, "Alice writes a project document", uploaded, http.StatusCreated)
+	id := decodeBody[struct{ Artifact struct{ ID string } }](t, uploaded).Artifact.ID
+	f := blocksFixture{commandWitness: w, artifact: id, blocks: topLevelBlockIDs(t, w.alice, id)}
+	path, client := f.propose(t, blocksWords, agentwire.PlanChange{Tool: commandSuggestTool, Arguments: commandJSON(t, map[string]any{
+		"artifact": id, "body": blocksSummary,
+		"edits": []map[string]string{{"block": f.blocks[1], "before": blocksBefore, "after": blocksAfter}},
+	})})
+	plan := f.readPlan(t, path)
+	if len(plan.Rows) != 1 || plan.Rows[0].Class != "document" || plan.Rows[0].Item != id || plan.Rows[0].Issue != "" {
+		t.Fatalf("want one suggestion row on the project's document, got %+v", plan.Rows)
+	}
+	requireBlocksAfter(t, plan.Rows[0], blocksBefore)
+	requireCommandStatus(t, "Alice approves her plan", f.review(t, path, plan, commandTick{Row: 0, Tick: true}), http.StatusOK)
+	applyCommandRows(t, client, plan.Run, []int{0})
+	if posted := f.suggestions(t); len(posted) != 1 || posted[0].Suggestion == nil || posted[0].Suggestion.ReplaceWith != blocksAfter || posted[0].Resolved {
+		t.Fatalf("want one open suggestion on the project's document, got %+v", posted)
+	}
+	if got := f.text(t); got != blocksDocument {
+		t.Fatalf("the suggestion wrote the project's document: %q", got)
+	}
+	requireCommandStatus(t, "another person cannot undo", reverseCommand(f.bob, path), http.StatusNotFound)
+	res := reverseCommand(f.alice, path)
+	requireCommandStatus(t, "Alice undoes the run", res, http.StatusOK)
+	var undo goingplan.Undo
+	if err := json.Unmarshal(res.Body.Bytes(), &undo); err != nil || len(undo.Lines) != 1 || len(undo.Lines[0].Fields) != 1 || !undo.Lines[0].Fields[0].OK {
+		t.Fatalf("Undo did not take back the suggestion on the project's document: %s (%v)", res.Body, err)
+	}
+	if rejected := f.suggestions(t); len(rejected) != 1 || !rejected[0].Resolved {
+		t.Fatalf("Undo did not reject the suggestion: %+v", rejected)
+	}
+}

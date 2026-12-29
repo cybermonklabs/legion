@@ -75,6 +75,8 @@ func (b *planBackend) words(ctx context.Context, tool string, raw map[string]any
 		return goingplan.Words{Item: issue.Key, Issue: issue.Key, Fields: []string{"message"}, After: shown,
 			Call: goingplan.Call{Method: http.MethodPost, Path: "/api/v2/issues/" + url.PathEscape(issue.Key) + "/messages",
 				Body: goingValue(map[string]string{"body": body, "target": "session:" + session, "delivery": mode})}}, nil
+	case "dispatch_artifact":
+		return b.newDocumentWords(ctx, args)
 	default:
 		return goingplan.Words{}, goingplan.Refusal{Reason: "the command bar cannot write this change"}
 	}

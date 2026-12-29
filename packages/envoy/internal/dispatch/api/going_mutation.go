@@ -32,6 +32,8 @@ type goingRouteMutation struct {
 	post          string
 	target        string
 	deletes       string
+	madeDocument  *goingplan.Effect
+	madeSettled   int64
 }
 
 func goingMutation(ctx context.Context) *goingRouteMutation {

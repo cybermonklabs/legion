@@ -54,7 +54,7 @@ func (s papers) Decide(ctx context.Context, state json.RawMessage, questions map
 }
 
 func (s papers) Write(ctx context.Context, system, input string) (string, error) {
-	if system != documentRules {
+	if system != documentRules && system != newDocumentRules {
 		return s.scripted.Write(ctx, system, input)
 	}
 	if s.asked != nil {
@@ -188,16 +188,43 @@ func TestTheDocumentOnThePageIsShownAsThisPage(t *testing.T) {
 	}
 }
 
-func TestANewDocumentIsNotPlannedYet(t *testing.T) {
+func TestANewDocumentGoesOnTheIssueThePersonNames(t *testing.T) {
 	t.Parallel()
 	source := exportPapers()
 	source.yes = map[string]bool{"op:new_document": true}
-	outcome, err := Plan(t.Context(), source, Request{Words: "write a one-page plan for the CSV fix", Issue: "DEMO-16", Project: "DEMO"})
+	source.choices = map[string]string{"owner": "DEMO-16"}
+	source.written = `{"name":"CSV fix plan","summary":"A plan for the fix.","body":"# CSV fix plan\n\nSplit the export."}`
+	rows := suggested(t, source, Request{Words: "write a one-page plan for the CSV fix", Issue: "DEMO-16", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["tool"] != "dispatch_artifact" || rows[0]["issue"] != "DEMO-16" || rows[0]["name"] != "csv-fix-plan.md" ||
+		rows[0]["content"] != "# CSV fix plan\n\nSplit the export.\n" || rows[0]["project"] != nil {
+		t.Fatalf("want one new document on DEMO-16, got %+v", rows)
+	}
+}
+
+func TestANewDocumentOfTheProjectGoesOnTheProject(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.yes = map[string]bool{"op:new_document": true}
+	source.choices = map[string]string{"owner": "project"}
+	source.written = `{"name":"Release checklist","summary":"The steps of a release.","body":"# Release checklist\n\nTag the build."}`
+	rows := suggested(t, source, Request{Words: "write a release checklist for the project", Project: "DEMO"})
+	if len(rows) != 1 || rows[0]["project"] != "DEMO" || rows[0]["issue"] != nil || rows[0]["name"] != "release-checklist.md" {
+		t.Fatalf("want one new document on project DEMO, got %+v", rows)
+	}
+}
+
+func TestANewDocumentNeverTakesTheNameOfOneThatExists(t *testing.T) {
+	t.Parallel()
+	source := exportPapers()
+	source.yes = map[string]bool{"op:new_document": true}
+	source.choices = map[string]string{"owner": "project"}
+	source.written = `{"name":"Export runbook","summary":"How to export.","body":"# Export runbook\n\nRun it."}`
+	outcome, err := Plan(t.Context(), source, Request{Words: "write an export runbook for the project", Project: "DEMO"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outcome.Proposal != nil || outcome.Question != "I cannot write a new document yet. I can suggest changes to a document that exists." {
-		t.Fatalf("want the plain answer that no document is written yet, got %+v", outcome)
+	if want := "DEMO already has a document named Export runbook. What should the new document be called?"; outcome.Proposal != nil || outcome.Question != want {
+		t.Fatalf("want the question %q, got %+v", want, outcome)
 	}
 }
 

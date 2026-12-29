@@ -95,12 +95,15 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 				return goingPlanPermission(err)
 			}
 		}
-	case "dispatch_comment", "dispatch_send_to_agent":
+	case "dispatch_comment", "dispatch_send_to_agent", "dispatch_artifact":
 		var raw map[string]any
 		if err := json.Unmarshal(change.Arguments, &raw); err != nil {
 			return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
 		}
-		_, err := b.words(ctx, change.Tool, raw)
+		words, err := b.words(ctx, change.Tool, raw)
+		if err == nil && change.Tool == "dispatch_artifact" {
+			err = b.newDocumentNameFree(ctx, words, raw)
+		}
 		return err
 	case "dispatch_follow", "dispatch_unfollow":
 		if b.lookups.SessionID == "" {
@@ -255,7 +258,7 @@ func (b *planBackend) document(ctx context.Context, issueRef, artifactRef string
 			return issue, artifact, err
 		}
 		if artifact.IssueKey == nil {
-			return issue, artifact, planTargetRefusal()
+			return issue, artifact, b.projectDocument(ctx, artifact)
 		}
 		issueRef = *artifact.IssueKey
 	}

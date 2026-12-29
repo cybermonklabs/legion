@@ -124,10 +124,16 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
 			return nil, false
 		}
+	case "document":
+		if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" {
+			return nil, false
+		}
 	default:
 		return nil, false
 	}
-	keys = append(keys, effect.Item)
+	if !goingOnProject(effect) {
+		keys = append(keys, effect.Item)
+	}
 	for i, field := range effect.Fields {
 		if receipt.Fields[i].Field != field {
 			return nil, false
@@ -394,6 +400,12 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
 		return err
 	}
+	if mutation.madeDocument != nil {
+		if err := mutation.keep(ctx, tx, nil, 0); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}
 	if err := lockPatchOwners(ctx, tx, mutation.item); err != nil {
 		return err
 	}
@@ -415,10 +427,21 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 		if effect.Artifact == "" {
 			return planTargetRefusal()
 		}
-		_, artifact, err := reader.document(ctx, effect.Item, effect.Artifact)
+		issue := effect.Item
+		if goingOnProject(effect) {
+			issue = ""
+		}
+		_, artifact, err := reader.document(ctx, issue, effect.Artifact)
+		if err == nil && goingOnProject(effect) && artifact.Project != effect.Item {
+			return planTargetRefusal()
+		}
 		if err == nil && artifact.ID != effect.Artifact {
 			return planTargetRefusal()
 		}
+		return err
+	}
+	if goingOnProject(effect) {
+		_, err := reader.project(ctx, effect.Item)
 		return err
 	}
 	_, err := reader.issue(ctx, effect.Item)
@@ -438,6 +461,9 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 }
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
+	if effect.Kind == "document" {
+		return s.prepareGoingDocumentUndo(ctx, reader, effect, line)
+	}
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
 	if effect.Kind == "comment" {
 		issue, err := reader.issue(ctx, effect.Item)

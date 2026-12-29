@@ -115,25 +115,32 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	if artifact.DeletedAt != nil {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err := refuseClosed(open, refusedWhenClosed); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
-	}
-	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	if refusal := artifactIsUntouched(ctx, tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+	mutation := goingMutation(ctx)
+	if mutation != nil {
+		if s.keepGoingDocument(w, r, tx, mutation, artifact, open) {
+			return
+		}
+	} else {
+		if artifact.DeletedAt != nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if err := refuseClosed(open, refusedWhenClosed); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if refusal := artifactRowIsUntouched(artifact); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
+		if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if refusal := artifactIsUntouched(ctx, tx, artifact); refusal != nil {
+			s.writeHandlerError(w, r, refusal)
+			return
+		}
 	}
 	fits := graphstore.AddressFits(artifact.RefKey)
 	var held, lensed bool
@@ -227,6 +234,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if mutation != nil {
+		if err := mutation.keep(ctx, tx, nil, http.StatusNoContent); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if err := commitUnderBound(ctx, tx); err != nil {
 		s.writeHandlerError(w, r, err)

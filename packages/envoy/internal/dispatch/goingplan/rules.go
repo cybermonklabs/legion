@@ -58,6 +58,9 @@ func checkArguments(tool goingtools.Tool, args map[string]any) error {
 		}
 		return nil
 	}
+	if tool.Spec.Name == "dispatch_artifact" {
+		return newDocumentProblem(args)
+	}
 	// E1 has one route shape for each of these actions, except the guarded
 	// claim/release pair. Every bound path argument names an existing item.
 	for _, route := range tool.Routes {

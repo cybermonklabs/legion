@@ -768,6 +768,11 @@ func (s *server) storeArtifact(
 		}
 	}
 	artifact, created, converted := destination.artifact, destination.created, destination.converted
+	made, err := goingMadeDocument(r.Context(), created, kind, target)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var documentNode graphstore.Uncaused
 	switch {
 	case created:
@@ -934,8 +939,10 @@ func (s *server) storeArtifact(
 	}
 	var responsePayload any
 	if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		responsePayload, err = answer(ctx, tx, artifact, version)
-		return err
+		if responsePayload, err = answer(ctx, tx, artifact, version); err != nil || made == nil {
+			return err
+		}
+		return made(ctx, tx, artifact.ID, documentMarkdown)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

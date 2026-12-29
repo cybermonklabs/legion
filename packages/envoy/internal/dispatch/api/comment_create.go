@@ -894,19 +894,25 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			}, http.StatusCreated)
 		}
 	} else if mutation != nil {
-		if comment.Suggestion == nil || comment.Anchor == nil || comment.IssueKey == nil ||
-			mutation.document == nil || mutation.item != comment.Anchor.ArtifactID || mutation.documentIssue != *comment.IssueKey {
+		if comment.Suggestion == nil || comment.Anchor == nil || mutation.document == nil || mutation.item != comment.Anchor.ArtifactID ||
+			mutation.documentIssue != deref(comment.IssueKey) {
 			s.writeHandlerError(w, r, errGoingMutation)
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
+			owner, project, err := goingSuggestionOwner(ctx, tx, comment)
+			if err != nil {
+				return err
+			}
+			effect := &goingplan.Effect{Kind: "suggestion", Item: owner, Artifact: comment.Anchor.ArtifactID,
+				Comment: comment.ID, Fields: []string{"suggestion"}}
+			if project {
+				effect.After = goingProjectAfter(owner)
+			}
 			mutation.answerBody = goingValue(struct {
 				ID string `json:"id"`
 			}{comment.ID})
-			return mutation.keep(ctx, tx, &goingplan.Effect{
-				Kind: "suggestion", Item: *comment.IssueKey, Artifact: comment.Anchor.ArtifactID,
-				Comment: comment.ID, Fields: []string{"suggestion"},
-			}, http.StatusCreated)
+			return mutation.keep(ctx, tx, effect, http.StatusCreated)
 		}
 	}
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {

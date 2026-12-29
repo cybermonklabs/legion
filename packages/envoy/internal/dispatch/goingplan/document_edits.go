@@ -23,9 +23,10 @@ type Suggestion struct {
 	ReplaceWith string
 }
 
-// BlockEditsAfter is what a suggestion row of block edits shows after: its summary, and each
-// edited block with its Markdown as it stands and after.
+// BlockEditsAfter is what a suggestion row of block edits shows after: a title that names the
+// document, its summary, and each edited block with its Markdown as it stands and after.
 type BlockEditsAfter struct {
+	Title   string      `json:"title"`
 	Summary string      `json:"summary"`
 	Edits   []BlockEdit `json:"edits"`
 }
@@ -102,4 +103,19 @@ func suggestionAnchor(ctx context.Context, lookups Lookups, artifact string, arg
 		anchor["occurrence"] = *found.Occurrence
 	}
 	return anchor, map[string]any{"replace_with": found.ReplaceWith}, nil
+}
+
+func newDocumentProblem(args map[string]any) error {
+	for _, name := range []string{"path", "force", "precondition", "delete_count"} {
+		if _, named := args[name]; named {
+			return refusal("a new document takes no %s", name)
+		}
+	}
+	if hasText(args["issue"]) == hasText(args["project"]) {
+		return refusal("a new document goes on one issue or on one project")
+	}
+	if !hasText(args["name"]) || !hasText(args["content"]) {
+		return refusal("a new document has a name and some text")
+	}
+	return nil
 }

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The command bar can write a new document on an issue or on a project from a short description, and can
+  suggest changes to a project's documents as it does to an issue's. A plan never writes a new version of a
+  document that already has the name: the plan and the run both refuse it. Undo deletes a new document of an
+  issue only while nobody has changed it, commented on it, asked on it or linked to it since the run wrote it;
+  otherwise Undo keeps the document and says why. Undo keeps a new document of a project, since Dispatch
+  deletes no document of a project. Only the run's own person can undo a run.
+time: 2026-12-29T03:05:26Z
+custom:
+  Issue: INFRA-1588

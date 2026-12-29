@@ -385,7 +385,9 @@ func translateDocument(ctx context.Context, lookups Lookups, name string, tool g
 	key, value := "id", artifact
 	var body map[string]any
 	if name == "dispatch_suggest" {
-		key, value = "key", issue
+		if issue != "" {
+			key, value = "key", issue
+		}
 		anchor, suggestion, err := suggestionAnchor(ctx, lookups, artifact, args)
 		if err != nil {
 			return Call{}, err

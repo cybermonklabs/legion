@@ -1,6 +1,31 @@
 package goingtools
 
-import "github.com/sjawhar/envoy/internal/dispatch/toolspec"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+)
+
+// DeleteDocument undoes a new document by deleting it while nobody has changed it since.
+const DeleteDocument UndoKind = "delete_document"
+
+const artifactDelete = http.MethodDelete + " /api/v2/artifacts/{id}"
+
+var documentWrites = map[string]fieldWrite{
+	"dispatch_artifact": {
+		class: Text, undo: DeleteDocument, event: "artifact.created",
+		routes: []Route{
+			{
+				Method: http.MethodPost, Pattern: Issue + "/artifacts", Path: map[string]string{"key": "issue"},
+				Relations: []string{"attached_to", "mentions"}, UndoRoutes: []string{artifactDelete},
+			},
+			{
+				Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/artifacts", Path: map[string]string{"key": "project"},
+				Relations: []string{"mentions"}, UndoRoutes: []string{artifactDelete},
+			},
+		},
+	},
+}
 
 var blockEditsFields = []toolspec.ToolField{{
 	Name: "edits", Kind: toolspec.ToolFieldArray, Min: new(float64(1)),

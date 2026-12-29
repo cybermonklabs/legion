@@ -35,7 +35,7 @@ type DocumentBlock struct {
 
 const (
 	unclear          = "unclear"
-	documentQuestion = "Does `request` ask that a document that exists, such as a spec, a plan, a design, a runbook, a guide, a checklist, a handbook, a postmortem or notes, say something new or different: reword, correct or update a passage, state a new value in it (such as: in the runbook, the job starts at 03:00), or add or take out a section, a paragraph or a step? A request that names a document, or is made on a document's page (open_document), and says what the document should say asks this. Answer no when it asks to write a whole new document, or only to change the fields of issues, comment on an issue or message an agent."
+	documentQuestion = "Does `request` ask that a document that exists, such as a spec, a plan, a design, a runbook, a guide, a checklist, a handbook, a postmortem or notes, say something new or different: reword, correct or update a passage, state a new value in it (such as: in the runbook, the job starts at 03:00), or add or take out a section, a paragraph or a step? A request that names a document, or is made on a document's page (open_document), and says what the document should say asks this. Answer no when it asks to write a whole new document, such as notes, a plan or a design for an issue, even when the issue has a spec that covers the same subject and the request does not say how that spec should change. Answer no also when it asks only to change the fields of issues, comment on an issue or message an agent."
 	documentsRead    = 6
 	documentsFound   = 8
 	documentsShown   = 40
@@ -526,8 +526,17 @@ func (p *planner) writeParts(document Document, blocks []DocumentBlock, work *bl
 }
 
 func (p *planner) documentParts() []string {
-	if len(p.edited) == 0 {
-		return nil
+	var parts []string
+	if len(p.edited) != 0 {
+		parts = append(parts, "suggest changes to "+listed(p.edited))
 	}
-	return []string{"suggest changes to " + listed(p.edited)}
+	for _, change := range p.changes {
+		if change.Tool != "dispatch_artifact" {
+			continue
+		}
+		var arguments struct{ Name string }
+		_ = json.Unmarshal(change.Arguments, &arguments)
+		parts = append(parts, "write "+arguments.Name)
+	}
+	return parts
 }

@@ -505,7 +505,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	if mutation != nil {
 		effect := mutation.reject
 		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
-			comment.IssueKey == nil || *comment.IssueKey != effect.Item {
+			!goingSuggestionOf(comment, effect) {
 			s.writeHandlerError(w, r, errGoingMutation)
 			return
 		}
