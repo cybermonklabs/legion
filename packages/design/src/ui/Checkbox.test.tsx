@@ -40,6 +40,26 @@ test("a checkbox with a hidden label draws the box alone, with the label as its 
   ]);
 });
 
+test("a checkbox for a list that is partly chosen is mixed, and a press asks for all of it", () => {
+  const changes: boolean[] = [];
+  render(
+    <Checkbox
+      aria-describedby="count"
+      checked={false}
+      indeterminate
+      label="Select all"
+      labelHidden
+      onCheckedChange={(checked) => changes.push(checked)}
+    />
+  );
+  const box = screen.getByRole("checkbox", { name: "Select all" });
+  expect(box.getAttribute("aria-checked")).toBe("mixed");
+  expect(box.getAttribute("aria-describedby")).toBe("count");
+  expect(box.querySelector("path")?.getAttribute("d")).toBe("M3 8h10");
+  fireEvent.click(box);
+  expect(changes).toEqual([true]);
+});
+
 test("a checkbox drawn at medium weight sets its label at 500, and one drawn plain at 400", () => {
   const { rerender } = render(<Checkbox label="Notify" weight="medium" />);
   const label = screen.getByText("Notify");

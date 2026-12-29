@@ -29,7 +29,7 @@ export function Checkbox({
       {...props}
       {...palette}
       aria-label={labelHidden ? label : props["aria-label"]}
-      className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary"
+      className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-xs border border-border-choice bg-bg text-on-primary disabled:cursor-default disabled:opacity-60 aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary data-[checked]:bg-primary data-[indeterminate]:border-primary data-[indeterminate]:bg-primary"
       data-checkbox-alone={labelHidden ? "" : undefined}
       data-design-focus=""
       id={controlId}
@@ -48,7 +48,7 @@ export function Checkbox({
           strokeWidth={2}
           viewBox="0 0 16 16"
         >
-          <path d="m3 8 3 3 7-7" />
+          <path d={props.indeterminate === true ? "M3 8h10" : "m3 8 3 3 7-7"} />
         </svg>
       </BaseCheckbox.Indicator>
     </BaseCheckbox.Root>
