@@ -789,10 +789,14 @@ func (h *mergeBotRuntime) cli(args ...string) string {
 	return out
 }
 
+// runtimeInactivePrintMutation marks each bot step of an inactive scenario in print mode, so the
+// scenario can wait for a step to finish. It goes before the control's own mutations.
+var runtimeInactivePrintMutation = runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"}
+
 func (h *mergeBotRuntime) overlayFlags(component string) []string {
 	var mutations []runtimeMutation
 	if component == "server" && h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
-		mutations = append(mutations, runtimeMutation{runtimeBot + "bot.go", "b.Step(ctx)", "b.Step(ctx)\n\t\tslog.Info(\"runtime inactive bot step completed\")"})
+		mutations = append(mutations, runtimeInactivePrintMutation)
 	}
 	if *mergeBotRuntimeControl != "" {
 		control, ok := runtimeControls[*mergeBotRuntimeControl]
