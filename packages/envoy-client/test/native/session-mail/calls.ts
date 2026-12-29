@@ -73,7 +73,8 @@ export class Calls {
     const fail = (code: SessionCallRefusal) => this.refusal("list", request_id, code);
     if (request === undefined) return fail({ code: "bad_request" });
     if ("end" in request) {
-      if (!this.ledger.settle(session)) return fail({ code: "unavailable", retry_after_ms: 1_000 });
+      if (!this.ledger.settle(session) || this.ledger.view(session).isLacking)
+        return fail({ code: "unavailable", retry_after_ms: 1_000 });
       const current = this.ledger.current(session);
       if (
         current !== undefined &&
@@ -122,9 +123,9 @@ export class Calls {
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
     if (!this.ledger.settle(connection.session))
       return fail({ code: "unavailable", retry_after_ms: 1_000 });
-    const { current, isOutOfPlace } = this.ledger.view(connection.session);
+    const { current, isLacking } = this.ledger.view(connection.session);
     if (current === undefined || current.ended) return fail({ code: "no_list" });
-    if (isOutOfPlace) return fail({ code: "unavailable", retry_after_ms: 1_000 });
+    if (isLacking) return fail({ code: "unavailable", retry_after_ms: 1_000 });
     return encodeSessionMailAnswer({
       request_id,
       result: this.mailbox.page(
@@ -142,15 +143,17 @@ export class Calls {
     if (request === undefined) return fail({ code: "bad_request" });
     if (request.mailbox_id !== this.ledger.state.mailboxes.id)
       return fail({ code: "other_mailbox", mailbox_id: this.ledger.state.mailboxes.id });
-    if (!this.ledger.settle(connection.session, { ended: request.gaps }))
+    const { session, context } = connection;
+    const confirmed = { place: request.places.get(session), context };
+    if (!this.ledger.settle(session, { ended: request.gaps, confirmed }))
       return fail({ code: "unavailable", retry_after_ms: 1_000 });
-    this.mailbox.receipt(connection.session, connection.context, request);
+    this.mailbox.handled(session, request.handled);
     return encodeSessionReceiptAnswer({
       request_id,
       result: {
         mailbox_id: this.ledger.state.mailboxes.id,
         log_id: this.ledger.state.log.id,
-        places: new Map([[connection.session, this.ledger.place(connection.session)]]),
+        places: new Map([[session, this.ledger.place(session)]]),
       },
     });
   }
@@ -202,7 +205,8 @@ export class Calls {
     const { session } = connection;
     if (unknown !== undefined || !this.ledger.settle(session) || !this.lists.takeOff(session))
       return { state: "unknown", retry_after_ms: unknown ?? 1_000 };
-    const { record, current, isRead, takenOff } = this.ledger.view(session);
+    const { record, current, isLacking, isRead, takenOff } = this.ledger.view(session);
+    if (isLacking) return { state: "unknown", retry_after_ms: 1_000 };
     const { state } = this.ledger;
     return {
       state: "known",

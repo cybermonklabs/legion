@@ -23,7 +23,7 @@ function restoreLog(state: ServiceState, stored: Moment["log"], id: string, now:
   log.id = id;
   if (id !== before) {
     const at = log.last === 0n ? undefined : log.lastAt;
-    log.recovery = { before, at: at ?? now - RETAIN_MS };
+    log.recovery = { before, at: at ?? now - RETAIN_MS, through: log.last };
   }
   if (id !== stored.id) {
     for (const entry of log.lists.values()) entry.list = { ...entry.list, log_id: id };

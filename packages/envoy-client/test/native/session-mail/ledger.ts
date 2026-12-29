@@ -6,7 +6,7 @@ import type {
 } from "@legion/contracts/envoy-native";
 import { asOne, type Loss, noteGap, noteLostList } from "./gaps";
 import { growLog, readLog } from "./log";
-import { expired, freshRecord, gone, RETAIN_MS, unknownLoss } from "./recovery-view";
+import { expired, freshRecord, gone, newestSeen, RETAIN_MS, unknownLoss } from "./recovery-view";
 import type {
   Clock,
   Entry,
@@ -65,13 +65,8 @@ export class Ledger {
   }
 
   newest(session: string): Entry | undefined {
-    const ceiling = this.state.settings.seesUpTo;
-    const entries = this.state.mailboxes.entries.get(session) ?? [];
-    for (let i = entries.length - 1; i >= 0; i -= 1) {
-      const entry = entries[i];
-      if (entry !== undefined && (ceiling === undefined || entry.seq <= ceiling)) return entry;
-    }
-    return undefined;
+    const { mailboxes, settings } = this.state;
+    return newestSeen(mailboxes.entries.get(session) ?? [], settings.seesUpTo);
   }
 
   expired(entry: Entry): boolean {
@@ -135,7 +130,8 @@ export class Ledger {
   }
 
   /** @internal The log takes a write only once it has reached every number known for the session, and only while it holds
-   * the list in force. Where it lacks that list, the list goes back in with its gap, and the writer has to try again. */
+   * the list in force. A refused write shows that it lacks that list: it goes back in with its gap, and the writer has to try
+   * again. */
   write(
     session: string,
     list: SessionList,
@@ -143,22 +139,22 @@ export class Ledger {
     ended = false
   ): StoredList | undefined {
     const { log, records } = this.state;
-    const { current, isOutOfPlace, isLogShort, toldList, canNote } = this.view(session);
+    const { current, isOutOfPlace, isLogShort, canNote } = this.view(session);
     if (isLogShort) return undefined;
     if (current !== undefined && isOutOfPlace) {
-      if (toldList === undefined) {
-        if (!canNote) return undefined;
-        this.noteLostList(session);
-      }
+      if (!canNote) return undefined;
+      this.noteLostList(session);
       this.#putBack(session, current);
       return undefined;
     }
+    const log_seq = growLog(this.state, this.clock.now());
     const entry: StoredList = {
       ...prior,
+      log_seq,
       list: {
         ...list,
         log_id: log.id,
-        list_seq: growLog(this.state, this.clock.now()),
+        list_seq: log_seq,
         leaves_out: list.topics.flatMap((topic) => {
           const rule = this.state.topicRules.get(topic);
           return rule !== undefined && "leaves_out" in rule
@@ -172,11 +168,16 @@ export class Ledger {
       ended,
       writtenAt: this.clock.now(),
     };
+    this.#append(session, entry);
+    return entry;
+  }
+
+  #append(session: string, entry: StoredList): void {
+    const { log, records } = this.state;
     log.lists.set(session, structuredClone(entry));
     records.lists.set(session, structuredClone(entry));
     log.entries.push({ kind: "list", session, entry: structuredClone(entry) });
     this.readLog();
-    return entry;
   }
 
   #expire(session: string): void {
@@ -210,13 +211,17 @@ export class Ledger {
     record.told.push(...untold.map(({ seq }) => seq));
     if (current === undefined) return true;
     record.context = current.context;
-    if (view.isRepairDue) {
-      this.#putBack(session, isOutOfPlace ? current : { ...current, ...this.#newEntry(current) });
+    if (view.isLacking) {
+      if (!view.isLogShort) this.#putBack(session, current);
+      return true;
+    }
+    if (isOutOfPlace) return true;
+    if (view.isRenewalDue) {
+      this.#renew(session, current);
       return true;
     }
     const saved = records.lists.get(session);
     if (saved !== undefined) saved.writtenAt = now;
-    if (isOutOfPlace) return true;
     const entry = {
       ...current,
       writtenLog: log.id,
@@ -224,7 +229,8 @@ export class Ledger {
       writtenAt: now,
     };
     log.lists.set(session, structuredClone(entry));
-    if (saved === undefined || !view.isLogShort) records.lists.set(session, structuredClone(entry));
+    if (saved === undefined || saved.log_seq <= entry.log_seq || !view.isLogShort)
+      records.lists.set(session, structuredClone(entry));
     this.readLog();
     return true;
   }
@@ -236,20 +242,31 @@ export class Ledger {
     };
   }
 
+  /** @internal The same entry once more: it keeps its write id and its count, and its number is new. */
   #putBack(session: string, current: StoredList): void {
-    const { log, records } = this.state;
     delete this.record(session).told_list;
-    const entry: StoredList = {
+    const log_seq = growLog(this.state, this.clock.now());
+    this.#append(session, {
       ...current,
-      list: { ...current.list, log_id: log.id, list_seq: growLog(this.state, this.clock.now()) },
-      writtenLog: log.id,
-      writtenRecords: records.id,
-      writtenAt: this.clock.now(),
-    };
-    log.lists.set(session, structuredClone(entry));
-    records.lists.set(session, structuredClone(entry));
-    log.entries.push({ kind: "list", session, entry: structuredClone(entry) });
-    this.readLog();
+      ...this.#writtenNow(),
+      log_seq,
+      list: { ...current.list, log_id: this.state.log.id, list_seq: log_seq },
+    });
+  }
+
+  /** @internal A new entry with the list as it stands, `list_seq` included. */
+  #renew(session: string, current: StoredList): void {
+    this.#append(session, {
+      ...current,
+      ...this.#newEntry(current),
+      ...this.#writtenNow(),
+      log_seq: growLog(this.state, this.clock.now()),
+    });
+  }
+
+  #writtenNow(): Pick<StoredList, "writtenLog" | "writtenRecords" | "writtenAt"> {
+    const { log, records } = this.state;
+    return { writtenLog: log.id, writtenRecords: records.id, writtenAt: this.clock.now() };
   }
 
   place(session: string): SessionPlace {

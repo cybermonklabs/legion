@@ -71,7 +71,10 @@ export type TopicRule =
   | { readonly leaves_out: readonly string[] };
 
 export interface StoredList {
+  /** @internal `list_seq` is the number of the first writing, which a renewal keeps. */
   list: SessionList;
+  /** @internal The entry's own number in the log. */
+  log_seq: bigint;
   readonly write_id: string;
   readonly writtenLog: string;
   /** @internal The records whose copy this is. Under another identity the same running number can be another list. */
@@ -118,7 +121,8 @@ export interface LogStore {
   id: string;
   last: bigint;
   lastAt?: number;
-  recovery?: { readonly before: string; readonly at: number };
+  /** @internal `through` is the log's last number when it came back under this identity. */
+  recovery?: { readonly before: string; readonly at: number; readonly through: bigint };
   lists: Map<string, StoredList>;
   messages: Map<string, Message>;
   entries: LogEntry[];
@@ -140,8 +144,8 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  /** @internal The list that the log lacks and whose loss has its gap. */
-  told_list?: { readonly log_id: string; readonly list_seq: bigint };
+  /** @internal The write id of the list that has to go into the log again, once its loss has a gap. */
+  told_list?: string;
   whole_wanted?: {
     readonly log_id: string;
     readonly above?: bigint;

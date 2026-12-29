@@ -321,12 +321,16 @@ Its state is plain data without a function, so a search can copy it at any momen
 `listInForce` (`view.ts`) alone says which stored list counts for service answers and writes, also before a call has repaired the stores.
 Fan-out's own store has its place in the log and the last list it read for each session.
 Fan-out copies by that list until the log gives it a later one; it does not infer the list from the service's answer.
+Each stored list has two numbers: the name that callers see, which a renewal keeps, and its own place in the log, by which the stores are compared.
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
 `Ledger.settle` writes what follows in the session's record at once, or nothing where no gap can be noted; it writes an older list again only after the wait for a whole one.
 Fan-out's place in the log is one of the facts below which no list may be written, and no return of another store sets it back.
-A write rests on the list in force: where the log does not hold that list, it goes back in with its gap, and the caller has to try again.
+The service knows that the log lacks the list in force only by the log's new identity, by fan-out's row, which names another list although fan-out has passed this one, or by a write that the log refuses, a renewal included.
+Until then every call goes by the copy in the records.
+From then on the list goes back in with its gap, and no call is decided by it until it stands again.
+A receipt moves the session's place before a loss is noted, so a copy that it confirms owes no gap.
 
 ## Decisions
 
