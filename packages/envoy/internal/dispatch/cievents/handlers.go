@@ -319,6 +319,16 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 		return outcome, err
 	}
 	outcome.Rows = len(parked)
+	// The batch takes its rows' locks in the intake's order (lockBatch) before any row's apply
+	// writes, so a replay never holds a repair row while it waits on a handler row.
+	batch := make([]decoded, 0, len(parked))
+	for _, row := range parked {
+		batch = append(batch, decodeRaw(Raw{Stream: parkedStream(row.subject), Subject: row.subject, Data: []byte(row.payload),
+			StreamEpoch: row.key.epoch, StreamSeq: row.key.seq, PublishedAt: row.published}))
+	}
+	if err := lockBatch(ctx, tx, r.registry, batch); err != nil {
+		return outcome, err
+	}
 	var applied []Applied
 	for _, row := range parked {
 		if _, err := r.replayRow(ctx, tx, row, now, &outcome, &applied); err != nil {

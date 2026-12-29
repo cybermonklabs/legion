@@ -115,7 +115,7 @@ func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 		order by last_seq desc limit 1
 	), extended as (
 		update ci_loss_recovery set last_seq=$3, retained_through=greatest(retained_through,$4)
-		where id=(select id from previous) and last_seq < $3
+		where id=(select id from previous) and phase=$7 and unknown_reason=$8 and last_seq < $3
 			and not exists (select 1 from ci_loss_recovery where (stream_epoch,first_seq,last_seq)=($1,$2,$3))
 	)
 	insert into ci_loss_recovery
@@ -300,6 +300,7 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 	scanLeft, requestsLeft int, seen map[lanerepair.Object]bool, legacy bool) error {
 	var receipts receiptCoverage
 	var readCoverage bool
+	var coverageErr error
 	for _, c := range cursors {
 		if ctx.Err() != nil || scanLeft == 0 || requestsLeft == 0 {
 			break
@@ -319,12 +320,12 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			// its receipts may have aged out of it since, and the range stays in discovery.
 			if !c.windowComplete() {
 				if !readCoverage {
-					var err error
-					receipts, err = s.readReceiptCoverage(ctx)
-					if err != nil {
-						return err
-					}
+					receipts, coverageErr = s.readReceiptCoverage(ctx)
 					readCoverage = true
+				}
+				// A receipts stream the pass cannot read defers only the ranges that need it.
+				if coverageErr != nil {
+					continue
 				}
 				ready, err := s.dedicatedReceiptsReady(ctx, c, receipts)
 				if err != nil {
@@ -395,9 +396,9 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			return err
 		}
 		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
-			"scanned", len(page), "processed", processed, "claims_taken", started, "marked", marked, "finished", finished)
+			"scanned", len(page), "processed", processed, "reads_started", started, "marked", marked, "finished", finished)
 	}
-	return ctx.Err()
+	return errors.Join(coverageErr, ctx.Err())
 }
 
 func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream bus.NotificationStreamState,
@@ -673,11 +674,14 @@ func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason strin
 }
 
 // markCovered marks d's row covered (covered_seq = raw_seq), in one statement that checks, on the
-// row it updates, that the row is still covered (ci_receipt_covered): a row that a newer status
-// version opened while the mark waited for its lock is left as it is, and the next pass reads it.
+// row it updates, that the row is still covered (ci_receipt_covered) by this release's rule: a row
+// that a newer status version opened while the mark waited for its lock is left as it is, and so is
+// every row while a process of the release before serves again (a rollback that started after the
+// pass's drain check), whose marks this release cannot prove.
 func (s *RepairStep) markCovered(ctx context.Context, d receiptDebt) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, `update ci_receipt_debts set covered_seq = raw_seq
 		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)
+			and public.ci_receipt_repair_drained()
 			and raw_seq > covered_seq and public.ci_receipt_covered(ci_receipt_debts)`,
 		d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery)
 	if err != nil {

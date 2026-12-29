@@ -52,6 +52,8 @@ type RepairStep struct {
 	stopAfterStore func() bool
 	// afterClaim, where set, runs once a read's claim has committed, before the read.
 	afterClaim func()
+	// beforeClaimCommit, where set, runs after a claim's statement and before its commit.
+	beforeClaimCommit func()
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {

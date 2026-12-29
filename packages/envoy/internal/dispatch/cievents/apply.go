@@ -337,7 +337,30 @@ func decodeRaw(raw Raw) decoded {
 // the message back, unless raw's ParkLockConflict is set: then it parks the message lock_conflict
 // with the error text, and the replayer applies it later.
 func ApplyAlone(ctx context.Context, tx pgx.Tx, registry *Registry, raw Raw) (Result, error) {
-	return applyOne(ctx, tx, registry, decodeRaw(raw), true)
+	d := decodeRaw(raw)
+	if d.err == nil {
+		// The message takes its rows' locks in the batch's order (lockBatch) before its apply
+		// writes any row, under a savepoint, so a lock conflict parks it as one in its apply would.
+		locks, err := tx.Begin(ctx)
+		if err != nil {
+			return Result{}, err
+		}
+		if err := lockBatch(ctx, locks, registry, []decoded{d}); err != nil {
+			if rollbackErr := locks.Rollback(ctx); rollbackErr != nil {
+				return Result{}, errors.Join(err, rollbackErr)
+			}
+			result := Result{Kind: d.msg.Kind, Replay: d.msg.Replayed, Repair: d.msg.Repair}
+			if raw.ParkLockConflict && lockConflict(ctx, err) {
+				result.Parked, result.Err = ParkedLockConflict, err
+				return parkOn(ctx, tx, d.msg, raw.Data, result)
+			}
+			return result, err
+		}
+		if err := locks.Commit(ctx); err != nil {
+			return Result{}, err
+		}
+	}
+	return applyOne(ctx, tx, registry, d, true)
 }
 
 func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, parkAny bool) (Result, error) {

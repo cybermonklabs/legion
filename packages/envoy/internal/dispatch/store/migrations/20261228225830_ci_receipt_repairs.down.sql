@@ -27,5 +27,7 @@ drop table ci_receipt_ends;
 drop table ci_receipt_proofs;
 drop table ci_receipt_repairs;
 drop sequence ci_receipt_claim_gen;
+drop trigger ci_receipt_version_reopens on ci_receipt_debts;
+drop function ci_receipt_version_reopens();
 alter table ci_receipt_debts drop column covered_seq;
 drop table server_process_ci_receipt_repair;

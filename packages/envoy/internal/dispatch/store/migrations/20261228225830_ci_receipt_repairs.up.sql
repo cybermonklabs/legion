@@ -22,7 +22,8 @@
 -- intake has not applied yet costs no second read; a read after such a lease lapses is counted.
 --
 -- ci_receipt_debts.covered_seq is a per-row mark, written only as raw_seq, by the prune for a
--- receipt whose own delivery applied and by the loss scan for a row a proof or a fact covers.
+-- receipt whose own delivery applied and by the loss scan for a row a proof or a fact covers, and
+-- set back to 0 by a trigger when the row's status version changes.
 --
 -- server_process_ci_receipt_repair records each server process that repairs receipts by these
 -- rows (processes.CIReceiptRepair), as server_process_rank_lock_order (20261217112819) records its
@@ -39,6 +40,21 @@ create table server_process_ci_receipt_repair (
 );
 
 alter table ci_receipt_debts add column covered_seq bigint not null default 0;
+
+-- A receipt row whose status version changes is open again: a mark proves the row's version, so
+-- covered_seq goes back to 0 in every build's update, the release before's among them, which knows
+-- nothing of the column.
+create function ci_receipt_version_reopens() returns trigger language plpgsql as $$
+begin
+    if (new.status_created_at, new.status_id) is distinct from (old.status_created_at, old.status_id) then
+        new.covered_seq := 0;
+    end if;
+    return new;
+end
+$$;
+
+create trigger ci_receipt_version_reopens before update of status_created_at, status_id on ci_receipt_debts
+    for each row execute function ci_receipt_version_reopens();
 
 create sequence ci_receipt_claim_gen as bigint;
 
