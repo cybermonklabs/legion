@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // rawOf is msg as the stream holds it, as ApplyBatch takes it.
@@ -116,8 +117,8 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 }
 
 // An answer applied alone and the parked answers a replay applies take their rows' locks in the
-// batch's order (lockBatch) before any apply writes: the check runs' rows, then the repair key rows
-// (lockRepairKeys, sorted). So neither deadlocks with an intake batch that applies answers of the
+// batch's order (lockBatch) before any apply writes: the repair key rows (lockRepairKeys, sorted),
+// then the check runs' rows. So neither deadlocks with an intake batch that applies answers of the
 // same two runs in the opposite order. In each case one transaction applies its first answer and
 // waits; the batch starts then, and each transaction's handler waits after its first answer until
 // the other has applied its own first answer, or three seconds. Applied alone, the answer names a
@@ -144,15 +145,10 @@ func TestAnswersAppliedAloneOrReplayedBesideABatchInTheOppositeOrderNeverDeadloc
 			t.Parallel()
 			pool, ctx := testPool(t)
 			const runA, runB = int64(70000), int64(70001)
-			readAt := time.Now().UTC()
 			answers := uint64(0)
 			answer := func(run int64) (Raw, string) {
 				answers++
-				envelope := contracts.GithubCIRepairEnvelope(contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: keyRepo,
-					ObjectID: run, Need: receiptNeed, HeadSHA: readerSHA, Reason: contracts.RepairOverdue, Boundary: 5,
-					BoundaryEpoch: applyEpoch, ReadAt: readAt.Add(time.Duration(answers) * time.Millisecond), Status: http.StatusOK,
-					Phase: contracts.RepairPhaseObject, Body: json.RawMessage(runBody(run))})
-				return envelopeRaw(t, envelope, applyEpoch+100, answers), envelope.SourceEventID
+				return keyRunAnswer(t, run, answers)
 			}
 
 			var arrivals atomic.Int32
@@ -177,30 +173,6 @@ func TestAnswersAppliedAloneOrReplayedBesideABatchInTheOppositeOrderNeverDeadloc
 				return applied, err
 			}
 			registry := NewRegistry(handler)
-			inTx := func(apply func(tx pgx.Tx) error) error {
-				tx, err := pool.Begin(ctx)
-				if err != nil {
-					return err
-				}
-				defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-				if err := apply(tx); err != nil {
-					return err
-				}
-				return tx.Commit(ctx)
-			}
-			batch := func(raws ...Raw) func() error {
-				return func() error {
-					return inTx(func(tx pgx.Tx) error {
-						results, err := ApplyBatch(ctx, tx, registry, raws)
-						for _, r := range results {
-							if err == nil && (r.Parked != "" || r.Refused != "") {
-								err = fmt.Errorf("the batch parked or refused an answer: %+v", r)
-							}
-						}
-						return err
-					})
-				}
-			}
 
 			var opening, closing func() error
 			if !tc.replay {
@@ -209,21 +181,14 @@ func TestAnswersAppliedAloneOrReplayedBesideABatchInTheOppositeOrderNeverDeadloc
 				again, _ := answer(runA)
 				first[aloneID], first[otherID] = true, true
 				opening = func() error {
-					return inTx(func(tx pgx.Tx) error {
-						var result Result
-						var err error
-						if tc.control {
-							result, err = applyOne(ctx, tx, registry, decodeRaw(alone), true)
-						} else {
-							result, err = ApplyAlone(ctx, tx, registry, alone)
-						}
-						if err == nil && (result.Parked != "" || result.Refused != "") {
-							err = fmt.Errorf("the answer applied alone was parked or refused: %+v", result)
-						}
-						return err
-					})
+					if tc.control {
+						return commitIn(ctx, pool, func(tx pgx.Tx) error {
+							return appliedWhole(applyOne(ctx, tx, registry, decodeRaw(alone), true))
+						})
+					}
+					return applyAloneIn(ctx, pool, registry, alone)
 				}
-				closing = batch(other, again)
+				closing = func() error { return applyBatchIn(ctx, pool, registry, other, again) }
 			} else {
 				parkedB, parkedBID := answer(runB)
 				parkedA, _ := answer(runA)
@@ -239,12 +204,12 @@ func TestAnswersAppliedAloneOrReplayedBesideABatchInTheOppositeOrderNeverDeadloc
 				due := time.Now().Add(time.Minute)
 				opening = func() error {
 					if tc.control {
-						return inTx(func(tx pgx.Tx) error { return replayWithoutTheBatchLock(ctx, tx, replayer, due) })
+						return commitIn(ctx, pool, func(tx pgx.Tx) error { return replayWithoutTheBatchLock(ctx, tx, replayer, due) })
 					}
 					_, err := replayer.Batch(ctx, pool, due)
 					return err
 				}
-				closing = batch(live, other)
+				closing = func() error { return applyBatchIn(ctx, pool, registry, live, other) }
 			}
 
 			errs := make(chan error, 2)
@@ -257,24 +222,7 @@ func TestAnswersAppliedAloneOrReplayedBesideABatchInTheOppositeOrderNeverDeadloc
 				t.Fatal("the first transaction did not apply its first answer within 20 s")
 			}
 			go func() { errs <- closing() }()
-			var conflicts, others []error
-			for range 2 {
-				select {
-				case err := <-errs:
-					switch {
-					case err == nil:
-					case lockConflict(ctx, err):
-						conflicts = append(conflicts, err)
-					default:
-						others = append(others, err)
-					}
-				case <-time.After(30 * time.Second):
-					t.Fatal("the two transactions did not end within 30 s")
-				}
-			}
-			if len(others) > 0 {
-				t.Fatalf("the transactions failed: %v", others)
-			}
+			conflicts := lockConflictsOf(ctx, t, errs)
 			if tc.control {
 				if len(conflicts) == 0 {
 					t.Error("without the batch lock neither transaction ended with a lock conflict: the control shows nothing")
@@ -295,6 +243,141 @@ func TestAnswersAppliedAloneOrReplayedBesideABatchInTheOppositeOrderNeverDeadloc
 			}
 		})
 	}
+}
+
+// An answer applied alone whose run a copy stores after the answer took its locks does not deadlock
+// with a batch that applies another answer of the run. The alone transaction takes run 70000's key
+// row, finds no row of the run to lock, and waits at the start of its apply; a copy then stores the
+// run, and the batch starts. The batch waits for the key row before it locks the run's row, so once
+// the alone apply goes on, it locks the run, commits, and the batch commits after it. Mutant:
+// lockBatch that locks the handler rows before the key rows (M16): the batch locks the stored run
+// and then waits for the key row, while the alone apply waits for the run (40P01).
+func TestAnAnswerAppliedAloneWhoseRunIsStoredAfterItsLocksNeverDeadlocks(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	const run = int64(70000)
+	alone, aloneID := keyRunAnswer(t, run, 1)
+	other, _ := keyRunAnswer(t, run, 2)
+	paused, release := make(chan uint32, 1), make(chan struct{})
+	handler := CheckRunHandler()
+	applyRun := handler.Apply
+	handler.Apply = func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+		if msg.ID == aloneID {
+			var pid uint32
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				return Applied{}, err
+			}
+			paused <- pid
+			select {
+			case <-release:
+			case <-time.After(30 * time.Second):
+			}
+		}
+		return applyRun(ctx, tx, msg)
+	}
+	registry := NewRegistry(handler)
+
+	errs := make(chan error, 2)
+	go func() { errs <- applyAloneIn(ctx, pool, registry, alone) }()
+	var holder uint32
+	select {
+	case holder = <-paused:
+	case err := <-errs:
+		t.Fatalf("the alone transaction ended before its apply: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the alone transaction did not reach its apply within 20 s")
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id,
+			app_slug, check_suite_id, status, html_url, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
+			stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, $3, 'build', 15368, 'github-actions', 900, 'in_progress', 'https://github.com/acme/app/runs/70000',
+			$4, $4, $4, $4, 1, $5, 'delivery-copy')`, run, keyRepo, readerSHA, published(1), applyEpoch); err != nil {
+		close(release)
+		t.Fatalf("store run %d as its copy would: %v", run, err)
+	}
+	go func() { errs <- applyBatchIn(ctx, pool, registry, other) }()
+	waited := blockedBy(ctx, pool, holder, 20*time.Second)
+	close(release)
+	conflicts := lockConflictsOf(ctx, t, errs)
+	if len(conflicts) > 0 {
+		t.Errorf("an answer applied alone whose run was stored after its locks and a batch ended with a lock conflict: %v; want both transactions to commit",
+			conflicts)
+	}
+	if waited != nil {
+		t.Errorf("the batch never waited on the alone transaction, so the order went untested: %v", waited)
+	}
+}
+
+// keyRunAnswer is a 200 answer of check run run of the key rig's repository and head, read through
+// copy 5 of applyEpoch with the dedicated receipt need, as the intake reads it, and its message id.
+// n tells answers of one test apart.
+func keyRunAnswer(t *testing.T, run int64, n uint64) (Raw, string) {
+	t.Helper()
+	envelope := contracts.GithubCIRepairEnvelope(contracts.RepairInput{Kind: contracts.GithubCheckRun, Repo: keyRepo,
+		ObjectID: run, Need: receiptNeed, HeadSHA: readerSHA, Reason: contracts.RepairOverdue, Boundary: 5,
+		BoundaryEpoch: applyEpoch, ReadAt: time.Now().UTC().Add(time.Duration(n) * time.Millisecond), Status: http.StatusOK,
+		Phase: contracts.RepairPhaseObject, Body: json.RawMessage(runBody(run))})
+	return envelopeRaw(t, envelope, applyEpoch+100, n), envelope.SourceEventID
+}
+
+func commitIn(ctx context.Context, pool *store.Pool, apply func(tx pgx.Tx) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := apply(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func appliedWhole(result Result, err error) error {
+	if err == nil && (result.Parked != "" || result.Refused != "") {
+		err = fmt.Errorf("the answer was parked or refused: %+v", result)
+	}
+	return err
+}
+
+func applyAloneIn(ctx context.Context, pool *store.Pool, registry *Registry, raw Raw) error {
+	return commitIn(ctx, pool, func(tx pgx.Tx) error { return appliedWhole(ApplyAlone(ctx, tx, registry, raw)) })
+}
+
+func applyBatchIn(ctx context.Context, pool *store.Pool, registry *Registry, raws ...Raw) error {
+	return commitIn(ctx, pool, func(tx pgx.Tx) error {
+		results, err := ApplyBatch(ctx, tx, registry, raws)
+		for _, r := range results {
+			if err == nil {
+				err = appliedWhole(r, nil)
+			}
+		}
+		return err
+	})
+}
+
+// lockConflictsOf reads the two transactions' ends from errs, each within 30 s, and returns the
+// lock conflicts among them (lockConflict); any other error fails the test.
+func lockConflictsOf(ctx context.Context, t *testing.T, errs <-chan error) []error {
+	t.Helper()
+	var conflicts, others []error
+	for range 2 {
+		select {
+		case err := <-errs:
+			switch {
+			case err == nil:
+			case lockConflict(ctx, err):
+				conflicts = append(conflicts, err)
+			default:
+				others = append(others, err)
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatal("the two transactions did not end within 30 s")
+		}
+	}
+	if len(others) > 0 {
+		t.Fatalf("the transactions failed: %v", others)
+	}
+	return conflicts
 }
 
 // replayWithoutTheBatchLock replays the due parked rows in tx as Replayer.Batch does, but takes no

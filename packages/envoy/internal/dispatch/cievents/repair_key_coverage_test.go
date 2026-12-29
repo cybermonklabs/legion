@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
@@ -1001,7 +1002,9 @@ func TestAnAnswerTheHubStoresWithoutItsBodyEndsReads(t *testing.T) {
 		and ended_through > 0`); n != 1 {
 		t.Fatalf("ci_receipt_ends holds %d too_large rows of run 70000, want 1", n)
 	}
-	rig.intake()
+	if results := rig.intake(); len(results) != 1 {
+		t.Fatalf("the intake applied %d stored answers, want 1: the hub stores the answer without its body", len(results))
+	}
 	rig.ageClaims(CIRepairStoredAnswerLease + time.Minute)
 	rig.pass(nil)
 	if reads := rig.reads("70000"); reads != 1 {
@@ -1023,6 +1026,66 @@ func TestAColdStartAnswerThroughBoundaryZeroAppliesWithNoProof(t *testing.T) {
 	rig.applyAnswers(envelopeRaw(t, contracts.GithubCIRepairEnvelope(in), rig.epoch+100, 3_000_001))
 	if n := rig.count(`select count(*) from ci_receipt_proofs where context = 'ci/zero'`); n != 0 {
 		t.Errorf("the answer through boundary 0 added %d proofs, want 0", n)
+	}
+	if n := rig.count(`select count(*) from ci_commit_statuses where context = 'ci/zero' and head_sha = $1`, readerSHA); n != 1 {
+		t.Errorf("the record holds %d ci/zero statuses after the answer through boundary 0, want 1: the answer applies", n)
+	}
+}
+
+// A loss the intake captures while a restore makes its range ready keeps the copies since then. The
+// first capture finds copies 1 to 5 lost, from an intake whose last apply is older than the receipt
+// window: it stores the range unknown. The restore makes that range ready (restoreCompleteWindows)
+// and holds its row; a second capture, which finds copies 1 to 8 lost, extends no unknown range,
+// since the range it waited for is ready once the restore commits. It stores 1 to 8 as a range of
+// its own. The release before inserted only where no unknown range began at copy 1 when the capture
+// started, so after the restore no range held copies 6 to 8 (mutant M17).
+func TestALossCapturedWhileItsRangeIsRestoredKeepsTheCopiesSince(t *testing.T) {
+	t.Parallel()
+	pool, ctx := testPool(t)
+	const epoch = int64(4242)
+	old := time.Now().Add(-contracts.GitHubCIReceiptTTL - time.Hour)
+	capture := func(first, last uint64) error {
+		return commitIn(ctx, pool, func(tx pgx.Tx) error {
+			_, err := CaptureCILoss(ctx, tx, bus.DispatchCIDurable, epoch, 0, old,
+				bus.NotificationStreamState{Epoch: epoch, FirstSeq: first, LastSeq: last, Now: time.Now()})
+			return err
+		})
+	}
+	if err := capture(6, 10); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(ctx)) }()
+	if tag, err := holder.Exec(ctx, `update ci_loss_recovery set phase = 'ready', unknown_reason = ''
+		where stream_epoch = $1 and first_seq = 1 and last_seq = 5 and phase = 'unknown'`, epoch); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the restore made %d unknown ranges 1 to 5 ready (%v), want 1", tag.RowsAffected(), err)
+	}
+	captured := make(chan error, 1)
+	go func() { captured <- capture(9, 12) }()
+	if err := blockedBy(ctx, pool, backend(t, holder), 20*time.Second); err != nil {
+		t.Fatalf("the second capture never waited for the restore: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-captured:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second capture did not end within 30 s")
+	}
+	var holding int
+	if err := pool.QueryRow(ctx, `select count(*) from ci_loss_recovery
+		where stream_epoch = $1 and first_seq <= 8 and last_seq >= 8`, epoch).Scan(&holding); err != nil {
+		t.Fatal(err)
+	}
+	if holding != 1 {
+		t.Errorf("after the restore %d ranges hold copy 8, want 1: the second capture lost copies 6 to 8", holding)
 	}
 }
 
