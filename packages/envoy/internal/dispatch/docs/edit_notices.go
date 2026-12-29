@@ -192,21 +192,32 @@ func ignoreUnclaimed(err error) error {
 }
 
 func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, error) {
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin edit notice transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	owner, open, err := lockArtifactOwner(ctx, tx, artifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
+	var owner artifactOwner
+	var open, gone, sent bool
+	err := s.store.Pool.InBackground(ctx, store.BackgroundStep{
+		Name: "edit-notices", Subject: artifactID, Hold: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			owner, open, err = lockArtifactOwner(ctx, tx, artifactID)
+			if gone = errors.Is(err, pgx.ErrNoRows); gone {
+				return nil
+			}
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			defer tx.Rollback(ctx)
+			if !gone {
+				sent, err = s.sendEditNoticeTx(ctx, tx, artifactID, owner, open)
+			}
+			return err
+		},
+	})
+	return sent, err
+}
+
+func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, open bool) (bool, error) {
 	var payload model.ArtifactHumanEditedEventPayload
 	var editors, lastEditor []byte
-	err = tx.QueryRow(ctx, dueEditNotice, artifactID).Scan(&payload.FromVersion, &payload.ToVersion, &editors, &lastEditor)
+	err := tx.QueryRow(ctx, dueEditNotice, artifactID).Scan(&payload.FromVersion, &payload.ToVersion, &editors, &lastEditor)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
