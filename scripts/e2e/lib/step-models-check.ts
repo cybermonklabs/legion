@@ -189,25 +189,33 @@ function agentTranscript(agent: Agent): Transcript {
   return { responses, held };
 }
 
-function transcriptSessions(path: string): Set<string> {
+function transcriptSessions(path: string, harness: Harness): Set<string> {
   const named = new Set<string>();
   for (const [, entry] of transcriptLines(path, "the transcript")) {
-    const id = (entry as { sessionId?: unknown }).sessionId;
-    if (typeof id === "string" && id !== "") named.add(id);
+    const held = entry as { sessionId?: unknown; type?: unknown; id?: unknown };
+    const id = harness === "omp" ? (held.type === "session" ? held.id : undefined) : held.sessionId;
+    if (id !== undefined) named.add(typeof id === "string" ? id : "");
   }
   return named;
+}
+
+function transcriptSession(path: string, harness: Harness): string {
+  const named = transcriptSessions(path, harness);
+  if (named.size !== 1 || named.has("")) {
+    throw new Unknown([
+      named.size === 0
+        ? `the transcript ${path} names no session on any of its lines`
+        : `the transcript ${path} names the sessions ${[...named].join(", ")}, want one`,
+    ]);
+  }
+  return [...named][0];
 }
 
 function sessionTranscript(agent: Agent, session: string): Transcript | undefined {
   const files = agent.transcripts ?? [agent.transcript];
   if (session === "") return undefined;
-  const named = files.map(transcriptSessions);
-  const of = files.filter((_, i) => named[i].has(session));
-  if (of.length === 1) return transcriptOf(of[0], agent.harness);
-  if (of.length > 1) return undefined;
-  if (named.some((ids) => ids.size > 0)) return undefined;
-  const at = (agent.sessions ?? []).indexOf(session);
-  return at < 0 || at >= files.length ? undefined : transcriptOf(files[at], agent.harness);
+  const of = files.filter((file) => transcriptSession(file, agent.harness) === session);
+  return of.length === 1 ? transcriptOf(of[0], agent.harness) : undefined;
 }
 
 export function transcriptResponses(path: string, harness: Harness): Response[] {
@@ -456,6 +464,62 @@ function observationsOf(path: string): Observation[] {
   return seen;
 }
 
+interface RecordedAttempt {
+  id: string;
+  session: string;
+  launch: number;
+}
+
+function recordedKey(step: { issue: string; task: string; kind: string; attempt: string }): string {
+  return `${step.issue}|${step.task}|${step.kind}|${step.attempt}`;
+}
+
+function recordedAttempts(issue: string, path: string): Map<string, RecordedAttempt> {
+  const text = readText(path, "the workflow file");
+  const file = jsonObject(text);
+  if (file === null) throw new Unknown([`the workflow file ${path} is no JSON object`]);
+  if (file.issue !== issue) {
+    throw new Unknown([`the workflow file ${path} is of ${String(file.issue)}, not of ${issue}`]);
+  }
+  const attempts = Array.isArray(file.attempts) ? file.attempts : null;
+  if (attempts === null) throw new Unknown([`the workflow file ${path} lists no attempts`]);
+  const recorded = new Map<string, RecordedAttempt>();
+  for (const value of attempts) {
+    const attempt = object(value);
+    const held = attempt === null ? null : object(attempt.step);
+    if (attempt === null || held === null) continue;
+    const launches = Array.isArray(attempt.launches) ? attempt.launches : [];
+    const last = object(launches[launches.length - 1]);
+    if (
+      typeof held.id !== "string" ||
+      typeof held.issue !== "string" ||
+      typeof held.task !== "string" ||
+      typeof held.kind !== "string" ||
+      typeof held.attempt !== "number" ||
+      typeof held.session !== "string" ||
+      held.session === "" ||
+      last === null ||
+      typeof last.number !== "number"
+    ) {
+      throw new Unknown([
+        `the workflow file ${path} holds an attempt whose record has no id, issue, task, kind, attempt, session and launch`,
+      ]);
+    }
+    const key = recordedKey({
+      issue: held.issue,
+      task: held.task,
+      kind: held.kind,
+      attempt: String(held.attempt),
+    });
+    if (recorded.has(key)) {
+      throw new Unknown([`the workflow file ${path} holds two records of ${key}`]);
+    }
+    recorded.set(key, { id: held.id, session: held.session, launch: last.number });
+  }
+  if (recorded.size === 0) throw new Unknown([`the workflow file ${path} holds no task record`]);
+  return recorded;
+}
+
 function agentsOf(path: string): Map<string, Agent> {
   const text = readText(path, "the agents file");
   const file = jsonObject(text);
@@ -524,10 +588,10 @@ function agentsOf(path: string): Map<string, Agent> {
         }
       }
       for (const [at, file] of files.entries()) {
-        const named = transcriptSessions(file);
-        if (named.size > 0 && !named.has(sessions[at])) {
+        const named = transcriptSession(file, agent.harness);
+        if (named !== sessions[at]) {
           throw new Unknown([
-            `the agents file ${path} gives ${claim} the session ${sessions[at]} for ${file}, whose own lines name ${[...named].join(", ")}`,
+            `the agents file ${path} gives ${claim} the session ${sessions[at]} for ${file}, whose own lines name ${named}`,
           ]);
         }
       }
@@ -974,16 +1038,41 @@ function judgeNativeStop(
   taken: Native,
   receipts: Receipt[],
   observations: Observation[],
-  lowerOne: boolean
+  lowerOne: boolean,
+  recorded: Map<string, RecordedAttempt>
 ): string[] {
   const { step, agent } = taken;
   const head = `live-at-both-reads: harness ${agent.harness}: ${stepName(step)}`;
+  const held = recorded.get(recordedKey(step));
+  if (held === undefined) {
+    return [
+      `live-at-both-reads: UNKNOWN: ${stepName(step)} stands in no workflow this check was given, so its attempt is not known`,
+    ];
+  }
   const ofLaunch = (seen: Observation) =>
     seen.kind === "launch" &&
     seen.claim === step.agent &&
     seen.issue === step.issue &&
     seen.task === step.task &&
-    String(seen.ordinal) === step.attempt;
+    String(seen.ordinal) === step.attempt &&
+    seen.attempt === held.id &&
+    seen.session === held.session &&
+    seen.launch === held.launch;
+  const strayed = observations.filter(
+    (seen) =>
+      seen.kind === "launch" &&
+      seen.claim === step.agent &&
+      seen.issue === step.issue &&
+      seen.task === step.task &&
+      String(seen.ordinal) === step.attempt &&
+      (seen.attempt !== held.id || seen.session !== held.session || seen.launch !== held.launch)
+  );
+  if (strayed.length > 0) {
+    const seen = strayed[0];
+    return [
+      `FAIL: ${head}: an observation of its ordinal names attempt ${seen.attempt}, session ${seen.session} and launch ${seen.launch}, and the workflow gives it attempt ${held.id}, session ${held.session} and launch ${held.launch}`,
+    ];
+  }
   const live = observations.filter(
     (seen) => ofLaunch(seen) && !seen.ended && !seen.retired && seen.session !== ""
   );
@@ -1069,6 +1158,7 @@ function judgeNativeStop(
 
 interface Inputs {
   steps: Array<[string, string]>;
+  workflows: Array<[string, string]>;
   daemonLog: string;
   agents: string;
   observations: string;
@@ -1079,6 +1169,7 @@ interface Inputs {
 function inputsOf(argv: string[]): Inputs {
   const inputs: Inputs = {
     steps: [],
+    workflows: [],
     daemonLog: "",
     agents: "",
     observations: "",
@@ -1089,6 +1180,9 @@ function inputsOf(argv: string[]): Inputs {
     const flag = argv[index];
     if (flag === "--steps" && index + 2 < argv.length) {
       inputs.steps.push([argv[index + 1], argv[index + 2]]);
+      index += 2;
+    } else if (flag === "--workflow" && index + 2 < argv.length) {
+      inputs.workflows.push([argv[index + 1], argv[index + 2]]);
       index += 2;
     } else if (flag === "--daemon-log" && index + 1 < argv.length) {
       inputs.daemonLog = argv[++index];
@@ -1127,6 +1221,10 @@ function nativeCheck(
 ): { lines: string[]; code: number } {
   const receipts = receiptsOf(inputs.receipts);
   const observations = observationsOf(inputs.observations);
+  const recorded = new Map<string, RecordedAttempt>();
+  for (const [issue, path] of inputs.workflows) {
+    for (const [key, attempt] of recordedAttempts(issue, path)) recorded.set(key, attempt);
+  }
   const transcripts = new Map<string, Transcript>();
   const taken: Native[] = [];
   for (const step of steps) {
@@ -1167,7 +1265,7 @@ function nativeCheck(
       liveUnknown = true;
     }
     for (const entry of stopped) {
-      const judged = judgeNativeStop(entry, receipts, observations, inputs.lowerOne);
+      const judged = judgeNativeStop(entry, receipts, observations, inputs.lowerOne, recorded);
       if (judged.some((line) => line.startsWith("live-at-both-reads: UNKNOWN"))) liveUnknown = true;
       live.push(...judged);
     }

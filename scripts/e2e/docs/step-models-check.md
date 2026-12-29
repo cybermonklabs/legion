@@ -45,6 +45,10 @@ Each item below names an input, then what it means.
   An observation of the kind `stop` names the issue, the task, the claim, the HTTP status of the architect's `stop_task`, and those two times.
   Each is taken from Dispatch while the run ran, so each is evidence of what stood at its own time, not of what stands at the end.
 
+- `--workflow` names an issue and a file of the workflow Dispatch gave for it, and is given once for each issue of a run of the task engine.
+  The check reads the attempt of each task record from it: its id, the session of its last launch and that launch's number.
+  Every observation of a stopped record's ordinal must name that attempt, that session and that launch, so the reads of one attempt cannot stand for another.
+
 - `--receipts` names a JSON array of the conversation receipts of the run, collected independently of this check and of Dispatch.
   Each receipt names the claim it answered for, the model it served, the response's id and the times it started and ended.
   A receipt whose `subagent` or `side` is true is no part of the agent's own conversation, and the check drops it.

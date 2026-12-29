@@ -722,6 +722,9 @@ func TestStepModelsLive(t *testing.T) {
 	r.run("control-same-session-twice", r.controlSameSessionTwice)
 	r.run("control-no-launch-identity", r.controlNoLaunchIdentity)
 	r.run("control-other-attempt", r.controlOtherAttempt)
+	r.run("control-stray-attempt", r.controlStrayAttempt)
+	r.run("control-mixed-session-ids", r.controlMixedSessionIDs)
+	r.run("control-no-session-ids", r.controlNoSessionIDs)
 	r.run("claude-capture", r.claudeCapture)
 	r.run("set-model-held", r.setModelHeld)
 	if !t.Failed() {
@@ -2059,6 +2062,9 @@ func (r *stepModelsLive) compare(agents string, extra ...string) stepModelsCompa
 	}
 	args = append(args, "--daemon-log", r.evidenceFileAt("daemon.jsonl"), "--agents", agents,
 		"--observations", r.evidenceFileAt("observations.json"), "--receipts", r.evidenceFileAt("standin-served.json"))
+	for _, issue := range r.issues {
+		args = append(args, "--workflow", issue.key, r.evidenceFileAt("workflow-after-stop-"+issue.name+".json"))
+	}
 	out, code := r.personsShell().run([]string{r.personsPath}, "bash", append(args, extra...)...)
 	return stepModelsCompared{out: string(out.stdout) + string(out.stderr), code: code}
 }
@@ -2128,6 +2134,21 @@ func (r *stepModelsLive) controlLowerOne() {
 		stepModelsLineWith(lines, "c-real: "), stepModelsLineWith(lines, "live-at-both-reads: "))
 	if compared.code != 1 || !slices.Contains(lines, "c-real: FAIL") || !slices.Contains(lines, "live-at-both-reads: FAIL") {
 		r.fails("the negative control", "with --lower-one the comparator exited %d, want 1 with both verdicts FAIL:\n%s", compared.code, compared.out)
+	}
+	for _, stop := range r.stops {
+		if !r.comparisonFails(lines, "live-at-both-reads", stop.issue, stop.token) {
+			r.fails("the negative control", "with --lower-one the comparator printed no `FAIL: live-at-both-reads:` line of %s's stopped task %s:\n%s",
+				stop.issue.key, stop.task, compared.out)
+		}
+	}
+	for _, ended := range []struct {
+		issue *stepModelsIssue
+		role  claim.Role
+	}{{r.issueNamed("A"), claim.RoleImplementer}, {r.issueNamed("A"), claim.RoleTester}, {r.issueNamed("B"), claim.RoleImplementer}, {r.issueNamed("B"), claim.RoleTester}} {
+		if !r.comparisonFails(lines, "c-real", ended.issue, r.token(ended.issue.key, ended.role)) {
+			r.fails("the negative control", "with --lower-one the comparator printed no `FAIL: c-real:` line of %s's %s:\n%s",
+				ended.issue.key, ended.role, compared.out)
+		}
 	}
 }
 
@@ -2203,6 +2224,16 @@ func (r *stepModelsLive) controlWrongSession() {
 		r.fails("the third control", "with both live reads of %s's stopped attempt in session %s the comparator exited %d, want `live-at-both-reads: FAIL` with a FAIL line of %s's task %s:\n%s",
 			token, other, compared.code, issue.key, stepModelsCheckTask, compared.out)
 	}
+}
+
+func (r *stepModelsLive) comparisonFails(lines []string, comparison string, issue *stepModelsIssue, token claim.Token) bool {
+	task := stepModelsTask
+	if token == issue.tester {
+		task = stepModelsCheckTask
+	}
+	return slices.ContainsFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "FAIL: "+comparison+": ") && strings.Contains(line, " "+issue.key+" "+task+" ")
+	})
 }
 
 func (r *stepModelsLive) agentsCopy() map[string]stepModelsAgent {
@@ -2356,6 +2387,161 @@ func (r *stepModelsLive) controlOtherAttempt() {
 	if !slices.Contains(lines, "live-at-both-reads: FAIL") || !fails {
 		r.fails("the attempt control", "with %s's earlier attempt standing in for its stopped attempt the comparator exited %d, want `live-at-both-reads: FAIL` with a FAIL line of %s's task %s:\n%s",
 			token, compared.code, issue.key, stepModelsCheckTask, compared.out)
+	}
+}
+
+func (r *stepModelsLive) controlStrayAttempt() {
+	issue := r.issueNamed("B")
+	token := issue.tester
+	stop, found := r.stopOf(issue, token)
+	if !found {
+		r.fails("the stop", "the chain stopped no task of %s, so the control has no stopped attempt to misname", token)
+	}
+	var snapshot struct {
+		Attempts []struct {
+			ID   string `json:"id"`
+			Task string `json:"task"`
+		} `json:"attempts"`
+	}
+	r.workflowOf(issue, &snapshot)
+	var other string
+	for _, held := range snapshot.Attempts {
+		if held.Task == stop.task && held.ID != stop.attempt {
+			other = held.ID
+			break
+		}
+	}
+	if other == "" {
+		r.fails("the other attempt", "%s's task %s holds no earlier attempt, so the control cannot misname its stopped one", issue.key, stop.task)
+	}
+	strayed := append([]stepModelsObservation(nil), r.observations...)
+	changed := 0
+	for i := range strayed {
+		seen := &strayed[i]
+		if seen.Kind != "launch" || seen.Claim != string(token) || seen.Attempt != stop.attempt {
+			continue
+		}
+		seen.Attempt = other
+		changed++
+	}
+	if changed < 3 {
+		r.fails("the strayed reads", "the control misnamed %d reads of %s's stopped attempt as %s, want its three reads", changed, token, other)
+	}
+	r.writeEvidenceJSON("observations-stray-attempt.json", strayed)
+	compared := r.compare(r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-stray-attempt.json"))
+	r.writeEvidence("compare-stray-attempt.txt", []byte(compared.out))
+	lines := stepModelsOutputLines(compared.out)
+	r.note("with all three reads of %s's stopped attempt naming the earlier attempt %s, its session and times kept, the comparator exited %d, printing %q",
+		token, other, compared.code, stepModelsLineWith(lines, "live-at-both-reads: "))
+	if !slices.Contains(lines, "live-at-both-reads: FAIL") || !r.comparisonFails(lines, "live-at-both-reads", issue, token) {
+		r.fails("the stray control", "with all three reads of %s's stopped attempt naming %s the comparator exited %d, want `live-at-both-reads: FAIL` with a FAIL line of %s's task %s:\n%s",
+			token, other, compared.code, issue.key, stepModelsCheckTask, compared.out)
+	}
+}
+
+func (r *stepModelsLive) rewriteTranscript(name, into string, change func(n int, entry map[string]any) bool) int {
+	r.t.Helper()
+	body, err := os.ReadFile(r.evidenceFileAt(name))
+	if err != nil {
+		r.fails("the transcript", "read %s: %v", name, err)
+	}
+	var out []string
+	changed := 0
+	for n, line := range strings.Split(strings.TrimRight(string(body), "\n"), "\n") {
+		var entry map[string]any
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			out = append(out, line)
+			continue
+		}
+		if change(n, entry) {
+			changed++
+			rewritten, err := json.Marshal(entry)
+			if err != nil {
+				r.fails("the transcript", "encode line %d of %s: %v", n+1, name, err)
+			}
+			line = string(rewritten)
+		}
+		out = append(out, line)
+	}
+	r.writeEvidence(into, []byte(strings.Join(out, "\n")+"\n"))
+	return changed
+}
+
+func (r *stepModelsLive) controlMixedSessionIDs() {
+	token := string(r.issueNamed("B").tester)
+	agents := r.agentsCopy()
+	settings := agents[token]
+	if len(settings.Sessions) < 2 || len(settings.Transcripts) != len(settings.Sessions) {
+		r.fails("the sessions", "%s holds %d sessions and %d transcripts, want two of each", token, len(settings.Sessions), len(settings.Transcripts))
+	}
+	mixed := "mixed-" + settings.Transcripts[1]
+	relabelled := false
+	changed := r.rewriteTranscript(settings.Transcripts[1], mixed, func(_ int, entry map[string]any) bool {
+		if relabelled || entry["type"] != "assistant" {
+			return false
+		}
+		relabelled = true
+		entry["sessionId"] = settings.Sessions[0]
+		return true
+	})
+	if changed != 1 {
+		r.fails("the mixed transcript", "the control relabelled %d assistant lines of %s, want one", changed, settings.Transcripts[1])
+	}
+	settings.Transcripts[1] = mixed
+	agents[token] = settings
+	r.writeEvidenceJSON("agents-mixed-session.json", agents)
+	compared := r.compare(r.evidenceFileAt("agents-mixed-session.json"))
+	r.writeEvidence("compare-mixed-session.txt", []byte(compared.out))
+	lines := stepModelsOutputLines(compared.out)
+	r.note("with one assistant line of %s's later transcript naming its earlier session the comparator exited %d, printing %q", token, compared.code, stepModelsLineWith(lines, "UNKNOWN: "))
+	if slices.Contains(lines, "live-at-both-reads: PASS") || slices.Contains(lines, "c-real: PASS") || !strings.Contains(compared.out, "want one") {
+		r.fails("the mixed control", "with one assistant line of %s's later transcript naming its earlier session the comparator exited %d, want no PASS and a reason naming two sessions in one transcript:\n%s",
+			token, compared.code, compared.out)
+	}
+}
+
+func (r *stepModelsLive) controlNoSessionIDs() {
+	issue := r.issueNamed("B")
+	token := issue.tester
+	stop, found := r.stopOf(issue, token)
+	if !found {
+		r.fails("the stop", "the chain stopped no task of %s, so the control has no stopped attempt to relabel", token)
+	}
+	agents := r.agentsCopy()
+	settings := agents[string(token)]
+	if len(settings.Sessions) < 2 || len(settings.Transcripts) != len(settings.Sessions) {
+		r.fails("the sessions", "%s holds %d sessions and %d transcripts, want two of each", token, len(settings.Sessions), len(settings.Transcripts))
+	}
+	for i, name := range settings.Transcripts {
+		bare := "bare-" + name
+		r.rewriteTranscript(name, bare, func(_ int, entry map[string]any) bool {
+			if _, held := entry["sessionId"]; !held {
+				return false
+			}
+			delete(entry, "sessionId")
+			return true
+		})
+		settings.Transcripts[i] = bare
+	}
+	earlier := settings.Sessions[0]
+	slices.Reverse(settings.Sessions)
+	agents[string(token)] = settings
+	r.writeEvidenceJSON("agents-no-session-ids.json", agents)
+	relabelled := append([]stepModelsObservation(nil), r.observations...)
+	for i := range relabelled {
+		seen := &relabelled[i]
+		if seen.Kind == "launch" && seen.Claim == string(token) && seen.Attempt == stop.attempt {
+			seen.Session = earlier
+		}
+	}
+	r.writeEvidenceJSON("observations-no-session-ids.json", relabelled)
+	compared := r.compare(r.evidenceFileAt("agents-no-session-ids.json"), "--observations", r.evidenceFileAt("observations-no-session-ids.json"))
+	r.writeEvidence("compare-no-session-ids.txt", []byte(compared.out))
+	lines := stepModelsOutputLines(compared.out)
+	r.note("with no session id in %s's transcripts, its labels swapped and its three reads relabelled the comparator exited %d, printing %q", token, compared.code, stepModelsLineWith(lines, "UNKNOWN: "))
+	if slices.Contains(lines, "live-at-both-reads: PASS") || slices.Contains(lines, "c-real: PASS") || !strings.Contains(compared.out, "names no session") {
+		r.fails("the bare control", "with no session id in %s's transcripts the comparator exited %d, want no PASS and a reason naming a transcript that names no session:\n%s",
+			token, compared.code, compared.out)
 	}
 }
 
