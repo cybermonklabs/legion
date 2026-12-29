@@ -62,6 +62,15 @@ A bad flag, or a live run's bad window, is refused before any git or `gh` call.
 
 ## Fix states
 
+With `--fixed`, each conflicted file a glob matches, in each conflicting merge of the first section, gets a state by ancestry (committer dates are not used, since jj rewrites them):
+
+- `before`: the fix is not in the merge's upstream parent: the conflict predates the fix.
+
+- `transition`: the fix is in the upstream parent but not in the branch parent: the branch still held edits made before the fix.
+
+- `after`: the fix is in both parents: the fix did not prevent this conflict.
+
+The by-file table gains `before`, `transition` and `after` columns for the matched files, and the comparison shows the after run's states.
 The first matching glob wins.
 A glob also totals zero when an earlier `--fixed` glob takes every path it matches:
 with `packages/*/CHANGELOG.md` given before `packages/envoy/CHANGELOG.md`, the second totals 0, so give narrower globs first.

@@ -61,12 +61,16 @@ psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
   -c 'SET TRANSACTION READ ONLY' \
   -v from="$FROM" -v to="$TO" \
   -f packages/envoy/internal/dispatch/deliveryaudit/comments.sql > comments.csv
+# Or, with the subcommand of the envoy-dispatch image or a build of packages/envoy/cmd/dispatch:
+envoy-dispatch delivery-audit comments --from "$FROM" --to "$TO" > comments.csv
 
 # Optional: Dispatch's whole record of one comment, once for each comment to show.
 psql "$DATABASE_URL" --single-transaction -q -X -v ON_ERROR_STOP=1 --csv \
   -c 'SET TRANSACTION READ ONLY' \
   -v comment=03207432-749f-4211-9607-e378dc636807 \
   -f packages/envoy/internal/dispatch/deliveryaudit/trace.sql > trace-03207432.csv
+# Or:
+envoy-dispatch delivery-audit trace --comment 03207432-749f-4211-9607-e378dc636807 > trace-03207432.csv
 
 # 2. The transcript store (example-org/deployment transcript-store/): receipts.tsv on stdout, the counts on stderr.
 tq receipts --comments comments.csv --from "$FROM" > receipts.tsv 2> receipts-counts.txt

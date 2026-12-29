@@ -77,6 +77,12 @@ Use the Bazelisk launcher that the `bazelisk` row of `.github/ci-tools.yaml` pin
 Buildozer and buildifier must also be on `PATH`, built by the build step above at the buildtools version that the carry source's `tools/go.mod` selects, or its root `go.mod` once a `module_merge` has folded `tools` into the root module.
 A missing program is a `no-bazel-tool` refusal that names it.
 
+2. Buildozer sets the names in `bazel_renames`.
+   That field maps an absolute label at a moved destination package to its new target name.
+   It requires `bazel_format: true` and is not accepted on a declaration extraction.
+   The carry's existing non-Go text rewrite follows each old label throughout `BUILD.bazel` and `.bzl` files, and each old name inside its package, including a kept `of = "old_test"` reference.
+   List every library, binary and test whose name follows a changed last path element.
+
 ### Formatting left pending by a patch conflict
 
 The clean base and each clean patched head receive `bazel_format`.

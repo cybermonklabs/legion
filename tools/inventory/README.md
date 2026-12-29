@@ -60,6 +60,9 @@ What left tests out by name is read from the options the run's own events record
 tools/inventory/collect.sh --out <directory> [--test-arg <arg>]... [--run-id <name>] [--role reference|under-test|decision|control] [--rules <saved query answer>] <public test label>...
 ```
 
+It asks the configured graph, with the flags of the run it serves, for the file Bazel runs for each label (`executables.tsv`), since another configuration can build another file; a query that answers for no target leaves every target whose report Bazel writes UNKNOWN and named.
+It writes the rule graph, the plan, the build event file and the whole output of the run, the reports, the lists each test binary declares (by its own `-test.list`, and again as the shard the wrapper runs), the lists the run itself left in its undeclared outputs, the static census of the sources, the Bun rows, the inventory and the observations, with `unknown.txt` naming every item it could not read and `labels.tsv` mapping each mangled file name back to its label.
+
 That gather is `executables.sh`, which takes the labels and the flags of the run and may be run on its own, over every test target of the repository:
 
 ```
