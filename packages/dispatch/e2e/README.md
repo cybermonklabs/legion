@@ -669,12 +669,16 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_safe_delete` | This tree's page and a request with no page build writing to a restored document |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
-| `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
+| `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store refusal rows |
 
 All take the earlier server and web app from
 `//packages/envoy/scripts:dispatch_previous_release` and check its `COMMIT` before starting Playwright.
 Bazel uses `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt` unless
 you pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>`.
+
+The regular dashboard shards run the same-tree cross-build cases, including the two writable store cases.
+The previous-release store target requires both raw store cases to observe refusal in its mixed fleet.
+`//packages/dispatch:e2e_cross_build_roster` checks that each case has one runnable assignment in its fleet.
 To supply B yourself outside Bazel:
 
 ```bash
