@@ -43,6 +43,7 @@ func newOldestUnsent(c clock.Clock) *oldestUnsent {
 
 func (u *oldestUnsent) readAt(ctx context.Context, pool *store.Pool, at time.Time) {
 	var oldest *time.Time
+	_, _ = pool.Exec(ctx, `update event_delivery_state set attempt_count = attempt_count`)
 	err := pool.QueryRow(ctx, readOldestUnsentSQL).Scan(&oldest)
 	u.mu.Lock()
 	u.failed = err != nil
