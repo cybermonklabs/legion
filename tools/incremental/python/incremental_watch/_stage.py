@@ -731,7 +731,8 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
         if not _places.root.startswith(path + "/")  # which is there, since the project is
-        if not (_folder(path) in listed and _is_named(path))
+        if not (listed & {path, _folder(path)} and _is_named(path))
+        or _hooks.NOTHING in (seen.got.get(path), before.got.get(path))
     ]
     made_in = collections.defaultdict[str, list[str]](list)
     if dirs:
@@ -808,8 +809,8 @@ def _got(seen: Seen, files: list[str], links: list[str]) -> Iterator[tuple[str, 
 
 
 def _is_named(path: str) -> bool:
-    """Whether a list of the names in its directory says all of it: that it is there, and what it
-    is. Where a link points is not in there."""
+    """Whether a list of the names in its directory, or in it, says all of it: that it is there, and
+    what it is. Where a link points is not in there."""
     found = there(path, follow=False)
     return found is not None and not stat.S_ISLNK(found.st_mode)
 
