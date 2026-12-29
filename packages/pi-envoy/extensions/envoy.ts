@@ -2109,6 +2109,10 @@ function installMessageTaken(scope: EnvoyExtensionSetup, later: EnvoyExtensionLa
       });
     },
     warn: (text, fields) => logger.warn(text, fields),
+    later: (run, delayMs) => {
+      const timer = setTimeout(run, delayMs);
+      timer.unref();
+    },
   });
   later.writeReceipts = writeReceipts;
 
@@ -2667,6 +2671,12 @@ function installPersonTurns(
             if (submitted) {
               typedPictures.inputPassed(turn.messageId);
               unwritten.turnSubmitted(turn.messageId);
+              if (
+                commandKind(turn.body) === "slash" &&
+                vars.activeSessionContext?.sessionManager.getSessionFile() !== undefined
+              ) {
+                writeReceipts.unasked(replySessionID, turn.messageId, delivery.attempt);
+              }
               logger.info("envoy: typed input submitted", {
                 messageID: turn.messageId,
                 sessionID: replySessionID,
@@ -2757,9 +2767,10 @@ function installPersonTurns(
       },
       handled: (key) => vars.handledDispatchAttempts.has(key),
       rendered,
-      ...(commandKind(rendered.delivery.body) === undefined && {
-        writeReceipt: "required" as const,
-      }),
+      ...(commandKind(rendered.delivery.body) === undefined &&
+        vars.activeSessionContext?.sessionManager.getSessionFile() !== undefined && {
+          writeReceipt: "required" as const,
+        }),
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
         if (refusal.reason === "handled") {

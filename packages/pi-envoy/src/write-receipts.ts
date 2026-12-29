@@ -1,3 +1,4 @@
+import { DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import { messageKey } from "@legion/pi-shared/context-request";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
@@ -7,11 +8,23 @@ import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
 export const WRITE_RECEIPT_ENTRY = "envoy-dispatch-write-receipt";
 
+export const RECEIPT_RETRY_FIRST_MS = 5_000;
+
+export const RECEIPT_RETRY_LONGEST_MS = 600_000;
+
+const REFUSED_FOR_GOOD: Readonly<Record<string, true>> = {
+  WRITE_RECEIPT_UNACCEPTED: true,
+  ACCEPT_FORBIDDEN: true,
+  DELIVERY_NOT_FOUND: true,
+  MESSAGE_NOT_FOUND: true,
+};
+
 const writeReceiptMark = z.object({
   session_id: z.string().min(1),
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
-  state: z.enum(["promised", "sent"]),
+  state: z.enum(["promised", "sent", "dropped"]),
+  unasked: z.literal(true).optional(),
 });
 export type WriteReceiptMark = z.infer<typeof writeReceiptMark>;
 
@@ -24,53 +37,114 @@ function custom(entry: unknown, customType: string): unknown {
   return "data" in entry ? entry.data : undefined;
 }
 
+function markOf(entry: unknown): WriteReceiptMark | undefined {
+  const data = custom(entry, WRITE_RECEIPT_ENTRY);
+  if (data === undefined) return undefined;
+  const read = writeReceiptMark.safeParse(data);
+  return read.success ? read.data : undefined;
+}
+
+const markKey = (mark: Pick<WriteReceiptMark, "message_id" | "attempt">) =>
+  handledAttemptKey(mark.message_id, mark.attempt);
+
 export function openWriteReceipts(
   entries: readonly unknown[],
   session: string
 ): Map<string, WriteReceiptMark> {
   const open = new Map<string, WriteReceiptMark>();
-  const sent = new Set<string>();
+  const closed = new Set<string>();
   for (const entry of entries) {
-    const read = writeReceiptMark.safeParse(custom(entry, WRITE_RECEIPT_ENTRY));
-    if (!read.success || read.data.session_id !== session) continue;
-    const key = handledAttemptKey(read.data.message_id, read.data.attempt);
-    if (read.data.state === "sent") {
-      sent.add(key);
+    const mark = markOf(entry);
+    if (mark === undefined || mark.session_id !== session) continue;
+    const key = markKey(mark);
+    if (mark.state !== "promised") {
+      closed.add(key);
       open.delete(key);
-    } else if (!sent.has(key)) {
-      open.set(key, read.data);
+    } else if (!closed.has(key)) {
+      open.set(key, mark);
     }
   }
   return open;
 }
 
-export function holdsMessageRow(entries: readonly unknown[], messageId: string): boolean {
-  const keys = new Set<string>();
-  for (const entry of entries) {
-    const taken = takenRow.safeParse(custom(entry, MESSAGE_TAKEN_ENTRY));
-    if (taken.success && taken.data.message_id === messageId) keys.add(taken.data.message_key);
+function rowTag(entry: object): string | undefined {
+  if (!("type" in entry)) return undefined;
+  if (entry.type === "message" && "message" in entry) return messageTag(entry.message);
+  if (entry.type === "custom_message" && "tag" in entry && typeof entry.tag === "string") {
+    return entry.tag;
   }
-  return entries.some((entry) => {
-    if (typeof entry !== "object" || entry === null) return false;
-    if (!("type" in entry) || entry.type !== "message" || !("message" in entry)) return false;
-    return messageTag(entry.message) === messageId || keys.has(messageKey(entry.message));
-  });
+  return undefined;
+}
+
+export function heldMessageRows(
+  entries: readonly unknown[],
+  marks: readonly WriteReceiptMark[]
+): Set<string> {
+  const wanted = new Set(marks.map((mark) => mark.message_id));
+  const held = new Set<string>();
+  const untaggedRows = new Map<string, number>();
+  const takes: { readonly messageId: string; readonly key: string }[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null || !("type" in entry)) continue;
+    if (entry.type === "custom") {
+      const data = custom(entry, MESSAGE_TAKEN_ENTRY);
+      if (data === undefined) continue;
+      const taken = takenRow.safeParse(data);
+      if (taken.success && wanted.has(taken.data.message_id)) {
+        takes.push({ messageId: taken.data.message_id, key: taken.data.message_key });
+      }
+      continue;
+    }
+    const tag = rowTag(entry);
+    if (tag !== undefined) {
+      if (wanted.has(tag)) held.add(tag);
+    } else if (entry.type === "message" && "message" in entry) {
+      const key = messageKey(entry.message);
+      untaggedRows.set(key, (untaggedRows.get(key) ?? 0) + 1);
+    }
+  }
+  for (const take of takes) {
+    if (held.has(take.messageId)) continue;
+    const rows = untaggedRows.get(take.key) ?? 0;
+    if (rows === 0) continue;
+    untaggedRows.set(take.key, rows - 1);
+    held.add(take.messageId);
+  }
+  return held;
+}
+
+function refusedForGood(error: unknown, mark: WriteReceiptMark): boolean {
+  if (!(error instanceof DispatchServiceError) || !error.fromDispatch) return false;
+  if (Object.hasOwn(REFUSED_FOR_GOOD, error.code)) return true;
+  return mark.unasked === true && error.code === "STATE_INVALID";
 }
 
 export interface WriteReceiptsHost {
   readonly record: (mark: WriteReceiptMark) => void;
   readonly send: (mark: WriteReceiptMark) => Promise<void>;
   readonly warn: (text: string, fields: Record<string, unknown>) => void;
+  readonly later: (run: () => void, delayMs: number) => void;
+  readonly now?: () => number;
 }
 
 export interface SessionRecord {
+  readonly getSessionId: () => string;
+  readonly getSessionFile: () => string | undefined;
   readonly getEntries: () => readonly unknown[];
   readonly ensureOnDisk: () => Promise<void>;
+  readonly flush?: () => Promise<void>;
+}
+
+interface Retry {
+  readonly failures: number;
+  readonly at: number;
 }
 
 export class WriteReceipts {
   readonly #host: WriteReceiptsHost;
   #open = new Map<string, WriteReceiptMark>();
+  readonly #closed = new Set<string>();
+  readonly #retries = new Map<string, Retry>();
   readonly #sending = new Set<string>();
 
   constructor(host: WriteReceiptsHost) {
@@ -82,44 +156,112 @@ export class WriteReceipts {
   }
 
   promised(session: string, messageId: string, attempt: number): void {
-    const mark = {
+    this.#start({ session_id: session, message_id: messageId, attempt, state: "promised" });
+  }
+
+  unasked(session: string, messageId: string, attempt: number): void {
+    const key = handledAttemptKey(messageId, attempt);
+    if (this.#open.has(key) || this.#closed.has(key)) return;
+    this.#start({
       session_id: session,
       message_id: messageId,
       attempt,
       state: "promised",
-    } as const;
-    this.#open.set(handledAttemptKey(messageId, attempt), mark);
-    this.#record(mark, "envoy: a promised write receipt could not be recorded in the session file");
+      unasked: true,
+    });
   }
 
   async flush(session: string, record: SessionRecord): Promise<void> {
+    try {
+      await this.#flush(session, record);
+    } catch (error) {
+      this.#host.warn("envoy: Send write receipts could not be checked; they are checked again", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
+  }
+
+  #start(mark: WriteReceiptMark): void {
+    this.#open.set(markKey(mark), mark);
+    this.#record(mark, "envoy: a promised write receipt could not be recorded in the session file");
+  }
+
+  #now(): number {
+    return this.#host.now?.() ?? Date.now();
+  }
+
+  async #flush(session: string, record: SessionRecord): Promise<void> {
+    if (record.getSessionId() !== session) return;
+    const now = this.#now();
     const due = [...this.#open].filter(
-      ([key, mark]) => mark.session_id === session && !this.#sending.has(key)
+      ([key, mark]) =>
+        mark.session_id === session &&
+        !this.#sending.has(key) &&
+        (this.#retries.get(key)?.at ?? 0) <= now
     );
     if (due.length === 0) return;
-    const entries = record.getEntries();
-    for (const [key, mark] of due) {
-      if (!holdsMessageRow(entries, mark.message_id)) continue;
-      this.#sending.add(key);
-      try {
-        await record.ensureOnDisk();
-        await this.#host.send(mark);
-      } catch (error) {
-        this.#host.warn("envoy: a Send's write receipt did not reach Dispatch; it is sent again", {
-          attempt: mark.attempt,
-          error: messageFor(error),
-          messageID: mark.message_id,
-        });
-        continue;
-      } finally {
-        this.#sending.delete(key);
+    if (record.getSessionFile() === undefined || record.flush === undefined) return;
+    const marks = due.map(([, mark]) => mark);
+    if (heldMessageRows(record.getEntries(), marks).size === 0) return;
+    for (const [key] of due) this.#sending.add(key);
+    try {
+      await record.ensureOnDisk();
+      await record.flush();
+      if (record.getSessionId() !== session) return;
+      const held = heldMessageRows(record.getEntries(), marks);
+      for (const [key, mark] of due) {
+        if (held.has(mark.message_id)) await this.#send(session, record, key, mark);
       }
-      if (this.#open.get(key) === mark) this.#open.delete(key);
-      this.#record(
-        { ...mark, state: "sent" },
-        "envoy: a sent write receipt could not be recorded in the session file; a restart sends it again"
-      );
+    } finally {
+      for (const [key] of due) this.#sending.delete(key);
     }
+  }
+
+  async #send(
+    session: string,
+    record: SessionRecord,
+    key: string,
+    mark: WriteReceiptMark
+  ): Promise<void> {
+    const fields = { attempt: mark.attempt, messageID: mark.message_id };
+    try {
+      await this.#host.send(mark);
+    } catch (error) {
+      if (refusedForGood(error, mark)) {
+        this.#close(key, mark, "dropped");
+        this.#host.warn("envoy: Dispatch refused a Send's write receipt; it is not sent again", {
+          ...fields,
+          error: messageFor(error),
+        });
+        return;
+      }
+      const failures = (this.#retries.get(key)?.failures ?? 0) + 1;
+      const delay = Math.min(
+        RECEIPT_RETRY_FIRST_MS * 2 ** (failures - 1),
+        RECEIPT_RETRY_LONGEST_MS
+      );
+      this.#retries.set(key, { failures, at: this.#now() + delay });
+      if (failures === 1) {
+        this.#host.warn("envoy: a Send's write receipt did not reach Dispatch; it is sent again", {
+          ...fields,
+          error: messageFor(error),
+        });
+      }
+      this.#host.later(() => void this.flush(session, record), delay);
+      return;
+    }
+    this.#close(key, mark, "sent");
+  }
+
+  #close(key: string, mark: WriteReceiptMark, state: "sent" | "dropped"): void {
+    this.#retries.delete(key);
+    this.#closed.add(key);
+    if (this.#open.get(key) === mark) this.#open.delete(key);
+    this.#record(
+      { ...mark, state },
+      "envoy: a settled write receipt could not be recorded in the session file; a restart checks it again"
+    );
   }
 
   #record(mark: WriteReceiptMark, warning: string): void {

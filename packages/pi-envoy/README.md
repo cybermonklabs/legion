@@ -283,6 +283,19 @@ text. Other messages stay cards unless the recipient check stops an accept for a
 candidate. The attempt record keys on the attempt a frame names. A client on the bus that
 reads the `message.created` event and names that attempt first can prevent the person's turn.
 
+A session that has a session file asks Dispatch for a write receipt when it accepts a Send that is not a command (`/`, or `!` on a host with `sendUserInput`).
+When Dispatch answers `write_receipt: pending`, Pi records the promise in the session file.
+Pi sends `{state: written}` only when both of these hold:
+the session's entries hold the Send's row, found by its tag or by the take record's key;
+the host's store confirms the write, which means `ensureOnDisk()` and then `flush()` both resolve.
+Pi checks for the row at the end of each message, at the end of each run, at each retry, and when a process starts again on the same file.
+A Send that starts with `/` and that the host takes as a prompt or a skill also gets this receipt, although Dispatch did not ask for one.
+Pi does not send the receipt again after a final refusal:
+`WRITE_RECEIPT_UNACCEPTED`, `ACCEPT_FORBIDDEN`, `DELIVERY_NOT_FOUND` or `MESSAGE_NOT_FOUND`,
+or `STATE_INVALID` for a receipt that Dispatch did not ask for.
+After any other failure, Pi sends the receipt again after 5 s, and doubles the wait each time, up to 10 minutes.
+A session without a file asks for no receipt.
+
 A post of the session's direct conversation can also be a comment, in a `comment.created` frame that names the session in `direct_session_id`, or that names no issue and no document.
 It is taken the same way, at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state`.
 While a Dispatch process without that route answers, the take is sent again after about 1, 2 and 4 s, and then the post arrives as a card.

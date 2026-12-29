@@ -1,11 +1,14 @@
 kind: Added
 body: |-
-  A person's Send that the session takes as its turn now promises Dispatch a write receipt, and the
-  session sends it once the Send's user row is in its session file: the row is on the session's
-  record and Oh My Pi has written the file. The receipt is not sent at the take, nor for a row the
-  host never saved; a restart on the same file sends it for a row it finds there. A slash or
-  shell command asks for no receipt, and against a Dispatch that answers no `write_receipt` the
-  session sends none.
+  A session that has a session file now asks Dispatch for a write receipt when it accepts a
+  person's Send that is not a command. Once Dispatch answers `pending`, the session sends
+  `written` only after its entries hold the Send's row and the host's store confirms the write
+  (`ensureOnDisk()`, then `flush()`). A session without a file, a write the store refuses, and a
+  row the store takes back send no receipt. A Send that starts with `/` and that the host takes as
+  a prompt or a skill sends the receipt although Dispatch did not ask for it. A final refusal is
+  not sent again; any other failure is sent again after 5 s, with the wait doubled each time up
+  to 10 minutes. A restart on the same file sends the receipt for a row it finds there. Against a
+  Dispatch that answers no `write_receipt`, the session sends no receipt that was asked for.
 time: 2026-12-29T01:56:17Z
 custom:
   Issue: INFRA-10057
