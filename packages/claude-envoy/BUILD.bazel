@@ -195,6 +195,7 @@ _RECORD_TESTS = [
     "tests/claude-record-positions.test.ts",
     "tests/claude-record-scope.test.ts",
     "tests/claude-record-session.test.ts",
+    "tests/claude-record-sync.test.ts",
     "tests/claude-record-takeover.test.ts",
     "tests/claude-two-sessions.test.ts",
     "tests/mod-record-attribution.test.ts",
