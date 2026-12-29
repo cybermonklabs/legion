@@ -2032,9 +2032,36 @@ func TestAgentSecretsBlockSettlesWithDefaults(t *testing.T) {
 	got := cfg.Runtime.Kubernetes.AgentSecrets
 	want := &AgentSecretsConfig{
 		URL: "https://secrets.internal.example", TokenFile: "/var/run/legion/agent-secrets-token/token", Audience: "cipher", TokenExpirySeconds: 3600,
+		LauncherService: "legion-daemon",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("agent_secrets = %+v, want %+v", got, want)
+	}
+}
+
+func TestAgentSecretsLauncherServiceNamesTheLoginsService(t *testing.T) {
+	path := writeConfigFile(t, kubernetesFile+"    agent_secrets:\n      url: https://secrets.internal.example\n"+agentSecretsTokenFile+"      launcher_service: example-daemon\n")
+	cfg, err := LoadForValidation(path, noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Runtime.Kubernetes.AgentSecrets.LauncherService; got != "example-daemon" {
+		t.Errorf("a block with launcher_service example-daemon reads the service %q", got)
+	}
+	const key = agentSecretsKey + ".launcher_service"
+	var row *ConfigNestedKey
+	for _, entry := range ConfigReference() {
+		for i, nested := range entry.Nested {
+			if nested.Path+"."+nested.Name == key {
+				row = &entry.Nested[i]
+			}
+		}
+	}
+	switch {
+	case row == nil:
+		t.Errorf("the config reference has no row for %s", key)
+	case row.Default != "`legion-daemon`":
+		t.Errorf("the config reference gives %s the default %q, want `legion-daemon`", key, row.Default)
 	}
 }
 
@@ -2077,17 +2104,24 @@ func TestAgentSecretsBlockIsAbsentByDefault(t *testing.T) {
 func TestAgentSecretsBlockRefusals(t *testing.T) {
 	const tf = agentSecretsTokenFile
 	for name, tc := range map[string]struct{ block, want string }{
-		"no url":                               {"    agent_secrets:\n      audience: agent-secrets\n" + tf, "runtime.kubernetes.agent_secrets.url is required"},
-		"url with a path":                      {"    agent_secrets:\n      url: https://s/v1\n" + tf, "runtime.kubernetes.agent_secrets.url must be an absolute URL with no path"},
-		"plain http remote":                    {"    agent_secrets:\n      url: http://secrets.example.com\n" + tf, "runtime.kubernetes.agent_secrets.url must use https unless the host is a loopback address"},
-		"no token_file":                        {"    agent_secrets:\n      url: https://s\n", "runtime.kubernetes.agent_secrets.token_file is required"},
-		"relative token_file":                  {"    agent_secrets:\n      url: https://s\n      token_file: token\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
-		"a token where token_file's path goes": {"    agent_secrets:\n      url: https://s\n      token_file: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
-		"expiry too long":                      {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 7200\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
-		"expiry too short":                     {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 60\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
-		"blank audience":                       {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: \"\"\n", "runtime.kubernetes.agent_secrets.audience must not be empty"},
-		"unknown key":                          {"    agent_secrets:\n      url: https://s\n" + tf + "      token: abc\n", "unknown key runtime.kubernetes.agent_secrets.token"},
-		"the removed launcher_token_file key":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
+		"no url":                                  {"    agent_secrets:\n      audience: agent-secrets\n" + tf, "runtime.kubernetes.agent_secrets.url is required"},
+		"url with a path":                         {"    agent_secrets:\n      url: https://s/v1\n" + tf, "runtime.kubernetes.agent_secrets.url must be an absolute URL with no path"},
+		"plain http remote":                       {"    agent_secrets:\n      url: http://secrets.example.com\n" + tf, "runtime.kubernetes.agent_secrets.url must use https unless the host is a loopback address"},
+		"no token_file":                           {"    agent_secrets:\n      url: https://s\n", "runtime.kubernetes.agent_secrets.token_file is required"},
+		"relative token_file":                     {"    agent_secrets:\n      url: https://s\n      token_file: token\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
+		"a token where token_file's path goes":    {"    agent_secrets:\n      url: https://s\n      token_file: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.token_file must be an absolute path"},
+		"expiry too long":                         {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 7200\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
+		"expiry too short":                        {"    agent_secrets:\n      url: https://s\n" + tf + "      token_expiry_seconds: 60\n", "runtime.kubernetes.agent_secrets.token_expiry_seconds must be between 600 and 3600"},
+		"blank audience":                          {"    agent_secrets:\n      url: https://s\n" + tf + "      audience: \"\"\n", "runtime.kubernetes.agent_secrets.audience must not be empty"},
+		"unknown key":                             {"    agent_secrets:\n      url: https://s\n" + tf + "      token: abc\n", "unknown key runtime.kubernetes.agent_secrets.token"},
+		"the removed launcher_token_file key":     {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_token_file: x\n", "unknown key runtime.kubernetes.agent_secrets.launcher_token_file"},
+		"blank launcher_service":                  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: \"\"\n", "runtime.kubernetes.agent_secrets.launcher_service must not be empty"},
+		"launcher_service of capitals":            {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: Legion-Daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service with an underscore":     {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: legion_daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service of 65 characters":       {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: " + strings.Repeat("a", 65) + "\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens"},
+		"launcher_service with a leading hyphen":  {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: -daemon\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit"},
+		"launcher_service with a trailing hyphen": {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: daemon-\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name: 1 to 64 lowercase letters, digits and hyphens, starting and ending with a letter or digit"},
+		"a token where launcher_service goes":     {"    agent_secrets:\n      url: https://s\n" + tf + "      launcher_service: madeUpAgentSecretsToken0123\n", "runtime.kubernetes.agent_secrets.launcher_service must be a broker service name"},
 		"the removed operator key": {"    agent_secrets:\n      url: https://s\n" + tf + "      operator: sjawhar\n",
 			"runtime.kubernetes.agent_secrets.operator was removed (LEGION-664): the daemon logs in with its own ServiceAccount token (token_file), which no person approves, so it names no approver; delete the key"},
 		"not a mapping": {"    agent_secrets: yes\n", "runtime.kubernetes.agent_secrets must be a mapping"},
