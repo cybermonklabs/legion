@@ -1216,17 +1216,30 @@ test("a reply typed under a settled ask that opens again is not sent, inline and
   }
 });
 
-test("a note typed in the approval pane's one box is no unsent reply in the card while the ask is open", async () => {
+test("a note typed in the approval pane's one box is no unsent reply in the card while the ask is open, and is kept unsent once the ask settles", async () => {
   const user = userEvent.setup();
   const open = approvalAsk();
+  const approved: Ask = {
+    ...open,
+    answer: { at: "2026-10-08T03:00:00Z", selected: ["Approve"], text: null, user: "bob" },
+    state: "answered",
+  };
   const typed = "A note I have not sent yet.";
   const pane = renderCard(paneCard(open));
   const card = renderCard(plainCard(open));
+  const paneScope = within(pane.view.container);
   const cardScope = within(card.view.container);
   try {
-    await user.click(await within(pane.view.container).findByRole("textbox", NOTE));
+    await user.click(await paneScope.findByRole("textbox", NOTE));
     await user.paste(typed);
     expect(await cardScope.findByRole("radio", { name: "Approve" })).toBeInTheDocument();
+    expectNoUnsentReply(card.view.container);
+
+    moveAsk(pane, paneCard, approved);
+    moveAsk(card, plainCard, approved);
+    expect(await paneScope.findByTestId("ask-unsent-answer")).toHaveTextContent(typed);
+    expect(paneScope.queryByRole("textbox", NOTE)).not.toBeInTheDocument();
+    expectNoUnsentReply(pane.view.container);
     expectNoUnsentReply(card.view.container);
   } finally {
     pane.view.unmount();

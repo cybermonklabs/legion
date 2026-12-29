@@ -1041,12 +1041,10 @@ function askWithReply() {
   return { ask, read: { ...askRead(ask), replies: [reply] } };
 }
 
-async function replyHead(container: HTMLElement): Promise<HTMLElement> {
+async function replyHead(container: HTMLElement, selector: string): Promise<HTMLElement> {
   return await waitFor(() => {
-    const head =
-      container.querySelector<HTMLElement>("[data-reply] [data-reply-byline]") ??
-      container.querySelector<HTMLElement>("[data-reply] > p:last-child");
-    if (head === null) throw new Error("the thread drew no reply");
+    const head = container.querySelector<HTMLElement>(selector);
+    if (head === null) throw new Error(`the thread drew no ${selector}`);
     return head;
   });
 }
@@ -1058,7 +1056,10 @@ test("an ask's reply in an Inbox thread heads its line with the author, on, the 
   spy("getIssueSubscribers", []);
   renderCard(commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id }));
 
-  const head = await replyHead(await screen.findByTestId("inbox-thread-ask"));
+  const head = await replyHead(
+    await screen.findByTestId("inbox-thread-ask"),
+    "[data-reply] [data-reply-byline]"
+  );
   expect(head.textContent).toMatch(/^bob on CORE-1 · \S/);
   const key = within(head).getByRole("link", { name: "CORE-1 Fix the thing" });
   expect([key.textContent, key.getAttribute("href"), key.getAttribute("title")]).toEqual([
@@ -1081,7 +1082,7 @@ test("the same ask card drawn without what its thread is on names no issue in it
     </MemoryRouter>
   );
 
-  const head = await replyHead(view.container);
+  const head = await replyHead(view.container, "[data-reply] > p:last-child");
   expect(head.textContent).toMatch(/^bob · \S/);
   expect(within(head).queryAllByRole("link", { name: "CORE-1 Fix the thing" })).toHaveLength(0);
 });

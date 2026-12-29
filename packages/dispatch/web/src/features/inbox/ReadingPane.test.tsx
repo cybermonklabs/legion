@@ -954,6 +954,7 @@ function approvalItem(): HTMLElement {
 
 function expectNoApprovalState(container: HTMLElement): void {
   expect(container.querySelector("[data-request-awaits]")).toBeNull();
+  expect(container.querySelector("[data-inbox-approval-state]")).toBeNull();
   expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
@@ -1128,11 +1129,13 @@ test("on a phone the card holds its Approve, and its item draws no approval stat
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).toHaveAttribute("aria-disabled", "true");
+    expectCard({ approve: true, earlier: true });
     await act(async () => read.resolve(phoneSpec("approved")));
     await within(item).findByLabelText("Document version 4");
     await waitFor(() => expect(paneApproves()).toHaveLength(0));
     expectNoApprovalState(item);
     expectNoApprovalState(mark);
+    expectCard({ approve: false, earlier: true });
   } finally {
     view.unmount();
     read.resolve(phoneSpec("approved"));
@@ -1152,6 +1155,7 @@ test("on a phone an approval of one document opens the document's reviews from M
     const pane = await settledApprovalCard();
     expect(within(menu).queryAllByRole("button", { name: "Awaiting approval" })).toHaveLength(0);
     expectNoApprovalState(mark);
+    expectCard({ approve: true, earlier: true });
     const more = pane.querySelector<HTMLElement>("[data-ask-card-head] [data-ask-more]");
     if (more === null) throw new Error("the card head has no More");
     await user.click(more);
@@ -1204,6 +1208,7 @@ test("on a phone the card lists the second document with no state, and holds App
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).toHaveAttribute("aria-disabled", "true");
+    expectCard({ approve: true, earlier: true });
 
     await act(async () => read.resolve(verification));
     await waitFor(() =>
@@ -1217,6 +1222,7 @@ test("on a phone the card lists the second document with no state, and holds App
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
     expect(pane.querySelector("[data-inbox-approval-state]")).toHaveTextContent("Approved v4");
+    expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
     read.resolve(verification);
@@ -1241,6 +1247,7 @@ test("on a phone the card lists the waiting lead document as awaiting approval w
     expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
+    expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
     read.resolve(verificationDocument());
@@ -1295,6 +1302,7 @@ test("on a phone the card lists each document that waits as awaiting approval", 
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
+    expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
   }
@@ -1324,7 +1332,7 @@ test("on a phone the card lists every document approved, under the lead's approv
     const line = pane.querySelector("[data-inbox-approval-state]");
     expect(line).toHaveAttribute("data-inbox-approval-state", "approved");
     expect(line).toHaveTextContent("Approved v4");
-    expect(pane.querySelector("[data-request-awaits]")).toBeNull();
+    expect(pane.querySelectorAll("[data-inbox-approval-state]")).toHaveLength(1);
     expectNoApprovalState(approvalItem());
     expectNoApprovalState(mark);
     expectCard({ approve: false, earlier: true });
@@ -1353,6 +1361,7 @@ test("on a phone the card lists the second document with no state when its read 
     expectNoApprovalState(mark);
     await within(pane).findByRole("button", { name: "Approve" });
     expect(within(pane).getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+    expectCard({ approve: true, earlier: true });
   } finally {
     view.unmount();
     quiet.mockRestore();
@@ -2747,12 +2756,13 @@ test("a thread draws no subject line, and its root turn reads as deleted for a d
     const { view } = renderThread(threadRow({ issue: { key: "CORE-1", title: "Fix the thing" } }));
     try {
       const body = await paneBody();
-      expect(body.querySelector("[data-inbox-thread-subject]")).toBeNull();
-      return await waitFor(() => {
+      const turnText = await waitFor(() => {
         const turn = body.querySelector("[data-inbox-thread-turn]");
         if (turn === null) throw new Error("the thread drew no root turn");
         return turn.textContent ?? "";
       });
+      expect(within(body).queryByText("The retry budget")).toBeNull();
+      return turnText;
     } finally {
       view.unmount();
       getComment.mockRestore();

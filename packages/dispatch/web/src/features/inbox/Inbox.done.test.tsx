@@ -1175,7 +1175,7 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     expect(pane().getAttribute("aria-label")).toBe("Selected answered ask");
     expect(pane().querySelector('[data-inbox-pane-body="ask"]')).not.toBeNull();
     expect(pane().querySelector('[data-inbox-thread-body="ask"]')).not.toBeNull();
-    expect(pane().querySelector("[data-inbox-thread-subject]")).toBeNull();
+    expect(await within(pane()).findByText("Which release path?")).toBeInTheDocument();
     expect(pane().querySelector("[data-answer-card]")).toBeNull();
     expect(pane().querySelector('[data-done-record="ask-1"]')).not.toBeNull();
     expect(pane().querySelector("[data-done-act-line]")).not.toBeNull();

@@ -209,7 +209,6 @@ for (const piece of [true, false]) {
     try {
       const pane = await screen.findByTestId("inbox-pane");
       await waitFor(() => expect(pane.querySelector("[data-inbox-thread-card]")).not.toBeNull());
-      expect(pane.querySelector("[data-inbox-thread-subject]")).toBeNull();
       expect(pane).not.toHaveTextContent("ships Friday.");
       expect(getIssueSummary.mock.calls.map(([key]) => key)).not.toContain("CORE-1");
     } finally {
