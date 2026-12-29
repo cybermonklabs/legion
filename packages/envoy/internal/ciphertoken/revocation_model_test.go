@@ -259,13 +259,18 @@ func readModelState(state modelreplay.State) (modelState, error) {
 }
 
 type replayCoverage struct {
-	retained, stoppedFirst bool
-	latest                 int64
-	sweeps                 int
+	retained, stoppedFirst, historical bool
+	latest                             int64
+	sweeps                             int
 }
 
 func (c *replayCoverage) note(s modelState) {
 	afterCommit := s.revokedAt >= 0 && s.now > s.revokedAt
+	for _, h := range s.holders {
+		if h.flight.validFor == 8 && h.accepted {
+			c.historical = true
+		}
+	}
 	for _, h := range s.holders {
 		if afterCommit && h.arrived && h.flight.active && h.flight.sentAt <= s.revokedAt && h.held {
 			c.retained = true
@@ -290,6 +295,9 @@ func (c replayCoverage) require(t *testing.T) {
 	}
 	if !c.stoppedFirst {
 		t.Error("no trace committed the revocation after the reconciler stopped; want the bound checked with no sweep")
+	}
+	if !c.historical {
+		t.Error("no trace admitted a historical eight-second answer under the six-second reuse bound")
 	}
 }
 
@@ -507,7 +515,7 @@ func (v *verifierReplay) second(prev, want modelHolder, s modelState) error {
 		introspected, err := v.await(result)
 		if introspected {
 			v.waiting = result
-			return v.disagree(s, want.clock >= prev.flight.sentClock+prev.flight.validFor,
+			return v.disagree(s, want.clock >= prev.flight.sentClock+min(prev.flight.validFor, 6),
 				"the model admitted the request from its cache at clock %d, before its kept deadline %d, but the actual verifier kept no answer and sent an introspection; the answer was sent at clock %d and holds %d s",
 				want.clock, want.deadline, prev.flight.sentClock, prev.flight.validFor)
 		}

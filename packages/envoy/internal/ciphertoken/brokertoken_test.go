@@ -1419,7 +1419,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	})
 	caller := newSigner(t)
 	const (
-		longToken  = "a-token-whose-answer-holds-eight-seconds"
+		longToken  = "a-token-whose-old-answer-names-eight-seconds"
 		shortToken = "a-token-whose-answer-holds-three-seconds"
 	)
 	start := rig.clock.now()
@@ -1435,7 +1435,7 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	}
 	moved := time.Second
 	rig.clock.advance(moved)
-	longValidity := time.Duration(*longAnswer.ValidFor) * time.Second
+	longValidity := 6 * time.Second
 	wantLong := start.Add(longValidity)
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong) || rig.broker.Count() != 1 {
 		t.Fatalf("LiveKeptUntil on cached long token = %v, %v after %d introspections; want %v and 1", got, err, rig.broker.Count(), wantLong)
