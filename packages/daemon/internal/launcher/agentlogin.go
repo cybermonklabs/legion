@@ -51,7 +51,17 @@ const (
 // agent-secrets renew running beside the program.
 //
 // Close ends what the login started. It comes at the end of the run, on every path, and may come
-// again.
+// again. It returns when every command the login started has ended. Open is called once, before
+// the program starts; the caller hands the login out only after Open answers, and Enroll, Token,
+// Identity and Close may run at the same time from then on.
+type loginState int
+
+const (
+	loginNew loginState = iota
+	loginOpen
+	loginClosed
+)
+
 type AgentLogin struct {
 	generation uint64
 	binary     string
@@ -64,15 +74,17 @@ type AgentLogin struct {
 	logf       func(string, ...any)
 	after      func(time.Duration) <-chan time.Time
 
-	run   context.Context
-	end   context.CancelFunc
 	ended sync.WaitGroup
 
 	mu         sync.Mutex
+	state      loginState
+	run        context.Context
+	end        context.CancelFunc
+	enrollment string
+	endRenewal context.CancelFunc
+	refused    map[string]bool
 	thumbprint string
 	podToken   string
-	renewing   bool
-	refused    map[string]bool
 }
 
 // NewAgentLogin makes the login of the run that command orders. A start of today's way, which has a
@@ -116,22 +128,41 @@ func (l *AgentLogin) Open(ctx context.Context, env []string) ([]string, error) {
 	if l == nil {
 		return env, nil
 	}
-	l.run, l.end = context.WithCancel(ctx)
-	l.env = env
-	env, err := l.providerEnv(env)
+	run, err := l.opening(ctx, env)
 	if err != nil {
 		return nil, err
 	}
-	if l.roleKeyDir == "" {
-		return env, nil
-	}
-	if err := l.keygen(ctx); err != nil {
+	defer l.ended.Done()
+	program, err := l.providerEnv(env)
+	if err != nil {
 		return nil, err
 	}
-	if _, err := l.readPodToken(); err != nil {
-		return nil, err
+	if l.roleKeyDir != "" {
+		if err := l.keygen(run); err != nil {
+			return nil, err
+		}
+		if _, err := l.readPodToken(); err != nil {
+			return nil, err
+		}
 	}
-	return env, nil
+	if err := run.Err(); err != nil {
+		return nil, fmt.Errorf("the login of this run ended before its program started: %w", err)
+	}
+	return program, nil
+}
+
+// opening takes the login into its open state, under the lock that holds its life.
+func (l *AgentLogin) opening(ctx context.Context, env []string) (context.Context, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.state != loginNew {
+		return nil, errLoginOpened
+	}
+	l.state = loginOpen
+	l.run, l.end = context.WithCancel(ctx)
+	l.env = env
+	l.ended.Add(1)
+	return l.run, nil
 }
 
 func (l *AgentLogin) keygen(ctx context.Context) error {
@@ -148,7 +179,10 @@ func (l *AgentLogin) keygen(ctx context.Context) error {
 		Stderr: &said,
 	})
 	if err != nil {
-		return fmt.Errorf("agent-secrets keygen --out %s: %w: %s", l.roleKeyDir, err, strings.TrimSpace(said.String()))
+		if lines := strings.TrimSpace(said.String()); lines != "" {
+			l.say("launcher: agent-secrets: keygen --out %s said: %s", l.roleKeyDir, lines)
+		}
+		return fmt.Errorf("agent-secrets keygen --out %s: %w", l.roleKeyDir, err)
 	}
 	thumbprint := strings.TrimSpace(printed.String())
 	if thumbprint == "" {
@@ -196,19 +230,39 @@ func (l *AgentLogin) Identity() *shimwire.AgentSecretsHello {
 
 // Enroll writes the enrolment the daemon made and keeps its lease alive.
 func (l *AgentLogin) Enroll(request shimwire.AgentSecretsEnrollment) shimwire.AgentSecretsEnrollmentResult {
-	refuse := func(err error) shimwire.AgentSecretsEnrollmentResult {
+	if err := l.enrol(request.EnrollmentID, request.Generation); err != nil {
 		l.say("launcher: agent-secrets: enrollment %s refused: %v", request.EnrollmentID, err)
 		return shimwire.AgentSecretsEnrollmentResult{ID: request.ID, Error: err.Error()}
 	}
-	if err := l.refusal(request.Generation); err != nil {
-		return refuse(err)
-	}
-	if err := writeAgentSecretsEnrollment(l.keyDir, request.EnrollmentID); err != nil {
-		return refuse(err)
-	}
 	l.say("launcher: agent-secrets: enrolled as %s", request.EnrollmentID)
-	l.startRenewer(request.EnrollmentID)
 	return shimwire.AgentSecretsEnrollmentResult{ID: request.ID, OK: true}
+}
+
+// enrol writes the enrolment file and gives the enrolment a renewer of its own, under the lock
+// that holds the login's life, so that a login whose run ended writes nothing any more.
+func (l *AgentLogin) enrol(enrollmentID string, generation uint64) error {
+	if l == nil {
+		return errNoAgentLogin
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err := l.held(generation); err != nil {
+		return err
+	}
+	if err := writeAgentSecretsEnrollment(l.keyDir, enrollmentID); err != nil {
+		return err
+	}
+	if l.enrollment == enrollmentID || l.refused[enrollmentID] {
+		return nil
+	}
+	if l.endRenewal != nil {
+		l.endRenewal()
+	}
+	renewal, end := context.WithCancel(l.run)
+	l.enrollment, l.endRenewal = enrollmentID, end
+	l.ended.Add(1)
+	go l.renew(renewal, enrollmentID)
+	return nil
 }
 
 // Token answers the pod's projected token, read anew.
@@ -232,13 +286,27 @@ func (l *AgentLogin) Close() {
 	if l == nil {
 		return
 	}
-	if l.end != nil {
-		l.end()
+	l.mu.Lock()
+	l.state = loginClosed
+	end, endRenewal := l.end, l.endRenewal
+	l.endRenewal = nil
+	l.mu.Unlock()
+	if endRenewal != nil {
+		endRenewal()
+	}
+	if end != nil {
+		end()
 	}
 	l.ended.Wait()
 }
 
 var errNoAgentLogin = errors.New("this run has no login of the launcher's own")
+
+var errLoginOpened = errors.New("the login of this run is open already, or its run has ended")
+
+var errLoginNotOpen = errors.New("the login of this run is not open yet: its program has not started")
+
+var errLoginClosed = errors.New("the login of this run has ended")
 
 var errNoPodEnrollment = errors.New("this pod holds no agent-secrets key directory, so its launcher enrols nothing")
 
@@ -250,11 +318,23 @@ func (l *AgentLogin) say(format string, args ...any) {
 }
 
 func (l *AgentLogin) refusal(generation uint64) error {
-	switch {
-	case l == nil:
+	if l == nil {
 		return errNoAgentLogin
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.held(generation)
+}
+
+// held says whether this login serves a request of that generation. It runs under l.mu.
+func (l *AgentLogin) held(generation uint64) error {
+	switch {
 	case generation != l.generation:
 		return fmt.Errorf("this launcher runs generation %d, and the request names generation %d", l.generation, generation)
+	case l.state == loginNew:
+		return errLoginNotOpen
+	case l.state == loginClosed:
+		return errLoginClosed
 	case l.roleKeyDir == "":
 		return errNoPodEnrollment
 	}
@@ -281,44 +361,38 @@ func writeAgentSecretsEnrollment(dir, id string) error {
 	return nil
 }
 
-func (l *AgentLogin) startRenewer(enrollmentID string) {
+func (l *AgentLogin) renew(ctx context.Context, enrollmentID string) {
+	defer l.ended.Done()
+	for ctx.Err() == nil {
+		err := l.commands.Beside(ctx, roleCommand{
+			Argv: []string{l.binary, shimwire.AgentSecretsRenew, "--pod-token-file", l.tokenFile},
+			Env:  l.env,
+		})
+		if procgroup.Ended(err).ExitedWith(agentSecretsRefusedExit) {
+			l.refuse(enrollmentID)
+			l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and it is not started again for that enrollment",
+				enrollmentID, agentSecretsRefusedExit)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		l.say("launcher: agent-secrets: the renewer of enrollment %s ended (%v); starting it again in %s", enrollmentID, err, agentSecretsRenewDelay)
+		select {
+		case <-l.after(agentSecretsRenewDelay):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (l *AgentLogin) refuse(enrollmentID string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.renewing || l.refused[enrollmentID] || l.run == nil {
-		return
+	if l.refused == nil {
+		l.refused = map[string]bool{}
 	}
-	l.renewing = true
-	l.ended.Add(1)
-	go func() {
-		defer l.ended.Done()
-		for l.run.Err() == nil {
-			err := l.commands.Beside(l.run, roleCommand{
-				Argv: []string{l.binary, shimwire.AgentSecretsRenew, "--pod-token-file", l.tokenFile},
-				Env:  l.env,
-			})
-			switch {
-			case l.run.Err() != nil:
-				return
-			case procgroup.Ended(err).ExitedWith(agentSecretsRefusedExit):
-				l.mu.Lock()
-				if l.refused == nil {
-					l.refused = map[string]bool{}
-				}
-				l.refused[enrollmentID] = true
-				l.renewing = false
-				l.mu.Unlock()
-				l.say("launcher: agent-secrets: the renewer of enrollment %s was permanently refused (exit %d); its own lines above say why, and it is not started again for that enrollment",
-					enrollmentID, agentSecretsRefusedExit)
-				return
-			}
-			l.say("launcher: agent-secrets: the renewer of enrollment %s ended (%v); starting it again in %s", enrollmentID, err, agentSecretsRenewDelay)
-			select {
-			case <-l.after(agentSecretsRenewDelay):
-			case <-l.run.Done():
-				return
-			}
-		}
-	}()
+	l.refused[enrollmentID] = true
 }
 
 func (l *AgentLogin) providerEnv(env []string) ([]string, error) {
