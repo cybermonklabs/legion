@@ -96,23 +96,38 @@ func compareRefusalRows[T any](t *testing.T, got, want map[string]T) {
 // meant to change.
 func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 	t.Parallel()
+	databases := []struct {
+		name string
+		rows func(*testing.T, apiRefusalRows)
+	}{
+		{"tokens, subscribers and one server", onOneRefusalDatabase(apiBrokerRefusalRows, apiBoxSignInRefusalRows,
+			apiLimitedTokenRefusalRows, apiINFRA979TokenRefusalRows, apiSubscriberRefusalRows, apiOneServerRefusalRows)},
+		{"linked read and claim", onOneRefusalDatabase(apiLinkedReadRefusalRows, apiClaimListenerRefusalRows)},
+		{"architecture, spec form and broadcast", onOneRefusalDatabase(apiArchitectureSourceRefusalRows, apiSpecFormRefusalRows,
+			apiBroadcastRefusalRows)},
+		{"check run, message replies and test hooks", onOneRefusalDatabase(apiCheckRunRefusalRows, apiMessageReplyRefusalRows,
+			apiTestHookRefusalRows)},
+		{"kept role reply", onOneRefusalDatabase(apiKeptRoleReplyRefusalRows)},
+	}
+	found := make([]apiRefusalRows, len(databases))
+	t.Run("databases", func(t *testing.T) {
+		for index, database := range databases {
+			found[index] = make(apiRefusalRows)
+			t.Run(database.name, func(t *testing.T) {
+				t.Parallel()
+				database.rows(t, found[index])
+			})
+		}
+	})
 	rows := make(apiRefusalRows)
-	options := nearCopyVerdictOptions(t)
-	options.parentStatusRuleProjects = []string{ruleProject}
-	options.clock = clocktest.New(refusalFixtureTime)
-	handler, database, _, served := newRegisteredTestServer(t, options)
-	apiBasicRefusalRows(t, rows, handler)
-	apiKeyReplayRefusalRows(t, rows, handler, database)
-	apiIssueRefusalRows(t, rows, handler, database)
-	apiDocumentRefusalRows(t, rows, handler, served)
-	apiBrokerRefusalRows(t, rows)
-	apiBoxSignInRefusalRows(t, rows)
-	apiGitHubRefusalRows(t, rows)
-	apiListenerRefusalRows(t, rows)
-	apiLimitedTokenRefusalRows(t, rows)
-	apiINFRA979LayerRefusalRows(t, rows, handler)
-	apiINFRA979RefusalRows(t, rows, handler, database)
-	apiTestHookRefusalRows(t, rows)
+	for _, group := range found {
+		for name, row := range group {
+			if _, exists := rows[name]; exists {
+				t.Errorf("duplicate refusal row %q", name)
+			}
+			rows[name] = row
+		}
+	}
 
 	const path = "testdata/refusal-bytes.json"
 	if *updateRefusalGoldens {
@@ -137,6 +152,30 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	compareRefusalRows(t, rows, want)
+}
+
+func onOneRefusalDatabase(groups ...func(*testing.T, apiRefusalRows, *store.Store)) func(*testing.T, apiRefusalRows) {
+	return func(t *testing.T, rows apiRefusalRows) {
+		database := storetest.Open(t)
+		for _, group := range groups {
+			group(t, rows, database)
+		}
+	}
+}
+
+func apiOneServerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	options := nearCopyVerdictOptions(t)
+	options.parentStatusRuleProjects = []string{ruleProject}
+	options.clock = clocktest.New(refusalFixtureTime)
+	options.store = database
+	handler, _, _, served := newRegisteredTestServer(t, options)
+	apiBasicRefusalRows(t, rows, handler)
+	apiKeyReplayRefusalRows(t, rows, handler, database)
+	apiIssueRefusalRows(t, rows, handler, database)
+	apiDocumentRefusalRows(t, rows, handler, served)
+	apiINFRA979LayerRefusalRows(t, rows, handler)
+	apiINFRA979RefusalRows(t, rows, handler, database)
 }
 
 func serveRefusalRequest(handler http.Handler, request *http.Request) *httptest.ResponseRecorder {
@@ -326,8 +365,11 @@ func apiDocumentRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Hand
 	response := sessionRequest(t, handler, http.MethodPost, path, body)
 	served.deps.Docs = original
 	rows.record(t, "v1/edit-lost", "EDIT_LOST_TO_CONCURRENT_CHANGE", 409, response)
+}
 
-	form := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", clock: clocktest.New(refusalFixtureTime)})
+func apiSpecFormRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	form := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1", clock: clocktest.New(refusalFixtureTime), store: database})
 	seedExec(t, form.database, "an issue under the spec root",
 		`insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		 values ('ACME-3', 'ACME', 3, 'A document that breaks the form', $1, $2, 'Z')`,
@@ -348,10 +390,10 @@ const (
 	refusalBrokerUndeclared = `{"code":"GRANT_SHIFTING","error":"a code a newer broker answers","answer_id":"answer-fixed-2"}` + "\n"
 )
 
-func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
+func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	broker := newRefusingBroker(t)
-	handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, clock: clocktest.New(refusalFixtureTime)})
+	handler, _, _ := newTestServer(t, testServerOptions{agentSecretsURL: broker.server.URL, clock: clocktest.New(refusalFixtureTime), store: database})
 	const declared, undeclared = refusalBrokerDeclared, refusalBrokerUndeclared
 	for _, row := range []struct {
 		name, method, target, body, code string
@@ -390,9 +432,10 @@ func apiBrokerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	}
 }
 
-func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows) {
+func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	_, rig := newCredentialRelayRig(t)
+	credentials := newFakeBrokerRig(t)
+	rig := newBrokerTokenRigOn(t, testServerOptions{agentSecretsURL: credentials.server.URL, admins: []string{brokerTestPerson}, store: database})
 	caller := newBrokerCaller(t)
 	const token = "confirmed-box-with-approve"
 	rig.broker.Says(token, signInApproveAnswer(caller.jkt))
@@ -409,7 +452,7 @@ func apiBoxSignInRefusalRows(t *testing.T, rows apiRefusalRows) {
 	rows.record(t, "v1/broker-route-browser-sign-in-repeat", "BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden, again)
 }
 
-func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
+func apiLinkedReadRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	const commit = "9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f"
 	github := http.NewServeMux()
@@ -431,15 +474,21 @@ func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
 	linked, _, _ := newTestServer(t, testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)},
 		githubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: github.ServeHTTP}),
+		store:         database,
 	})
 	issue := issueInRepository(t, linked, "RELL", "acme/widgets", "A linked read that did not answer").Key
 	uploadDocument(t, linked, "/api/v1/issues/"+issue, "verification.md", twoChecks)
 	linkPullRequests(t, linked, issue, "https://github.com/acme/tools/pull/7")
 	rows.record(t, "v1/result-linked-read-unreadable", "GITHUB_UNREADABLE", http.StatusBadGateway,
 		recordResult(t, linked, issue, resultBody("k1", "pass", commit, nil)))
+}
 
+func apiArchitectureSourceRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
 	sources := twoSourceFake()
-	architecture, _ := newArchitectureSourceServer(t, sources)
+	options := architectureAppOptions(t, sources)
+	options.store = database
+	architecture, _, _ := newTestServer(t, options)
 	createTestProject(t, architecture, "CORE")
 	rows.record(t, "v1/architecture-source-access", "SOURCE_ACCESS", http.StatusConflict,
 		dispatchRequest(t, architecture, http.MethodPut, sourcePath("CORE", "legion/missing"), map[string]string{"branch": "main"}, "alice"))
@@ -461,8 +510,11 @@ func apiGitHubRefusalRows(t *testing.T, rows apiRefusalRows) {
 			"production_job_names":    []string{"widgets-release / widgets-release"},
 			"pr_checks_workflow_path": ".github/workflows/pr-checks.yml", "population_authors": []string{"octocat"},
 		}, "alice"))
+}
 
-	rig := newSpecResultsRig(t)
+func apiCheckRunRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	rig := newSpecResultsRigOn(t, testServerOptions{store: database})
 	rig.github.checkRunStatus = http.StatusNotFound
 	rows.record(t, "v1/result-check-run-not-shown", "CHECK_RUN_NOT_SHOWN", http.StatusForbidden, rig.post(t, specResultsProject, rig.token(nil), passOf(buildCheck)))
 }
@@ -488,7 +540,7 @@ func withLinkID(response *httptest.ResponseRecorder, id string) *httptest.Respon
 	return held
 }
 
-func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
+func apiBroadcastRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	recipients, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodGet || r.URL.Path != "/v1/registry/tester" {
@@ -497,11 +549,14 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		refusalListenerOutage(w)
 		return true
 	})
-	broadcast, _ := newTargetedMessageHandler(t, recipients.URL)
+	broadcast, _, _ := newTestServer(t, testServerOptions{envoyURL: recipients.URL, relay: true, store: database})
 	rows.record(t, "v1/broadcast-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable, postBroadcast(t, broadcast, map[string]any{
 		"body": "Status?", "delivery": "steer", "session_ids": []string{"planner", "tester"},
 	}, "alice"))
+}
 
+func apiSubscriberRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
 	var topic atomic.Pointer[string]
 	interests := http.NewServeMux()
 	interests.HandleFunc("GET /v1/interests/planner", func(w http.ResponseWriter, _ *http.Request) {
@@ -511,15 +566,18 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 	interests.HandleFunc("GET /v1/sessions", func(w http.ResponseWriter, _ *http.Request) { refusalListenerOutage(w) })
 	listener := httptest.NewServer(interests)
 	testcleanup.Add(t, listener.Close)
-	subscribers, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	subscribers, _, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, store: database})
 	key := createTestIssue(t, subscribers, "TEST", "Remove a subscription")
 	subscription := "notifications.dispatch.issue." + key + ".>"
 	topic.Store(&subscription)
 	rows.record(t, "v1/unsubscribe-failed", "ENVOY_UNSUBSCRIBE_FAILED", http.StatusBadGateway,
 		dispatchRequest(t, subscribers, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice"))
 	rows.record(t, "v1/agents-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
-		dispatchRequest(t, agentsHandler(t, listener.URL), http.MethodGet, "/api/v1/agents", nil, "alice"))
+		dispatchRequest(t, agentsHandlerWithStore(t, listener.URL, database), http.MethodGet, "/api/v1/agents", nil, "alice"))
+}
 
+func apiClaimListenerRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
 	var holderUnread atomic.Bool
 	holders, _ := newBroadcastListener(t, broadcastSessions, func(w http.ResponseWriter, r *http.Request) bool {
 		if !holderUnread.Load() || r.Method != http.MethodGet || r.URL.Path != "/v1/registry/planner" {
@@ -528,13 +586,16 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		refusalListenerOutage(w)
 		return true
 	})
-	claims, _ := newTargetedMessageHandler(t, holders.URL)
+	claims, _, _ := newTestServer(t, testServerOptions{envoyURL: holders.URL, relay: true, store: database})
 	claim := "/api/v1/issues/" + claimIssueKey(t, claims, "todo") + "/claim"
 	requireRefusalSetup(t, bearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": claimActorBody("planner", "planner")}), http.StatusOK)
 	holderUnread.Store(true)
 	rows.record(t, "v1/claim-envoy-unavailable", "ENVOY_UNAVAILABLE", http.StatusServiceUnavailable,
 		bearerRequest(t, claims, http.MethodPost, claim, map[string]any{"actor": claimActorBody("tester", "tester")}))
+}
 
+func apiKeptRoleReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
 	var keptRoleUnread atomic.Bool
 	var roleReads atomic.Int32
 	stopped := newStoppedAgentListener(t)
@@ -546,7 +607,7 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		}
 		served.ServeHTTP(w, r)
 	})
-	mentions, mentionsDatabase := newTargetedMessageHandler(t, stopped.URL)
+	mentions, mentionsDatabase, _ := newTestServer(t, testServerOptions{envoyURL: stopped.URL, relay: true, store: database})
 	mentioned := createInteractionIssue(t, mentions, "TEST", "A kept mention's reply", "before")
 	target := "role:" + unstartedRole
 	comment := decodeMentionedComment(t, postMentionedComment(t, mentions, mentioned.Key, map[string]any{
@@ -561,7 +622,10 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		withLinkID(bearerRequest(t, mentions, http.MethodPost, "/api/v1/comments/"+comment.ID+"/reply", map[string]any{
 			"actor": map[string]any{"kind": "session", "id": "first-reviewer"}, "attempt": 1, "target": target, "body": "Answered.",
 		}), comment.ID))
+}
 
+func apiMessageReplyRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
 	const role, previous, replier = "golden-reviewer", "ses_previous", "ses_replier"
 	routes := &roleRouteListener{holders: map[string]string{}, lapsed: map[string]bool{}}
 	routes.claim(role, previous, true)
@@ -574,7 +638,7 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		routes.serve(w, r)
 	}))
 	testcleanup.Add(t, replyListener.Close)
-	replies, replyDatabase, _ := newTestServer(t, testServerOptions{envoyURL: replyListener.URL})
+	replies, replyDatabase, _ := newTestServer(t, testServerOptions{envoyURL: replyListener.URL, store: database})
 	replied := createInteractionIssue(t, replies, "TEST", "Replies to a role and a session", "before")
 	rig := &roleRouteReplies{listener: routes, handler: replies, database: replyDatabase, issue: replied.Key}
 	toRole, toSession := rig.message(t, role, previous, "Who reviewed this?"), rig.direct(t, previous, "Did this reach you?")
@@ -585,10 +649,11 @@ func apiListenerRefusalRows(t *testing.T, rows apiRefusalRows) {
 		withLinkID(rig.replyMessage(t, toSession, replier, map[string]any{"body": "A reply"}, false), toSession.ID))
 }
 
-func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows) {
+func apiLimitedTokenRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
 	rig := newApproveOnlyRig(t, testServerOptions{
 		deployRecorderRows: mustDeployRecorderRows(t, deploysTokenService+"="+deploysTokenSession+"=acme/widgets=worker"),
+		store:              database,
 	})
 	const results, read, deploys = "refusal-results-token", "refusal-read-token", "refusal-deploys-token"
 	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
@@ -658,8 +723,12 @@ func apiINFRA979LayerRefusalRows(t *testing.T, rows apiRefusalRows, handler http
 	oversized := `{"deploy_repo":"` + strings.Repeat("a", int(maxJSONRequestBytes)) + `"}`
 	rows.record(t, "v2/infra979/request-too-large", "REQUEST_TOO_LARGE", 413, send(http.MethodPut, settings, strings.NewReader(oversized)))
 	rows.record(t, "v2/infra979/nul-in-body", "NUL_CHARACTER", 400, send(http.MethodPut, settings, strings.NewReader(`{"deploy_repo":"a\u0000b"}`)))
+}
 
-	rig := newApproveOnlyRig(t, testServerOptions{})
+func apiINFRA979TokenRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
+	t.Helper()
+	const settings = "/api/v2/settings/delivery"
+	rig := newApproveOnlyRig(t, testServerOptions{store: database})
 	const results, machine = "infra979-results-token", "infra979-machine-token"
 	rig.broker.Says(results, resultsOnlyToken(rig.caller.jkt, resultsTokenProject))
 	rig.broker.Says(machine, serviceOnlyToken(rig.caller.jkt))
@@ -673,9 +742,9 @@ func (hookRefusalDocs) AskBlockAttributes(context.Context, string) (map[string]m
 	return nil, errors.New("fixed document hook read failure")
 }
 
-func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows) {
+func apiTestHookRefusalRows(t *testing.T, rows apiRefusalRows, database *store.Store) {
 	t.Helper()
-	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: clocktest.New(refusalFixtureTime)})
+	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, clock: clocktest.New(refusalFixtureTime), store: database})
 	originalDocs := served.deps.Docs
 	served.deps.Docs = hookRefusalDocs{deps.Docs.(*docs.Service)}
 	hooked := chosenID("f0000100", 2)
