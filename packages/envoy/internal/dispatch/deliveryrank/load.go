@@ -3,12 +3,12 @@ package deliveryrank
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -411,7 +411,7 @@ const readableProjects = `readable_projects as (
 	)`
 
 func readFailure(ctx context.Context, operation string, cause error) error {
-	slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
+	errorlines.Logger(ctx, nil).ErrorContext(ctx, "dispatch: "+operation, "error", cause)
 	if err := ctx.Err(); err != nil {
 		return err
 	}

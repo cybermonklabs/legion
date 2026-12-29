@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -149,7 +150,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	object, err := s.deps.Files.Get(r.Context(), *sha)
 	if err != nil {
 		if errors.Is(err, files.ErrNotFound) {
-			slog.Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
+			errorlines.Logger(r.Context(), s.deps.ErrorLines).Error("dispatch: a file version's object is missing from the file store", "artifact", artifactID, "version", number, "sha256", *sha, "error", err)
 			writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 			return
 		}
@@ -161,7 +162,7 @@ func (s *server) serveFileVersion(w http.ResponseWriter, r *http.Request, artifa
 	}
 	defer object.Body.Close()
 	if size != nil && object.Size != *size {
-		slog.Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
+		errorlines.Logger(r.Context(), s.deps.ErrorLines).Error("dispatch: a file version's object is not the size the row records", "artifact", artifactID, "version", number, "sha256", *sha, "row_size", *size, "object_size", object.Size)
 		writeError(w, r, apicode.FileMissing, "this file's bytes cannot be found")
 		return
 	}
@@ -197,7 +198,7 @@ func (s *server) bytelessVersionRefusal(artifactID string, number int, sha *stri
 		slog.Error("dispatch: a file version holds no bytes and no file store is configured", "artifact", artifactID, "version", number, "sha256", deref(sha))
 		return errorf(apicode.FileStoreUnconfigured, "this file's bytes are in a store this server is not configured to read")
 	}
-	slog.Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
+	s.errorLines().Error("dispatch: a file version holds no bytes and records no hash to read them by", "artifact", artifactID, "version", number)
 	return errorf(apicode.FileMissing, "this file's bytes cannot be found")
 }
 

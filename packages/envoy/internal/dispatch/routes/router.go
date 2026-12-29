@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
@@ -140,6 +141,7 @@ type AppContextOptions struct {
 	SafeDeleteHooks          *safedeletehooks.Switches
 	Metrics                  *metrics.Registry
 	Shares                   *accesslog.Shares
+	ErrorLines               *slog.Logger
 	DevSignIn                bool
 	APIV1End                 time.Time
 	Telemetry                *telemetry.Reader
@@ -245,6 +247,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		BuildCommit:              opts.BuildCommit,
 		DashboardAssets:          dashboardAssets,
 		Telemetry:                opts.Telemetry,
+		ErrorLines:               opts.ErrorLines,
 
 		ChecksDepsInput:    opts.ChecksDepsInput,
 		IssuesDepsInput:    opts.IssuesDepsInput,
@@ -424,7 +427,14 @@ func New(ctx *AppContext, mount APIMount, set roles.Set) (http.Handler, api.Back
 			mux.ServeHTTP(w, req)
 		})
 	}
-	return r.resolveClientAddress(handler), background
+	handler = r.resolveClientAddress(handler)
+	if ctx.apiDeps.ErrorLines != nil {
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			next.ServeHTTP(w, req.WithContext(errorlines.WithLogger(req.Context(), ctx.apiDeps.ErrorLines)))
+		})
+	}
+	return handler, background
 }
 
 // MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,
@@ -538,7 +548,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
+		errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
 	}
@@ -563,7 +573,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			slog.Error("dispatch: ensure session generation failed", "email", email, "error", err)
+			errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: ensure session generation failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "session generation", codeSessionFailed)
 			return false
 		}
@@ -575,7 +585,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				writeCodeError(w, http.StatusConflict, "another Google account signed in to this address meanwhile; start over at /auth/start", "SIGNIN_SUPERSEDED")
 				return false
 			}
-			slog.Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
+			errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: read the account the sign-in recorded failed", "email", email, "error", err)
 			writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 			return false
 		}
@@ -668,7 +678,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 		restricted, err := api.RestrictedMember(req.Context(), database, login)
 		if err != nil {
 			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
+				errorlines.Logger(req.Context(), r.ctx.apiDeps.ErrorLines).Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", docs.LoggedFault(err))
 			}
 			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
 			return

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
@@ -660,7 +661,7 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 	}
 	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
 		response := httptest.NewRecorder()
-		writeVersionedError(response, c.Catalogue.version, apicode.GoingInput, 0,
+		writeVersionedError(response, errorlines.Logger(ctx, nil), c.Catalogue.version, apicode.GoingInput, 0,
 			"remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.")
 		return response.Result(), nil
 	}

@@ -644,11 +644,11 @@ func checkV1AnswerStatus(t *testing.T, route apiRoute, drive rowDrive, credentia
 	facts := callerKindFactsOf(route.Caller.Kind)
 	refusesEarly := facts.refuses != nil || facts.refusesUnlisted
 	if want == http.StatusForbidden && refusesEarly && (!cut || !passesTheRule) {
-		code, _ = renderCode(route.Version, callerRuleRefusalCode(route.Caller), 0)
+		code, _ = renderCode(nil, route.Version, callerRuleRefusalCode(route.Caller), 0)
 	} else if cut && !rowAnswersAsOf(route) {
 		want, code = http.StatusBadRequest, contracts.DispatchAsOfNotServed
 		if route.decoded() {
-			code, _ = renderCode(route.Version, apicode.QueryKeyUnknown, 0)
+			code, _ = renderCode(nil, route.Version, apicode.QueryKeyUnknown, 0)
 		}
 	}
 	if drive.readOnlyRefused && credential.readOnly {

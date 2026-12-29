@@ -9,44 +9,47 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// LinesMetric counts every access line the server's writer (Lines) was offered, once, by its
-// outcome: LineWritten, LineDropped, LineFailed or LineAbandoned.
+// LinesMetric counts each line offered to Lines by kind and outcome.
 const LinesMetric = "envoy_dispatch_access_lines_total"
 
-// The outcomes of LinesMetric: the label values of its `outcome`.
 const (
-	// LineWritten is a line the writer's output took whole.
+	// RequestLine is a request's access-log line.
+	RequestLine = "request"
+	// ErrorLine is an ERROR line on a request's 500 path.
+	ErrorLine = "error"
+	// LineWritten is a line the output took whole.
 	LineWritten = "written"
-	// LineDropped is a line offered while the queue held its most lines or bytes, or after Close.
+	// LineDropped is a line offered while the queue was full or closed.
 	LineDropped = "dropped"
-	// LineFailed is a line whose output's Write returned an error.
+	// LineFailed is a line whose output write failed.
 	LineFailed = "failed"
-	// LineAbandoned is a line still queued, or held in a Write that had not returned, when
-	// Close's bound ran out.
+	// LineAbandoned is a queued or in-flight line left at the shutdown bound.
 	LineAbandoned = "abandoned"
 )
 
-var outcomeLabels = map[string][][2]string{
-	LineWritten:   {{"outcome", LineWritten}},
-	LineDropped:   {{"outcome", LineDropped}},
-	LineFailed:    {{"outcome", LineFailed}},
-	LineAbandoned: {{"outcome", LineAbandoned}},
-}
+var lineLabels = func() map[string]map[string][][2]string {
+	labels := make(map[string]map[string][][2]string, 2)
+	for _, kind := range []string{RequestLine, ErrorLine} {
+		labels[kind] = make(map[string][][2]string, 4)
+		for _, outcome := range []string{LineWritten, LineDropped, LineFailed, LineAbandoned} {
+			labels[kind][outcome] = [][2]string{{"kind", kind}, {"outcome", outcome}}
+		}
+	}
+	return labels
+}()
 
 const abandonedMessage = "dispatch: access lines abandoned at shutdown"
 
+const droppedMessage = "dispatch: access lines dropped"
+
 type slot struct {
 	line []byte
+	kind string
 }
 
-// Lines is the io.Writer the request line is encoded into (SetOutput), which moves the write of
-// each line off the request's goroutine: Write copies the line into a queue bounded in lines and
-// in bytes and returns at once, whatever its output does, and one goroutine writes each queued
-// line to the output with one Write, so a line never interleaves with another writer's line on a
-// file. A line that would pass either bound is dropped. Each line gets exactly one outcome in
-// LinesMetric: counting a completed Write and retiring its in-flight slot hold the same lock as
-// Close's abandonment, so Close cannot return before that outcome is counted. A Write that
-// returns after its slot was abandoned counts nothing.
+// Lines moves request and ERROR lines through one FIFO bounded in lines and bytes.
+// Offering a line never waits for the output, and each offered line has exactly one outcome.
+// Close bounds the drain without waiting for a blocked output.
 type Lines struct {
 	out      io.Writer
 	outcomes *metrics.Counter
@@ -61,43 +64,55 @@ type Lines struct {
 	free     []*slot
 	inflight *slot
 	closed   bool
+	dropped  [2]int64
 
 	wake      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
 }
 
-// NewLines is a writer to out that queues at most maxLines lines and maxBytes bytes of them,
-// counting each line's outcome in registry's LinesMetric, and starts the goroutine that writes
-// them. Every outcome is served from the start, at 0 until its first line, so a reader of a rise
-// between two scrapes counts the first line dropped, failed or abandoned. A nil registry counts
-// nothing. The caller closes it (Close).
+// NewLines starts a writer to out with a queue bounded by maxLines and maxBytes.
+// Every kind/outcome pair is declared at zero before it starts. A nil registry counts nothing.
+// The caller closes it with Close.
 func NewLines(out io.Writer, registry *metrics.Registry, maxLines, maxBytes int) *Lines {
 	l := &Lines{
-		out:      out,
-		maxLines: maxLines,
-		maxBytes: maxBytes,
-		wake:     make(chan struct{}, 1),
-		stopped:  make(chan struct{}),
+		out: out, maxLines: maxLines, maxBytes: maxBytes,
+		wake: make(chan struct{}, 1), stopped: make(chan struct{}),
 	}
 	if registry != nil {
-		l.outcomes = registry.NewCounter(LinesMetric, "Access lines offered to the writer, by outcome: written, dropped (the queue was full or closed), failed (the output's write failed) and abandoned (still queued, or in a write that had not returned, when the shutdown's bound ran out)")
-		for _, labels := range outcomeLabels {
-			l.outcomes.Declare(labels...)
+		l.outcomes = registry.NewCounter(LinesMetric, "Request and ERROR lines offered to the writer, by kind and outcome: written, dropped, failed or abandoned")
+		for _, outcomes := range lineLabels {
+			for _, labels := range outcomes {
+				l.outcomes.Declare(labels...)
+			}
 		}
 	}
 	go l.run()
 	return l
 }
 
-// Write queues a copy of line and returns len(line) and nil, whatever the output is doing: it
-// waits on nothing but the queue's own lock, which no write to the output holds. A line the queue
-// has no room for, or one offered after Close, is counted dropped.
-func (l *Lines) Write(line []byte) (int, error) {
+// Writer queues lines of kind, which is RequestLine or ErrorLine, on the shared FIFO.
+func (l *Lines) Writer(kind string) io.Writer { return lineWriter{lines: l, kind: kind} }
+
+type lineWriter struct {
+	lines *Lines
+	kind  string
+}
+
+func (w lineWriter) Write(line []byte) (int, error) {
+	l := w.lines
 	l.mu.Lock()
 	if l.closed || l.count >= l.maxLines || l.bytes+len(line) > l.maxBytes {
-		l.add(LineDropped, 1)
+		l.add(w.kind, LineDropped, 1)
+		if !l.closed {
+			index := 0
+			if w.kind == ErrorLine {
+				index = 1
+			}
+			l.dropped[index]++
+		}
 		l.mu.Unlock()
+		l.signal()
 		return len(line), nil
 	}
 	var queued *slot
@@ -106,15 +121,19 @@ func (l *Lines) Write(line []byte) (int, error) {
 	} else {
 		queued = new(slot)
 	}
-	queued.line = append(queued.line[:0], line...)
+	queued.line, queued.kind = append(queued.line[:0], line...), w.kind
 	l.push(queued)
 	l.bytes += len(queued.line)
 	l.mu.Unlock()
+	l.signal()
+	return len(line), nil
+}
+
+func (l *Lines) signal() {
 	select {
 	case l.wake <- struct{}{}:
 	default:
 	}
-	return len(line), nil
 }
 
 func (l *Lines) push(s *slot) {
@@ -129,28 +148,19 @@ func (l *Lines) push(s *slot) {
 	l.count++
 }
 
-func (l *Lines) pop() *slot {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.count == 0 {
-		return nil
-	}
-	s := l.ring[l.head]
-	l.ring[l.head] = nil
-	l.head = (l.head + 1) % len(l.ring)
-	l.count--
-	l.bytes -= len(s.line)
-	l.inflight = s
-	return s
-}
-
 func (l *Lines) run() {
 	defer close(l.stopped)
+	warnings := slog.New(slog.NewTextHandler(l.out, nil))
 	for {
-		s := l.pop()
-		if s == nil {
-			l.mu.Lock()
-			done := l.closed && l.count == 0
+		l.mu.Lock()
+		if dropped := l.dropped; dropped != [2]int64{} {
+			l.dropped = [2]int64{}
+			l.mu.Unlock()
+			warnings.Warn(droppedMessage, "request", dropped[0], "error", dropped[1])
+			continue
+		}
+		if l.count == 0 {
+			done := l.closed
 			l.mu.Unlock()
 			if done {
 				return
@@ -158,13 +168,20 @@ func (l *Lines) run() {
 			<-l.wake
 			continue
 		}
+		s := l.ring[l.head]
+		l.ring[l.head] = nil
+		l.head = (l.head + 1) % len(l.ring)
+		l.count--
+		l.bytes -= len(s.line)
+		l.inflight = s
+		l.mu.Unlock()
 		outcome := LineWritten
 		if _, err := l.out.Write(s.line); err != nil {
 			outcome = LineFailed
 		}
 		l.mu.Lock()
 		if l.inflight == s {
-			l.add(outcome, 1)
+			l.add(s.kind, outcome, 1)
 			l.inflight = nil
 		}
 		l.free = append(l.free, s)
@@ -172,14 +189,9 @@ func (l *Lines) run() {
 	}
 }
 
-// Close stops taking lines (a line offered after it is dropped), waits for the writer to write
-// the queued ones for at most bound, then counts each line still queued or held in a Write
-// abandoned and returns, whatever the output is doing: a blocked output is left blocked, in a
-// goroutine nothing waits for, and a Write that returns after the bound counts nothing. When it
-// abandoned any line it hands one WARN line, naming the count, to a goroutine of its own, which
-// writes it on the default logger whenever that logger's output takes it; Close does not wait for
-// that write. A second Close waits for the first and does nothing more. Close of a nil *Lines
-// does nothing.
+// Close stops taking lines, drains for at most bound, then counts queued and in-flight lines
+// abandoned. A shutdown WARN is written directly by a separate goroutine, so Close does not
+// wait for it. Lines offered after Close count dropped. A nil receiver does nothing.
 func (l *Lines) Close(bound time.Duration) {
 	if l == nil {
 		return
@@ -188,10 +200,7 @@ func (l *Lines) Close(bound time.Duration) {
 		l.mu.Lock()
 		l.closed = true
 		l.mu.Unlock()
-		select {
-		case l.wake <- struct{}{}:
-		default:
-		}
+		l.signal()
 		timer := time.NewTimer(bound)
 		defer timer.Stop()
 		select {
@@ -199,12 +208,10 @@ func (l *Lines) Close(bound time.Duration) {
 			return
 		case <-timer.C:
 		}
-		abandoned := l.abandon()
-		if abandoned == 0 {
-			return
+		if abandoned := l.abandon(); abandoned > 0 {
+			logger := slog.Default()
+			go logger.Warn(abandonedMessage, "lines", abandoned, "bound", bound.String())
 		}
-		logger := slog.Default()
-		go logger.Warn(abandonedMessage, "lines", abandoned, "bound", bound.String())
 	})
 }
 
@@ -214,17 +221,18 @@ func (l *Lines) abandon() int {
 	abandoned := l.count
 	for i := range l.count {
 		index := (l.head + i) % len(l.ring)
+		l.add(l.ring[index].kind, LineAbandoned, 1)
 		l.ring[index] = nil
 	}
 	l.count, l.bytes = 0, 0
 	if l.inflight != nil {
 		abandoned++
+		l.add(l.inflight.kind, LineAbandoned, 1)
 		l.inflight = nil
 	}
-	l.add(LineAbandoned, int64(abandoned))
 	return abandoned
 }
 
-func (l *Lines) add(outcome string, n int64) {
-	l.outcomes.Add(n, outcomeLabels[outcome]...)
+func (l *Lines) add(kind, outcome string, n int64) {
+	l.outcomes.Add(n, lineLabels[kind][outcome]...)
 }

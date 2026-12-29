@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
 
 	"github.com/sjawhar/envoy/fileerr"
@@ -13,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 func noteActingAgent(r *http.Request, actor model.Actor) {
@@ -81,7 +81,7 @@ func writeBrokerUnanswered(w http.ResponseWriter, r *http.Request, err error) {
 		if errors.As(tokenErr.Err, &pathErr) {
 			reason = fileerr.Class(tokenErr.Err)
 		}
-		slog.Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "setting", tokenErr.Setting, "reason", reason)
+		errorlines.Logger(r.Context(), nil).Error("dispatch: cannot read its ServiceAccount token for the secrets broker", "setting", tokenErr.Setting, "reason", reason)
 		writeError(w, r, apicode.AgentSecretsAccountTokenUnreadable, "Dispatch cannot read its own ServiceAccount token for the secrets broker")
 		return
 	}

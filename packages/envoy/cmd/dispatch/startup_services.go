@@ -166,6 +166,7 @@ func (startup *startupState) configureRuntime() {
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+		ErrorLines:     startup.errorLines,
 	}
 	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow

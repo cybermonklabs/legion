@@ -78,6 +78,10 @@ The three share one module, which pins their dependency versions, and one image;
   The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
   A field that several modules read stays in the shared struct.
 
+- The request line's writer carries the ERROR lines of 500s through the same bounded FIFO, so neither kind waits for stderr.
+  The request context supplies that ERROR logger to lower-level work whose line alone holds a 500's cause.
+  Boot, shutdown, background jobs and process-exit lines keep direct writes, since dropping them could hide a failure with no request line.
+
 - An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.

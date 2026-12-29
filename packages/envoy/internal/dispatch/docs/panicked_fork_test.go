@@ -6,13 +6,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func openingText(doc *crdt.Doc, prefix string) *crdt.YXmlText {
@@ -150,5 +153,27 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				t.Errorf("the room holds %d bytes of markdown, not the committed document's %d bytes", len(room), len(committed))
 			}
 		})
+	}
+}
+
+func TestARequestKeepsTheDocumentMutationPanicOffTheDirectLogger(t *testing.T) {
+	direct, requests := &logtest.Buffer{}, &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewTextHandler(direct, nil))
+	service, artifactID := newForkReadsRoom(t)
+	service.logger = slog.New(slog.NewTextHandler(direct, nil))
+	err := joinedWrite(service, func(ctx context.Context) error {
+		ctx = errorlines.WithLogger(ctx, slog.New(slog.NewTextHandler(requests, nil)))
+		return service.applyLive(ctx, artifactID, reuseAgent, func(*crdt.Doc, pmdoc.ValidDocument, func(func(*crdt.Transaction))) error {
+			panic("the request's mutation fixture")
+		})
+	})
+	if err == nil || !strings.Contains(err.Error(), "document mutation panicked: the request's mutation fixture") {
+		t.Fatalf("the mutation = %v, want the panic returned to its request", err)
+	}
+	if got := requests.String(); !strings.Contains(got, `level=ERROR msg="dispatch: document mutation panicked" room=`) || !strings.Contains(got, "the request's mutation fixture") {
+		t.Errorf("the request's ERROR writer has no unchanged panic line: %s", got)
+	}
+	if got := direct.String(); strings.Contains(got, `msg="dispatch: document mutation panicked"`) {
+		t.Errorf("a request wrote its panic directly: %s", got)
 	}
 }

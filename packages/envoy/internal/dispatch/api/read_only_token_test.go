@@ -80,7 +80,7 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 }
 
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRoute) string {
-	code, _ := renderCode(route.Version, callerRuleRefusalCode(route.Caller), 0)
+	code, _ := renderCode(nil, route.Version, callerRuleRefusalCode(route.Caller), 0)
 	return notTheGatesRefusal(response, code, "")
 }
 

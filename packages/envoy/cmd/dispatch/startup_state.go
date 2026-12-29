@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -66,6 +67,7 @@ type startupState struct {
 	gate         *readinessGate
 	observer     *accesslog.Observer
 	accessLines  *accesslog.Lines
+	errorLines   *slog.Logger
 	registration *processes.Registration
 
 	runner          jobRunner

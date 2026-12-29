@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/errorlines"
 )
 
 const bodyDrainLimit = time.Minute
@@ -68,6 +70,7 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 			tooLarge:       tooLarge,
 			askedContinue:  expectsContinue(r),
 			readFor:        s.readFor,
+			logger:         errorlines.Logger(r.Context(), s.deps.ErrorLines),
 		}, r)
 	}
 }
@@ -96,6 +99,7 @@ func (b *drainedBody) Read(p []byte) (int, error) {
 type drainingWriter struct {
 	http.ResponseWriter
 	version       apiVersion
+	logger        *slog.Logger
 	body          *drainedBody
 	limit         int64
 	tooLarge      *apiError
@@ -141,7 +145,7 @@ func (w *drainingWriter) begin(status int) {
 			header[name] = kept[index]
 		}
 	}
-	writeVersionedError(w.ResponseWriter, w.version, w.tooLarge.code, 0, w.tooLarge.message)
+	writeVersionedError(w.ResponseWriter, w.logger, w.version, w.tooLarge.code, 0, w.tooLarge.message)
 	w.replaced = true
 }
 

@@ -49,7 +49,7 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 		lines.Close(accessDrainBound)
 	})
 	for n := range queued {
-		_, _ = fmt.Fprintf(lines, "{\"time\":\"2026-12-04T09:00:00Z\",\"severity\":\"INFO\",\"message\":%q,\"n\":%d}\n", accesslog.Message, n)
+		_, _ = fmt.Fprintf(lines.Writer(accesslog.RequestLine), "{\"time\":\"2026-12-04T09:00:00Z\",\"severity\":\"INFO\",\"message\":%q,\"n\":%d}\n", accesslog.Message, n)
 	}
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -69,13 +69,13 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 		served <- err
 	}()
 	cancel()
-	dropped := accesslog.LinesMetric + `{outcome="` + accesslog.LineDropped + `"}`
-	abandoned := accesslog.LinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
+	dropped := accesslog.LinesMetric + `{kind="request",outcome="` + accesslog.LineDropped + `"}`
+	abandoned := accesslog.LinesMetric + `{kind="request",outcome="` + accesslog.LineAbandoned + `"}`
 	testwait.Until(t, "the stop's last step to close the access writer", func() (string, bool) {
 		if len(served) > 0 {
 			t.Fatalf("serveUntilStopped returned before it closed the access writer, with the queued lines unwritten")
 		}
-		_, _ = lines.Write([]byte("{\"message\":\"probe\"}\n"))
+		_, _ = lines.Writer(accesslog.RequestLine).Write([]byte("{\"message\":\"probe\"}\n"))
 		text := string(registry.Text(accesslog.LinesMetric))
 		return text, metricSample(t, text, dropped) > 0
 	})
