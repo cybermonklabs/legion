@@ -72,3 +72,8 @@ func (rp *ReplyPath) ReadKeptRoleCursor(ctx context.Context, role string) (Store
 func (rp *ReplyPath) StreamID(ctx context.Context) (string, error) {
 	return rp.client.StreamID(ctx)
 }
+
+// StoredMessageAt is Client.StoredMessageAt on the reply path's connection.
+func (rp *ReplyPath) StoredMessageAt(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	return rp.client.StoredMessageAt(ctx, subject, seq)
+}
