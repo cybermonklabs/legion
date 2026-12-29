@@ -966,6 +966,21 @@ func layoutSize(l *Layout) int {
 			size += blockStoredPayloadSize(stored)
 		}
 	}
+	if partial := l.partial; partial != nil {
+		size += int(unsafe.Sizeof(*partial))
+		size += documentTotalsPayloadSize(partial.totals)
+		if len(partial.blocks) > 0 {
+			size += 64 + len(partial.blocks)*(int(unsafe.Sizeof(0))+int(unsafe.Sizeof(measuredBlock{})))*16/7
+			for _, block := range partial.blocks {
+				size += len(block.record.id) + len(block.record.typ)
+				size += blockStoredPayloadSize(block.stored) + elementsPayloadSize(block.uncreatable)
+			}
+		}
+		size += cap(partial.rerendered) * int(unsafe.Sizeof(blockStored{}))
+		for _, stored := range partial.rerendered {
+			size += blockStoredPayloadSize(stored)
+		}
+	}
 	return size
 }
 
@@ -990,6 +1005,41 @@ func blockStoredPayloadSize(stored blockStored) int {
 	size += cap(stored.readSpreads) * int(unsafe.Sizeof([]storedSpread(nil)))
 	for _, reading := range stored.readSpreads {
 		size += spreads(reading)
+	}
+	return size
+}
+
+func elementPayloadSize(element Element) int {
+	return len(element.Kind) + len(element.Block) + len(element.Attribute) + len(element.Name)
+}
+
+func elementsPayloadSize(elements []Element) int {
+	size := cap(elements) * int(unsafe.Sizeof(Element{}))
+	for _, element := range elements {
+		size += elementPayloadSize(element)
+	}
+	return size
+}
+
+func documentTotalsPayloadSize(totals DocumentTotals) int {
+	size := cap(totals.UncreatableElements) * int(unsafe.Sizeof(ElementBlocks{}))
+	for _, entry := range totals.UncreatableElements {
+		size += elementPayloadSize(entry.Element)
+	}
+	size += cap(totals.Since) * int(unsafe.Sizeof(SinceBlocks{}))
+	size += cap(totals.Stored) * int(unsafe.Sizeof(StoredBlockReading{}))
+	for _, stored := range totals.Stored {
+		size += cap(stored.Misreads) * int(unsafe.Sizeof(StoredReadingDifference{}))
+		for _, difference := range stored.Misreads {
+			size += len(difference.ID) + len(difference.Differs) + len(difference.Kind)
+		}
+		size += cap(stored.Spreads) * int(unsafe.Sizeof(""))
+		for _, spread := range stored.Spreads {
+			size += len(spread)
+		}
+		if measure := stored.Measure; measure != nil {
+			size += int(unsafe.Sizeof(*measure)) + elementsPayloadSize(measure.Uncreatable)
+		}
 	}
 	return size
 }
