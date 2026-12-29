@@ -55,8 +55,13 @@ export interface SessionContext {
     readonly getLeafId?: () => string | null;
     readonly getEntry?: (id: string) => unknown;
     readonly getEntries: () => readonly unknown[];
-    readonly loadHistory?: () => Promise<void>;
+    readonly readReducer?: <State, Answer, Query>(
+      reducer: SessionReducer<State, Answer, Query>,
+      query: Query,
+      now?: number
+    ) => Answer;
     readonly isHistoryLoaded?: () => boolean;
+    readonly loadHistory?: (reason?: string) => Promise<void>;
     readonly getJournalBinding?: () => JournalBinding;
     readonly getEntryReference?: (binding: JournalBinding, entryId: string) => EntryReference;
     readonly confirmEntry?: (reference: EntryReference) => Promise<DurableEntry>;
@@ -464,6 +469,52 @@ export interface HostSlashCommand {
   readonly description?: string;
   readonly source: "extension" | "prompt" | "skill";
 }
+
+export type HostEntry = { readonly [field: string]: unknown };
+
+export interface SessionReducer<State, Answer, Query = void> {
+  readonly id: string;
+  readonly version: number;
+  readonly scope: "path" | "file";
+  readonly retains: string;
+  init(): State;
+  step(state: State, entry: HostEntry, context: { readonly onPath: boolean }): void;
+  bound?(state: State, builtAt: number): State;
+  exact?(state: State): boolean;
+  read(state: State, now: number, query: Query): Answer;
+  validate(state: unknown): state is State;
+}
+
+export type AnySessionReducer = SessionReducer<unknown, unknown, never>;
+
+export type HistoryFence = (operation: string, pastBound?: boolean) => Error;
+
+export type CarryRule = "newest-on-path" | "newest" | "all-on-path" | "all" | "none";
+
+export interface CarryRuleOptions {
+  readonly key?: string;
+  readonly untilField?: string;
+  readonly maxAgeMs?: number;
+  readonly version?: number | string;
+}
+
+export interface CarryContext {
+  readonly sessionId: string;
+  readonly now: number;
+  readonly onPath?: boolean;
+}
+
+export interface CarryRuleSpec {
+  readonly rule: CarryRule;
+  readonly accepts?: (entry: HostEntry, context: CarryContext) => boolean;
+  readonly key?:
+    | string
+    | ((entry: HostEntry, context: CarryContext) => string | readonly string[] | undefined);
+  readonly untilField?: string;
+  readonly maxAgeMs?: number;
+  readonly version?: number | string;
+}
+
 export interface PiApi {
   readonly zod: PiZod;
   readonly agents?: ExtensionAgentsApi;
@@ -521,6 +572,18 @@ export interface PiApi {
   ) => Promise<UserInputResult>;
   readonly getCommands?: () => readonly HostSlashCommand[];
   readonly appendEntry: <T = unknown>(customType: string, data?: T) => void;
+  readonly registerCarryRule?: (
+    name: string,
+    rule: CarryRule | CarryRuleSpec,
+    options?: CarryRuleOptions
+  ) => void;
+  readonly registerSessionReducer?: <State, Answer, Query = void>(
+    reducer: SessionReducer<State, Answer, Query>,
+    settings?: unknown
+  ) => void;
+  /** 1 or more on a host whose opening reads all go through session reducers; absent on one that
+   *  offers `registerSessionReducer` without them. */
+  readonly sessionReducerReads?: number;
   readonly setSessionName: (name: string) => Promise<void>;
   readonly getActiveTools: () => readonly string[];
   readonly setActiveTools: (tools: string[]) => Promise<void>;
