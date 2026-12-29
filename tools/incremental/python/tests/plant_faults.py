@@ -459,6 +459,36 @@ FAULTS = {
         "case SYS_truncate: break;",
         "syscall-truncate",
     ),
+    "a look of a row notes nothing where it worked": (
+        "    case LOOK:\n        if (answer >= 0)",
+        "    case LOOK:\n        if (0)",
+        "cell_of_the_table and chmod",
+    ),
+    "syscall() finds no row by its number": (
+        "if (numbered[i].number == number) return &numbered[i];",
+        "if (0) return &numbered[i];",
+        "cell_of_the_table and syscall-chmod",
+    ),
+    "a temporary file that was made notes nothing": (
+        "if (as == TEMP ? answer >= 0 : answer != 0) note_at(",
+        "if (0) note_at(",
+        "cell_of_the_table and (mkstemp or mkdtemp)",
+    ),
+    "the name that mktemp gave is not noted": (
+        "case NAME: if (answer && path && *path) failed_at(ENOENT, 0, 0, dir, path, from); break;",
+        "case NAME: break;",
+        "cell_of_the_table and mktemp",
+    ),
+    "a program that uses io_uring is not named": (
+        "case RING: if (answer >= 0) name_ring(); break;",
+        "case RING: break;",
+        "cell_of_the_table and io_uring",
+    ),
+    "__secure_getenv of an old program notes no variable": (
+        "REAL_OF(__secure_getenv, \"GLIBC_2.2.5\", NULL);\n    note_at('v', 0, AT_FDCWD, n, FROM);",
+        'REAL_OF(__secure_getenv, "GLIBC_2.2.5", NULL);',
+        "cell_of_the_table and __secure_getenv",
+    ),
 }
 
 

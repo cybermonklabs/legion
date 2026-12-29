@@ -1983,9 +1983,6 @@ NO_FILE = Limit("what is no file, directory, variable or program")
 SYSTEM = Limit("a file of the system or of what is installed")
 LIMITS = " ".join((CRATE / "incremental_watch/__init__.py").read_text().split())
 
-# The findings whose repairs are to fill the cells that fail.
-SOL13 = "sol 13: the library does not stand in for this function"
-FINDING2 = "finding 2: syscall() with this number notes nothing"
 UNLISTED = "a limit that incremental_watch/__init__.py does not list"
 
 
@@ -2025,23 +2022,23 @@ ACCESS = "access faccessat euidaccess eaccess"
 looks(f"{STATS} {ACCESS}")
 looks(syscalls("stat lstat newfstatat statx access faccessat faccessat2"))
 looks("realpath old_realpath __realpath_chk canonicalize_file_name")
-looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE, to_come=SOL13)
-looks(syscalls("statfs name_to_handle_at"), NO_FILE, to_come=FINDING2)
-looks("inotify_add_watch", to_come=SOL13)
-looks("chmod fchmodat chown lchown fchownat", RIGHTS, to_come=SOL13)
-looks(syscalls("chmod fchmodat chown lchown fchownat"), RIGHTS, to_come=FINDING2)
-looks("utime utimes lutimes futimesat utimensat", TIME, to_come=SOL13)
-looks(syscalls("utime utimes futimesat utimensat"), TIME, to_come=FINDING2)
+looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE)
+looks(syscalls("statfs name_to_handle_at"), NO_FILE)
+looks("inotify_add_watch")
+looks("chmod fchmodat chown lchown fchownat", RIGHTS)
+looks(syscalls("chmod fchmodat chown lchown fchownat"), RIGHTS)
+looks("utime utimes lutimes futimesat utimensat", TIME)
+looks(syscalls("utime utimes futimesat utimensat"), TIME)
 XATTRS = "getxattr lgetxattr listxattr llistxattr setxattr lsetxattr removexattr lremovexattr"
-looks(XATTRS, ATTRIBUTES, to_come=SOL13)
-looks(syscalls(XATTRS), ATTRIBUTES, to_come=FINDING2)
-for row, to_come in (
-    ("readlink readlinkat syscall-readlink syscall-readlinkat", ""),
-    ("__readlink_chk __readlinkat_chk", SOL13),
+looks(XATTRS, ATTRIBUTES)
+looks(syscalls(XATTRS), ATTRIBUTES)
+for row in (
+    "readlink readlinkat syscall-readlink syscall-readlinkat",
+    "__readlink_chk __readlinkat_chk",
 ):
-    cell(row, "yes", asks("link"), to_come=to_come)
-    cell(row, "no", asks("absent"), to_come=to_come)
-    cell(row, "error", asks("file"), to_come=to_come)
+    cell(row, "yes", asks("link"))
+    cell(row, "no", asks("absent"))
+    cell(row, "error", asks("file"))
 
 READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
@@ -2065,11 +2062,11 @@ cell("open-tmpfile", "yes", asks("dir"))
 cell("open-tmpfile", "no", asks("absent"))
 cell("open-tmpfile", "error", asks("file"))
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"
-cell(MKSTEMPS, "yes", Note("w", "dir/t*"), to_come=SOL13)
-cell("mkstemp mkdtemp", "no", asks("absent*"), to_come=SOL13)
-cell("mkstemp mkdtemp", "error", asks("file*"), to_come=SOL13)
-cell("mkdtemp", "yes", Note("m", "dir/t*"), to_come=SOL13)
-cell("mktemp", "yes", asks("dir/t*"), to_come=SOL13)
+cell(MKSTEMPS, "yes", Note("w", "dir/t*"))
+cell("mkstemp mkdtemp", "no", asks("absent*"))
+cell("mkstemp mkdtemp", "error", asks("file*"))
+cell("mkdtemp", "yes", Note("m", "dir/t*"))
+cell("mktemp", "yes", asks("dir/t*"))
 cell("tmpfile tmpfile64", "yes", SYSTEM)
 
 cell(
@@ -2079,8 +2076,8 @@ cell(
 )
 cell("opendir scandir glob", "no", asks("absent"))
 cell("opendir scandir", "error", asks("file"))
-cell("scandirat64", "yes", Note("d", "dir"), to_come=SOL13)
-cell("scandirat64", "no", asks("absent"), to_come=SOL13)
+cell("scandirat64", "yes", Note("d", "dir"))
+cell("scandirat64", "no", asks("absent"))
 cell(
     "ftw ftw64 nftw nftw64 old_nftw old_nftw64 fts_read fts64_read",
     "yes",
@@ -2089,16 +2086,16 @@ cell(
 )
 cell("ftw fts_read", "no", asks("absent"))
 cell("getdents64 syscall-getdents64", "yes", Note("d", "dir"))
-cell("syscall-getdents", "yes", Note("d", "dir"), to_come=FINDING2)
-cell("getdirentries getdirentries64", "yes", Note("d", "dir"), to_come=SOL13)
+cell("syscall-getdents", "yes", Note("d", "dir"))
+cell("getdirentries getdirentries64", "yes", Note("d", "dir"))
 
 cell("mkdir mkdirat syscall-mkdir syscall-mkdirat", "yes", Note("m", "new"))
 cell("mkdir mkdirat syscall-mkdir", "no", asks("absent/new"))
 cell("mkdir mkdirat syscall-mkdir", "error", asks("file"))
-cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"), to_come=SOL13)
-cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"), to_come=FINDING2)
-cell("mkfifo mknod", "no", asks("absent/new"), to_come=SOL13)
-cell("mkfifo mknod", "error", asks("file"), to_come=SOL13)
+cell("mkfifo mkfifoat mknod mknodat", "yes", Note("w", "new"))
+cell("syscall-mknod syscall-mknodat", "yes", Note("w", "new"))
+cell("mkfifo mknod", "no", asks("absent/new"))
+cell("mkfifo mknod", "error", asks("file"))
 cell("rename renameat renameat2 syscall-rename", "yes", Note("w", "new"), Note("g", "file"))
 cell("rename renameat renameat2 syscall-rename", "no", asks("absent"))
 cell("rename renameat syscall-rename", "error", asks("dir"))
@@ -2147,9 +2144,9 @@ cell("dlopen", "error", Note("rb", "plain"))
 cell("dlmopen", "yes", Note("U", "*"))
 cell("getenv secure_getenv", "yes", Note("v", "WATCH_SET"))
 cell("getenv secure_getenv", "no", Note("v", "WATCH_ABSENT"))
-cell("__secure_getenv", "yes", Note("v", "WATCH_SET"), to_come=SOL13)
-cell("__secure_getenv", "no", Note("v", "WATCH_ABSENT"), to_come=SOL13)
-cell("syscall-io_uring_setup", "yes", Note("UL", "*"), to_come=FINDING2)
+cell("__secure_getenv", "yes", Note("v", "WATCH_SET"))
+cell("__secure_getenv", "no", Note("v", "WATCH_ABSENT"))
+cell("syscall-io_uring_setup", "yes", Note("UL", "*"))
 
 # Functions that a row uses beside its own, for tests/leave_out.py.
 ALSO = {
