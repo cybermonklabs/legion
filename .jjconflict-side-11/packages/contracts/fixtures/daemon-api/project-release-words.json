@@ -1,0 +1,26 @@
+{
+  "outcomes": [
+    "waiting",
+    "deleted_clean",
+    "deleted_unread",
+    "deleted_lost",
+    "deleted_read_refused",
+    "deleted",
+    "left"
+  ],
+  "endedBy": [
+    "boot"
+  ],
+  "ended": [
+    "queued",
+    "launching",
+    "shim_connected",
+    "registered",
+    "ready",
+    "working",
+    "idle",
+    "failed",
+    "project_release",
+    "unrecorded"
+  ]
+}

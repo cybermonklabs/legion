@@ -1,0 +1,26 @@
+{
+  "source": { "kind": "seeded", "scale": 0.01 },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "gateway_token": { "period_seconds": 120 },
+  "test": { "token_source": "A" },
+  "builds": [
+    {
+      "name": "head",
+      "commit": "head",
+      "rows": {
+        "DISPATCH_DEV_EMBEDDER": "1",
+        "DISPATCH_DEV_SIGNIN": "1",
+        "DISPATCH_ANSWERER": "endpoint",
+        "DISPATCH_CHAT_ENDPOINT": "https://gateway.example.invalid/v1",
+        "DISPATCH_CHAT_MODEL": "no-call",
+        "DISPATCH_CHAT_TOKEN_FILE": "{gateway_token_file}"
+      },
+      "scripts": [
+        {
+          "path": "scripts/search-measure/copy_run_token_probe.py",
+          "args": ["--file", "{gateway_token_file}", "--minutes", "20"]
+        }
+      ]
+    }
+  ]
+}
