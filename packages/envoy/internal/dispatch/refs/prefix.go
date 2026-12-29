@@ -129,10 +129,13 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		table, column = "comments", "body"
 	}
 	var args queryArgs
-	documents := ""
+	documents, body := "", `item.`+column
 	if viewer.Documents {
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()[kind]
+	}
+	if kind == "comment" && !access.SeesEveryRow(viewer.Projects) {
+		body = StatusCommentBodySQL(body, "item.author", args.viewer(viewer.Projects))
 	}
 	low, high := args.param(lower), args.param(upper)
 	scoped := ""
@@ -145,7 +148,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	visible := ItemKind(kind).andOwned("item") + args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
 	})
-	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
+	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), `+body+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
@@ -468,10 +471,14 @@ func (a *queryArgs) andReads(reads model.Viewer, clause func(viewerParam string)
 	if reads.All {
 		return ""
 	}
+	return ` and ` + clause(a.viewer(reads))
+}
+
+func (a *queryArgs) viewer(reads model.Viewer) string {
 	if a.reads == "" {
 		a.reads = a.param(access.VisibilityArgument(reads))
 	}
-	return ` and ` + clause(a.reads)
+	return a.reads
 }
 
 func uuidRange(prefix string) (lower, upper string, ok bool) {

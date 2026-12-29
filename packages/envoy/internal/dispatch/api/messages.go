@@ -83,7 +83,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -847,33 +847,66 @@ func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
+	return s.readableThreadAs(w, r, r.PathValue("id"), requestSession(r))
+}
+
+type conversationSessionCheckKey struct{}
+
+type conversationSessionCheck struct {
+	session string
+	err     error
+}
+
+func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+	if credentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+	ctx := r.Context()
 	var rootID string
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
+	if err := s.deps.Store.Pool.QueryRow(ctx, messageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, id).Scan(&rootID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	root, err := s.loadMessage(ctx, s.deps.Store.Pool, "", rootID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	if !s.callerHoldsScope(r, model.ScopePerson) && read.Message.IssueKey == nil {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return messageRead{}, false
+	}
+	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
+	if needsParticipant {
 		if session == "" {
 			writeError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
+		check, _ := ctx.Value(conversationSessionCheckKey{}).(conversationSessionCheck)
+		err := check.err
+		if check.session != session {
+			err = s.refuseNamedConversationSession(ctx, caller, session)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	}
+	reads, err := s.hydrateMessageThreads(ctx, s.requestReader(r), []model.Message{root}, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	read := reads[0]
+	if needsParticipant {
 		if !read.hasSession(session) {
-			caller, _, ok := s.admittedCaller(w, r)
-			if !ok {
-				return messageRead{}, false
-			}
 			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
@@ -925,13 +958,21 @@ func (s *server) withConversations(next http.HandlerFunc) http.HandlerFunc {
 		r = r.WithContext(withSuccessorLookups(r.Context()))
 		caller, _, _ := admittedCallerOf(r)
 		session := requestSession(r)
-		next(w, r.WithContext(refs.WithConversations(r.Context(), refs.Conversations{
+		conversations := refs.Conversations{
 			Every:   s.callerHoldsScope(r, model.ScopePerson),
 			Session: session,
 			Replaced: func(ctx context.Context, route string) (bool, error) {
 				return s.replacedRecipient(ctx, r, caller, session, route)
 			},
-		})))
+		}
+		if !conversations.Every && session != "" {
+			check := conversationSessionCheck{session: session, err: s.refuseNamedConversationSession(r.Context(), caller, session)}
+			r = r.WithContext(context.WithValue(r.Context(), conversationSessionCheckKey{}, check))
+			if check.err != nil {
+				conversations = refs.Conversations{}
+			}
+		}
+		next(w, r.WithContext(refs.WithConversations(r.Context(), conversations)))
 	}
 }
 

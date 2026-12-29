@@ -646,7 +646,11 @@ func TestAReferencePageCompletesFromTheEdgesReadBeforeTheListenerWait(t *testing
 func TestBatchSuccessorLookupsBoundConcurrentCallsWithoutDroppingTargets(t *testing.T) {
 	t.Parallel()
 	listener := newRoleRouteListener(t)
-	const total = 12
+	const (
+		members   = 2
+		total     = 12
+		maxActive = 8
+	)
 	var active, peak atomic.Int64
 	var lock sync.Mutex
 	calls := map[string]int{}
@@ -669,15 +673,30 @@ func TestBatchSuccessorLookupsBoundConcurrentCallsWithoutDroppingTargets(t *test
 		case <-r.Context().Done():
 		}
 	})
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listenerURL})
+	var gated atomic.Int64
+	gate := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gated.Add(1)
+			lookups, held := r.Context().Value(successorLookupsKey{}).(*successorLookups)
+			if !held {
+				t.Error("the batch member inherited no successor lookup gate")
+			} else if slots := cap(lookups.slots); slots != maxActive {
+				t.Errorf("the batch member's successor gate admits %d calls, want %d", slots, maxActive)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	handler, database, _ := newTestServer(t, testServerOptions{
+		envoyURL: listenerURL, graphTestOptions: graphTestOptions{referenceReadGate: gate},
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "A batch of distinct messages", "A spec.")
 	var reads []string
 	var wants [][]string
-	for member := range 2 {
+	for member := range members {
 		query := url.Values{"session": {"new"}}
 		var names []string
-		for index := range total / 2 {
-			i := member*(total/2) + index
+		for index := range total / members {
+			i := member*(total/members) + index
 			target, name := fmt.Sprintf("before-%d", i), fmt.Sprintf("Message number %d.", i)
 			listener.replace(target, "new")
 			ref := seedSuccessorMessage(t, database, issue.Key, fmt.Sprintf("b3000000-0000-4000-8000-%012d", i), target, name)
@@ -692,18 +711,21 @@ func TestBatchSuccessorLookupsBoundConcurrentCallsWithoutDroppingTargets(t *test
 	deadline := time.NewTimer(3 * time.Second)
 	defer deadline.Stop()
 	var wave int
-	for wave < 8 {
+	for wave < maxActive {
 		select {
 		case <-entered:
 			wave++
 		case <-deadline.C:
 			t.Errorf("only %d successor lookups entered before the listener released its first wave", wave)
 			release()
-			wave = 8
+			wave = maxActive
 		}
 	}
 	release()
 	response := <-result
+	if got := gated.Load(); got != members {
+		t.Errorf("%d batch members reached the gate, want %d", got, members)
+	}
 	answer := decodeBody[page[referenceRead]](t, response)
 	if response.Code != http.StatusOK || len(answer.Items) != len(reads) {
 		t.Fatalf("batch answered %d %s, want both target reads", response.Code, response.Body)
@@ -723,8 +745,8 @@ func TestBatchSuccessorLookupsBoundConcurrentCallsWithoutDroppingTargets(t *test
 	}
 	lock.Lock()
 	defer lock.Unlock()
-	if len(calls) != total || active.Load() != 0 || peak.Load() <= 1 || peak.Load() > 8 {
-		t.Errorf("lookups made=%v still active=%d peak=%d, want all %d and between 2 and 8 active", calls, active.Load(), peak.Load(), total)
+	if len(calls) != total || active.Load() != 0 || peak.Load() <= 1 || peak.Load() > maxActive {
+		t.Errorf("lookups made=%v still active=%d peak=%d, want all %d and between 2 and %d active", calls, active.Load(), peak.Load(), total, maxActive)
 	}
 	for target, count := range calls {
 		if count != 1 {

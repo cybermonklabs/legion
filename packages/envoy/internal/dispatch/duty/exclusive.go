@@ -101,7 +101,12 @@ func ExclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 // (WithFence), so each write the pass makes through BeginFenced, ExecFenced or CollectFenced
 // commits only while no later holder has advanced it. A pass that a fenced write ended leaves its period unserved.
 func ExclusiveFenced(ctx context.Context, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
-	return exclusiveOn(ctx, clock.Real(), logger, leases, name, due, period, true, pass)
+	return ExclusiveFencedOn(ctx, clock.Real(), logger, leases, name, due, period, pass)
+}
+
+// ExclusiveFencedOn is ExclusiveFenced with the limits of its lease calls on c.
+func ExclusiveFencedOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, pass func(context.Context)) bool {
+	return exclusiveOn(ctx, c, logger, leases, name, due, period, true, pass)
 }
 
 func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases Leases, name string, due time.Time, period time.Duration, fenced bool, pass func(context.Context)) bool {

@@ -39,8 +39,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"replied. To any other caller an edge to it is in no page and counts in no total, as above. Read as the " +
 			"node, by to or from naming it or a block of it, it is refused as that route refuses it, with none of its " +
 			"node or text: 400 SESSION_REQUIRED when no session is named, 403 THREAD_FORBIDDEN for a session outside " +
-			"the thread, and 503 ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to " +
-			"it is then left out). A short id names only messages the caller may read: a prefix that only such direct " +
+			"the thread, 403 ACTOR_SESSION_MISMATCH when the named session belongs to another person, and 503 " +
+			"ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to it is then left " +
+			"out). A short id names only messages the caller may read: a prefix that only such direct " +
 			"messages carry answers as one nothing carries, and a 409 ID_AMBIGUOUS lists none of them. " +
 			referenceBlockIndexOwedDescription(),
 		Handler:  s.listReferencesV2,
@@ -50,6 +51,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Refusals: listRefusals(positionRefusal, referenceInvalidRefusal,
 			apicode.Refusal{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},
 			apicode.Refusal{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
-			refPrefixAmbiguousRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, envoyUnreachableRefusal),
+			refPrefixAmbiguousRefusal, directThreadNoSessionRefusal, directThreadOutsideRefusal, actingSessionMismatchRefusal, envoyUnreachableRefusal),
 	}
 })

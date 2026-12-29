@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -140,7 +142,8 @@ func (p *oldestOwedPair) sampledSince(t *testing.T, what string, at time.Time) [
 // of each other, and once they close both serve 0; with one owed head and a limit in force that
 // ends every pass before it reads, neither serves either series, and neither serves 0; where the
 // newest pass that read its heads read them 16 minutes before, neither serves them either, and
-// where it read them 14 minutes before both do.
+// where it read them 14 minutes before both do. Once event-fed CI serves, both serve the age of the
+// oldest receipt that waits instead.
 func TestOldestUnreadHeadAgeIsServedByEveryProcess(t *testing.T) {
 	t.Parallel()
 	ageOf := func(series map[string]int64) (int64, bool) {
@@ -193,6 +196,38 @@ func TestOldestUnreadHeadAgeIsServedByEveryProcess(t *testing.T) {
 		}
 		closeEveryHead(t, pair.database)
 		pair.bothServe(t, "both processes to serve age 0 and no undated head once none is owed", noneOwed)
+	})
+
+	t.Run("a head owed to the passes, then the oldest receipt once event-fed CI serves", func(t *testing.T) {
+		t.Parallel()
+		pair := startOldestOwedPair(t, func(database *store.Store) {
+			eventAt := databaseMinutesAgo(t, database, 40)
+			seedOwedHead(t, database, 1, &eventAt)
+		})
+		between := func(minutes int64) func(map[string]int64) bool {
+			return func(series map[string]int64) bool {
+				age, aged := ageOf(series)
+				return aged && age >= minutes*60 && age < (minutes+30)*60
+			}
+		}
+		pair.bothServe(t, "both processes to serve the owed head's age", between(40))
+		if _, err := pair.database.Pool.Exec(t.Context(), `
+			insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
+			values (1, 'activate', 'event-fed', 'test', now() - interval '1 day', 1, 0, 'lane-control:1:event-fed', '{}', true, now())`); err != nil {
+			t.Fatalf("switch to event-fed CI: %v", err)
+		}
+		testwait.Eventually(t, "a receipt of the stream that the CI intake reads", func() bool {
+			tag, err := pair.database.Pool.Exec(t.Context(), `
+				insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, raw_stream, received_at)
+				select $1, 1, $2, 'check_run', 1, '', 0, 'waits', stream_epoch, last_applied_seq + 1, $3, now() - interval '3 hours'
+				from ci_event_positions where durable = $4 and worker = 0`,
+				ciReconcileRepository, ciReconcileHeadSHA, cievidence.CopiesStream, bus.DispatchCICopiesPosition)
+			if err != nil {
+				t.Fatalf("store a receipt that waits: %v", err)
+			}
+			return tag.RowsAffected() == 1
+		})
+		pair.bothServe(t, "both processes to serve the receipt's age", between(180))
 	})
 
 	t.Run("passes a limit ends before they read, then a newest reading 16 and 14 minutes old", func(t *testing.T) {

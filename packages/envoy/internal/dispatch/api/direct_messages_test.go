@@ -468,6 +468,56 @@ func TestAnEdgeToADirectMessageIsListedOnlyToACallerItsConversationAdmits(t *tes
 	}
 }
 
+func TestAForeignSessionCannotReadADirectMessageEdgeFromAnIssueThread(t *testing.T) {
+	t.Parallel()
+	p := newSessionPersonRig(t)
+	handler := p.rig.handler
+	const note = "A private note to the dashboard reviewer."
+	sent := wantStatus(t, "alice sends a private note to her session", dispatchRequest(t, handler,
+		http.MethodPost, "/api/v1/agents/"+brokerTestSession+"/messages",
+		map[string]any{"body": note, "delivery": "btw"}, brokerTestPerson), http.StatusCreated)
+	direct := decodeBody[model.Message](t, sent).ID
+	citing := createIssueMessage(t, handler, p.key, map[string]any{
+		"body": "See dispatch://" + p.key + "/message/" + direct + ".",
+	}, brokerTestPerson)
+	bob, alice := p.tokens(t, []string{})
+	bobPerson := mintPersonalToken(t, handler, sessionPersonOther, "bobs person token", []string{model.ScopePerson})
+	foreign := bearerCaller("bob naming alice's session", bob.Token, brokerTestSession)
+	authorized := []directReadCaller{
+		bearerCaller("alice naming her session", alice.Token, brokerTestSession),
+		bearerCaller("the shared token naming alice's session", "agent-token", brokerTestSession),
+		bearerCaller("bob with the person scope", bobPerson.Token, brokerTestSession),
+	}
+	for _, version := range []string{"v1", "v2"} {
+		api := "/api/" + version
+		wantStatus(t, "bob may still read the issue thread", readDirectAs(handler, foreign,
+			api+"/messages/"+citing.ID, false), http.StatusOK)
+		path := api + "/references?from=" + url.QueryEscape("dispatch://"+p.key+"/message/"+citing.ID)
+		for _, trees := range []bool{false, true} {
+			edges := func(caller directReadCaller) (*httptest.ResponseRecorder, []graphEdgeRead) {
+				response := wantStatus(t, caller.name, readDirectAs(handler, caller, path, trees), http.StatusOK)
+				if version == "v2" {
+					return response, decodeBody[referencesV2](t, response).Items
+				}
+				return response, decodeBody[graphReferencesRead](t, response).Edges
+			}
+			for _, caller := range authorized {
+				_, visible := edges(caller)
+				if !slices.ContainsFunc(visible, func(edge graphEdgeRead) bool {
+					return edge.Node.ID == direct && edge.Excerpt != nil && strings.Contains(edge.Excerpt.Text, note)
+				}) {
+					t.Fatalf("%s reading %s (trees %t) did not see the direct edge with its excerpt", caller.name, version, trees)
+				}
+			}
+			response, visible := edges(foreign)
+			if slices.ContainsFunc(visible, func(edge graphEdgeRead) bool { return edge.Node.ID == direct }) ||
+				strings.Contains(response.Body.String(), note) {
+				t.Errorf("%s reading %s (trees %t) saw a direct edge or its excerpt", foreign.name, version, trees)
+			}
+		}
+	}
+}
+
 // GET /api/v1/reference-targets and GET /api/v2/reference-targets name a direct message only to a
 // caller its conversation admits (GET /api/v1/messages/{id}); to any other caller its member is gone,
 // with no name and no author, as a member naming a node the caller may not read is.

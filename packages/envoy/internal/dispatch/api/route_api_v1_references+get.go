@@ -24,8 +24,9 @@ var _ = declareRoute(routeDecl{
 		"once it has replied. To any other caller an edge to it is left out, as above. Read as the node, by to " +
 		"or from naming it or a block of it, it is refused as that route refuses it, with none of its node or " +
 		"text: 400 SESSION_REQUIRED when no session is named, 403 THREAD_FORBIDDEN for a session outside the " +
-		"thread, and 503 ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to it " +
-		"is then left out). A short id names only messages the caller may read: a prefix that only such direct " +
+		"thread, 403 ACTOR_SESSION_MISMATCH when the named session belongs to another person, and 503 " +
+		"ENVOY_UNAVAILABLE when the listener cannot say who replaced the recipient (an edge to it is then left " +
+		"out). A short id names only messages the caller may read: a prefix that only such direct " +
 		"messages carry answers as one nothing carries, and a 409 ID_AMBIGUOUS lists none of them. " +
 		"It returns the newest edges first. Supply exactly one " +
 		"of to for backlinks or from for outgoing links. Dispatch parses the reference without applying the " +
