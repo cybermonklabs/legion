@@ -219,14 +219,12 @@ func (r *lateCompletionLive) claudeSessionLeft(token claim.Token) (string, strin
 	writeProofFile(t, mcpConfig, string(raw))
 	prompt := r.releaseBeforePrompt(token)
 	session := claudelaunch.NewSessionID()
-	stand := newCompletionStandin(t, lateRetainedProvider, runtime.BackendClaude)
 	argv := claudelaunch.Argv(claudelaunch.Paths{Legion: r.rt.legion, Claude: r.rt.claude.Binary, PluginDir: r.rt.claude.PluginDir},
 		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcpConfig, Session: session, PromptFile: prompt})
 	cmd := exec.CommandContext(testwait.Context(t), argv[0], argv[1:]...)
 	cmd.Dir = r.workspace
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.home, "TMPDIR=" + os.Getenv("TMPDIR"), "LANG=C.UTF-8"},
-		claudelaunch.Environment(configDir)...)
-	cmd.Env = append(cmd.Env, claudeStandinEnvironment(stand.url)...)
+	cmd.Env = append(r.rt.paneEnvironment(token, claudelaunch.Environment(configDir), r.key),
+		"LEGION_ROLE="+string(claim.RoleImplementer), "LEGION_ISSUE="+r.key, "LEGION_CLAIM="+string(token))
 	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + lateRetainedTurn + `"}}` + "\n")
 	var out, failed bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &failed
