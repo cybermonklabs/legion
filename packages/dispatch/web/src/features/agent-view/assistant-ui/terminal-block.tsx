@@ -40,7 +40,6 @@ interface AnsiSegment {
   text: string;
   color?: AnsiColor | undefined;
   bold: boolean;
-  dim: boolean;
 }
 
 const ANSI_COLORS = new Set<number>([
@@ -77,14 +76,10 @@ const applySgr = (value: string, state: Omit<AnsiSegment, "text">) => {
     } else if (code === 0) {
       state.color = undefined;
       state.bold = false;
-      state.dim = false;
     } else if (code === 1) {
       state.bold = true;
-    } else if (code === 2) {
-      state.dim = true;
     } else if (code === 22) {
       state.bold = false;
-      state.dim = false;
     } else if (code === 39) {
       state.color = undefined;
     } else if (isAnsiColor(code)) {
@@ -97,7 +92,6 @@ export function parseAnsi(line: string): AnsiSegment[] {
   const state: Omit<AnsiSegment, "text"> = {
     color: undefined,
     bold: false,
-    dim: false,
   };
   const segments: AnsiSegment[] = [];
   let index = 0;
@@ -105,12 +99,7 @@ export function parseAnsi(line: string): AnsiSegment[] {
   const append = (text: string) => {
     if (text === "") return;
     const previous = segments[segments.length - 1];
-    if (
-      previous &&
-      previous.color === state.color &&
-      previous.bold === state.bold &&
-      previous.dim === state.dim
-    ) {
+    if (previous && previous.color === state.color && previous.bold === state.bold) {
       previous.text += text;
       return;
     }
@@ -190,11 +179,7 @@ export function TerminalBlock({
               {index === 0 ? null : "\n"}
               {parseAnsi(line).map((segment, segmentIndex) => (
                 <span
-                  className={[
-                    ansiColor(segment.color),
-                    segment.bold ? "font-semibold" : "",
-                    segment.dim ? "opacity-60" : "",
-                  ]
+                  className={[ansiColor(segment.color), segment.bold ? "font-semibold" : ""]
                     .filter((name) => name !== "")
                     .join(" ")}
                   key={segmentIndex}
