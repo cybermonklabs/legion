@@ -2196,8 +2196,8 @@ function installUnwrittenFrames(
     },
   });
   later.unwritten = unwritten;
-  const sendNotice = (content: string): void => {
-    if (!vars.shuttingDown) unwritten.sendNotice(content);
+  const sendNotice = (content: string): "stored" | undefined => {
+    if (!vars.shuttingDown) return unwritten.sendNotice(content);
   };
 
   const showReplayCard = (
@@ -4776,9 +4776,9 @@ function installDelivery(
   };
   later.transcriptSessionID = transcriptSessionID;
 
-  const tellGapNotice = (notice: ConsumerGapNotice): void => {
+  const tellGapNotice = (notice: ConsumerGapNotice): "stored" | undefined => {
     logger.warn(`envoy: ${notice.message}`);
-    sendNotice(gapNoticeText(notice));
+    return sendNotice(gapNoticeText(notice));
   };
 
   const ledger: DeliveryLedger | undefined =
