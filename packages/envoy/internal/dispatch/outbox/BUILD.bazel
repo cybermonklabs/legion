@@ -381,6 +381,7 @@ filegroup(
     ]),
     visibility = [
         "//tests/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
     ],
 )
