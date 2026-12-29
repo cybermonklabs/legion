@@ -90,24 +90,49 @@ func TestConversationThatTheProgramDoesNotKnowIsAnErrorOfItsOwn(t *testing.T) {
 
 func TestOrderWithoutAConversationOpensANewOne(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			return turn.Hold()
-		}
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		old := r.opened
-		r.crash()
-		r.opened = ""
-		r.launch()
-		if r.opened == old || r.opened == "" {
-			t.Fatalf("the runner is in the conversation %q after the order for a new one, and was in %q", r.opened, old)
-		}
-		pass(time.Hour)
-		wantPrompts(t, r, "Do it.")
-	})
+	for name, fails := range map[string]bool{"after an interrupted turn": false, "after a failed turn": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				runs := 0
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch runs++; {
+					case runs == 1 && fails:
+						return agentruntest.Overloaded()
+					case runs == 1:
+						turn.Announce("a call of the old conversation")
+						return turn.Hold()
+					case runs == 2:
+						return turn.Hold()
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				synctest.Wait()
+				old := r.opened
+				r.crash()
+				r.opened = ""
+				r.launch()
+				if r.opened == old || r.opened == "" {
+					t.Fatalf("the runner is in the conversation %q after the order for a new one, and was in %q", r.opened, old)
+				}
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.")
+				if answer, started := r.turn("m2", "Something else.").within(time.Second).(launcherwire.TurnStarted); !started {
+					t.Fatalf("a message in the new conversation got the answer %+v, want that it started: the work of the old conversation is not owed here", answer)
+				}
+				r.crash()
+				r.launch()
+				pass(time.Hour)
+				wantPrompts(t, r, "Do it.", "Something else.", "was interrupted")
+				if prompt := r.prompts()[2]; strings.Contains(prompt, "a call of the old conversation") {
+					t.Fatalf("the prompt in the new conversation is %q", prompt)
+				}
+			})
+		})
+	}
 }
 
 func TestOrderToEndTheAgent(t *testing.T) {

@@ -126,7 +126,7 @@ type runner struct {
 	conversation string
 	session      *acpclient.Session
 	calls        calls
-	owed         bool
+	owed         string
 	closing      bool
 	turn         *turn
 	queue        []*turn
@@ -186,9 +186,9 @@ func (r *runner) run(ctx context.Context, listener net.Listener) error {
 }
 
 func (r *runner) recover(ctx context.Context) error {
-	before, _ := r.journal.LastEnd()
-	for _, open := range before.Calls {
-		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, saved: true})
+	debt, _ := r.journal.Owed()
+	for _, open := range debt.Calls {
+		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
 	}
 	if open, found := r.journal.OpenTurn(); found {
 		r.turn = &turn{
@@ -204,16 +204,21 @@ func (r *runner) recover(ctx context.Context) error {
 		r.catchUp(ctx)
 	}
 	r.earlier = r.journal.Ends()
-	last, found := r.journal.LastEnd()
-	r.owed = found && last.Reason == launcherwire.EndReasonInterrupted && len(last.Saved) == 0 &&
-		last.Conversation == r.settings.Conversation
-	if !r.owed {
+	debt, _ = r.journal.Owed()
+	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
+		r.owed = debt.End.Turn
+	} else {
 		r.calls = nil
 	}
 	if err := r.failure(r.journal.ClearLaunch()); err != nil {
 		return err
 	}
 	return r.failure(r.journal.NewRun(r.settings.Run))
+}
+
+func (r *runner) owes() bool {
+	debt, owed := r.journal.Owed()
+	return owed && debt.End.Turn == r.owed
 }
 
 func (r *runner) failure(err error) error {
@@ -252,7 +257,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 }
 
 func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
-	session, err := r.program.Open(ctx, conn, r.settings.Conversation, r.owed)
+	session, err := r.program.Open(ctx, conn, r.settings.Conversation, r.owes())
 	if err != nil {
 		return fmt.Errorf("open the conversation %q: %w", r.settings.Conversation, err)
 	}
@@ -265,21 +270,20 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.session, r.conversation = session, opened.ID
-	if !r.owed || !r.free() {
+	for i := range r.calls {
+		r.calls[i].owed = r.owes()
+	}
+	if !r.owes() || !r.free() {
 		r.announce()
 	}
 	return r.goOn()
 }
 
 func (r *runner) goOn() error {
-	if !r.owed || r.session == nil || r.closing || !r.free() {
+	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	if err := r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask())); err != nil {
-		return err
-	}
-	r.owed = false
-	return nil
+	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }

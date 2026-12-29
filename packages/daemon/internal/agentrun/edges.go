@@ -162,6 +162,8 @@ type Daemon interface {
 // cancelled, and the runner knows whether a person did it. The reason interrupted says that the
 // program can run no further turn, although its first process may still run: the runner then ends it.
 //
+// Nested says whether an update belongs to a subagent, and not to the conversation itself.
+//
 // Shows says whether the conversation, as the program keeps it on the disk, shows this prompt of the
 // runner. Place says where the model can see a message there, whoever put it there, and gives the zero
 // Place when it cannot. Both can come at any time, also several at once.
@@ -172,6 +174,7 @@ type Program interface {
 	Takes(block acp.ContentBlock) bool
 	Compact() []acp.ContentBlock
 	Update(update acpclient.Update) Signal
+	Nested(update acpclient.Update) bool
 	Extension(method string, params json.RawMessage) Signal
 	Ending(response acp.PromptResponse, err error) journal.Ending
 	Shows(conversation string, sought Sought) (bool, error)

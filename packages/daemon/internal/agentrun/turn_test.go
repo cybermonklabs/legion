@@ -69,55 +69,73 @@ func TestStartedMessageKeepsItsTurn(t *testing.T) {
 
 func TestMessageDuringAnotherTurnGetsBusyAndLaterAPointer(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		finish := make(chan struct{})
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			if turn.Text() == "Do it." {
-				turn.Show()
-				turn.Until(finish)
-				return agentruntest.Outcome{}
-			}
-			return turn.Reply("OK")
-		}
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		busy, ok := r.turn("m2", "And this.").next().(launcherwire.TurnBusy)
-		if !ok || busy.Turn != r.running() {
-			t.Fatalf("got the answer %+v, want busy with the turn %s", busy, r.running())
-		}
-		pass(time.Second)
-		r.agent.Put(r.opened, "And this.")
-		close(finish)
-		pass(time.Second)
+	for name, tc := range map[string]struct {
+		after time.Duration
+	}{
+		"in the millisecond in which the turn started": {},
+		"later in the turn":                            {after: time.Second},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					turn.Until(finish)
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				busy, ok := r.turn("m2", "And this.").next().(launcherwire.TurnBusy)
+				if !ok || busy.Turn != r.running() {
+					t.Fatalf("got the answer %+v, want busy with the turn %s", busy, r.running())
+				}
+				pass(tc.after)
+				r.agent.Put(r.opened, "And this.")
+				close(finish)
+				pass(time.Second)
 
-		if _, started := r.turn("m2", "And this.").next().(launcherwire.TurnStarted); !started {
-			t.Fatal("the message of a finished turn got no turn of its own")
-		}
-		wantPrompts(t, r, "Do it.", "already in this conversation")
-	})
+				if _, started := r.turn("m2", "And this.").next().(launcherwire.TurnStarted); !started {
+					t.Fatal("the message of a finished turn got no turn of its own")
+				}
+				if prompts := r.prompts(); len(prompts) != 2 || !strings.Contains(prompts[1], "already in this conversation") {
+					t.Fatalf("the conversation holds the text of m2, and the program got the prompts %q, want one for m2 that points to it and does not write it again", prompts)
+				}
+			})
+		})
+	}
 }
 
 func TestMessageThatWasBusyAndIsNotShownComesWithItsText(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		r := newRig(t)
-		finish := make(chan struct{})
-		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
-			turn.Show()
-			if turn.Text() == "Do it." {
-				turn.Until(finish)
-			}
-			return agentruntest.Outcome{}
-		}
-		r.launch()
-		r.turn("m1", "Do it.").next()
-		r.turn("m2", "And this.").next()
-		close(finish)
-		pass(time.Second)
-		r.turn("m2", "And this.").next()
-		wantPrompts(t, r, "Do it.", "And this.")
-	})
+	for name, older := range map[string]bool{"and nothing else has it": false, "and a message had it a millisecond before the turn": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					if turn.Text() == "Do it." {
+						turn.Until(finish)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				want := []string{"Do it.", "And this."}
+				if older {
+					r.turn("m0", "And this.").next()
+					pass(time.Millisecond)
+					want = append([]string{"And this."}, want...)
+				}
+				r.turn("m1", "Do it.").next()
+				r.turn("m2", "And this.").next()
+				close(finish)
+				pass(time.Second)
+				r.turn("m2", "And this.").next()
+				wantPrompts(t, r, want...)
+			})
+		})
+	}
 }
 
 func TestMessageThatThePluginSawGetsAPointer(t *testing.T) {
@@ -301,4 +319,46 @@ func TestTurnThatTheProgramStartsIsATurn(t *testing.T) {
 			t.Fatalf("the daemon got the ends %+v, want the completed turn %s with its model and cost", ends, turn)
 		}
 	})
+}
+
+func TestMessageInTheConversationComesAsAPointerAfterAStop(t *testing.T) {
+	t.Parallel()
+	for name, again := range map[string]bool{"asked for again during the next turn": true, "asked for again after it": false} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				finish := make(chan struct{})
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turn.Text() {
+					case "Do it.":
+						return turn.Hold()
+					case "Something else.":
+						turn.Until(finish)
+					}
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				r.turn("m2", "And this.").next()
+				pass(time.Second)
+				r.agent.Put(r.opened, "And this.")
+				wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+				wantRefused(t, r.turn("m2", "And this.").next(), launcherwire.RefusalStopped)
+				pass(time.Second)
+				r.turn("m3", "Something else.").next()
+				if again {
+					if answer, busy := r.turn("m2", "And this.").next().(launcherwire.TurnBusy); !busy {
+						t.Fatalf("got the answer %+v, want busy", answer)
+					}
+				}
+				close(finish)
+				pass(time.Second)
+				if _, started := r.turn("m2", "And this.").next().(launcherwire.TurnStarted); !started {
+					t.Fatal("the message got no turn of its own after the next turn")
+				}
+				wantPrompts(t, r, "Do it.", "Something else.", "already in this conversation")
+			})
+		})
+	}
 }

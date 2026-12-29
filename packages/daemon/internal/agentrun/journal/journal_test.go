@@ -812,6 +812,9 @@ func TestAMessageWaitsSinceTheTurnThatItCameIn(t *testing.T) {
 	r.at = start.Add(3 * time.Minute)
 	r.end(r.begin("message-2"), launcherwire.EndReasonInterrupted)
 	want("after a turn of its own that did not show it", "message-2", start)
+	r.must(r.Stop(r.begin("message-4")))
+	want("after a stop", "message-2", start)
+	want("after a stop of its own turn", "message-4", r.at)
 }
 
 func TestTheLimitKeepsTheNewestEndOfTheConversation(t *testing.T) {
@@ -876,27 +879,129 @@ func TestAConfirmationCanComeAgain(t *testing.T) {
 	}
 }
 
-func TestAnInterruptedEndKeepsItsCallsWithoutAnAnswer(t *testing.T) {
+func TestTheDebtKeepsTheLastCallsWithoutAnAnswer(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	var calls []Call
 	for i := range 25 {
 		calls = append(calls, Call{ID: "toolu_" + strconv.Itoa(i), Title: strings.Repeat("é", 250)})
 	}
-	end, err := r.EndTurn(r.begin(""), Ending{Reason: launcherwire.EndReasonInterrupted, Calls: calls}, nil)
+	_, err := r.EndTurn(r.begin(""), Ending{Reason: launcherwire.EndReasonInterrupted}, nil, calls...)
 	r.must(err)
 	calls[24].ID = "changed by the caller"
 	r.reopen()
-	kept := r.Ends()[0].Calls
+	debt, _ := r.Owed()
+	kept := debt.Calls
 	if len(kept) != 20 || kept[0].ID != "toolu_5" || kept[19].ID != "toolu_24" || utf8.RuneCountInString(kept[19].Title) != 200 || !utf8.ValidString(kept[19].Title) {
-		t.Fatalf("the journal kept %d calls, from %q to %q, want the last 20 with titles of 200 characters", len(kept), kept[0].ID, kept[len(kept)-1].ID)
+		t.Fatalf("the journal kept the calls %+v, want the last 20 with titles of 200 characters", kept)
 	}
-	if len(end.Calls) != 20 || end.Calls[19] != kept[19] {
-		t.Fatalf("EndTurn gave the calls %+v, want the ones that the journal kept", end.Calls)
+	kept[0].ID = "changed through the answer"
+	if again, _ := r.Owed(); again.Calls[0].ID != "toolu_5" {
+		t.Fatal("the caller changed the journal through the answer of Owed")
 	}
-	for _, reason := range []launcherwire.EndReason{launcherwire.EndReasonCompleted, launcherwire.EndReasonStopped, launcherwire.EndReasonFailed} {
-		if end, err := r.EndTurn(r.begin(""), Ending{Reason: reason, Calls: calls}, nil); err != nil || len(end.Calls) != 0 {
-			t.Fatalf("a turn that ended as %s kept the calls %+v (%v), want none", reason, end.Calls, err)
-		}
+}
+
+func TestOnlyATurnOfTheLauncherSettlesWhatItOwes(t *testing.T) {
+	t.Parallel()
+	const (
+		completed   = launcherwire.EndReasonCompleted
+		failed      = launcherwire.EndReasonFailed
+		stopped     = launcherwire.EndReasonStopped
+		interrupted = launcherwire.EndReasonInterrupted
+	)
+	due, later := start.Add(time.Minute), start.Add(time.Hour)
+	call := []Call{{ID: "toolu_1", Title: "sleep 599"}}
+	for name, tc := range map[string]struct {
+		first   Ending
+		kind    Kind
+		then    Ending
+		keys    []string
+		owed    string
+		retry   Retry
+		noCalls bool
+	}{
+		"interrupted, and the program completes a turn": {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: completed}, owed: "first"},
+		"interrupted, and the program fails": {
+			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "first",
+			retry: Retry{Failures: 1, Due: later},
+		},
+		"interrupted, and a turn of the program saves a report": {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: completed}, keys: []string{"report-1"}},
+		"interrupted, and a turn of the program is stopped":     {first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: stopped}},
+		"interrupted, and the launcher completes a turn":        {first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: completed}},
+		"interrupted, and a turn of the launcher fails": {
+			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed, NextTry: later}, owed: "second",
+			retry: Retry{Failures: 1, Kind: KindWork, Due: later}, noCalls: true,
+		},
+		"interrupted, and a turn of the launcher fails for good": {
+			first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: failed}, retry: Retry{Failures: 1, Kind: KindWork},
+		},
+		"interrupted twice": {first: Ending{Reason: interrupted}, kind: KindWork, then: Ending{Reason: interrupted}, owed: "second"},
+		"interrupted, and then with a report": {
+			first: Ending{Reason: interrupted}, kind: KindProgram, then: Ending{Reason: interrupted}, keys: []string{"report-1"},
+		},
+		"failed, and the program completes a turn": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: completed}, owed: "first",
+			retry: Retry{Failures: 1, Kind: KindCompact, Due: due}, noCalls: true,
+		},
+		"failed, and the program fails": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "first",
+			retry: Retry{Failures: 2, Kind: KindCompact, Due: later}, noCalls: true,
+		},
+		"failed, and the program fails for good": {
+			first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: failed}, owed: "first",
+			retry: Retry{Failures: 2, Kind: KindCompact, Due: due}, noCalls: true,
+		},
+		"failed, and a turn of the program is stopped":            {first: Ending{Reason: failed, NextTry: due}, kind: KindProgram, then: Ending{Reason: stopped}},
+		"failed for good, and the program completes a turn":       {first: Ending{Reason: failed}, kind: KindProgram, then: Ending{Reason: completed}},
+		"completed, and a turn of the program fails":              {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: failed, NextTry: later}, owed: "second", retry: Retry{Failures: 1, Kind: KindProgram, Due: later}, noCalls: true},
+		"completed, and a turn of the program is interrupted too": {first: Ending{Reason: completed}, kind: KindProgram, then: Ending{Reason: interrupted}, owed: "second"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turns := map[string]string{"": ""}
+			end := func(name string, kind Kind, ending Ending, keys []string) {
+				turn, err := r.BeginTurn(kind, "")
+				r.must(err)
+				turns[name] = turn.ID
+				_, err = r.EndTurn(turn.ID, ending, keys, call...)
+				r.must(err)
+				r.reopen()
+			}
+			end("first", KindCompact, tc.first, nil)
+			end("second", tc.kind, tc.then, tc.keys)
+			debt, owed := r.Owed()
+			if owed != (tc.owed != "") || debt.End.Turn != turns[tc.owed] {
+				t.Errorf("Owed = %+v, %v, want the %q turn of %v", debt, owed, tc.owed, turns)
+			}
+			if named := len(debt.Calls) == 1; named != (owed && !tc.noCalls) {
+				t.Errorf("Owed has the calls %+v", debt.Calls)
+			}
+			if retry, _ := r.Retry(); retry != tc.retry {
+				t.Errorf("Retry = %+v, want %+v", retry, tc.retry)
+			}
+		})
+	}
+}
+
+func TestADebtBelongsToItsConversation(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.end(r.begin(""), launcherwire.EndReasonInterrupted)
+	first, _ := r.Conversation()
+	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
+	if debt, owed := r.Owed(); owed {
+		t.Fatalf("Owed = %+v in another conversation", debt)
+	}
+	r.must(r.SetConversation(first))
+	if _, owed := r.Owed(); !owed {
+		t.Fatal("back in the first conversation, nothing is owed")
+	}
+	r.must(r.SetConversation(Conversation{ID: "another one", Directory: "/work"}))
+	own, err := r.BeginTurn(KindProgram, "")
+	r.must(err)
+	r.fail(own.ID, start.Add(time.Minute))
+	if debt, _ := r.Owed(); debt.End.Turn != own.ID {
+		t.Fatalf("Owed = %+v, want the failed turn %s of this conversation", debt, own.ID)
 	}
 }
