@@ -49,8 +49,9 @@ printf 'base bridge: %s (git archive into %s)\n' "$base" "$work/base"
 git -C "$root" archive "$base" | tar -x -C "$work/base" || fail 'could not extract the base checkout'
 
 build() {
-  local arm=$1 tree=$2
-  (cd -- "$tree/packages/daemon" && GOWORK="$tree/go.work" GOFLAGS= timeout 600 go build -buildvcs=false \
+  local arm=$1 tree=$2 workspace=off
+  [ ! -f "$tree/go.work" ] || workspace=$tree/go.work
+  (cd -- "$tree/packages/daemon" && GOWORK="$workspace" GOFLAGS= timeout 600 go build -buildvcs=false \
     -o "$work/bin/legion-$arm" ./cmd/legion) >"$work/build-$arm.log" 2>&1 ||
     fail "could not build $arm legion; see $work/build-$arm.log"
   sha256sum "$work/bin/legion-$arm" "$tree"/packages/daemon/internal/claudebridge/*.go >>"$work/build-inputs.txt"
