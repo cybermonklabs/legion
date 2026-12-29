@@ -328,9 +328,17 @@ func readParityLatency(step parityStep) (latencyLog, error) {
 		return latencyLog{}, fmt.Errorf("step %s: %w", step.Dir, err)
 	}
 	defer f.Close()
-	l, err := readLatencyLog(f, step.WindowStart, time.Time{})
+	refused, err := readRefusedWrites(step.Dir)
+	if err != nil {
+		return latencyLog{}, err
+	}
+	l, err := readLatencyLogWithout(f, step.WindowStart, time.Time{}, isRefusedLine)
 	if err != nil {
 		return l, fmt.Errorf("step %s: dispatch.log: %w", step.Dir, err)
+	}
+	if l.leftOut != len(refused) {
+		return latencyLog{}, fmt.Errorf("step %s: no verdict: dispatch.log holds %d lines of PATCH %s answered 403, and summary.json lists %d refused writes",
+			step.Dir, l.leftOut, refusedStatusRoute, len(refused))
 	}
 	return l, nil
 }

@@ -1213,7 +1213,7 @@ func replayTable(md *markdown, steps []stepData) {
 	md.line("\n## Replay\n")
 	md.line("F is the rate factor, rho the read actions per write, U the share of diff versions re-sent as uploads. Cores at full rate are Dispatch's CPU-seconds over the window divided by the window and by F; idle-corrected takes Dispatch's cores over the 30 s before the window off first. Substitutes are anchored quotes / version contents the client could not take from the log.\n")
 	md.header("step", "F", "rho", "U", "window s", "Dispatch CPU s", "cores at full rate", "idle-corrected", "saturated",
-		"writes sent / planned", "failures", "substitutes quote / edit")
+		"writes sent / planned", "failures", "refused as today", "substitutes quote / edit")
 	opt := func(p *float64, d int) string {
 		if p == nil {
 			return "-"
@@ -1222,9 +1222,9 @@ func replayTable(md *markdown, steps []stepData) {
 	}
 	for _, s := range rows {
 		r := s.sum.Replay
-		sent, planned, failed := 0, 0, 0
+		sent, planned, failed, refused := 0, 0, 0, 0
 		for _, w := range r.Writes {
-			sent, planned, failed = sent+w.Sent, planned+w.Planned, failed+w.Failed
+			sent, planned, failed, refused = sent+w.Sent, planned+w.Planned, failed+w.Failed, refused+w.Refused
 		}
 		saturated := "no"
 		if r.Saturated {
@@ -1232,7 +1232,7 @@ func replayTable(md *markdown, steps []stepData) {
 		}
 		md.row(s.label(), num(r.Inputs.RateFactor, 3), num(r.Inputs.ReadsPerWrite, 2), num(r.Inputs.UploadShare, 2), num(r.WindowS, 0),
 			opt(r.DispatchCPUS, 1), opt(r.CoresFullRate, 2), opt(r.CoresFullRateIdleCorrected, 2), saturated,
-			fmt.Sprintf("%s / %s", num(float64(sent), 0), num(float64(planned), 0)), num(float64(failed), 0),
+			fmt.Sprintf("%s / %s", num(float64(sent), 0), num(float64(planned), 0)), num(float64(failed), 0), num(float64(refused), 0),
 			fmt.Sprintf("%s / %s", num(float64(r.Substitutes.Quote), 0), num(float64(r.Substitutes.Edit), 0)))
 	}
 }

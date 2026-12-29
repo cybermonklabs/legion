@@ -220,10 +220,17 @@ type latencyLog struct {
 	inWindow  int
 	outside   int
 	other     int
+	leftOut   int
 	malformed []malformedLine
 }
 
 func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
+	return readLatencyLogWithout(r, from, to, func(requestLine) bool { return false })
+}
+
+// readLatencyLogWithout is readLatencyLog with the lines that leaveOut names counted in leftOut
+// and in no route.
+func readLatencyLogWithout(r io.Reader, from, to time.Time, leaveOut func(requestLine) bool) (latencyLog, error) {
 	out := latencyLog{routes: map[routeKey]*routeLatency{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<22)
@@ -240,6 +247,10 @@ func readLatencyLog(r io.Reader, from, to time.Time) (latencyLog, error) {
 		}
 		if err != nil {
 			out.malformed = append(out.malformed, malformedLine{line: n, reason: err.Error()})
+			continue
+		}
+		if leaveOut(req) {
+			out.leftOut++
 			continue
 		}
 		out.inWindow++

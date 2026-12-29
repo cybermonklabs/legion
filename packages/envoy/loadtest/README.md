@@ -114,6 +114,7 @@ same step before and after its change, and compares the two rows.
 | `replay_check.go` | `loadgen replay-check-seed` (each seeded document's version, version size changes, open anchored items, text and anchors against the bundle, the open-anchored-root distribution of the window's written documents, and `-out`, the results file stack.sh keeps) and `replay-checksum` (row counts and an md5 of the versions and comment bodies) |
 | `replay_dump.go` | `loadgen replay-logical-dump` (a seed with every uuid and timestamp masked, for `cmp`) |
 | `replay_plan.go` | The replay request source's plan (`loadgen run -source replay`, The replay below): the pure plan of a bundle's window (transactions, issue sampling, each logged write's CLI requests, read actions) and `loadgen replay-plan` |
+| `replay_refused.go` | The one refusal that the replay counts apart from a failed write, the list of those writes, and its comparison between steps (The replay; Recipient parity across two builds). |
 | `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action, and the outbox wait after the drain (`-replay-outbox-wait`) |
 | `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below) |
 | `replay_record.go` | The replay's per-run record: `summary.json` `replay` (Dispatch's CPU over the window from `/proc`, cores at the full rate, idle-corrected, drain, writes, saturation), `meta.json` `replay`, and the id record `replay-ids.jsonl` |
@@ -3376,7 +3377,8 @@ Dispatch binary (`$LOADTEST_ROOT/bin/envoy-dispatch` until the next `stack.sh se
 | `idle_cores_before` | Dispatch's cores over the 30 s before the window (the warm-up: the roster's heartbeats and the dashboard streams, no replay request). |
 | `cores_full_rate_idle_corrected` | `(dispatch_cpu_s - idle_cores_before × window_s) / window_s / rate_factor`. |
 | `drain_cpu_s` | Dispatch's CPU from the window's end until every action returned (at most 300 s). |
-| `writes` | By kind: `planned`, `sent`, `failed`. |
+| `writes` | By kind: `planned`, `sent`, `failed`, `refused`. A write counts as `refused`, and not as `failed`, only where Dispatch answers the recorded daemon's `PATCH /api/v1/issues/{key}` with 403 `STATUS_WRITE_NOT_PERMITTED` and the words "only the issue architect's proven session can move it": the recording is older than that rule. Every other refusal is a failed write. |
+| `refused` | Those writes, each by its place in the recording: `event_id`, the id of the event that the write made there, and `offset_s`, its offset in the window. Their requests are in no `latency_ms`; the route counts them under its own `refused`. |
 | `skipped_missing_dep` | Actions (reads too) not sent for a missing object, by kind. |
 | `substitutes` | `quote`: anchored roots sent with a substitute quote; `edit`: versions (edits and uploads) whose content is a substitute. |
 | `edits` | Edit requests by derivation: `diff`, `substitute`. |
@@ -3674,19 +3676,23 @@ an unreadable, malformed or nonobject summary leaves validity unknown and stops 
   and rows differ with each addressee, those left unpublished and those with no mark, the head's
   rows per event, and each write family's (a `POST`, `PUT`, `PATCH` or `DELETE` route) p95 and p99
   of server time in both runs, from each step's `dispatch.log` request lines from its window's
-  start, beside the head's limits (p95 500 ms, p99 2 s) and the family's verdict: `within`, `OVER`,
+  start, less its refused writes, beside the head's limits (p95 500 ms, p99 2 s) and the family's verdict: `within`, `OVER`,
   or `unjudged` where the head has no sample of it, as `latency-figures.txt` counts it; then `PASS`
-  or `FAIL`. `-out` writes the same as JSON. It names events by key and ids and addressees by id:
+  or `FAIL`. It prints the number of writes that the product refuses today (`summary.json`
+  `replay.refused`) and each one that one side alone lists. `-out` writes the same as JSON. It names events by key and ids and addressees by id:
   no row text.
 - *Exit.* 1 where the comparison compared no event, where either step's outbox wait did not end
   `quiet` (it reached its bound, the step stopped, it had no connection, or the step recorded no
-  wait), or where a counted difference remains.
+  wait), where the two steps list different refused writes, or where a counted difference remains.
+  A step gives no times where its `dispatch.log` holds another number of `PATCH
+  /api/v1/issues/{key}` lines answered 403 than it lists refused writes.
 
 With `-remeasure writes|answers -remeasure-base DIR,DIR,DIR -remeasure-head DIR,DIR,DIR` it makes
 a raw comparative report instead: for every family, the head passes where the lowest of its runs'
 p95 and the lowest of their p99 are no higher than the highest of the base's.
 It requires the same valid step summaries as the initial comparison and exits 1 where a summary
-cannot qualify its step, a family fails or the runs hold none.
+cannot qualify its step, two steps list different refused writes, a family fails or the runs hold
+none. The number of refused writes goes to standard error.
 This mode applies no absolute-limit precondition; its report and exit are not the conditional
 latency check's verdict.
 

@@ -40,6 +40,8 @@ type replayWriteCount struct {
 	Planned int `json:"planned"`
 	Sent    int `json:"sent"`
 	Failed  int `json:"failed"`
+	// Refused counts the writes that the product refuses today (refusedToday), which are no failures.
+	Refused int `json:"refused"`
 }
 
 type replaySubstitutes struct {
@@ -70,6 +72,7 @@ type replayRecord struct {
 	CoresFullRateIdleCorrected *float64                    `json:"cores_full_rate_idle_corrected"`
 	DrainCPUS                  *float64                    `json:"drain_cpu_s"`
 	Writes                     map[string]replayWriteCount `json:"writes"`
+	Refused                    []replayRefusedWrite        `json:"refused"`
 	SkippedMissingDep          map[string]int              `json:"skipped_missing_dep"`
 	Substitutes                replaySubstitutes           `json:"substitutes"`
 	Edits                      replayEdits                 `json:"edits"`
@@ -358,6 +361,7 @@ func (rr *replayRun) record(ss []sample, windowS float64) *replayRecord {
 	for k, w := range rr.writes {
 		rec.Writes[k] = *w
 	}
+	rec.Refused = sortedRefused(rr.refused)
 	for k, n := range rr.skipped {
 		rec.SkippedMissingDep[k] = n
 	}

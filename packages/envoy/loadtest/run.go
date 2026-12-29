@@ -510,6 +510,7 @@ type reqRec struct {
 	status      int
 	code        string
 	tolerated   bool
+	refused     bool
 	transport   bool
 	connFailure string
 	cut         bool
@@ -525,6 +526,7 @@ type routeSummary struct {
 	DroppedInflightCap int                     `json:"dropped_inflight_cap"`
 	Failures           int                     `json:"failures"`
 	Tolerated          int                     `json:"tolerated,omitempty"`
+	Refused            int                     `json:"refused,omitempty"`
 	LatencyMs          stat                    `json:"latency_ms"`
 	Status             map[string]int          `json:"status"`
 	Codes              map[string]int          `json:"codes,omitempty"`
@@ -1598,8 +1600,10 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 			byValue[r.route] = append(byValue[r.route], r)
 		}
 		ms := float64(r.latency) / 1e6
-		byRoute[r.route] = append(byRoute[r.route], ms)
-		all = append(all, ms)
+		if !r.refused {
+			byRoute[r.route] = append(byRoute[r.route], ms)
+			all = append(all, ms)
+		}
 		wait = append(wait, float64(r.connWait)/1e6)
 		refusals.add(r.transport, r.connFailure, r.status, r.code, ms)
 		if r.status != 0 {
@@ -1622,6 +1626,8 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 			out.OK2xx++
 		case !r.transport && r.tolerated:
 			rs.Tolerated++
+		case r.refused:
+			rs.Refused++
 		default:
 			rs.Failures++
 		}

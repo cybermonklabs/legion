@@ -35,6 +35,7 @@ type parityStep struct {
 	WindowStart    time.Time
 	IDs            []replayIDRow
 	OutboxWait     string
+	Refused        []replayRefusedWrite
 }
 
 // Without a seed boundary, replay events cannot be distinguished from seed events.
@@ -448,6 +449,8 @@ type parityReport struct {
 	RolesTakenOut    int               `json:"roles_taken_out"`
 	SetAsideBase     int               `json:"set_aside_base"`
 	SetAsideHead     int               `json:"set_aside_head"`
+	Refused          int               `json:"refused"`
+	RefusedDiffer    []string          `json:"refused_differ"`
 	BaseOutboxWait   string            `json:"base_outbox_wait"`
 	HeadOutboxWait   string            `json:"head_outbox_wait"`
 	Differing        []parityEventDiff `json:"differing"`
@@ -466,13 +469,14 @@ type parityReport struct {
 // Commit-time moves are reported separately and do not fail parity.
 func (r *parityReport) failed() bool {
 	return r.Compared == 0 || r.BaseOutboxWait != replayOutboxQuiet || r.HeadOutboxWait != replayOutboxQuiet ||
-		len(r.Differing)+len(r.UnmatchedBase)+len(r.UnmatchedHead)+len(r.SendsDiffer)+len(r.HeadUnpublished)+len(r.NoMark) > 0
+		len(r.Differing)+len(r.UnmatchedBase)+len(r.UnmatchedHead)+len(r.SendsDiffer)+len(r.HeadUnpublished)+len(r.NoMark)+len(r.RefusedDiffer) > 0
 }
 
 func compareParity(in parityInput) *parityReport {
 	r := &parityReport{
 		ByType: map[string]int{}, ByReason: map[string]int{}, RowsPerEvent: map[int]int{},
 		BaseOutboxWait: in.Base.Step.OutboxWait, HeadOutboxWait: in.Head.Step.OutboxWait,
+		Refused: len(in.Head.Step.Refused), RefusedDiffer: refusedDiffer(in.Base.Step.Refused, in.Head.Step.Refused),
 		Differing: []parityEventDiff{}, Moved: []parityEventDiff{}, UnmatchedBase: []string{}, UnmatchedHead: []string{},
 		SendsDiffer: []parityEventDiff{}, HeadUnpublished: []string{}, NoMark: []string{}, Latency: []parityLatency{},
 	}
@@ -658,6 +662,8 @@ func (r *parityReport) write(w io.Writer) {
 	p("set aside: %d base events left unpublished, %d head events whose base event was also left unpublished", r.SetAsideBase, r.SetAsideHead)
 	baseWait, headWait := cmp.Or(r.BaseOutboxWait, "none"), cmp.Or(r.HeadOutboxWait, "none")
 	p("outbox wait ended: base %s, head %s", baseWait, headWait)
+	p("writes refused as the product now refuses them, in no family's times: %d at the head", r.Refused)
+	list("refused writes that one side alone lists, by the recording's event", r.RefusedDiffer)
 	diffs("differing events", r.Differing)
 	diffs("moved to commit time", r.Moved)
 	list("unmatched base events", r.UnmatchedBase)
@@ -680,8 +686,8 @@ func (r *parityReport) write(w io.Writer) {
 		p("  %s: base %s; head %s; %s", l.Family, cell(l.Base), cell(l.Head), l.Verdict)
 	}
 	if r.failed() {
-		p("FAIL: %d compared, %d differing, %d unmatched, %d whose sends and rows differ, %d left unpublished, %d with no mark; outbox wait ended %s at the base and %s at the head",
-			r.Compared, len(r.Differing), len(r.UnmatchedBase)+len(r.UnmatchedHead), len(r.SendsDiffer), len(r.HeadUnpublished), len(r.NoMark), baseWait, headWait)
+		p("FAIL: %d compared, %d differing, %d unmatched, %d whose sends and rows differ, %d left unpublished, %d with no mark, %d refused on one side alone; outbox wait ended %s at the base and %s at the head",
+			r.Compared, len(r.Differing), len(r.UnmatchedBase)+len(r.UnmatchedHead), len(r.SendsDiffer), len(r.HeadUnpublished), len(r.NoMark), len(r.RefusedDiffer), baseWait, headWait)
 	} else {
 		p("PASS")
 	}
@@ -740,6 +746,9 @@ func recipientsParityTo(stdout io.Writer, args []string) error {
 		if err != nil {
 			return err
 		}
+		if err := sameRefusedWrites(os.Stderr, strings.Split(*remeasureBase+","+*remeasureHead, ",")); err != nil {
+			return err
+		}
 		return writeRemeasure(stdout, *remeasure, parityRemeasure(*remeasure, base, head))
 	}
 	for _, f := range []struct{ name, value string }{{"-base-db", *baseDB}, {"-head-db", *headDB}, {"-base-step", *baseStep}, {"-head-step", *headStep}} {
@@ -759,6 +768,9 @@ func recipientsParityTo(stdout io.Writer, args []string) error {
 	}{{*baseDB, *baseStep, false}, {*headDB, *headStep, true}} {
 		step, err := readParityStep(side.dir)
 		if err != nil {
+			return err
+		}
+		if step.Refused, err = readRefusedWrites(side.dir); err != nil {
 			return err
 		}
 		u, err := withDatabase(ep.pg, side.db)

@@ -52,7 +52,7 @@ func TestReplayRecordFromReads(t *testing.T) {
 	check("idle_cores_before", rec.IdleCoresBefore, 0.1)
 	check("cores_full_rate_idle_corrected", rec.CoresFullRateIdleCorrected, (50-10)/100.0/0.5)
 	check("drain_cpu_s", rec.DrainCPUS, 2)
-	if rec.Writes[rkReply] != (replayWriteCount{3, 2, 1}) || rec.SkippedMissingDep[rkReply] != 1 || rec.Saturated {
+	if rec.Writes[rkReply] != (replayWriteCount{Planned: 3, Sent: 2, Failed: 1}) || rec.SkippedMissingDep[rkReply] != 1 || rec.Saturated {
 		t.Fatalf("writes %v skipped %v saturated %v", rec.Writes, rec.SkippedMissingDep, rec.Saturated)
 	}
 
@@ -334,7 +334,7 @@ func TestReplayTable(t *testing.T) {
 		{name: "replay-f0.1", sum: summary{Replay: &replayRecord{
 			Inputs: replayInputs{RateFactor: 0.1, ReadsPerWrite: 1, UploadShare: 0.25}, WindowS: 2340, DispatchCPUS: &cpu, CoresFullRate: &cores,
 			CoresFullRateIdleCorrected: &corrected, Saturated: true, SaturatedReasons: []string{"timeouts"},
-			Writes:      map[string]replayWriteCount{rkReply: {Planned: 10, Sent: 9, Failed: 1}, rkEdit: {Planned: 5, Sent: 5}},
+			Writes:      map[string]replayWriteCount{rkReply: {Planned: 10, Sent: 9, Failed: 1}, rkEdit: {Planned: 5, Sent: 5}, rkDaemon: {Planned: 3, Sent: 3, Refused: 2}},
 			Substitutes: replaySubstitutes{Quote: 3, Edit: 2},
 		}}},
 	}
@@ -366,7 +366,7 @@ func TestReplayTable(t *testing.T) {
 	for col, want := range map[string]string{
 		"step": "replay-f0.1", "F": "0.100", "rho": "1.00", "U": "0.25", "window s": "2,340",
 		"Dispatch CPU s": "468.0", "cores at full rate": "2.00", "idle-corrected": "1.50",
-		"saturated": "yes (timeouts)", "writes sent / planned": "14 / 15", "failures": "1", "substitutes quote / edit": "3 / 2",
+		"saturated": "yes (timeouts)", "writes sent / planned": "17 / 18", "failures": "1", "refused as today": "2", "substitutes quote / edit": "3 / 2",
 	} {
 		if got[col] != want {
 			t.Errorf("Replay column %q = %q, want %q", col, got[col], want)

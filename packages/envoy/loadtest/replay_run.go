@@ -165,6 +165,7 @@ type replayRun struct {
 
 	mu       sync.Mutex
 	writes   map[string]*replayWriteCount
+	refused  []replayRefusedWrite
 	skipped  map[string]int
 	subs     replaySubstitutes
 	edits    replayEdits
@@ -574,7 +575,7 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 	defer tr.CloseIdleConnections()
 	ac := &api{base: base, token: token, client: &http.Client{Transport: tr}}
 	var state replayActionState
-	ok := true
+	ok, refused, timedOut := true, false, false
 	hasTurn := turn != nil
 	for _, stg := range act.Stages {
 		from := int64(0)
@@ -611,7 +612,9 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 				start = from
 			}
 			tolerated := !res.ok() && r.Tolerate != 0 && res.status == r.Tolerate && res.err == nil
-			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, transport: res.err != nil,
+			refusedNow := refusedToday(act, r, res)
+			refused = refused || refusedNow
+			recs.add(reqRec{route: r.route(act.Kind), status: res.status, code: res.errorCode(), tolerated: tolerated, refused: refusedNow, transport: res.err != nil,
 				connFailure: res.connFailure, at: res.start, latency: time.Duration(res.end - start), connWait: res.connWait})
 			if !res.ok() && !tolerated {
 				ok = false
@@ -630,11 +633,16 @@ func (rr *replayRun) do(ctx context.Context, base, token string, act *replayActi
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		rr.timeouts.Add(1)
-		ok = false
+		ok, timedOut = false, true
 	}
 	if act.Write && !ok {
 		rr.mu.Lock()
-		rr.writes[act.Kind].Failed++
+		if refused && !timedOut {
+			rr.writes[act.Kind].Refused++
+			rr.refused = append(rr.refused, replayRefusedWrite{EventID: act.EventID, OffsetS: act.Offset.Seconds()})
+		} else {
+			rr.writes[act.Kind].Failed++
+		}
 		rr.mu.Unlock()
 	}
 	if !ok {
