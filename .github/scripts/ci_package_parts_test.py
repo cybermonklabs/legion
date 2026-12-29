@@ -52,6 +52,22 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
 
+    def test_scripts_and_both_plugins_with_both_go_modules(self):
+        self.assert_parts(tools=['//scripts:control'],
+                          plugins=['//packages/claude-envoy:test', '//packages/daemon:go_vet_darwin', '//packages/pi-envoy:test'],
+                          other=['//packages/envoy:go_vet_linux'])
+        packages = {'scripts', 'packages/claude-envoy', 'packages/pi-envoy', 'packages/daemon', 'packages/envoy'}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_scripts_and_dispatch_command(self):
+        self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
+                          other=['//packages/envoy/internal/dispatch/store:store_test', '//packages/envoy:go_vet_linux'])
+        for packages in [{'scripts', 'packages/envoy/cmd/dispatch-old'}, {'scripts-old', 'packages/envoy/cmd/dispatch'}]:
+            with self.subTest(packages=packages):
+                self.assertEqual(ROUTER['plan'](packages), [])
+
     def test_dispatch_api_and_cross_platform_vets(self):
         self.assert_parts(layout=LAYOUT, web=[WEB], programs=[DISPATCH],
                           vets=['//packages/envoy:code_rules_vet', '//packages/envoy:code_rules_vet_tag_sets',
