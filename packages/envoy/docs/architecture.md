@@ -2677,14 +2677,18 @@ builds that copy from the event's own row, as the first copy was built, under th
 the role topic of the copy that expired, so what the lane still holds of that copy decides nothing.
 A comment's copy carries the keys of the comment's mentions as they stand by then, and where a
 mention of the role itself was taken meanwhile, nothing is kept and the row is settled `skipped`.
+While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
+the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
+see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
+waits in the same way.
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out (`standInEnvelope`), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
 place, before the next event (`refusedAtOnce`). After the third keep (`maxRoleKeeps`) has expired, the
 outbox stops and writes one comment that names the event, the role, when the event was first kept,
-when the outbox stopped, why, and what to do (`model.UndeliveredSend`). Where the last notice carries
+when the outbox stopped, why, and what to do (`rolesend.UndeliveredSend`). Where the last notice carries
 `forward_unconfirmed`, the comment does not say that the event was not delivered: it says that Dispatch
-does not know (`model.MayHaveArrived`). The comment is on the event's issue, on the issue of the
+does not know (`rolesend.MayHaveArrived`). The comment is on the event's issue, on the issue of the
 document the event is about, or on the project document. Its author is a system actor, so it wakes
 no route and reaches no role. The outbox stops the same way, with fewer keeps, when NATS refused
 the stand-in of a keep or a forward for good too, and the comment then gives the refusal. Where the
@@ -2703,10 +2707,27 @@ no lock, and locks it for share only as its last statement before the commit, ro
 the hold is no longer its own. So a takeover of the hold either lands before that lock and makes
 the record roll back, or waits for its commit, and the new holder reads every write it made. The
 API's comment writer queues the comment's statements and sends them only as it commits
-(`api.Background.QueueSystemComment`), and they can wait there for the issue's row. The lock of the
+(`api.Background.QueueUndelivered`), and they can wait there for the issue's row. The lock of the
 hold comes after them, so the hold's renewal never waits behind a record that is itself waiting on
 an issue's lock. The pass's other writes to `outbox_role_copy_expiries` are single statements that
 check the hold themselves.
+
+A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
+that ends its attempt. Two ends count: the relay's limit with no final answer
+(`model.IntentMaxRetryAge`), and an expiry notice of the copy that was kept for it. A refusal of the
+listener stays on the delivery line alone. The comment gives the time of the post's first try
+(`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
+Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
+Dispatch does not know, whatever the last answer was. No comment is written where the post, its
+mention or its document is gone, or where another attempt of it for the role is on its way or
+arrived. One function of the API writes the comment for the relay and for the outbox
+(`queueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
+
+The comment is stored once for everybody who reads its issue or document, so it tells nothing of
+another project. A role whose name holds one is not named, nor is an event about an issue of one. For
+such a role the reason stands only where it is Dispatch's own sentence (`rolesend.Account.Own`), since
+a text of Envoy or of the listener can hold the role's name. The line in the log that goes with the
+comment has the role, the event's id and the reason.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
 role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
