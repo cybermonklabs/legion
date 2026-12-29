@@ -1,0 +1,497 @@
+package sessionpath
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const rollbackLimit = time.Second
+
+func (s Store) in(ctx context.Context, options pgx.TxOptions, fn func(pgx.Tx) (commit bool, err error)) error {
+	tx, err := s.Pool.BeginTx(ctx, options)
+	if err != nil {
+		return fmt.Errorf("sessionpath: begin: %w", err)
+	}
+	defer func() {
+		ending, cancel := context.WithTimeout(ctx, rollbackLimit)
+		defer cancel()
+		_ = tx.Rollback(ending)
+	}()
+	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
+		return fmt.Errorf("sessionpath: set the search path: %w", err)
+	}
+	commit, err := fn(tx)
+	if err != nil || !commit {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("sessionpath: commit: %w", err)
+	}
+	return nil
+}
+
+// Change makes the change that r asks for, or refuses it and changes nothing. A request whose
+// Transfer has made a change to To already gets that change again, before any refusal. A refusal
+// that ends the move is kept, and the same request gets it again whatever has changed since: a run
+// of the tool that hung before it sent its request moves no session after the move was given up.
+//
+// While a restore of the database is not finished, only the operator's two steps of it are judged,
+// FromAny and FromNone. Over a stored word that this release does not know, such a step first stores
+// the path of the session's newest change. FromAny is the operator's alone at every time.
+//
+// A change takes its time only when it holds the session's row and has its lock on the table of
+// changes. So each login that read the path before is older than that time, each login after it
+// waits, and ChangedSince waits for a change that has its time and is not written yet.
+func (s Store) Change(ctx context.Context, rules Rules, r ChangeRequest) (Changed, *ChangeRefused, error) {
+	if refused := r.refusedAlone(rules); refused != nil {
+		return Changed{}, refused, nil
+	}
+	var v verdict
+	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+		var err error
+		v, err = s.change(ctx, tx, rules, r)
+		return v.stores, err
+	})
+	if err != nil {
+		return Changed{}, nil, err
+	}
+	if v.refused != nil && v.refused.Before {
+		state, err := s.Read(ctx, r.Session)
+		if err != nil {
+			return Changed{}, nil, err
+		}
+		v.refused.Changed = state.now()
+	}
+	return v.changed, v.refused, nil
+}
+
+type verdict struct {
+	changed      Changed
+	refused      *ChangeRefused
+	stores, ends bool
+}
+
+func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
+	made, err := s.madeBefore(ctx, tx, r)
+	if err != nil {
+		return verdict{}, err
+	}
+	mended := false
+	if rules.Offer == Restoring {
+		if mended, err = s.mendAnUnknownPath(ctx, tx, r, made); err != nil {
+			return verdict{}, err
+		}
+	}
+	v, err := s.decide(ctx, tx, rules, r, made)
+	v.stores = v.stores || mended
+	return v, err
+}
+
+func (s Store) decide(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest, made *RecordedChange) (verdict, error) {
+	if made != nil {
+		path, err := s.pathNow(ctx, tx, r.Session)
+		return verdict{changed: answer(path, made)}, err
+	}
+	if r.From == FromAny && rules.Offer != Restoring {
+		return verdict{refused: invalid(`"from": "any" is taken only while the stack's setting says that a restore is not finished`)}, nil
+	}
+	if r.From == FromNone {
+		changed, stored, err := s.storeWhereNone(ctx, tx, r.Session)
+		return verdict{changed: changed, stores: stored}, err
+	}
+	if r.From != FromAny {
+		if code, err := s.refusedBefore(ctx, tx, r); code != "" || err != nil {
+			return verdict{refused: &ChangeRefused{Code: code, Before: true}}, err
+		}
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return verdict{}, fmt.Errorf("sessionpath: begin the change: %w", err)
+	}
+	v, err := s.judge(ctx, savepoint, rules, r)
+	if err != nil || !v.ends {
+		return v, err
+	}
+	if err := savepoint.Rollback(ctx); err != nil {
+		return verdict{}, fmt.Errorf("sessionpath: undo the refused change: %w", err)
+	}
+	v.stores = true
+	return v, s.keepRefusal(ctx, tx, r, v.refused.Code)
+}
+
+func (s Store) judge(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
+	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
+	if err != nil {
+		return verdict{}, err
+	}
+	newest, err := s.newestChange(ctx, tx, r.Session)
+	if err != nil {
+		return verdict{}, err
+	}
+	row, found, err := s.storedPath(ctx, tx, r.Session, "")
+	path, link := row.path, row.link
+	if err == nil && !found {
+		path, link, err = withoutARow(newest)
+	}
+	unread := errors.Is(err, ErrUnknownPath)
+	if err != nil && !(unread && r.From == FromAny) {
+		return verdict{}, err
+	}
+	stands := answer(path, newest)
+	transfer, err := s.usesOf(ctx, tx, r)
+	if err != nil {
+		return verdict{}, err
+	}
+
+	to := Path(r.To)
+	next := Change{Place: 1, Link: newLink(), Transfer: r.Transfer, From: path, To: to, At: now, FromPathEnds: now.Add(fromPathLasts)}
+	if newest != nil {
+		next.Place = newest.Place + 1
+	}
+	if r.From != FromAny {
+		if next.Place > native.JSONSequenceMax {
+			return verdict{refused: placesUsedUp()}, nil
+		}
+		if code := refusedByState(rules, r, path, row, newest, transfer); code != "" {
+			return verdict{refused: &ChangeRefused{Code: code, Changed: stands}, ends: endsTheMove(code, transfer.here)}, nil
+		}
+		changed, err := s.record(ctx, tx, r, next)
+		return verdict{changed: changed, stores: true}, err
+	}
+
+	switch {
+	case transfer.elsewhere:
+		return verdict{refused: &ChangeRefused{Code: RefusedTransferUsed, Changed: stands}}, nil
+	case r.Transfer == "" && to == Legacy && newest != nil && newest.To == Native:
+		return verdict{refused: invalid(`"from": "any" stores "legacy" without a "transfer" only where the session's newest change is not to native`)}, nil
+	case r.Transfer == "" && path == to && found:
+		return verdict{changed: Changed{Path: r.To}}, nil
+	case r.Transfer == "":
+		if path != to {
+			link = next.Link
+		}
+		return verdict{changed: Changed{Path: r.To}, stores: true}, s.setPath(ctx, tx, r.Session, to, link, now)
+	case newest != nil && r.Place <= newest.Place && !unread:
+		return verdict{changed: stands}, nil
+	}
+	next.Place, next.From, next.FromPathEnds = max(r.Place, next.Place), Legacy, now
+	if next.Place > native.JSONSequenceMax {
+		return verdict{refused: placesUsedUp()}, nil
+	}
+	if to == Legacy {
+		next.From = Native
+	}
+	changed, err := s.record(ctx, tx, r, next)
+	return verdict{changed: changed, stores: true}, err
+}
+
+func placesUsedUp() *ChangeRefused {
+	return invalid(fmt.Sprintf("the session's newest change has the highest place that a record holds, %d", native.JSONSequenceMax))
+}
+
+func answer(path Path, c *RecordedChange) Changed {
+	if c == nil {
+		return Changed{Path: word(path)}
+	}
+	return Changed{Path: word(path), Change: &c.Change, FromPathEnded: c.FromPathEnded}
+}
+
+func (s Store) madeBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (*RecordedChange, error) {
+	if r.Transfer == "" {
+		return nil, nil
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended('session-path-transfer ' || $1, 0))`, r.Transfer); err != nil {
+		return nil, fmt.Errorf("sessionpath: wait for the transfer's other request: %w", err)
+	}
+	made, err := scanChange(tx.QueryRow(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c
+		where c.session = $1 and c.transfer = $2 and c.to_path = $3`, r.Session, r.Transfer, r.To))
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("sessionpath: look for the request's change: %w", err)
+	}
+	return &made, nil
+}
+
+func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
+	restoring := rules.Offer == Restoring
+	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
+		return &ChangeRefused{Code: RefusedNotOperator}
+	}
+	if why := r.fault(); why != "" {
+		return invalid(why)
+	}
+	if restoring && !(r.Operator && (r.From == FromAny || r.From == FromNone)) {
+		return &ChangeRefused{Code: RefusedTryAgain}
+	}
+	return nil
+}
+
+func invalid(why string) *ChangeRefused { return &ChangeRefused{Code: RefusedInvalid, Why: why} }
+
+func (r ChangeRequest) fault() string {
+	move, placed := r.Transfer != "", r.Place != 0
+	switch {
+	case r.Session == "":
+		return "the request names no session"
+	case !Path(r.To).Known():
+		return `"to" is legacy or native`
+	case r.Empty:
+		return `"transfer" and "place" are left out where they have no value`
+	case move && !native.ValidTransferID(r.Transfer):
+		return `"transfer" is 32 lower-case hex characters`
+	}
+	switch r.From {
+	case string(Legacy), string(Native):
+		if !move || placed || r.From == r.To {
+			return `"from": "legacy" or "native" takes a "transfer" and the other path in "to", and no "place"`
+		}
+	case FromNone:
+		if move || placed || r.To != string(Legacy) {
+			return `"from": "none" takes "to": "legacy", and no "transfer" and no "place"`
+		}
+	case FromAny:
+		if move != placed || placed && (r.Place < 1 || r.Place > native.JSONSequenceMax) {
+			return fmt.Sprintf(`"from": "any" takes a "transfer" with a "place" from 1 to %d, or neither`, native.JSONSequenceMax)
+		}
+	default:
+		return `"from" is legacy, native, none or any`
+	}
+	return ""
+}
+
+type transferUses struct{ here, back, elsewhere bool }
+
+func endsTheMove(code string, moved bool) bool {
+	switch code {
+	case RefusedNoPath, RefusedOtherPath:
+		return true
+	case RefusedProgramTooOld, RefusedNotOffered:
+		return !moved
+	}
+	return false
+}
+
+func (s Store) refusedBefore(ctx context.Context, tx pgx.Tx, r ChangeRequest) (string, error) {
+	var code string
+	err := tx.QueryRow(ctx, `select error from `+s.table("session_path_refusals")+`
+		where session = $1 and transfer = $2`, r.Session, r.Transfer).Scan(&code)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("sessionpath: look for the move's refusal: %w", err)
+	}
+	return code, nil
+}
+
+func (s Store) keepRefusal(ctx context.Context, tx pgx.Tx, r ChangeRequest, code string) error {
+	if _, err := tx.Exec(ctx, `insert into `+s.table("session_path_refusals")+` (session, transfer, to_path, error, at, asked_by)
+		values ($1, $2, $3, $4, clock_timestamp(), $5)`, r.Session, r.Transfer, r.To, code, r.By); err != nil {
+		return fmt.Errorf("sessionpath: keep the move's refusal: %w", err)
+	}
+	return nil
+}
+
+func refusedByState(rules Rules, r ChangeRequest, path Path, row storedPath, newest *RecordedChange, transfer transferUses) string {
+	switch {
+	case path == "":
+		return RefusedNoPath
+	case path != Path(r.From):
+		return RefusedOtherPath
+	case newest != nil && newest.Transfer != r.Transfer && !newest.FromPathEnded:
+		return RefusedChangeOpen
+	case transfer.elsewhere:
+		return RefusedTransferUsed
+	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):
+		return RefusedProgramTooOld
+	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
+		return RefusedNotOffered
+	}
+	return ""
+}
+
+func (s Store) lockAndTakeTheTime(ctx context.Context, tx pgx.Tx, session string) (time.Time, error) {
+	for {
+		tag, err := tx.Exec(ctx, `select 1 from `+s.table("session_paths")+` where session = $1 for update`, session)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("sessionpath: lock the session: %w", err)
+		}
+		if tag.RowsAffected() == 1 {
+			break
+		}
+		if _, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` (session, path, link, set_at, used_at)
+			values ($1, 'legacy', '', '-infinity', '-infinity') on conflict (session) do nothing`, session); err != nil {
+			return time.Time{}, fmt.Errorf("sessionpath: lock the session: %w", err)
+		}
+	}
+	if _, err := tx.Exec(ctx, `lock table `+s.table("session_path_changes")+` in row exclusive mode`); err != nil {
+		return time.Time{}, fmt.Errorf("sessionpath: lock the changes: %w", err)
+	}
+	var now time.Time
+	if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		return time.Time{}, fmt.Errorf("sessionpath: take the change's time: %w", err)
+	}
+	return now, nil
+}
+
+func (s Store) usesOf(ctx context.Context, tx pgx.Tx, r ChangeRequest) (transferUses, error) {
+	var uses transferUses
+	if err := tx.QueryRow(ctx, `select coalesce(bool_or(session = $2), false), coalesce(bool_or(session = $2 and to_path = 'legacy'), false), coalesce(bool_or(session <> $2), false)
+		from `+s.table("session_path_changes")+` where transfer = $1`, r.Transfer, r.Session).Scan(&uses.here, &uses.back, &uses.elsewhere); err != nil {
+		return transferUses{}, fmt.Errorf("sessionpath: look for the transfer's changes: %w", err)
+	}
+	return uses, nil
+}
+
+func (s Store) setPath(ctx context.Context, tx pgx.Tx, session string, path Path, link string, at time.Time) error {
+	if _, err := tx.Exec(ctx, `update `+s.table("session_paths")+` as p set path = $2, link = $3, set_at = $4, used_at = $4,
+			holder = case when `+counts+` then p.holder end, programs = case when `+counts+` then p.programs end, actor = p.actor and `+counts+`
+		where p.session = $1`,
+		session, path, link, at); err != nil {
+		return fmt.Errorf("sessionpath: store the path: %w", err)
+	}
+	return nil
+}
+
+func (s Store) mendAnUnknownPath(ctx context.Context, tx pgx.Tx, r ChangeRequest, made *RecordedChange) (bool, error) {
+	if _, err := s.pathNow(ctx, tx, r.Session); !errors.Is(err, ErrUnknownPath) {
+		return false, err
+	}
+	now, err := s.lockAndTakeTheTime(ctx, tx, r.Session)
+	if err != nil {
+		return false, err
+	}
+	if _, err := s.pathNow(ctx, tx, r.Session); !errors.Is(err, ErrUnknownPath) {
+		return false, err
+	}
+	newest, err := s.newestChange(ctx, tx, r.Session)
+	switch {
+	case err != nil:
+		return false, err
+	case newest != nil && newest.To.Known():
+		return true, s.setPath(ctx, tx, r.Session, newest.To, newest.Link, now)
+	case made != nil:
+		return true, s.setPath(ctx, tx, r.Session, made.To, made.Link, now)
+	case r.From == FromNone:
+		return true, s.setPath(ctx, tx, r.Session, Legacy, newLink(), now)
+	}
+	return false, nil
+}
+
+func (s Store) record(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change) (Changed, error) {
+	if err := s.setPath(ctx, tx, r.Session, c.To, c.Link, c.At); err != nil {
+		return Changed{}, err
+	}
+	made := RecordedChange{Change: c}
+	if err := tx.QueryRow(ctx, `insert into `+s.table("session_path_changes")+` as c
+			(session, place, transfer, from_path, to_path, link, at, from_path_ends, changed_by)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning clock_timestamp() >= c.from_path_ends`,
+		r.Session, c.Place, c.Transfer, c.From, c.To, c.Link, c.At, c.FromPathEnds, r.By).Scan(&made.FromPathEnded); err != nil {
+		return Changed{}, fmt.Errorf("sessionpath: record the change: %w", err)
+	}
+	return answer(c.To, &made), nil
+}
+
+func (s Store) storeWhereNone(ctx context.Context, tx pgx.Tx, session string) (Changed, bool, error) {
+	tag, err := tx.Exec(ctx, `insert into `+s.table("session_paths")+` as p (session, path, link, set_at, used_at)
+		select $1, 'legacy', $2, clock_timestamp(), clock_timestamp()
+		where coalesce((select c.to_path from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place desc limit 1), 'legacy') = 'legacy'`+
+		overARowThatCountsAsNone, session, newLink())
+	if err != nil {
+		return Changed{}, false, fmt.Errorf("sessionpath: store the path of a session without one: %w", err)
+	}
+	path, err := s.pathNow(ctx, tx, session)
+	return Changed{Path: word(path)}, tag.RowsAffected() == 1, err
+}
+
+// Read answers a session's stored path, what its program can run, and each of its changes.
+func (s Store) Read(ctx context.Context, session string) (State, error) {
+	var state State
+	err := s.in(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (bool, error) {
+		row, found, err := s.storedPath(ctx, tx, session, "")
+		if err != nil && !errors.Is(err, ErrUnknownPath) {
+			return false, err
+		}
+		rows, err := tx.Query(ctx, `select `+changeColumns+` from `+s.table("session_path_changes")+` c where c.session = $1 order by c.place`, session)
+		if err != nil {
+			return false, fmt.Errorf("sessionpath: read the changes: %w", err)
+		}
+		changes, err := pgx.AppendRows([]RecordedChange(nil), rows, func(row pgx.CollectableRow) (RecordedChange, error) { return scanChange(row) })
+		if err != nil {
+			return false, fmt.Errorf("sessionpath: read the changes: %w", err)
+		}
+		path := row.path
+		if !found && len(changes) > 0 {
+			path, _, _ = withoutARow(&changes[len(changes)-1])
+		}
+		state = State{Path: word(path), Programs: canRun(row.actor, row.programs), Changes: changes}
+		return true, nil
+	})
+	if err != nil {
+		return State{}, err
+	}
+	return state, nil
+}
+
+// ChangedSince answers at most limit sessions after the session named after, in the order of their
+// names, that have a change at or after since, each with its newest change and its path now. next is
+// the last of them where more follow, and "" at the end. It waits up to 2 seconds for each change
+// that has its time and is not committed: a wait that runs out is an error, since a page without
+// that change would lose it.
+func (s Store) ChangedSince(ctx context.Context, since time.Time, after string, limit int) (page []SessionChange, next string, err error) {
+	if limit < 1 {
+		return nil, "", fmt.Errorf("sessionpath: a page of %d sessions", limit)
+	}
+	changes := s.table("session_path_changes")
+	err = s.in(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (bool, error) {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+			return false, fmt.Errorf("sessionpath: bound the wait for open changes: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `lock table `+changes+` in share mode`); err != nil {
+			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
+		}
+		rows, err := tx.Query(ctx, `with changed as (
+				select distinct c.session from `+changes+` c where c.at >= $1 and c.session > $2 order by c.session limit $3
+			)
+			select changed.session, coalesce(p.path, ''), `+changeColumns+`
+			from changed
+			cross join lateral (select * from `+changes+` c where c.session = changed.session order by c.place desc limit 1) c
+			left join `+s.table("session_paths")+` p on p.session = changed.session and `+counts+`
+			order by changed.session`, since, after, limit+1)
+		if err != nil {
+			return false, fmt.Errorf("sessionpath: read the changed sessions: %w", err)
+		}
+		page, err = pgx.CollectRows(rows, scanSessionChange)
+		if err != nil {
+			return false, fmt.Errorf("sessionpath: read the changed sessions: %w", err)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(page) > limit {
+		page = page[:limit]
+		next = page[limit-1].Session
+	}
+	return page, next, nil
+}
+
+func scanSessionChange(row pgx.CollectableRow) (SessionChange, error) {
+	var session string
+	var path Path
+	newest, err := scanChange(row, &session, &path)
+	if err != nil {
+		return SessionChange{}, err
+	}
+	if path == "" {
+		path, _, _ = withoutARow(&newest)
+	}
+	return SessionChange{Session: session, Changed: answer(path, &newest)}, nil
+}

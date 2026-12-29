@@ -93,6 +93,8 @@ func TestTheWireCorpusHoldsThisClient(t *testing.T) {
 				Scope:                exchange.Form["scope"],
 				AsOf:                 exchange.Form[oauthwire.FormAsOf],
 				ApproveRequest:       exchange.Form[oauthwire.FormApprove] == "true",
+				Paths:                strings.Fields(exchange.Form["envoy_paths"]),
+				Replaces:             strings.Fields(exchange.Form["envoy_replaces"]),
 			})
 			if err != nil {
 				t.Fatalf("New: %v", err)
@@ -331,6 +333,12 @@ func tokenAsCorpus(token *Token) map[string]any {
 	}
 	if token.Scope != "" {
 		read["scope"] = token.Scope
+	}
+	if token.Path != "" {
+		read["envoy_path"] = token.Path
+	}
+	if token.PathProblem != "" {
+		read["envoy_path_problem"] = token.PathProblem
 	}
 	if request := token.ApproveRequest; request != nil {
 		fields := map[string]any{"state": request.State}

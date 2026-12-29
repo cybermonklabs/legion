@@ -76,6 +76,7 @@ go_test(
         "issuer_ended_test.go",
         "lifetimebound_test.go",
         "machine_identities_test.go",
+        "mailpath_test.go",
         "membership_held_test.go",
         "metadata_printed_test.go",
         "pool_printed_test.go",

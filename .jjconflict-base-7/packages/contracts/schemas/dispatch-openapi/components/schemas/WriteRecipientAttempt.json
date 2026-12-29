@@ -1,0 +1,34 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "delivery": {
+      "type": "string"
+    },
+    "item_id": {
+      "type": "string"
+    },
+    "kept": {
+      "type": "boolean"
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "item_id",
+    "target",
+    "state",
+    "kept",
+    "attempt",
+    "delivery"
+  ],
+  "type": "object"
+}
