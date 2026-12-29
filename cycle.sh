@@ -44,12 +44,12 @@ stage() { local s=$1; case " $WANT " in *" $s "*) ;; *) return 0;; esac; [ -e $(
   touch $(mark $s); echo "NAMED STAGE $s of $T is done $(date -u +%T)"; rc=$was; }
 R=Z_REPLAY=$RP
 do_trees() { true; }
-ready() { local mt mb was; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
+ready() { local mt mb was ph; git fetch -q --no-tags $URL refs/heads/main && mt=$(git rev-parse FETCH_HEAD); git fetch -q --no-tags $URL $H; mb=$(git merge-base $mt $H) || return 1; B=$M; git merge-base --is-ancestor $mb $M || B=$mb
   local landed=$(git log --first-parent --format='%H %s' $M..$mt 2>/dev/null | grep -F '(#15601)' | tail -1 | cut -c1-40); if [ -n "$landed" ] && git merge-base --is-ancestor $landed $B; then B=$(git rev-parse $landed^); echo "NAMED REFERENCE: #15601 is on main as $landed, so answers are compared with the last main before it"; fi
   echo "NAMED ROUND $T, fixture $F: head $H of $BRANCH, which holds main at $mb; answers are compared with main $B; kit $KITSHA; $(date -u +%T)"
-  was=$(cat $S/base 2>/dev/null || echo $M); if [ "$was" != "$B" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo $B > $S/base || return 1; fi; migrate base || return 1
-  [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" ] || { tree rank $H && echo "$H $B $(sha256sum < $L/probe/z_tester_serve_test.go)" > $S/tree-rank || return 1; }; migrate rank || return 1
-  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B" ] || { tree par $P && echo "$P $B" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
+  ph=$(cat $L/probe/*.go | sha256sum | cut -c1-12); was=$(cat $S/base 2>/dev/null); if [ "$was" != "$B $ph" ] || [ ! -e /work/tmp/bins/exact.test ]; then tree base $B && tree exact $B && echo "$B $ph" > $S/base || return 1; fi; migrate base || return 1
+  [ "$(cat $S/tree-rank 2>/dev/null)" = "$H $B $ph" ] || { tree rank $H && echo "$H $B $ph" > $S/tree-rank || return 1; }; migrate rank || return 1
+  if [ -n "$P" ]; then git fetch -q --no-tags $URL $P; [ "$(cat $S/tree-par 2>/dev/null)" = "$P $B $ph" ] || { tree par $P && echo "$P $B $ph" > $S/tree-par || P=; }; fi; [ -z "$P" ] || migrate par || P=
   q z_kept_$N -c "select 'NAMED DATABASE $N: ' || (select count(*) from public.events) || ' events, ' || (select count(*) from public.embeddings) || ' windows, ' || pg_size_pretty(pg_database_size(current_database())) || ', PostgreSQL ' || current_setting('server_version') || ', shared_buffers ' || current_setting('shared_buffers') || ', random_page_cost ' || current_setting('random_page_cost') || ', workers per gather ' || current_setting('max_parallel_workers_per_gather')"; }
 tally() { local name=$1; serve rank rank 18203 Z_REPLAY=$2 || return 1; python3 $L/replay.py count $2 $O/$name.jsonl rank=18203 > $O/$name.txt 2>&1; local c=$?; down; grep -av '^COUNT' $O/$name.txt | say "$name"; [ $c = 0 ] || [ $c = 3 ] || return 1; return $c; }
 queries() { local name=$1; shift; run $name base TestTesterReplayBuild Z_DB=z_kept_$N Z_MIX=$MIX Z_PRODUCTION_SPAN_DAYS=74 Z_POSTINGS=/work/tmp/postings-$N Z_RAISE=$Z_RAISE "$@" > /dev/null; local c=$?
@@ -60,7 +60,7 @@ do_load() { local try c; export Z_RAISE=$O/raise-$N-f$F.json; [ $F != 0 ] || { e
     [ -s $O/replay-$N.json ] || { Z_RAISE=/none queries $T-first Z_REPLAY=$O/replay-$N.json || return 1; }
     tally $T-before $O/replay-$N.json; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/replay-$N.json $O/unplanted-$N.json; cp $O/$T-before.jsonl $O/$T-tally.jsonl; cp $O/unplanted-$N.json $RP; rm -f $O/planted-$N-f$F.json $Z_RAISE
     for try in $(seq ${TRIES:-6}); do
-      python3 $L/plant.py "$(dsn)" $RP $O/$T-tally.jsonl $O/planted-$N-f$F.json 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
+      python3 $L/plant.py "$(dsn)" $RP $O/$T-tally.jsonl $O/planted-$N-f$F.json $F 2>&1 | say $T-plant$try; c=${PIPESTATUS[0]}; [ $c = 0 ] || [ $c = 3 ] || return 1
       queries $T-queries$try Z_REPLAY=$RP Z_PLANTED=$O/planted-$N-f$F.json || return 1
       tally $T-tally$try $RP; c=$?; [ $c = 0 ] || [ $c = 3 ] || return 1; cp $O/$T-tally$try.jsonl $O/$T-tally.jsonl; cp $O/$T-tally$try.txt $O/$T-tally.txt; [ $c = 0 ] && break; done
     q z_kept_$N -c 'vacuum analyze public.events' -c 'vacuum analyze public.comments' -c 'vacuum analyze public.messages' -c 'vacuum analyze public.asks' > /dev/null; echo $F > $S/fixture

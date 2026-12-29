@@ -1,4 +1,4 @@
-"""plant.py <dsn> <replay.json> <count.jsonl> <planted.json>: gives each search the number of word matches that production's had.
+"""plant.py <dsn> <replay.json> <count.jsonl> <planted.json> <number of the fixture>: gives each search the number of word matches that production's had.
 The generated texts have no rare words, so a short search matches thousands of them. A search that matches more than half
 as much again as its row wants, or less than it, gets a word of its own in place of its last one, or of its last ones where
 too few texts hold the others. That word is added to the match vectors of as many texts as the row wants, chosen by chance
@@ -32,7 +32,7 @@ for (query, project, kinds, want, mode), some in groups.items():
         for r in some: state[r['n']] = dict(query=query, found=min(have), word=None)
         kept += 1; continue
     if held and not extra: continue
-    word = held or f"qz{int(some[0]['n']):04d}"; words = [w for w in query.split() if w != 'OR']; common = [w for w in words[:-1] if w != word] if ' OR ' not in query else []
+    word = held or f"q{int(sys.argv[5])}z{int(some[0]['n']):04d}"; words = [w for w in query.split() if w != 'OR']; common = [w for w in words[:-1] if w != word] if ' OR ' not in query else []
     if not held:
         while common and int(sql(f"select count(*) from ({texts(some, ' '.join(dict.fromkeys(common)), None)}) t")[0][0]) < want: common.pop()
         query = ' '.join(common + [word] * (len(words) - len(common)))
