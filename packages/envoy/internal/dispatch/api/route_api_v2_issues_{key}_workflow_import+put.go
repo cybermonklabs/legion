@@ -93,7 +93,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 			return errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}
 	}
-	return assertPlanDependencyGraph(ctx, tx, &candidate)
+	return assertPlanDependencyGraph(ctx, tx, caller, &candidate)
 }
 
 func (s *server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) error {

@@ -627,6 +627,56 @@ func TestPlanDependencyCyclesWithParentWrites(t *testing.T) {
 	}
 }
 
+func TestAPlanCycleThroughHiddenWorkIsRefusedWithoutItsLength(t *testing.T) {
+	useQualifiedPlanWriter(t)
+	tour := newRouteTour(t)
+	activateQualifiedNeedFixture(t, tour.database)
+	writer := newDependencyPlanIssue(t, tour, "work")
+	var hidden []dependencyPlanIssue
+	// behind answers a visible issue whose work needs the writer's through the given number of issues.
+	behind := func(steps int) dependencyPlanIssue {
+		next := writer
+		for i := 0; i <= steps; i++ {
+			step := newDependencyPlanIssue(t, tour, "work")
+			wantStatus(t, "need the next issue's work", tour.serve(step.selection(t, uuid.NewString(), 2,
+				graphTask("work", next.need("work")))), http.StatusOK)
+			if i < steps {
+				hidden = append(hidden, step)
+			}
+			next = step
+		}
+		return next
+	}
+	throughOne, throughThree := behind(1), behind(3)
+	refusal := func(through dependencyPlanIssue) string {
+		t.Helper()
+		return decodeBody[struct {
+			Error string `json:"error"`
+		}](t, wantStatus(t, "close the cycle", tour.serve(writer.selection(t, uuid.NewString(), 2,
+			graphTask("work", through.need("work")))), http.StatusBadRequest)).Error
+	}
+	const unnamed = "another issue's dependency"
+	for _, visible := range []struct {
+		through dependencyPlanIssue
+		unnamed int
+	}{{throughOne, 1}, {throughThree, 3}} {
+		text := refusal(visible.through)
+		if !strings.HasPrefix(text, "would create a dependency cycle: ") || !strings.Contains(text, visible.through.need("work")) ||
+			strings.Count(text, unnamed) != visible.unnamed {
+			t.Fatalf("a writer who sees every step got %q, want the path with %d steps that the plan does not name", text, visible.unnamed)
+		}
+	}
+	for _, step := range hidden {
+		makeSightProjectPrivate(t, tour, legionProjectOf(step.issue.Key))
+	}
+	for _, through := range []dependencyPlanIssue{throughOne, throughThree} {
+		if text := refusal(through); text != "would create a dependency cycle" {
+			t.Errorf("a cycle through hidden work was refused with %q, want no path and no count", text)
+		}
+	}
+	writer.assertSelected(t, writer.plan)
+}
+
 func TestPlanDependencyMergeChangesWholeIssueMilestone(t *testing.T) {
 	useQualifiedPlanWriter(t)
 	tour := newRouteTour(t)

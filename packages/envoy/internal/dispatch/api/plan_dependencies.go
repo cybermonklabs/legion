@@ -21,14 +21,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, previous, candidate *workflowstore.Plan) error {
-	plans := map[string]*workflowstore.Plan{candidate.Issue: candidate}
+func planIssueVisibility(ctx context.Context, q queryer, caller string) func(issue string) (bool, error) {
 	seen := referenceSeen(ctx)
 	credential := listedCredential(ctx, caller)
-	visible := func(issue string) (bool, error) {
-		project, private, err := issueProject(ctx, tx, issue)
+	return func(issue string) (bool, error) {
+		project, private, err := issueProject(ctx, q, issue)
 		return project != "" && seen(project) && (caller == "" || access.CredentialCovers(credential, project, private)), err
 	}
+}
+
+func preparePlanDependencies(ctx context.Context, tx pgx.Tx, caller string, previous, candidate *workflowstore.Plan) error {
+	plans := map[string]*workflowstore.Plan{candidate.Issue: candidate}
+	visible := planIssueVisibility(ctx, tx, caller)
 	children := make(map[string]bool)
 	for i := range candidate.Tasks {
 		task := &candidate.Tasks[i]
@@ -203,10 +207,21 @@ func resolvePlanNeed(ctx context.Context, tx pgx.Tx, plans map[string]*workflows
 	return workflowstore.TaskNeed{}, notFound
 }
 
-func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
+func assertPlanDependencyGraph(ctx context.Context, tx pgx.Tx, caller string, plan *workflowstore.Plan) error {
 	cycle, err := workflowstore.NewDependencyGraph(tx).PlanCycle(ctx, plan)
 	if err != nil || len(cycle) == 0 {
 		return err
+	}
+	visible := planIssueVisibility(ctx, tx, caller)
+	for _, node := range cycle {
+		shown, err := visible(node.Issue)
+		if err != nil {
+			return err
+		}
+		if !shown {
+			// A path would tell the writer how many hidden steps it has.
+			return errorf(apicode.PlanInput, "would create a dependency cycle")
+		}
 	}
 	named := make(map[[2]string]string)
 	for _, task := range plan.Tasks {
