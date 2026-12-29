@@ -47,6 +47,17 @@ func (c StagingConfig) reports(name string) bool {
 	return c.ReportJob != "" && name == c.ReportJob
 }
 
+// reportJobs counts the jobs of the run that carry the configured report job's name.
+func (c StagingConfig) reportJobs(jobs []RunJob) int {
+	n := 0
+	for _, job := range jobs {
+		if c.reports(job.Name) {
+			n++
+		}
+	}
+	return n
+}
+
 // failedOnlyInReport reports whether the report job is the only job of the run that did not pass,
 // while the rest of the run is a green run of the staging's own head. The report job's failure
 // says nothing about the group's own tests, so the staging lands on the verdict job's result and
@@ -57,6 +68,11 @@ func (c StagingConfig) reports(name string) bool {
 // failure beside it.
 func (c StagingConfig) failedOnlyInReport(jobs []RunJob, head string) bool {
 	if c.ReportJob == "" {
+		return false
+	}
+	if c.reportJobs(jobs) != 1 {
+		// Two jobs of the configured name are no publisher: one of them may run tests of the
+		// group, and nothing tells them apart.
 		return false
 	}
 	report := false

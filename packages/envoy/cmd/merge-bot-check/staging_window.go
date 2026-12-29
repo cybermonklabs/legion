@@ -557,17 +557,25 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		var besideRed, besideFailed, cancelled, exemptCancelled *job
 		// The report job publishes the run's results and runs no test of the group, so a run that
 		// failed in that job alone lands the staging (mergebot.StagingConfig.failedOnlyInReport).
-		var reportRed, otherRed *job
+		var reportRed, otherRed, reportUnread *job
+		reportNamed := 0
 		timedOut := false
 		for i := range r.Jobs {
 			j := &r.Jobs[i]
 			conclusion := cievidence.Conclusion(j.Conclusion)
 			exempt := actions.ExemptJob != "" && j.Name == actions.ExemptJob
+			if actions.ReportJob != "" && j.Name == actions.ReportJob {
+				reportNamed++
+			}
 			if conclusion.Class() != cievidence.ClassPass && conclusion.Class() != cievidence.ClassNoResult {
-				if actions.ReportJob != "" && j.Name == actions.ReportJob {
-					reportRed = cmp.Or(reportRed, j)
-				} else {
+				switch {
+				case actions.ReportJob == "" || j.Name != actions.ReportJob:
 					otherRed = cmp.Or(otherRed, j)
+				case j.Status == "completed" && j.Conclusion != "":
+					reportRed = cmp.Or(reportRed, j)
+				default:
+					// A publisher still running, or with no conclusion read, ends no run.
+					reportUnread = cmp.Or(reportUnread, j)
 				}
 			}
 			switch {
@@ -599,7 +607,9 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 		// ci passed, the report job did not, and no other job gives a verdict: the staging lands.
 		// Where ci did not pass, the bot has no verdict to land on and leaves the run incomplete,
 		// so this reading does not apply.
-		reportAlone := reportRed != nil && otherRed == nil && ended && class == cievidence.ClassPass
+		reportAlone := reportRed != nil && otherRed == nil && reportUnread == nil && reportNamed == 1 &&
+			ended && class == cievidence.ClassPass
+		lands := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingLands
 		switch {
 		case passed && class != cievidence.ClassPass:
 			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, not success", s.ID, s.Verdict, id, ci.Name, concluded)
@@ -609,7 +619,13 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 			out.fail("the journal records staging %s's verdict %s, but run %d concluded %s, not success", s.ID, s.Verdict, id, run)
 		case passed && exemptCancelled != nil:
 			out.unread("the journal records staging %s's verdict %s, and run %d's exempt job %s was cancelled; a timeout of that job makes the run red, and the record holds no check-run annotations to show one", s.ID, s.Verdict, id, exemptCancelled.Name)
-		case reportAlone && mergebot.StagingVerdict(s.Verdict) != mergebot.StagingLands:
+		case lands && class == cievidence.ClassNoResult:
+			// A run whose ci gave no result gave no verdict either: the bot leaves it incomplete
+			// and lands nothing. A failed ci can still land on a cause that names no member.
+			out.fail("the journal records staging %s's verdict %s, but run %d's %s job concluded %s, so the run gave no verdict to land on", s.ID, s.Verdict, id, ci.Name, concluded)
+		case reportUnread != nil && lands:
+			out.unread("the journal records staging %s's verdict %s, and run %d's report job %s records no conclusion, so whether it failed is unread", s.ID, s.Verdict, id, reportUnread.Name)
+		case reportAlone && !lands:
 			out.fail("the journal records staging %s's verdict %s, but run %d failed in its report job %s alone, which lands the staging on %s's own result",
 				s.ID, s.Verdict, id, reportRed.Name, ci.Name)
 		case reportAlone:

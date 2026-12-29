@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -83,9 +84,17 @@ func (target requiredSetTarget) checkPullRequestWorkflow(out *result, top eviden
 		out.fail("%s has a push trigger, but under the profile %s it has none", target.Workflow, profile)
 	}
 	jobs := top.Field("jobs")
+	reportNamed := 0
 	for _, job := range jobs.Keys() {
 		fields := jobs.Field(job)
 		if job != contracts.CIJob {
+			if name := fields.Field("name").OptionalText(); target.ReportJob != "" && cmp.Or(name, job) == target.ReportJob {
+				reportNamed++
+				if reportNamed == 2 {
+					out.fail("%s has two jobs GitHub lists as %q; a staging push's run lists that job once, and nothing tells two of them apart",
+						target.Workflow, target.ReportJob)
+				}
+			}
 			// A staging push's run lists ci, and the one configured job beside it, and no other
 			// job, since GitHub lists a job its condition skips too. GitHub lists a job under its
 			// display name, or its key where it has none, and one job of a matrix for each entry.
@@ -299,7 +308,7 @@ func branchFilterStarts(list []string) bool {
 	starts, uneven := false, false
 	for _, pattern := range list {
 		exclude := strings.HasPrefix(pattern, "!")
-		all, some, read := branchPatternCovers(strings.TrimPrefix(pattern, "!"))
+		all, _, read := branchPatternCovers(strings.TrimPrefix(pattern, "!"))
 		if !read {
 			// The pattern holds a character this check does not read. An exclusion of it may take
 			// the staging pushes; a pattern that is no exclusion gives back no certainty.
@@ -311,7 +320,9 @@ func branchFilterStarts(list []string) bool {
 		switch {
 		case all:
 			starts, uneven = !exclude, false
-		case some && exclude:
+		case exclude && touchesStagingRefs(strings.TrimPrefix(pattern, "!")):
+			// The exclusion can take back refs under the staging prefix, whether or not the
+			// examples show one. Only an exclusion of refs that cannot be a staging push passes.
 			uneven = true
 		}
 	}
@@ -339,6 +350,20 @@ func branchPatternCovers(pattern string) (all, some, read bool) {
 	}
 	return all, some, true
 }
+
+// touchesStagingRefs reports whether a branch pattern can match a ref under the staging prefix.
+// The literal start of the pattern, up to its first wildcard or character class, decides: a start
+// that neither is part of the prefix nor begins with it matches no staging push.
+func touchesStagingRefs(pattern string) bool {
+	literal := pattern
+	if i := strings.IndexAny(pattern, "*?+["); i >= 0 {
+		literal = pattern[:i]
+	}
+	return strings.HasPrefix(stagingRefPrefix, literal) || strings.HasPrefix(literal, stagingRefPrefix)
+}
+
+// stagingRefPrefix is where the merge bot pushes every staging.
+const stagingRefPrefix = "automation/merge-bot/"
 
 // plainCharacterClass matches a character class of letters, digits and ranges of them, which a
 // regular expression reads as GitHub's filter pattern does.
