@@ -387,7 +387,11 @@ type GetSkillRoute = (
 async function withSkillRoutes(
   run: (get: GetSkillRoute) => Promise<void>,
   transcriptCoverage?: CoverageRecord,
-  options: { oldestSessionAt?: number; refreshOnAncestor?: boolean } = {}
+  options: {
+    oldestSessionAt?: number;
+    refreshOnAncestor?: boolean;
+    hostLoadTimesOut?: boolean;
+  } = {}
 ) {
   const from = options.oldestSessionAt === undefined ? target.from : options.oldestSessionAt - 1;
   const startedAt = options.oldestSessionAt ?? start + 1;
@@ -480,6 +484,8 @@ async function withSkillRoutes(
     const cut = { ...target, from };
     const { id } = await model.refresh(sources, cut, new AbortController().signal);
     const store: StoreReader = async function* (sql, params, decode, signal) {
+      if (options.hostLoadTimesOut && sql.includes("transcripts.load_starts"))
+        throw new StoreResponseError(408, 159);
       yield* routeStore(sql, params, decode, signal);
       if (options.refreshOnAncestor && params.child && params.session === undefined)
         await model.refresh(sources, { ...cut, observedAt: cut.observedAt + 1 }, signal);
@@ -1064,6 +1070,31 @@ test.each(["skills", "skill-subagents"])(
         expect(await response.json()).toMatchObject({ subagents: [], total: 0, next: null });
       }
     });
+  }
+);
+
+test.each(["skills", "skill-subagents"])(
+  "%s refuses a direct experiment request on the wrong host before reading the store",
+  async (route) => {
+    await withSkillRoutes(
+      async (get) => {
+        const experiment = { experiment: "trial" };
+        const selected = await get(route, "quiet-experiment", experiment);
+        expect(selected.status).toBe(503);
+        expect(await selected.json()).toMatchObject({ error: { code: "skills_timeout" } });
+
+        const wrongHost = await get(route, "quiet-experiment", {
+          ...experiment,
+          host: "other-host",
+        });
+        expect(wrongHost.status).toBe(404);
+        expect(await wrongHost.json()).toEqual({
+          error: { code: "session_not_in_scope", message: expect.stringMatching(/\S/) },
+        });
+      },
+      undefined,
+      { hostLoadTimesOut: true }
+    );
   }
 );
 

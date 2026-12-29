@@ -187,7 +187,10 @@ function skillsRoute(
         (selection) => {
           const read = new TimelineRead(model, selection);
           read.checkIssue(target.issue);
-          const selectedRole = mappedSessionRole(read, target.issue, target.host, target.session);
+          const selectedRole =
+            !isIssue && !parent
+              ? read.checkSession(target.issue, target.host, target.session)
+              : mappedSessionRole(read, target.issue, target.host, target.session);
           const mapped = selectedRole !== undefined;
           const hostCoverage = subagents
             ? model.db

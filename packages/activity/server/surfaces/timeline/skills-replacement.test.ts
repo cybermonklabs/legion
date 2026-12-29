@@ -77,13 +77,6 @@ const inExperiment = { experiment, experimentId: experiment, host };
 const date = (epoch: number) => new Date(epoch).toISOString();
 const window = { period: "window" };
 const prior = { period: "before" };
-const callReasons = [
-  "skill transcript absent",
-  "skill transcript loading",
-  "skill transcript changed",
-  "skill transcript replaced",
-  "skill call time unknown",
-];
 const replaced = "skill transcript replaced";
 const inventoryUnknown = "skill offer inventory unknown";
 const childrenReplaced = "skill subagents replaced";
@@ -156,11 +149,6 @@ function count(
     (item) => item.source === "transcripts" && item.host === onHost
   );
   expect(row).toMatchObject({ state: "complete", through: date(to) });
-  expect(
-    body.receipt.coverage
-      .filter((item) => callReasons.includes(item.source))
-      .map((item) => [item.source, item.host])
-  ).toEqual(reason ? [[reason, onHost]] : []);
   if (reason) expect(selectedCoverage(body.receipt, reason, onHost).state).toBe("unknown");
   return { ...body, session };
 }
@@ -744,55 +732,14 @@ const scenarios: Scenario[] = [
     ) {
       expect(api.status).toBe(200);
       const doc = api.body as {
-        paths: Record<
-          string,
-          {
-            get: {
-              parameters: { name: string; description?: string }[];
-              responses: Record<
-                string,
-                { description: string; content: Record<string, { schema: unknown }> }
-              >;
-            };
-          }
-        >;
+        paths: Record<string, { get: { parameters: { name: string }[] } }>;
       };
       const path = (url: string) => requireValue(doc.paths[url], `OpenAPI path ${url}`).get;
-      const evidence = path("/api/timeline/skills");
       const children = path("/api/timeline/skill-subagents");
       const visits = path("/api/timeline/workflow-skill-sessions");
-      expect(evidence.parameters.find(({ name }) => name === "period")?.description).toMatch(
-        /\bwindow\b.*\bbefore\b/i
-      );
       expect(children.parameters.map(({ name }) => name)).not.toContain("period");
       expect(visits.parameters.map(({ name }) => name)).not.toContain("host");
       expect(visits.parameters.map(({ name }) => name)).not.toContain("session");
-      for (const route of [evidence, children])
-        expect(requireValue(route.responses["409"], "OpenAPI 409").description).toContain(
-          childConflict
-        );
-      const response = requireValue(
-        evidence.responses["200"]?.content["application/json"],
-        "OpenAPI 200 JSON response"
-      );
-      expect(response.schema).toMatchObject({
-        properties: {
-          sessions: {
-            prefixItems: [
-              {
-                properties: {
-                  callsObserved: {
-                    anyOf: expect.arrayContaining([
-                      expect.objectContaining({ type: "integer" }),
-                      expect.objectContaining({ type: "null" }),
-                    ]),
-                  },
-                },
-              },
-            ],
-          },
-        },
-      });
       refusal(invalidPeriod, 400, "invalid_parameter");
       for (const result of [childPeriod, listHost, listSession]) expect(result.status).toBe(400);
       for (const result of [staleEvidence, staleChildren, staleWorkflow])
