@@ -1109,7 +1109,7 @@ func TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands(t *testing.T) {
 	read(0)
 	state.mu.Unlock()
 	paused := pausedCommitTx{Tx: tx, before: func() { tryRead(1) }, after: func() { tryRead(2) }}
-	if err := service.commitConsuming(ctx, paused, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
+	if err := service.commitConsuming(ctx, paused.Commit, []roomCapture{{room: artifactID, capture: capture}}, nil); err != nil {
 		t.Fatalf("commit the version: %v", err)
 	}
 	state.mu.Lock()
@@ -1162,7 +1162,7 @@ func reopenTestIssue(t *testing.T, service *Service) {
 		if _, err := tx.Exec(ctx, `update issues set closed_at = null where key = 'DOC-1'`); err != nil {
 			return fmt.Errorf("clear the issue's closed_at: %w", err)
 		}
-		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
+		if err := service.MarkReopenOwedAskDocuments(ctx, "DOC-1", nil); err != nil {
 			return err
 		}
 		versions, err := service.ClosedIssueVersions(ctx, "DOC-1")

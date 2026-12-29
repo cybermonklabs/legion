@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -20,7 +20,7 @@ func restrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
 	return viewer, carried && !viewer.Open
 }
 
-const projectNamedPeopleSQL = `
+var projectNamedPeopleSQL = `
 with project_issues as (
 	select key, assignee from public.issues where project_key = $1
 ), project_documents as (
@@ -30,14 +30,12 @@ with project_issues as (
 	select id, issue_key, created_by from public.artifacts
 	where project_key = $1 and issue_key is null and session_id is null
 ), project_asks as (
-	select a.id, a.asked_of, a.asked_of_by, ` + inboxsql.AskedOfPersonExpression + ` as waiting_on_person
-	from project_issues i join public.asks a on a.issue_key = i.key
+	select a.id, a.asked_of, a.asked_of_by, ` + askrows.AskedOfPersonExpression + ` as person
+	from project_issues i join ` + askrows.Now(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.AskedOf, askrows.AskedOfBy)) + ` a on a.issue_key = i.key
 	join public.projects p on p.key = $1
 	union all
-	select a.id, a.asked_of, a.asked_of_by, ` + inboxsql.AskedOfPersonExpression + `
-	from project_documents d join public.asks a on a.artifact_id = d.id
-	left join project_issues i on i.key = a.issue_key
-	join public.projects p on p.key = $1
+	select a.id, a.asked_of, a.asked_of_by, a.person
+	from project_documents d join ` + askrows.Now(askrows.Judged(askrows.ID, askrows.ArtifactID, askrows.AskedOf, askrows.AskedOfBy, askrows.Person)) + ` a on a.artifact_id = d.id
 ), item_events as (
 	select e.actor, e.type, e.payload->>'assignee' as assignee, e.payload->>'asked_of' as asked_of,
 		e.payload->>'asked_of_by' as asked_of_by
@@ -62,7 +60,7 @@ with project_issues as (
 	select assignee from project_issues
 	union all
 	select recipient.email from project_asks a
-	cross join lateral (values (a.asked_of), (a.asked_of_by), (a.waiting_on_person)) as recipient(email)
+	cross join lateral (values (a.asked_of), (a.asked_of_by), (a.person)) as recipient(email)
 	union all
 	select assignee from item_events where type like 'issue.%'
 	union all
@@ -82,7 +80,7 @@ select distinct p.email from named join public.people p on p.email = named.email
 where $3::text[] is null or p.email = any($3)`
 
 func projectNamedPeople(ctx context.Context, q queryer, viewer model.Viewer, project string, candidates []string) ([]string, error) {
-	if project != "" && !viewerReads(viewer, project) {
+	if project != "" && !viewer.Reads(project) {
 		project = ""
 	}
 	rows, err := q.Query(ctx, projectNamedPeopleSQL, project, viewer.Person, candidates)

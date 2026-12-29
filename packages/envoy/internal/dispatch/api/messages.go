@@ -18,16 +18,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
@@ -105,8 +109,8 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusCreated, withAdvice(issueMessageResponse{
-		shapedMessage: newShapedMessage(message, wantsDisplayTrees(r)), People: people,
+	WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(issueMessageResponse{
+		shapedMessage: newShapedMessage(message, texttrees.Wanted(r)), People: people,
 	}, advice))
 }
 
@@ -161,7 +165,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	}
 	noteAgentSend(r.Context(), &message)
 	accesslog.NoteDirectMessage(r.Context(), message.ID, messageInput.liveView)
-	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusCreated, newShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func noteAgentSend(ctx context.Context, message *model.Message) {
@@ -218,7 +222,7 @@ func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 		return
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
-	WriteJSON(w, http.StatusCreated, newShapedMessage(message, wantsDisplayTrees(r)))
+	WriteJSON(w, http.StatusCreated, newShapedMessage(message, texttrees.Wanted(r)))
 }
 
 func (s *server) replayIssueMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, stored []byte) {
@@ -275,7 +279,7 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeRefreshed(w, r, status, stored, newShapedMessage(reply, wantsDisplayTrees(r)))
+	s.writeRefreshed(w, r, status, stored, newShapedMessage(reply, texttrees.Wanted(r)))
 }
 
 func planMessageNode(
@@ -317,7 +321,7 @@ func (s *server) createStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
-) (model.Message, *writeAdvice, error) {
+) (model.Message, *displaymodel.WriteAdvice, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -379,7 +383,7 @@ func (s *server) createStoredMessage(
 		eventType = "message.answered"
 	}
 	var logins *events.Logins
-	var advice *writeAdvice
+	var advice *displaymodel.WriteAdvice
 	root := parent.RootID
 	if issueKey != nil {
 		root, err = messageThreadRoot(ctx, tx, messageID, input.InReplyTo)
@@ -405,7 +409,7 @@ func (s *server) createStoredMessage(
 	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
-	var indexWrite docs.WriteStep
+	var indexWrite writequeue.Step
 	if !cites && input.InReplyTo == nil && chosenID == "" {
 		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
 		if err != nil {
@@ -430,7 +434,7 @@ func (s *server) createStoredMessage(
 	var marksAgentRead bool
 	var login string
 	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
-		login = directPersonLogin(actor)
+		login = threads.DirectLogin(actor)
 		marksAgentRead = login != "" && slices.Contains(directLogins, login)
 		if marksAgentRead {
 			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
@@ -440,10 +444,10 @@ func (s *server) createStoredMessage(
 	}
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
-	mention := inbox.MentionWrite{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
+	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.mentionPeople != nil {
-		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, bodyPersonMentions(input.Body, s.deps.Origins), nil)
+		mentionTargets, err = visiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.deps.Origins), nil)
 		if err != nil {
 			return model.Message{}, nil, err
 		}
@@ -466,7 +470,7 @@ func (s *server) createStoredMessage(
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
 		if len(mentionTargets) != 0 {
-			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
+			threads.Record(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
 		}
 		if input.sendRequestKey != nil {
 			b.Queue("", `
@@ -820,7 +824,7 @@ func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	read, err := s.readMessage(r.Context(), who, r.PathValue("key"), r.PathValue("id"), trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -835,7 +839,7 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, wantsDisplayTrees(r))
+	messagesAtTheCut(r.Context(), []messageRead{read}, func(int) string { return "" }, texttrees.Wanted(r))
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -854,7 +858,7 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, texttrees.Wanted(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
@@ -964,7 +968,7 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 		reads[index].Message.shape(reader)
 		reads[index].Replies = shapedMessages(replies[root.ID], reader)
 	}
-	reader.resolve()
+	reader.Resolve()
 	return reads, nil
 }
 
@@ -997,12 +1001,12 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	if !ok || refuseThreadPageAtCut(w, r) {
 		return
 	}
-	page, err := parseThreadPage(r.URL.Query(), "in", "none")
+	page, err := threadpage.Parse(r.URL.Query(), "in", "none")
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
+	trees := texttrees.Wanted(r)
 	if page != nil {
 		result, err := s.readMessageThreadPage(r.Context(), who, r.PathValue("key"), *page, trees)
 		if err != nil {
@@ -1022,7 +1026,7 @@ func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	messagesAtTheCut(r.Context(), result, elementsOf(""), trees)
+	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
 	WriteJSON(w, http.StatusOK, result)
 }
 
@@ -1099,7 +1103,7 @@ func (s *server) listAgentMessages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.MessageInput, "session id is required")
 		return
 	}
-	result, _, err := s.agentConversations(r.Context(), actor, sessionID, nil, wantsDisplayTrees(r))
+	result, _, err := s.agentConversations(r.Context(), actor, sessionID, nil, texttrees.Wanted(r))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1166,11 +1170,11 @@ func (s *server) agentConversations(ctx context.Context, actor model.Actor, sess
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, err
 	}
-	reader.resolve()
+	reader.Resolve()
 	return result, total, nil
 }
 
-func (s *server) readAgentConversations(ctx context.Context, q queryer, who model.Actor, query string, args []any, reader *displayTreeReader) ([]agentConversationRead, error) {
+func (s *server) readAgentConversations(ctx context.Context, q queryer, who model.Actor, query string, args []any, reader *texttrees.Reader) ([]agentConversationRead, error) {
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -1251,7 +1255,7 @@ func ownsSendRequestKey(who, author model.Actor) bool {
 	return who.Kind == "user" && who.Act == nil && who.SameAs(author)
 }
 
-func (result *agentConversationMessage) shapeFor(message model.Message, sendRequestKey *string, who model.Actor, reader *displayTreeReader) {
+func (result *agentConversationMessage) shapeFor(message model.Message, sendRequestKey *string, who model.Actor, reader *texttrees.Reader) {
 	result.shapedMessage.Message = message
 	if sendRequestKey != nil && ownsSendRequestKey(who, message.Author) {
 		result.SendRequestKey = sendRequestKey

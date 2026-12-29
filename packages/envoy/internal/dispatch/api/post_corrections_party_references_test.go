@@ -29,7 +29,7 @@ func partiesNamedBy(t *testing.T, body string) []string {
 	if err != nil {
 		t.Fatalf("read the parties %q names: %v", body, err)
 	}
-	return parties.targets
+	return parties.Targets
 }
 
 type mentionLedger struct {

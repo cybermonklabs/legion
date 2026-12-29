@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -244,7 +245,7 @@ var ownerlessReaders = []struct {
 func readTreesAs(handler http.Handler, path string, reader func(*http.Request)) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodGet, path, nil)
 	reader(request)
-	request.Header.Set(displayTreesHeader, "1")
+	request.Header.Set(texttrees.Header, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response

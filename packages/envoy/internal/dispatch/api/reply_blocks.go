@@ -10,23 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func replyBlockOwner(nodeID string) refs.ItemKind {
-	if kind, _, _, ok := refs.ParseItemBlockNode(nodeID); ok {
-		return kind
-	}
-	return refs.ItemComment
-}
-
-func itemBodyBlock(kind refs.ItemKind) bool {
-	return kind == refs.ItemComment || kind == refs.ItemMessage
-}
 
 type namedBlock struct {
 	kind       refs.ItemKind
@@ -72,7 +61,7 @@ func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issu
 }
 
 func deferredRefusal(err error) (refusal, failure error) {
-	var refused *apiError
+	var refused *apicode.Refused
 	if errors.As(err, &refused) {
 		return err, nil
 	}
@@ -85,7 +74,7 @@ type replyRowPlan struct {
 	createdAt   time.Time
 	replyBlock  *model.ReplyBlock
 	changes     model.ReferenceChanges
-	write       docs.WriteStep
+	write       writequeue.Step
 	refusal     error
 }
 
@@ -137,7 +126,7 @@ func replyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 }
 
 func (block *namedBlock) setQuote(text string, quote *string, occurrence *int) error {
-	if itemBodyBlock(block.kind) {
+	if refs.ItemBodyBlock(block.kind) {
 		text = pmdoc.PieceMarkdown(text)
 	}
 	doc, err := pmdoc.Parse(text)
@@ -190,7 +179,7 @@ func hydrateCommentReplyBlocks(ctx context.Context, q queryer, who model.Actor, 
 	ids := map[refs.ItemKind][]string{}
 	for _, comment := range comments {
 		if comment.RepliesToBlock != nil && comment.ReplyBlock == nil {
-			owner := replyBlockOwner(*comment.RepliesToBlock)
+			owner := refs.ReplyBlockOwner(*comment.RepliesToBlock)
 			ids[owner] = append(ids[owner], comment.ID)
 		}
 	}

@@ -350,7 +350,7 @@ func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) c
 	}
 	if key, issue := call.path["key"]; issue && mount.rule().Kind == callerSubscriptionRemover {
 		project, _, _ := strings.Cut(key, "-")
-		if !viewerReads(call.viewer, project) {
+		if !call.viewer.Reads(project) {
 			return callerRefusesLate
 		}
 	}

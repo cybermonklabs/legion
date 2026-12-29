@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
 
 type branchPageTestNode struct {
@@ -159,7 +160,7 @@ func TestEveryFormOfTheTreeOfNoIssueAnswersAsAHiddenIssuesDoes(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
 	handler, _, _ := newTestServer(t, testServerOptions{})
-	before := time.Now().UTC().Format(threadActivityTime) + "," + uuid.NewString()
+	before := time.Now().UTC().Format(threadpage.ActivityTime) + "," + uuid.NewString()
 	for _, query := range []url.Values{
 		{}, {"kind": {"issue"}}, {"view": {"plan"}}, {"branch": {"NOPE-404"}}, {"branch": {"no-such-node"}}, {"comments_before": {before}},
 	} {
@@ -482,7 +483,7 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 		want = append(want, reply.ID)
 	}
 	path := "/api/v2/issues/" + issue + "/tree"
-	markerParam := url.Values{"comments_before": {marker.CreatedAt.UTC().Format(threadActivityTime) + "," + marker.ID}}
+	markerParam := url.Values{"comments_before": {marker.CreatedAt.UTC().Format(threadpage.ActivityTime) + "," + marker.ID}}
 	window, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+markerParam.Encode())
 	var cursor *string
 	var shown []string

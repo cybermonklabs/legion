@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -210,7 +211,8 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 			coalesce(block_id, ''), block_artifact_id is not null,
 			coalesce(anchor->>'artifact_id', '') <> '', coalesce(anchor->>'quote', ''),
 			coalesce(`+AskDocumentIDSQL+`, '')
-		from asks a where id = $1::uuid`, id).Scan(&issueKey, &subject.Text.Body, &options, &subject.Text.Multiple, &author,
+		from `+askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor,
+		askrows.Author, askrows.Question, askrows.Options, askrows.Multiple)+` a where a.id = $1::uuid`, id).Scan(&issueKey, &subject.Text.Body, &options, &subject.Text.Multiple, &author,
 		&blockID, &blockDocument, &anchored, &subject.Quote, &subject.DocumentID)
 	if err != nil {
 		return Subject{}, fmt.Errorf("reviewer: read ask %s: %w", id, err)
@@ -254,7 +256,8 @@ func timeBound(at time.Time) *time.Time {
 func askThread(ctx context.Context, q store.Queryer, subject Subject, at *time.Time) ([]Entry, error) {
 	rows, err := q.Query(ctx, `
 		select * from (
-			select 'ask' as kind, author, question as text, options, created_at from asks
+			select 'ask' as kind, author, question as text, options, created_at
+			from `+askrows.Judged(askrows.ID, askrows.Author, askrows.Question, askrows.Options, askrows.CreatedAt)+` a
 			where $5::boolean and id = $1::uuid and ($3::timestamptz is null or created_at < $3)
 			union all
 			select 'comment', author, body, '[]'::jsonb, created_at from comments
