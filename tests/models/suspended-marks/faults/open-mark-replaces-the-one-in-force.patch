@@ -1,7 +1,7 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -387,7 +387,7 @@
-       else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(setRecord(x, op.s, owes(r, left)), p)
+@@ -407,7 +407,7 @@
+       else if (r.st == "suspending" and endId(r) == 0 and left != 0) drop(owesFor(x, op.s, left), p)
        else if (r.open > 0 and r.openStore == store)
          go(x, p, { ...op, was: r.id, id: r.open, gen: r.gen, verdict: "mark", isTold: x.told.contains(op.s) })
 -      else go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, open: x.nextId + 1, openStore: store, drains: true }), p,

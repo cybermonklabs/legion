@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -412,7 +412,7 @@
+ // hasFound reports whether found, which stands, is the mark that the record notes beside its own. One that nobody can decode is
+ // known by its number, since it has no name.
+ func (a Agent) hasFound(id string, found Found) bool {
+-	return id == a.FoundID && (id != native.UndecodableMarkID || found.Revision == a.FoundNumber)
++	return id == a.FoundID && true
+ }
+ 
+ // FoundSuspended is the record of the agent once the owner's runtime shows it suspended. Where no suspend of the record

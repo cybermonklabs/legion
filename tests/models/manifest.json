@@ -2684,6 +2684,18 @@
           "tests": ["owedEndTakesThePlaceOfAnotherMarkTest"]
         },
         {
+          "name": "end-replaces-one-that-an-answer-waits-for",
+          "patch": "tests/models/suspended-marks/faults/end-replaces-one-that-an-answer-waits-for.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["endThatAnAnswerWaitsForStaysTest"]
+        },
+        {
+          "name": "unknown-answer-needs-no-report",
+          "patch": "tests/models/suspended-marks/faults/unknown-answer-needs-no-report.patch",
+          "violates": "holdsInEachRun",
+          "tests": ["noSuspendBesideAnAnswerTest"]
+        },
+        {
           "name": "answer-counts-as-a-report",
           "patch": "tests/models/suspended-marks/faults/answer-counts-as-a-report.patch",
           "violates": "holdsInEachRun",
@@ -2780,7 +2792,6 @@
               "part": "scripted",
               "members": [
                 "earlier-mark-replaces-the-owed-one",
-                "another-end-replaces-the-owed-one",
                 "another-start-forgets-the-answers",
                 "own-end-counts-as-somebody-elses"
               ]
@@ -2791,8 +2802,7 @@
               "members": [
                 "given-up-mark-is-written-again",
                 "start-without-effect-is-left",
-                "report-from-before-the-start-counts",
-                "answer-counts-as-a-report"
+                "report-from-before-the-start-counts"
               ]
             },
             {
@@ -2843,6 +2853,16 @@
                 "open-mark-replaces-the-one-in-force",
                 "end-by-somebody-else-goes-by-its-age",
                 "complete-while-the-runtime-is-silent"
+              ]
+            },
+            {
+              "name": "answered-end-faults",
+              "part": "scripted",
+              "members": [
+                "another-end-replaces-the-owed-one",
+                "answer-counts-as-a-report",
+                "end-replaces-one-that-an-answer-waits-for",
+                "unknown-answer-needs-no-report"
               ]
             },
             {

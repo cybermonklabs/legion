@@ -1,6 +1,6 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -347,7 +347,7 @@
+@@ -363,7 +363,7 @@
    // before the agent has reported.
    pure def endsAfterAReport(x: World, s: str): World = breaks(x, "foundEndsAfterAReport", x.strange.contains(s))
    pure def markStep(from: World, p: str, op: Op): World = {

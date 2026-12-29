@@ -18,6 +18,7 @@ go_test(
     srcs = [
         "agent_test.go",
         "marks_test.go",
+        "restore_test.go",
         "walk_test.go",
     ],
     deps = [
@@ -28,21 +29,23 @@ go_test(
 )
 
 _FAULTS = {
-    "adoption-replaces-the-record": "the record has lost the mark whose end an answer can wait for",
-    "answer-counts-as-a-report": "a mark can end that the record did not name, before its agent has reported back",
-    "any-end-counts-as-the-marks-own": "the end of the record's mark counts as taken, and the store has taken none",
-    "complete-counts-an-open-mark": "complete may name a store in which nobody has seen the mark of an agent that sleeps",
-    "deletion-forgets-the-end": "a mark can stand, and the owner owes no end",
-    "found-asleep-owes-no-look-at-the-answers": "an answer can be left, and the record does not say so",
-    "found-mark-ends-without-a-report": "a mark can end that the record did not name, before its agent has reported back",
-    "found-mark-goes-by-an-end-of-its-own": "the end of another mark takes the place of the one that an answer can wait for",
-    "found-mark-is-forgotten-at-rest": "a mark can stand, and the record is at rest",
-    "given-up-mark-is-sent-again": "the only mark of a suspend is left to be sent again",
-    "operators-end-is-forgotten-with-the-mark": "the record has lost the time of the operator's end",
-    "own-end-counts-as-somebody-elses": "complete may name a store in which nobody has seen the mark of an agent that sleeps",
-    "restart-forgets-the-answers": "an answer can be left, and the record does not say so",
-    "second-start-asks-for-no-report": "a report from before that start counts",
-    "stale-report-counts": "a mark can end that the record did not name, before its agent has reported back",
+    "adoption-replaces-the-record": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "the record has lost the mark whose end an answer can wait for"),
+    "answer-counts-as-a-report": ("TestARecordFromABackupMeetsWhatIsNewer", "an end goes over a mark under which the agent can sleep"),
+    "answer-to-an-unknown-mark-is-left": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "an answer can be left, and the record does not say so"),
+    "complete-counts-an-open-mark": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "complete may name a store in which nobody has seen the mark of an agent that sleeps"),
+    "damaged-values-are-all-one-mark": ("TestARecordFromABackupMeetsWhatIsNewer", "an end goes over a mark under which the agent can sleep"),
+    "deletion-forgets-the-end": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a mark can stand, and the owner owes no end"),
+    "end-replaces-one-that-an-answer-waits-for": ("TestARecordFromABackupMeetsWhatIsNewer", "an end takes the place of one that an answer waits for"),
+    "found-asleep-owes-no-look-at-the-answers": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "an answer can be left, and the record does not say so"),
+    "found-mark-ends-without-a-report": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a mark can end that the record did not name, before its agent has reported back"),
+    "found-mark-is-forgotten-at-rest": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a mark can stand, and the owner owes no end"),
+    "given-up-mark-is-sent-again": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "the only mark of a suspend is left to be sent again"),
+    "one-look-proves-that-no-answer-waits": ("TestARecordFromABackupMeetsWhatIsNewer", "an end takes the place of one that an answer waits for"),
+    "operators-end-is-forgotten-with-the-mark": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "the record has lost the time of the operator's end"),
+    "own-end-counts-as-somebody-elses": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "complete may name a store in which nobody has seen the mark of an agent that sleeps"),
+    "restart-forgets-the-answers": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "an answer can be left, and the record does not say so"),
+    "second-start-asks-for-no-report": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a report from before that start counts"),
+    "stale-report-counts": ("TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent", "a mark can end that the record did not name, before its agent has reported back"),
 }
 
 [
@@ -50,19 +53,19 @@ _FAULTS = {
         name = "control_" + fault.replace("-", "_"),
         size = "small",
         deadline = 60,
-        filter = "TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent",
+        filter = test,
         library = ":marks",
         message = message,
         patch = "faults/%s.patch" % fault,
         test = ":marks_test",
         test_args = [
-            "-test.run=^TestNoChangeOfTheRecordDropsWhatIsOwedOrGivesBackWhatIsSpent$",
+            "-test.run=^%s$" % test,
             "-test.v",
             "-test.count=1",
             "-test.timeout=50s",
         ],
     )
-    for fault, message in _FAULTS.items()
+    for fault, (test, message) in _FAULTS.items()
 ]
 
 control_inventory_test(

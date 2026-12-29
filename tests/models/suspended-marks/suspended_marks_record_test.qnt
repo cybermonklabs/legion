@@ -58,6 +58,11 @@ module suspended_marks_record_test {
     .then(reportsTo("P")).then(asks("P", "mark"))
     .expect(w.marks.get("a").st == "ended" and w.marks.get("a").id == 9 and w.records.get("a").isOver and w.records.get("a").found == 0)
     .then(rests).expect(w.broken == Set())
+  // The key shows an earlier end, and an answer waits for it. The owner writes the end that it owes only after that answer has gone.
+  run endThatAnAnswerWaitsForStaysTest = from({ ...asleep, records: asleep.records.setBy("a", r => { ...rest(r), st: "running", id: 9, drains: true }),
+      marks: asleep.marks.setBy("a", m => { ...m, st: "ended" }), sleeping: Set("b") })
+    .then(asks("P", "mark")).expect(w.marks.get("a").id == w.mail.get("a").id and w.records.get("a").id == w.mail.get("a").id and w.records.get("a").open == 9)
+    .then(rests).expect(w.broken == Set() and settle(w).mail.get("a").st == "missing")
   // A look finds nothing, and one after it an older mark, both at servers that are behind. The mark that stands still ends only
   // after the report.
   run foundMarkWaitsForTheReportTest = from({ ...asleep, records: asleep.records.setBy("a", r => { ...rest(r), st: "running" }), sleeping: Set("b") })
@@ -177,11 +182,12 @@ module suspended_marks_record_test {
     .expect(w.mail.get("a").st == "waits")
     .then(asks("P", "mark")).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark"))
     .expect(isAtRest(w.records.get("a")) and w.mail.get("a").st == "missing" and w.roles.get("a").st == "missing")
-  // The record comes back from before the suspend, and the agent runs again. The answers are newer.
+  // The record comes back from before the suspend, and the agent runs again. The answers are newer, and name a mark that the
+  // record does not know, so its end waits for a report.
   run noSuspendBesideAnAnswerTest = from(asleep).then(do({ ...forgotten(w), marks: w.marks.set("a", NO_MARK) }))
     .then(do(suspend(w, "P"))).then(asks("P", "mark"))
-    .expect(w.records.get("a").st == "running" and w.marks.get("a").st == "missing")
-    .then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark")).then(marks("P"))
+    .expect(w.records.get("a").st == "running" and w.records.get("a").mustReport and w.marks.get("a").st == "missing")
+    .then(reportsTo("P")).then(asks("P", "mark")).then(answers("F")).then(asks("P", "mark")).then(marks("P"))
     .expect(w.records.get("a").st == "suspending" and w.marks.get("a").st == "stands")
 
   // The first mark of a suspend lands, both services answer it, and nobody notes that it stands. The store is lost, and a

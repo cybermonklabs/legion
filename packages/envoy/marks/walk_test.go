@@ -544,24 +544,15 @@ func recordsOf(t *testing.T) (reached []marks.Agent) {
 	}
 	for next := []place{start}; len(next) > 0; {
 		all := make([][]found, len(next))
-		workers := runtime.GOMAXPROCS(0)
-		var group sync.WaitGroup
-		for worker := range workers {
-			group.Go(func() {
-				for i := worker; i < len(next); i += workers {
-					seen := map[string]bool{}
-					for _, s := range w.steps(next[i]) {
-						if key := s.to.key(); s.wrong == "" && seen[key] {
-							continue
-						} else {
-							seen[key] = true
-						}
-						all[i] = append(all[i], found{to: s.to, by: s.name, wrong: s.wrong})
-					}
+		sideBySide(len(next), func(i int) {
+			seen := map[string]bool{}
+			for _, s := range w.steps(next[i]) {
+				if key := s.to.key(); s.wrong != "" || !seen[key] {
+					seen[key] = true
+					all[i] = append(all[i], found{to: s.to, by: s.name, wrong: s.wrong})
 				}
-			})
-		}
-		group.Wait()
+			}
+		})
 		var after []place
 		for i, p := range next {
 			for _, s := range all[i] {
@@ -598,4 +589,18 @@ func recordsOf(t *testing.T) (reached []marks.Agent) {
 	}
 	t.Logf("%d states with %d records", len(from), len(records))
 	return reached
+}
+
+// sideBySide calls do for each number below n, on every processor.
+func sideBySide(n int, do func(i int)) {
+	var group sync.WaitGroup
+	workers := runtime.GOMAXPROCS(0)
+	for worker := range workers {
+		group.Go(func() {
+			for i := worker; i < n; i += workers {
+				do(i)
+			}
+		})
+	}
+	group.Wait()
 }

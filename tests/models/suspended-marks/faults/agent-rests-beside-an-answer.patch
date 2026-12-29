@@ -1,11 +1,11 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -369,7 +369,7 @@
-       }
+@@ -389,7 +389,7 @@
+         drop(setRecord(x, op.s, owesKnown(r, op.mark.id)), p)
        else if (isOwed(r)) go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: "over" })
        else if (r.st == "running" and not(r.drains)) drop(x, p)
 -      else if (r.st == "running" and left == 0) drop(restsFor(x, op.s), p)
 +      else if (r.st == "running") drop(restsFor(x, op.s), p)
        else if (r.st == "running" and op.mark.st == "ended" and (op.mark.id == left or op.mark.id == x.roles.get(op.s).id)) drop(x, p)
-       else if (r.st == "running") drop(setRecord(x, op.s, owes(r, left)), p)
+       else if (r.st == "running") drop(owesFor(x, op.s, left), p)
        else if (r.isEnded) drop(x, p)

@@ -12,6 +12,7 @@ module suspended_marks_small {
   // for being the same alone, so each is told by its place in their order. OLD stands for a number that no key
   // has or will have again.
   pure val OLD = -1
+  pure val EARLIER = 1000
   pure def place(ids: Set[int], id: int): int = ids.filter(i => i > 0 and i <= id).size()
   // The mark before the present one matters while the servers can still lose the present one.
   pure def before(x: S::World): S::Mark = if (x.losses > 0) S::NO_MARK else S::markBefore(x.oldMarks.get("a"), x.marks.get("a").rev)
@@ -44,12 +45,17 @@ module suspended_marks_small {
   pure def older(r: S::Record, answers: Set[S::Answer]): Set[S::Answer] =
     answers.filter(a => r.st != "running" and a.st != "missing" and S::names(r, a.id) and (r.st == "suspending" or a.id == r.open))
   // An operator's ends are told apart by their time, and each time by its place in their order.
+  // Of the answers on which an agent slept that runs again, only the mark that they are about counts.
+  pure def frozenOn(r: S::Record): S::Answer = {
+    val id = if (r.mail.id > 0) r.mail.id else r.roles.id
+    if (id == 0 or S::names(r, id) or (S::isAtRest(r))) S::NO_ANSWER else { ...S::NO_ANSWER, st: "none", id: id }
+  }
   pure def plainRecord(r: S::Record): S::Record = {
     val isKept = r.st == "suspending" or r.st == "suspended"
     val isStoreRead = not(r.isEnded) and (r.st != "running" or (r.id > 0 and not(r.isOver)))
-    { ...r, store: if (isStoreRead) r.store else 0, openStore: if (r.st != "running" and r.open > 0) r.openStore else 0,
+    { ...r, store: if (isStoreRead) r.store else 0, openStore: if (r.open > 0) r.openStore else 0,
       unmarked: if (Set("suspended", "starting", "started").contains(r.st)) r.unmarked else 0,
-      mail: if (isKept) r.mail else S::NO_ANSWER, roles: if (isKept) r.roles else S::NO_ANSWER }
+      mail: if (isKept) r.mail else frozenOn(r), roles: if (isKept) r.roles else S::NO_ANSWER }
   }
   pure def plain(from: S::World): S::World = {
     val r = plainRecord(from.records.get("a"))
@@ -102,10 +108,12 @@ module suspended_marks_small {
     becomes({ ...S::w, ops: S::w.ops.set("P", S::w.ops.get("Q")).set("Q", S::w.ops.get("P")),
       knows: S::w.knows.set("P", S::w.knows.get("Q")).set("Q", S::w.knows.get("P")) }) }
   // A look and the owner's judgement of it are one step: what the key held before is among the older values. An
-  // older mark adds nothing, since its number is refused, unless the servers have lost it and give its number out again.
+  // older mark adds nothing where its number would be refused, unless the servers have lost it and give its number out again.
+  // But a record that has found a mark notes another one without a write, so there a look can show one from long ago.
   // A process that starts again has read no identity yet. It then does nothing that one with an older identity cannot.
   action ownerDoes(p: str): bool = any {
-    { nondet seen = lost(S::w).union(Set(S::NO_MARK, S::w.marks.get("a"))).oneOf()
+    { nondet seen = lost(S::w).union(Set(S::NO_MARK, S::w.marks.get("a"))).union(
+        if (S::w.records.get("a").found > 0) Set({ ...S::NO_MARK, st: "stands", id: EARLIER, gen: 1, rev: OLD }) else Set()).oneOf()
       becomes(S::advance(S::lookAtMark(S::w, p, seen), p)) },
     becomes(S::askStore(S::w, p)),
     becomes(S::advance(S::completes(S::w, p), p)),
@@ -163,7 +171,7 @@ module suspended_marks_small {
   // Both are about to write the same mark again after a loss.
   observation bothWriteOneRepair = S::w.records.get("a").open > 0 and Set("suspended", "starting").contains(S::w.records.get("a").st) and
     Set("P", "Q").forall(p => S::w.ops.get(p).at == 2 and S::w.ops.get(p).verdict == "mark")
-  observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => S::w.ops.get(p).verdict == "end") and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
+  observation frozenBesideAnOldEnd = Set("P", "Q").exists(p => Set("end", "over").contains(S::w.ops.get(p).verdict)) and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
   observation asleepAgainstItsRecord = S::frozen(S::w, "a") and S::isAtRest(S::w.records.get("a"))
   observation frozenAfterTheLoss = S::w.losses > 0 and S::w.records.get("a").st == "suspended" and S::w.marks.get("a").st == "stands"
 }

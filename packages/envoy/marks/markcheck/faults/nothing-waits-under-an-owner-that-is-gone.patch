@@ -7,4 +7,4 @@
 -	w.next.isHeldBack = w.reading.IsOwnerGone()
  	standing, mark := w.reading.Judge(w.owners)
  	isMissing := w.reading.Mark.Data == nil && !w.reading.Mark.IsUnreadable
- 	if standing == marks.Stands && mark.ID == w.next.answer.ID {
+ 	if standing == marks.Stands && mark.ID == w.next.answer.endedID {

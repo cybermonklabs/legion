@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,21 +48,25 @@ func (s scene) isCalm() bool {
 	return s.record.IsAtRest() && !s.isStanding() && s.mail == "" && s.roles == "" && (!s.isAsleep || s.record.IsDeleted)
 }
 
+// turn is what one part does. isBad says that it is no part of how a scene comes to rest: a failure, or something new.
 type turn struct {
 	name  string
 	to    scene
 	wrong string
+	isBad bool
 }
 
 // stage makes the scenes.
 type stage struct {
 	t     *testing.T
-	marks map[string]look
+	marks sync.Map
 	none  map[string]marks.Found
+	// resting holds the key of each scene that comes to rest.
+	resting sync.Map
 }
 
 func newStage(t *testing.T) *stage {
-	st := &stage{t: t, marks: map[string]look{}, none: map[string]marks.Found{}}
+	st := &stage{t: t, none: map[string]marks.Found{}}
 	for _, id := range []string{idOf(1), idOf(2), idOf(3), idOf(4), idOf(5), idOf(6), newer, earlier} {
 		st.none[id] = answerOf(t, native.AnswerStateWaits, id, 7)
 	}
@@ -71,14 +76,15 @@ func newStage(t *testing.T) *stage {
 // mark is a value under the key of the mark, at the number of the present one.
 func (st *stage) mark(state, id, reason string) look {
 	name := strings.TrimSpace(id[:1] + " " + state + " " + reason)
-	if at, isMade := st.marks[name]; isMade {
-		return at
+	if at, isMade := st.marks.Load(name); isMade {
+		return at.(look)
 	}
 	mark := native.Mark{State: state, ID: id, At: noon, Host: "h", Title: "t", Reason: reason}
 	data, err := native.EncodeMark(mark)
 	require.NoError(st.t, err)
-	st.marks[name] = look{name, marks.Found{Data: data, Revision: 9}, mark}
-	return st.marks[name]
+	at := look{name, marks.Found{Data: data, Revision: 9}, mark}
+	st.marks.Store(name, at)
+	return at
 }
 
 func (st *stage) left(mail, roles string) marks.Left {
@@ -102,7 +108,7 @@ func (st *stage) writes(s scene, at, value look, noted marks.Agent) (turns []tur
 	landed.at = value
 	done := landed
 	done.record = noted
-	return []turn{{value.name + " over " + at.name, done, wrong}, {value.name + " over " + at.name + ", and not noted", landed, wrong}}
+	return []turn{{value.name + " over " + at.name, done, wrong, false}, {value.name + " over " + at.name + ", and not noted", landed, wrong, true}}
 }
 
 // looks are the turns of the owner after one look at the key of the mark that finds at.
@@ -191,13 +197,14 @@ func (st *stage) unused(s scene) string {
 	return ""
 }
 
-// goes are the turns of the others: the program, the agent and the two services.
+// others are the turns of the others: the program, the agent and the two services.
 func (st *stage) others(s scene) (turns []turn) {
 	is := s.record
-	add := func(name string, change func(*scene)) {
+	add := func(name string, change func(*scene)) *turn {
 		to := s
 		change(&to)
 		turns = append(turns, turn{name: name, to: to})
+		return &turns[len(turns)-1]
 	}
 	if s.isHeld {
 		add("the maintenance is over", func(to *scene) { to.isHeld = false })
@@ -222,9 +229,9 @@ func (st *stage) others(s scene) (turns []turn) {
 	}
 	if id := s.at.mark.ID; s.at.mark.State == native.MarkStateStands {
 		if s.mail == "" {
-			add("fan-out answers the mark", func(to *scene) { to.mail = id })
+			add("fan-out answers the mark", func(to *scene) { to.mail = id }).isBad = true
 		}
-		add("the session ends", func(to *scene) { to.at = st.mark(native.MarkStateEnded, id, native.MarkEndSession) })
+		add("the session ends", func(to *scene) { to.at = st.mark(native.MarkStateEnded, id, native.MarkEndSession) }).isBad = true
 	}
 	return turns
 }
@@ -251,21 +258,25 @@ func (st *stage) turns(s scene) []turn {
 // rests lets the scene go on with every part at work and each look finding what is there, and says whether it comes to rest.
 func (st *stage) rests(s scene) (trace []string, isCalm bool) {
 	s.isHeld = false
+	var passed []string
 	for range 80 {
-		if s.isCalm() {
+		key := s.key()
+		if _, isKnown := st.resting.Load(key); isKnown || s.isCalm() {
+			for _, key := range passed {
+				st.resting.Store(key, true)
+			}
 			return trace, true
 		}
-		var turns []turn
-		if turns = st.others(s); !s.isCompared() {
+		passed = append(passed, key)
+		turns := st.others(s)
+		if !s.isCompared() {
 			turns = append(turns, st.looks(s, s.at)...)
 		}
-		turns = slices.DeleteFunc(turns, func(next turn) bool {
-			return strings.HasSuffix(next.name, "not noted") || next.name == "the session ends" || next.name == "fan-out answers the mark" || next.to.key() == s.key()
-		})
-		if len(turns) == 0 {
+		next := slices.IndexFunc(turns, func(next turn) bool { return !next.isBad && next.to.key() != key })
+		if next < 0 {
 			break
 		}
-		trace, s = append(trace, turns[0].name), turns[0].to
+		trace, s = append(trace, turns[next].name), turns[next].to
 	}
 	return append(trace, s.String()), false
 }
@@ -281,9 +292,20 @@ func (s scene) key() string {
 		}
 		return by[id]
 	}
-	return fmt.Sprintf("%d %s %s %s %d %s %q %q %q %s %t %t %t %t %t|%q %s %q %t|%s %s %t %t %t", is.State, name(is.MarkID), name(is.OpenID), name(is.FoundID), is.FoundNumber, name(left.MarkID()),
-		is.MarkStore, is.OpenStore, is.MarkEndedAs, is.UnmarkedIn, is.SuspendedAt.IsZero(), is.IsMarkOver, is.MayHaveAnswers, is.ReportID != "", is.IsDeleted,
-		s.at.mark.State, name(s.at.mark.ID), s.at.mark.Reason, s.at.found.Data == nil, name(s.mail), name(s.roles), s.isAsleep, s.isHeld, s.isUnheard)
+	key := make([]byte, 0, 96)
+	for _, part := range []string{name(is.MarkID), name(is.OpenID), name(is.FoundID), name(left.MarkID()), is.MarkStore, is.OpenStore, is.MarkEndedAs, is.UnmarkedIn,
+		s.at.mark.State, name(s.at.mark.ID), s.at.mark.Reason, name(s.mail), name(s.roles)} {
+		key = append(append(key, part...), ' ')
+	}
+	key = append(key, byte('0'+int(is.State)), byte('0'+int(is.FoundNumber)))
+	for _, is := range []bool{is.SuspendedAt.IsZero(), is.IsMarkOver, is.MayHaveAnswers, is.ReportID != "", is.IsDeleted, s.at.found.Data == nil, s.isAsleep, s.isHeld, s.isUnheard} {
+		if is {
+			key = append(key, '1')
+		} else {
+			key = append(key, '0')
+		}
+	}
+	return string(key)
 }
 
 // plain is the record without what no turn of this search asks for: when and where its marks were set, and which end by somebody
@@ -304,12 +326,16 @@ func plain(is marks.Agent) marks.Agent {
 
 func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 	t.Parallel()
+	type back struct {
+		name string
+		from scene
+	}
 	st := newStage(t)
 	unknown := look{name: "a value that nobody can decode", found: marks.Found{Data: later.Data, Revision: 9}}
-	from, came := []scene{}, map[string]turn{}
+	from, came := []scene{}, map[string]back{}
 	begins := func(s scene) {
 		if key := s.key(); came[key].name == "" {
-			came[key] = turn{name: "it begins", to: s}
+			came[key] = back{"it begins", s}
 			from = append(from, s)
 		}
 	}
@@ -335,30 +361,39 @@ func TestARecordFromABackupMeetsWhatIsNewer(t *testing.T) {
 		}
 	}
 	begun := len(from)
-	t.Logf("DBG begun %d", begun)
 	fails := func(what string, s scene, last string) {
 		trace := []string{last}
-		for at := s; came[at.key()].name != "it begins"; at = came[at.key()].to {
+		for at := s; came[at.key()].name != "it begins"; at = came[at.key()].from {
 			trace = append(trace, came[at.key()].name)
-			s = came[at.key()].to
+			s = came[at.key()].from
 		}
 		slices.Reverse(trace)
 		t.Fatalf("%s\nfrom %s\n  %s", what, s, strings.Join(trace, "\n  "))
 	}
-	for i := 0; i < len(from); i++ {
-		s := from[i]
-		if trace, isCalm := st.rests(s); !isCalm {
-			fails("it does not come to rest", s, strings.Join(trace, "\n  "))
-		}
-		for _, next := range st.turns(s) {
-			if next.wrong != "" {
-				fails(next.wrong, s, next.name)
+	for next := from; len(next) > 0; {
+		all := make([][]turn, len(next))
+		sideBySide(len(next), func(i int) {
+			s := next[i]
+			if trace, isCalm := st.rests(s); !isCalm {
+				all[i] = []turn{{name: strings.Join(trace, "\n  "), wrong: "it does not come to rest"}}
+				return
 			}
-			if key := next.to.key(); came[key].name == "" {
-				came[key] = turn{name: next.name, to: s}
-				from = append(from, next.to)
+			all[i] = st.turns(s)
+		})
+		var after []scene
+		for i, s := range next {
+			for _, turn := range all[i] {
+				if turn.wrong != "" {
+					fails(turn.wrong, s, turn.name)
+				}
+				if key := turn.to.key(); came[key].name == "" {
+					came[key] = back{turn.name, s}
+					after = append(after, turn.to)
+				}
 			}
 		}
+		next = after
 	}
-	t.Logf("%d scenes, %d of them as a record comes back", len(from), begun)
+	require.Greater(t, len(came), begun)
+	t.Logf("%d scenes, %d of them as a record comes back", len(came), begun)
 }

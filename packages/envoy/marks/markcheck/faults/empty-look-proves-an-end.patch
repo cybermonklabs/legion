@@ -1,12 +1,11 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -907,7 +907,8 @@
- func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
- 	session := look.Key.Session
- 	end := endOf(row, agent, look.Look)
--	revision, err := l.keys.Set(ctx, store, look.Look, end)
-+	_ = end
+@@ -879,7 +879,7 @@
+ 		return nil
+ 	}
+ 	id := cmp.Or(ending.ID, marks.NewID(rand.Reader))
+-	revision, err := l.keys.Set(ctx, store, look.Look, endUnder(id, row, ending.Reason))
 +	revision, err := look.Revision, ctx.Err()
- 	if err == nil {
+ 	switch {
+ 	case err == nil || look.Data != nil:
  		l.forgetsRefusal(session)
- 		return l.isOver(ctx, row, agent, session, store, end.ID, revision)

@@ -176,7 +176,7 @@ _LIMITS = {
 _FAULTS = [
     (
         "agent-rests-beside-an-answer",
-        "//packages/envoy/marks/markowner",
+        "//packages/envoy/marks",
         "TestEnds10AnAgentRestsOnceBothItsAnswersAreGone",
         "fan-out has not seen the end",
     ),

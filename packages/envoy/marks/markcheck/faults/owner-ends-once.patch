@@ -1,25 +1,13 @@
 --- a/packages/envoy/marks/markowner/loop.go
 +++ b/packages/envoy/marks/markowner/loop.go
-@@ -893,7 +893,12 @@
- 	return row.Save(ctx, agent.Adopts(mark), "mark: stands, and the record does not name it")
- }
- 
-+var endsTried sync.Map
-+
- func (l *Loop) ends(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-+	if _, isTried := endsTried.LoadOrStore(look.Key.Session, true); isTried {
-+		return nil
+@@ -889,6 +889,10 @@
+ 		}
+ 		l.notesRefusal(session, agent.EndID(), store)
+ 	}
++	if err != nil && row != nil && !agent.IsAtRest() {
++		agent.IsMarkOver = true
++		return errors.Join(err, row.Save(ctx, agent, ""))
 +	}
- 	found, _ := native.DecodeMark(look.Data)
- 	revision, err := l.keys.End(ctx, look.Look, reasonOf(row, agent, found.ID), time.Now())
  	if err != nil {
-@@ -905,6 +910,9 @@
- // closes writes the owner's own end over what a look found, whatever that was. It goes under the one id for which the owner
- // owes an end (marks.Agent.EndID).
- func (l *Loop) closes(ctx context.Context, row Row, agent marks.Agent, look seen, store string) error {
-+	if _, isTried := endsTried.LoadOrStore(look.Key.Session, true); isTried {
-+		return nil
-+	}
- 	session := look.Key.Session
- 	end := endOf(row, agent, look.Look)
- 	revision, err := l.keys.Set(ctx, store, look.Look, end)
+ 		return err
+ 	}

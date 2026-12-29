@@ -1,0 +1,22 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -51,6 +51,9 @@
+ 			e.hasStarted, e.resumes, e.started = false, false, pass
+ 		}
+ 	}
++	if next.State == marks.AgentRunning && next.ReportID != "" && next.ReportID != e.ReportID {
++		e.agent.isAsked(next.ReportID)
++	}
+ 	if next.IsMarkOver && !e.IsMarkOver {
+ 		e.over = pass
+ 	}
+@@ -273,9 +276,6 @@
+ 	change := func(next marks.Agent) bool {
+ 		return (next.State != e.State || next.ReportID != e.ReportID) && o.book.changes(session, e, func(now *entry) { now.becomes(next, o.passes.Load()) })
+ 	}
+-	if e.State == marks.AgentRunning && e.ReportID != "" {
+-		e.agent.isAsked(e.ReportID)
+-	}
+ 	if change(e.ReportBack(e.agent.lastReport())) {
+ 		return true
+ 	}

@@ -1,16 +1,7 @@
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -341,7 +341,7 @@
-   // record's own mark is owed on where that was another one.
-   pure def over(r: Record, id: int): Record = {
-     val own = if (ownId(r) > 0) ownId(r) else id
--    { ...r, id: own, open: 0, openStore: 0, found: 0, mustReport: false, drains: true, isOver: r.isOver or id == own }
-+    { ...r, id: own, open: 0, openStore: 0, found: 0, mustReport: false, drains: true, isOver: true }
-   }
-   // An agent can sleep under a mark that its record did not name. So whatever a look finds, no end of its owner goes out
-   // before the agent has reported.
-@@ -360,7 +360,7 @@
-         drop(setRecord({ ...asksAnew(x, op.s), strange: x.strange.union(Set(op.s)) }, op.s, adopts(r, op.mark.id)), p)
+@@ -378,7 +378,7 @@
+         drop(setRecord(x, op.s, { ...r, id: op.mark.id, open: other(r, op.mark.id), openStore: 0, isEnded: true, isOver: false, drains: true }), p)
        else if (r.st == "running" and r.mustReport and not(isUnanswered(r, op.mark))) drop(x, p)
        else if (r.st == "running" and stands)
 -        go(endsAfterAReport(x, op.s), p, { ...op, was: endId(r), id: endId(r), verdict: if (endId(r) == op.mark.id) "end" else "over" })

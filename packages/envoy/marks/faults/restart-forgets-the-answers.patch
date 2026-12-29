@@ -1,14 +1,16 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -301,9 +301,9 @@
+@@ -430,12 +430,12 @@
  	}
  	a = a.leavesSuspending()
  	if a.State == AgentRunning && a.IsMarkOver && a.MarkEndedAs == "" {
 -		a = a.withoutMark()
--	}
--	a.State, a.MayHaveAnswers = AgentStarting, true
 +		a = Agent{OperatorEndedAt: a.OperatorEndedAt}
-+	}
+ 	}
+ 	if a.OpenStore == "" {
+ 		a.OpenID = ""
+ 	}
+-	a.State, a.MayHaveAnswers = AgentStarting, true
 +	a.State = AgentStarting
  	return a.asks()
  }

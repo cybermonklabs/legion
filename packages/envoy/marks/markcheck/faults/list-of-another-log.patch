@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/fanout/marks/judge.go
 +++ b/packages/envoy/internal/fanout/marks/judge.go
-@@ -304,7 +304,7 @@
- // waitsAnyway reports whether mail has to count as waiting whatever the numbers of the copies say.
- func (w *work) waitsAnyway() bool {
- 	switch {
--	case w.isUnreadable, !w.isListed():
-+	case w.isUnreadable, !w.list.IsStated || w.list.Owner != w.of.Owner:
- 		return true
- 	case w.isSpoiled:
- 		return w.hasSpoken || w.isAnswered()
+@@ -343,7 +343,7 @@
+ }
+ 
+ func (w *work) isListed() bool {
+-	return w.list.IsStated && w.list.Owner == w.of.Owner && w.list.Log == w.stores.Log
++	return w.list.IsStated && w.list.Owner == w.of.Owner
+ }
+ 
+ func (w *work) waits() {

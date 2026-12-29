@@ -1,8 +1,8 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -303,7 +303,7 @@
- 	if a.State == AgentRunning && a.IsMarkOver && a.MarkEndedAs == "" {
- 		a = a.withoutMark()
+@@ -435,7 +435,7 @@
+ 	if a.OpenStore == "" {
+ 		a.OpenID = ""
  	}
 -	a.State, a.MayHaveAnswers = AgentStarting, true
 +	a.State = AgentStarting

@@ -1,35 +1,11 @@
 --- a/packages/envoy/marks/agent.go
 +++ b/packages/envoy/marks/agent.go
-@@ -131,10 +131,10 @@
- // IsOver reports whether the agent runs and is owed no end, and an answer can be left. One that is asked for a report is not:
- // it can sleep under the mark that was found.
- func (a Agent) IsOver() bool {
--	return a.State == AgentRunning && a.ReportID == "" && (a.MayHaveAnswers || a.MarkID != "") && !a.isOwedEnd()
--}
--
--func (a Agent) isOwedEnd() bool { return a.isMarkOwed() || a.FoundID != "" }
-+	return a.State == AgentRunning && (a.MayHaveAnswers || a.MarkID != "") && !a.isOwedEnd()
-+}
-+
-+func (a Agent) isOwedEnd() bool { return a.isMarkOwed() || a.FoundID != "" && a.ReportID == "" }
- 
- func (a Agent) isMarkOwed() bool { return cmp.Or(a.MarkID, a.OpenID) != "" && !a.IsMarkOver }
- 
-@@ -149,7 +149,7 @@
- // restore. An empty id is that of an answer that names no mark. No end takes it away, so the record waits until its
- // service has.
- func (a Agent) Owes(id string) Agent {
--	if a.State != AgentRunning || a.ReportID != "" || a.isOwedEnd() {
-+	if a.State != AgentRunning || a.isOwedEnd() {
- 		return a
+@@ -161,7 +161,7 @@
  	}
- 	if id != "" && id != a.MarkID {
-@@ -547,7 +547,7 @@
- 		return ActAdopt
- 	case isEnded && a.isUnanswered(mark):
- 		return ActAnswer
--	case a.ReportID != "":
-+	case a.ReportID != "" && !(isStanding && a.HasMark(id)):
- 		return ActNone
- 	case isStanding && (a.EndID() == "" || a.EndID() == id):
- 		return ActEnd
+ 	switch frozenOn := (Left{a.Mail, a.Roles}); {
+ 	case id == "" || id == a.MarkID:
+-	case a.HasMark(id) || isEnded || a.IsDeleted || frozenOn.MarkID(id) == id:
++	case a.HasMark(id) || isEnded || a.IsDeleted || id != "":
+ 		other := a.MarkID
+ 		a = a.withoutMark()
+ 		a.MarkID, a.OpenID, a.Mail, a.Roles = id, other, frozenOn.Mail, frozenOn.Roles

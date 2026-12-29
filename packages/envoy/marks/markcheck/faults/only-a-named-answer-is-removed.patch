@@ -6,6 +6,6 @@
  		w.isUnreadable = true
 -	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && (standing != marks.Unknown || w.isOver):
 +	case !w.next.stands && w.id != "" && w.reading.Ends(w.id), w.id == "" && !w.isSpoiled && (standing != marks.Unknown || w.isOver):
- 		if standing == marks.Ended && mark.ID == w.id {
+ 		if standing == marks.Ended {
  			w.notesEnd(mark.ID)
  		}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -356,8 +356,6 @@
+ 	switch {
+ 	case left == nil:
+ 		return Ending{Step: EndNeedsAnswers, ID: mark.ID}
+-	case left.MarkID(mark.ID) == mark.ID:
+-		return Ending{Step: EndOwes, ID: mark.ID}
+ 	case before == nil || !left.Equal(*before):
+ 		return Ending{Step: EndLooksAgain, ID: mark.ID}
+ 	default:

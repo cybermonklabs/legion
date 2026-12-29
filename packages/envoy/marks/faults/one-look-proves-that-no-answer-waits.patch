@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -358,7 +358,7 @@
+ 		return Ending{Step: EndNeedsAnswers, ID: mark.ID}
+ 	case left.MarkID(mark.ID) == mark.ID:
+ 		return Ending{Step: EndOwes, ID: mark.ID}
+-	case before == nil || !left.Equal(*before):
++	case false:
+ 		return Ending{Step: EndLooksAgain, ID: mark.ID}
+ 	default:
+ 		return goes
