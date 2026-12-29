@@ -1,0 +1,7 @@
+[
+  {"key": "KEPTG-1810", "bucket": "links>=1000", "size": 512000},
+  {"key": "KEPTB-1673", "bucket": "links>=1000", "size": 301000},
+  {"key": "KEPTB-1822", "bucket": "links<1000", "size": 42000},
+  {"key": "KEPTD-1000", "bucket": "links<1000", "size": 56000},
+  {"key": "KEPTD-1", "bucket": "links<1000", "size": 9000}
+]

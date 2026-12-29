@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "families_version": 1,
+  "source": {"from": "2026-11-30T04:00:00Z", "to": "2026-12-01T04:00:00Z", "complete": true},
+  "routes": [
+    {
+      "method": "GET",
+      "route": "/api/v1/issues/{key}/references",
+      "family": "references",
+      "kind": "read",
+      "requests_per_day": 97050,
+      "basis": "sample",
+      "requests_per_hour": [4185, 6495, 5490, 5415, 2280, 2040, 5205, 1890, 3375, 3870, 3270, 3165, 3225, 4605, 3885, 2820, 3345, 4065, 5490, 3555, 3720, 5235, 4680, 5745],
+      "statuses": {"2xx": 84510, "4xx": 135, "5xx": 12405},
+      "not_modified_share": 0,
+      "conditional": false,
+      "caller_kinds": {"shared-token": 73620, "token": 23415, "user": 15},
+      "user_agents": [{"product": "Chrome", "version": "", "requests": 15, "callers": 1}],
+      "peers": {
+        "caller_kinds": {
+          "shared-token": {"requests": 73620, "callers": 1},
+          "token": {"requests": 23415, "callers": 7},
+          "user": {"requests": 15, "callers": 1}
+        },
+        "credentials": {}
+      },
+      "keys": [
+        {
+          "hole": "key",
+          "top": [
+            {"key": "KEPTG-1810", "weight": 0.012210200927357032},
+            {"key": "KEPTB-1673", "weight": 0.009582689335394128},
+            {"key": "KEPTB-1822", "weight": 0.00927357032457496},
+            {"key": "KEPTD-1301", "weight": 0.008809891808346213},
+            {"key": "KEPTB-1749", "weight": 0.006491499227202473},
+            {"key": "KEPTB-83", "weight": 0.00633693972179289},
+            {"key": "KEPTG-2149", "weight": 0.005409582689335394},
+            {"key": "KEPTG-2324", "weight": 0.005409582689335394},
+            {"key": "KEPTG-2401", "weight": 0.005409582689335394},
+            {"key": "KEPTG-1393", "weight": 0.005255023183925811},
+            {"key": "KEPTG-2284", "weight": 0.005255023183925811},
+            {"key": "KEPTG-2400", "weight": 0.005255023183925811},
+            {"key": "KEPTG-2501", "weight": 0.005255023183925811},
+            {"key": "KEPTG-2150", "weight": 0.005100463678516229},
+            {"key": "KEPTB-1751", "weight": 0.004945904173106646},
+            {"key": "KEPTB-831", "weight": 0.004791344667697064},
+            {"key": "KEPTG-2137", "weight": 0.00463678516228748},
+            {"key": "KEPTG-1882", "weight": 0.004327666151468315},
+            {"key": "KEPTG-1966", "weight": 0.004327666151468315},
+            {"key": "KEPTB-408", "weight": 0.004173106646058733}
+          ],
+          "distinct": 2109,
+          "rest_weight": 0.87774343122102
+        }
+      ],
+      "answer_bytes": {"p50": 8789, "p95": 92963}
+    }
+  ],
+  "sessions": {"day": {"mean": 1910.1090277777778, "peak": 2289, "answers_polls_per_second": 37.50416666666667}}
+}
