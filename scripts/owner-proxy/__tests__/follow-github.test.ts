@@ -27,7 +27,8 @@ const jobsPath = "/repos/example/deploy/actions/runs/42/attempts/1/jobs?per_page
 
 function fixture(
   responses: Record<string, unknown>,
-  commands?: (cmd: string[]) => string | undefined
+  commands?: (cmd: string[]) => string | undefined,
+  aliases: string | readonly string[] = "EXAMPLE"
 ) {
   return createGitHubFollow(
     async (_config, repo, path) => {
@@ -41,7 +42,7 @@ function fixture(
       return { stdout, stderr: "", code: 0, timedOut: false };
     },
     undefined,
-    async () => new Map([["example/deploy", "EXAMPLE"]])
+    async () => new Map([["example/deploy", aliases]])
   );
 }
 
@@ -275,6 +276,14 @@ test("an item from a removed repository causes no GitHub reads", async () => {
     projects: { EXAMPLE: { kinds: { deployments: "off" } } },
   };
   expect(await adapter.inspectGitHub(deploymentDue, "follow-27", projectOff, true)).toEqual({
+    outOfScope: true,
+  });
+});
+
+test("a changed effective alias binding blocks the old project before an owner read", async () => {
+  const adapter = fixture({}, undefined, ["EXAMPLE", "OTHER"]);
+  const modeFor = (project?: string) => (project === "OTHER" ? "shadow" : "decide");
+  expect(await adapter.inspectGitHub(deploymentDue, "follow-27", config, true, modeFor)).toEqual({
     outOfScope: true,
   });
 });

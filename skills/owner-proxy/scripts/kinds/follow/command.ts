@@ -17,14 +17,18 @@ async function followCommand(args: string[], configPath?: string) {
   const config = loadConfig(configPath);
   const ledger = openLedger(config.ledger);
   const session = proxySession();
+  async function readCurrent() {
+    const current = loadConfig(configPath);
+    if (current.ledger !== config.ledger)
+      throw new Error("The follow-through ledger changed during the command");
+    return { current, records: await ledger.readDays() };
+  }
+
   try {
     return await followWorker(
       {
         async read() {
-          const current = loadConfig(configPath);
-          if (current.ledger !== config.ledger)
-            throw new Error("The follow-through ledger changed during the command");
-          const records = await ledger.readDays();
+          const { current, records } = await readCurrent();
           return {
             records,
             now: new Date(),
@@ -32,7 +36,12 @@ async function followCommand(args: string[], configPath?: string) {
             mode: (decision) => effectiveMode(current, records, decision.kind, decision.project),
           };
         },
-        inspect: (pending, mark) => inspectFollow(pending, mark, loadConfig(configPath)),
+        async inspect(pending, mark) {
+          const { current, records } = await readCurrent();
+          return inspectFollow(pending, mark, current, false, (project) =>
+            effectiveMode(current, records, pending.decision.kind, project)
+          );
+        },
         async append(fields, ifLatest) {
           if (config.ledger.startsWith("dispatch://")) await requireDispatchSession(session);
           try {
@@ -54,16 +63,22 @@ async function followCommand(args: string[], configPath?: string) {
       (row) => row.id === id && (row.type === "next_due" || row.type === "follow_claim")
     );
     if (entry) {
-      await requireDispatchSession(session);
-      await report(config, {
-        type: "follow_failed",
-        kind: entry.kind,
-        item: entry.item,
-        session,
-        at: new Date().toISOString(),
-        key: `follow_failed:${id}`,
-        message: error instanceof Error ? error.message : String(error),
-      });
+      const message = error instanceof Error ? error.message : String(error);
+      try {
+        await requireDispatchSession(session);
+        await report(config, {
+          type: "follow_failed",
+          kind: entry.kind,
+          item: entry.item,
+          session,
+          at: new Date().toISOString(),
+          key: `follow_failed:${id}`,
+          message,
+        });
+      } catch (reportError) {
+        const detail = reportError instanceof Error ? reportError.message : String(reportError);
+        throw new Error(`${message}\nFollow-through failure report: ${detail}`, { cause: error });
+      }
     }
     throw error;
   }

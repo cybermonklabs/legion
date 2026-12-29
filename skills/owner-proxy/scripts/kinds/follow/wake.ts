@@ -112,8 +112,11 @@ async function observeGitHubDecisions(
       entry.revision === undefined
     )
       continue;
-    const mode = state.runtime.sources.find((source) => source.kind === kind)?.mode(project);
-    if (mode !== "shadow" && mode !== "decide") continue;
+    const source = state.runtime.sources.find((scope) => scope.kind === kind);
+    if (!source) continue;
+    const mode = source.mode(project);
+    if (mode === "off") continue;
+    const modeFor = source.mode.bind(source);
     const revision = entry.revision as JsonValue;
     const revisionKey = JSON.stringify([kind, item, stableRevision(revision)]);
     if (answered.has(revisionKey)) continue;
@@ -138,7 +141,8 @@ async function observeGitHubDecisions(
         const probe = await followSources.probeDeployment(
           candidate,
           config,
-          previous ? pendingObservation(previous.pending) : undefined
+          previous ? pendingObservation(previous.pending) : undefined,
+          modeFor
         );
         if (probe.state === "pending") {
           await state.append({
@@ -156,7 +160,7 @@ async function observeGitHubDecisions(
           await unreadable(state, kind, item, revisionKey, probe.reason);
         }
       } else {
-        const decision = await followSources.discoverGitHub(candidate, config);
+        const decision = await followSources.discoverGitHub(candidate, config, modeFor);
         if (decision) await observe(state, decision, mode, config);
       }
     } catch (error) {
@@ -174,10 +178,10 @@ export async function prepareFollowWork(
   const eligible = new Set<string>();
   const now = state.runtime.now.getTime();
   for (const { decision, latest } of latestDecisionEntries(state.records)) {
-    const mode = state.runtime.sources
-      .find((source) => source.kind === decision.kind)
-      ?.mode(decision.project);
-    if (mode !== "shadow" && mode !== "decide") continue;
+    const source = state.runtime.sources.find((scope) => scope.kind === decision.kind);
+    if (!source) continue;
+    const mode = source.mode(decision.project);
+    if (mode === "off") continue;
     let entry = latest;
     if (!entry || (entry.type === "followed" && entry.next)) {
       const pending = entry ? followDue(entry.next) : nextDue(decision, config.due);
@@ -194,7 +198,13 @@ export async function prepareFollowWork(
       continue;
     const sending = entry.type === "follow_claim" && entry.state === "sending";
     try {
-      const observed = await followSources.inspect(pending, followMarker(pending), config, true);
+      const observed = await followSources.inspect(
+        pending,
+        followMarker(pending),
+        config,
+        true,
+        source.mode.bind(source)
+      );
       if (observed.outOfScope) continue;
       if (observed.progress) {
         await state.append({
