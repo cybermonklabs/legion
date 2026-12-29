@@ -1,7 +1,8 @@
-import { Button } from "@legion/design/ui";
+import { Button, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
+import { heldField } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -9,7 +10,6 @@ import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/c
 import {
   dangerText,
   focusVisibleRing,
-  inputClasses,
   linkHoverText,
   linkText,
   textMutedOnSurface,
@@ -27,7 +27,8 @@ export const routeHintId = "issue-route-hint";
 const ROUTE_RULE = "A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{16,}.";
 const CLOSED_ISSUE_ROUTE_REFUSAL = "This issue is closed. Reopen it to change the message route.";
 const CLOSED_ISSUE_PARENT_REFUSAL = "This issue is closed. Reopen it to change the parent.";
-const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputClasses(true)}`;
+const FORM_ROW = "flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-4";
+const FIELD_WIDTH = "w-full min-w-0 md:w-64";
 
 interface HeaderFormProps {
   drafts: IssueDrafts;
@@ -98,22 +99,22 @@ export function IssueRouteForm({
       ? undefined
       : { id: "issue-route-help", words: ROUTE_RULE };
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
-      <input
-        aria-label="Message route"
-        aria-describedby={`${routeHintId} issue-route-help`}
-        className={fieldBox}
-        disabled={isClosed}
-        id="issue-route"
-        onChange={(event) => drafts.writeRoute(event.target.value)}
-        onKeyDown={(event) => {
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
-        placeholder="role:legion-controller-core"
-        ref={input}
-        value={drafts.route}
-      />
+    <form className={FORM_ROW} onSubmit={save} ref={ref}>
+      <div className={FIELD_WIDTH}>
+        <Field describedBy={`${routeHintId} issue-route-help`} label="Message route" labelHidden>
+          <Input
+            {...heldField(isClosed)}
+            onChange={(event) => drafts.writeRoute(event.target.value)}
+            onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
+              if (event.key === "Escape") onCancel();
+            }}
+            placeholder="role:legion-controller-core"
+            ref={input}
+            value={drafts.route}
+          />
+        </Field>
+      </div>
       {}
       <span className="inline-flex shrink-0 items-center gap-2">
         <Button pending={saving} refused={refusal} type="submit">
@@ -149,24 +150,22 @@ export function IssueParentForm({
   };
   const refusal = isClosed ? CLOSED_ISSUE_PARENT_REFUSAL : undefined;
   return (
-    <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
-      <label className="sr-only" htmlFor="issue-parent">
-        Parent
-      </label>
-      <input
-        aria-describedby="issue-parent-help"
-        className={fieldBox}
-        disabled={isClosed}
-        id="issue-parent"
-        onChange={(event) => drafts.writeParent(event.target.value)}
-        onKeyDown={(event) => {
-          if (inputMethodKey(event)) return;
-          if (event.key === "Escape") onCancel();
-        }}
-        placeholder={`${project}-12`}
-        ref={input}
-        value={drafts.parent}
-      />
+    <form className={FORM_ROW} onSubmit={save} ref={ref}>
+      <div className={FIELD_WIDTH}>
+        <Field describedBy="issue-parent-help" label="Parent" labelHidden>
+          <Input
+            {...heldField(isClosed)}
+            onChange={(event) => drafts.writeParent(event.target.value)}
+            onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
+              if (event.key === "Escape") onCancel();
+            }}
+            placeholder={`${project}-12`}
+            ref={input}
+            value={drafts.parent}
+          />
+        </Field>
+      </div>
       <span className="inline-flex shrink-0 items-center gap-2">
         <Button pending={saving} refused={refusal} type="submit">
           Save parent
