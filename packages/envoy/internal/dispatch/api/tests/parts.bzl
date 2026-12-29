@@ -488,7 +488,7 @@ def _declare(name, part, pattern, plain, long, capped):
         check = part.check,
         data = data or None,
         deadline = limit.deadline,
-        env = part.env,
+        env = (_PARTS[plain].env | part.env) if plain else part.env,
         env_inherit = part.env_inherit,
         services = part.services,
         shared = not own_build,
