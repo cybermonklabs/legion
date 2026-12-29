@@ -42,16 +42,13 @@ const eventFrom = `
 const eventSelect = eventColumns + eventFrom
 
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `')`
-const workflowRecordProjectSQL = `(case when e.issue_key is null then
-	(select project_key from issues where key = e.payload->>'issue')
-	else i.project_key end)`
 
 func workflowRecordVisibilitySQL(parameter string) string {
 	return `with record_visibility as materialized (select ` + access.ResolveArgumentSQL(parameter) + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
-	access.ProjectClause(workflowRecordProjectSQL, `(select arg from record_visibility)`) + `)`
+	access.IssueProjectClause(`coalesce(e.issue_key, e.payload->>'issue')`, `(select arg from record_visibility)`) + `)`
 
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
@@ -357,23 +354,29 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 	return workflowRecordVisibilitySQL("$" + strconv.Itoa(len(args))), ` and ` + workflowRecordVisibleSQL, args, nil
 }
 
+func eventsAfterIDSQL(prefix, condition string) string {
+	return `with picked as materialized (` + prefix + `
+		select e.id from events e
+		where e.id > $1 and e.id <= $2` + condition + `
+		order by e.id limit $3
+	) ` + eventSelect + `
+		where e.id = any(array(select id from picked))
+		order by e.id
+	`
+}
+
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
 	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
 	if err != nil {
 		return nil, err
 	}
-	return s.readEventRows(ctx, who, prefix+eventSelect+`
-		where e.id > $1 and e.id <= $2`+visible+`
-		order by e.id asc limit $3
-	`, arguments...)
+	return s.readEventRows(ctx, who, eventsAfterIDSQL(prefix, visible), arguments...)
 }
 
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
-	return s.readEventRows(ctx, who, eventSelect+`
-		where e.id > $1 and e.id <= $2
-		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
-		order by e.id asc limit $3
-	`, after, through, limit, afterAt)
+	return s.readEventRows(ctx, who, eventsAfterIDSQL("", `
+		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))`),
+		after, through, limit, afterAt)
 }
 
 func (s *server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {
