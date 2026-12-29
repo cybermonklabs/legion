@@ -212,6 +212,11 @@ type compactionLoop struct {
 
 func startCompactionLoop(t *testing.T, database *store.Store) *compactionLoop {
 	t.Helper()
+	return startPacedCompactionLoop(t, database, steppedPacing)
+}
+
+func startPacedCompactionLoop(t *testing.T, database *store.Store, pacing duty.Pacing) *compactionLoop {
+	t.Helper()
 	began := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	ctx, cancel := context.WithCancel(t.Context())
 	logs, logger := testLogger(slog.LevelInfo)
@@ -219,7 +224,7 @@ func startCompactionLoop(t *testing.T, database *store.Store) *compactionLoop {
 	service, leases := &Service{store: database, logger: logger}, excerptLeases(t, database)
 	go func() {
 		defer close(loop.stopped)
-		service.runBlockTextCompaction(ctx, loop.c, leases, steppedPacing, time.Minute)
+		service.runBlockTextCompaction(ctx, loop.c, leases, pacing, time.Minute)
 	}()
 	t.Cleanup(loop.stop)
 	return loop
@@ -445,22 +450,35 @@ func TestAShortPassGoesOnAfterItsLastFinishedDocumentAndTheNextOneFindsWhatChang
 	}
 }
 
-func TestAFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *testing.T) {
+func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	document, value := blockTextCompactionDocument(t, database, 1)
 	unpauseCompaction(t, database)
-	loop := startCompactionLoop(t, database)
+	loop := startPacedCompactionLoop(t, database, duty.Pacing{Duty: 0.25, WALBytesPerSecond: math.MaxInt64})
 	loop.untilFinished(1)
 	makeWholeAgain(t, database, document, value)
-	compactionExec(t, database, `alter table document_block_versions rename column texts_written_at to gone`)
+	holder, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := holder.Exec(t.Context(), `lock table document_block_versions in access exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
 	loop.c.Advance(8 * 24 * time.Hour)
+	storetest.WaitForLockWaiters(t, holder, 1)
+	loop.c.Advance(2 * time.Minute)
+	compactionExec(t, database, `select pg_cancel_backend(pid) from pg_stat_activity where pg_backend_pid() <> pid
+		and datname = current_database() and wait_event_type = 'Lock' and query like '%texts_written_at%'`)
 	whole := loop.until("the whole-table pass", func() bool { return isShortened(t, database, document, "block-0001") })
-	if !strings.Contains(loop.logs.String(), "list the documents changed since the last block text compaction") {
-		t.Fatalf("control: no short pass failed:\n%s", loop.logs.String())
+	if failed := strings.Count(loop.logs.String(), "list the documents changed since the last block text compaction"); failed != 1 {
+		t.Fatalf("the whole-table pass ran after %d failed lists, want 1:\n%s", failed, loop.logs.String())
 	}
 
-	compactionExec(t, database, `alter table document_block_versions rename column gone to texts_written_at`)
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	compactionExec(t, database, `update document_block_versions set texts_written_at = now() where artifact_id = $1`, document)
 	makeWholeAgain(t, database, document, value)
 	short := loop.until("the short pass", func() bool { return isShortened(t, database, document, "block-0001") })

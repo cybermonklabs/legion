@@ -13,12 +13,13 @@ They refuse any raw `?` in the user name, since a URL parser such as Go's `net/u
 
 ## Block text compaction
 
-Deploy this release outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
-If the column rename commits during the export, that night's export has the old column name with the new list of migrations, and the loader cannot load it.
+Deploy the first release that holds the migration `20261229071434` outside the nightly export, which runs from 00:00Z to 07:50Z at the latest.
+If that migration's column rename commits during the export, that night's export has the old column name with the new list of migrations, and the loader cannot load it.
 
 ### Start and pause the pass
 
 The pass starts paused and reads `public.document_block_text_compaction.paused` before each batch.
+Start it 12 hours or more after the deploy that applied the migration `20261229110500`: a version that was younger than that at the migration has no `texts_written_at`, so a pass started earlier leaves its texts whole until the next pass over the whole table, seven days later.
 Start or resume it with:
 
 ```sh
@@ -124,11 +125,11 @@ To give up a rollback and stay on this release, drop the constraint that a faile
 ```sh
 psql -X --no-password -v ON_ERROR_STOP=1 --single-transaction -c "set lock_timeout = '5s'" -c \
   'alter table public.document_block_texts drop constraint if exists document_block_texts_rollback_whole' -c \
-  'update public.document_block_text_compaction set whole_due_at = null where singleton'
+  'update public.document_block_text_compaction set whole_due_at = null, whole_artifact = null, whole_block = null, whole_version = null where singleton'
 ```
 
 While that constraint stands, every batch that shortens a text fails.
-Clearing `whole_due_at` makes the next pass over the whole table start at once.
+Clearing `whole_due_at` and the pass's place makes a pass over the whole table start at once at its first row, so it shortens every restored text again.
 
 ## e2e-local.sh
 

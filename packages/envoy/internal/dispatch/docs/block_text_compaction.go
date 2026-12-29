@@ -19,8 +19,8 @@ const BlockTextCompactionLease = "block-text-compaction"
 // the first between two of its batches. The database holds the operator's pause, when each kind is
 // due and the place of an unfinished pass, so another process goes on where this one stops. The
 // lease records no served period, since a period would hold the next process off work that is due.
-// While the list of changed documents fails, it is asked for again after retry, and the pass over the
-// whole table goes on in between.
+// A list of changed documents that fails is asked for again retry after the pause that follows it, so
+// the pass over the whole table goes on in between, however long the failed list took.
 func (s *Service) RunBlockTextCompaction(ctx context.Context, leases duty.Leases, pacing duty.Pacing, retry time.Duration) {
 	s.runBlockTextCompaction(ctx, clock.Real(), leases, pacing, retry)
 }
@@ -82,12 +82,14 @@ func (r *blockTextCompactionRun) step(ctx context.Context) (wait time.Duration, 
 		return r.batch(ctx, &r.whole), false
 	case changedDue && r.changed == nil:
 		cursor, err := refs.ChangedBlockTexts(ctx, r.service.store.Pool, now)
+		listed := r.clock.Now()
+		pause := r.pacing.Pause(listed.Sub(now), 0)
 		if err != nil {
-			r.listAgain = now.Add(r.failed(ctx, err))
+			r.listAgain = listed.Add(pause + r.failed(ctx, err))
 		} else {
 			r.changed = &blockTextCompactionProgress{pass: "changed documents", logged: now, cursor: cursor}
 		}
-		return r.pacing.Pause(r.clock.Now().Sub(now), 0), false
+		return pause, false
 	case changedDue:
 		return r.batch(ctx, &r.changed), false
 	}
