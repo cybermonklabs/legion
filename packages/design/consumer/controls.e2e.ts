@@ -222,7 +222,7 @@ test.describe("with a touch screen", () => {
     await open(page, 1440);
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-    for (const name of [LONG_NAME, SHORT_NAME]) {
+    for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
       const target = await textButtons(page)
         .getByRole("button", { name, exact: true })
         .evaluate((button) => {
