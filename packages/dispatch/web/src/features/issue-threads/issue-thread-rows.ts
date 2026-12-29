@@ -1,7 +1,9 @@
 import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
 
 import type {
+  AskThread,
   CommentWithTrees,
+  InboxRow,
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
@@ -132,6 +134,30 @@ function askRow(issue: IssueOfThreads, ask: AskSource): MyReplyThreadRow {
     unread: false,
     unread_count: 0,
     version: 0,
+  };
+}
+
+const NO_THREAD: AskThread = {
+  answers: null,
+  claimant: null,
+  edits: null,
+  followers: null,
+  replies: null,
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+};
+
+export function issueAskRow(issue: IssueOfThreads, ask: AskThreadRow): InboxRow {
+  return {
+    ...ask,
+    issue: { assignee: null, key: issue.key, title: issue.title },
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    snoozed_until: null,
+    thread: ask.thread ?? NO_THREAD,
   };
 }
 

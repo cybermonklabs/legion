@@ -1,0 +1,93 @@
+import { capSearchQuery } from "../../lib/page-address";
+import { searchWords } from "../agents/agent-search";
+import { inFieldFilter, sortRows } from "../inbox/grouping";
+import { matchesInboxSearch } from "../inbox/inbox-search";
+import type { InboxListRow } from "../inbox/list-row";
+import { INBOX_FILTER_VOCABULARY, type InboxSort } from "../refs/routes";
+
+export const THREADS_SECTIONS = ["all", "mine", "waiting", "agents"] as const;
+export type ThreadsSection = (typeof THREADS_SECTIONS)[number];
+
+export const THREADS_SECTION_LABELS: Record<ThreadsSection, string> = {
+  agents: "Agents",
+  all: "All",
+  mine: "Mine",
+  waiting: "Waiting on me",
+};
+
+export const THREADS_SORTS = ["newest", "urgency", "type"] as const satisfies readonly InboxSort[];
+export type ThreadsSort = (typeof THREADS_SORTS)[number];
+
+export const THREADS_FILTER_FIELDS = ["urgency", "type"] as const;
+export type ThreadsFilterField = (typeof THREADS_FILTER_FIELDS)[number];
+
+export type ThreadsFilters = Partial<Record<ThreadsFilterField, readonly string[]>>;
+
+export interface ThreadsView {
+  readonly filters: ThreadsFilters;
+  readonly q: string;
+  readonly section: ThreadsSection;
+  readonly sort: ThreadsSort;
+}
+
+function chosenValues(params: URLSearchParams, field: ThreadsFilterField): string[] {
+  const vocabulary = INBOX_FILTER_VOCABULARY[field] ?? [];
+  const chosen: string[] = [];
+  for (const part of (params.get(field) ?? "").split(",")) {
+    const value = part.trim();
+    if (vocabulary.includes(value) && !chosen.includes(value)) chosen.push(value);
+  }
+  return chosen;
+}
+
+export function threadsViewOf(search: string): ThreadsView {
+  const params = new URLSearchParams(search);
+  const filters: { -readonly [Field in ThreadsFilterField]?: readonly string[] } = {};
+  for (const field of THREADS_FILTER_FIELDS) {
+    const chosen = chosenValues(params, field);
+    if (chosen.length > 0) filters[field] = chosen;
+  }
+  return {
+    filters,
+    q: capSearchQuery(params.get("q") ?? ""),
+    section: THREADS_SECTIONS.find((one) => one === params.get("section")) ?? "all",
+    sort: THREADS_SORTS.find((one) => one === params.get("sort")) ?? "newest",
+  };
+}
+
+export function threadsSearch(search: string, view: ThreadsView): string {
+  const params = new URLSearchParams(search);
+  const write = (name: string, value: string, fallback = "") => {
+    if (value === fallback) params.delete(name);
+    else params.set(name, value);
+  };
+  write("q", view.q);
+  write("section", view.section, "all");
+  write("sort", view.sort, "newest");
+  for (const field of THREADS_FILTER_FIELDS) write(field, (view.filters[field] ?? []).join(","));
+  const written = params.toString();
+  return written === "" ? "" : `?${written}`;
+}
+
+export function inThreadsFilters(
+  row: InboxListRow,
+  filters: ThreadsFilters,
+  viewer: string,
+  except?: ThreadsFilterField
+): boolean {
+  return THREADS_FILTER_FIELDS.every(
+    (field) => field === except || inFieldFilter(row, field, filters[field], viewer)
+  );
+}
+
+export function shownThreads(
+  rows: readonly InboxListRow[],
+  view: ThreadsView,
+  viewer: string
+): readonly InboxListRow[] {
+  const words = searchWords(view.q);
+  const narrowed = rows.filter(
+    (row) => matchesInboxSearch(row, words) && inThreadsFilters(row, view.filters, viewer)
+  );
+  return view.sort === "newest" ? narrowed : sortRows(narrowed, view.sort, viewer);
+}

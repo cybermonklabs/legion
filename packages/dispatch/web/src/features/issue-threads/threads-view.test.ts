@@ -1,0 +1,96 @@
+import { expect, test } from "bun:test";
+import type { AskThreadPage } from "@legion/contracts";
+
+import type { MyReplyThreadRow } from "../../api/types";
+import { rowId } from "../inbox/list-row";
+import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
+import { issueAskRow } from "./issue-thread-rows";
+import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
+
+const ISSUE = { key: "CORE-1", title: "Threads of one issue" };
+const ASKS = (asksThreadBody as unknown as AskThreadPage).threads ?? [];
+const VIEW: ThreadsView = { filters: {}, q: "", section: "all", sort: "newest" };
+
+function thread(id: string, subject: string): MyReplyThreadRow {
+  return {
+    issue: ISSUE,
+    kind: "comment",
+    priority_from: null,
+    read_through: "2026-11-26T11:38:06Z",
+    ref: `/issues/CORE-1/comments/${id}`,
+    reply: {
+      author: { id: "alice", kind: "user" },
+      created_at: "2026-11-26T11:38:06Z",
+      first_line: subject,
+      id,
+      kind: "reply",
+    },
+    resolved_priority: null,
+    subject,
+    thread_id: id,
+    unread: false,
+    unread_count: 0,
+    version: 0,
+  };
+}
+
+function ask(index: number, urgency: string, question: string) {
+  const row = ASKS[index];
+  if (row === undefined) throw new Error(`the recorded page holds no ask ${index}`);
+  return { ask: issueAskRow(ISSUE, { ...row, question, urgency }), kind: "ask" as const };
+}
+
+const ROWS = [
+  { kind: "thread" as const, thread: thread("comment-1", "The retry budget is too small.") },
+  ask(0, "low", "Keep the old budget for a week?"),
+  ask(1, "blocking", "Ship the retry budget today?"),
+  { kind: "thread" as const, thread: thread("comment-2", "The mirror needs its own clock.") },
+  ask(2, "high", "Which clock does the mirror read?"),
+];
+
+function ids(view: ThreadsView): string[] {
+  return shownThreads(ROWS, view, "alice").map(rowId);
+}
+
+test("the address holds the search, the section, the order and each filter, and the defaults leave it", () => {
+  const view: ThreadsView = {
+    filters: { type: ["question", "reply"], urgency: ["blocking"] },
+    q: "retry budget",
+    section: "waiting",
+    sort: "urgency",
+  };
+  const search = threadsSearch("?threads=1", view);
+
+  expect(new URLSearchParams(search).get("threads")).toBe("1");
+  expect(threadsViewOf(search)).toEqual(view);
+  expect(threadsSearch("?threads=1", VIEW)).toBe("?threads=1");
+  expect(threadsViewOf("?threads=1")).toEqual(VIEW);
+});
+
+test("the address keeps no section, order or filter value the view does not know", () => {
+  expect(threadsViewOf("?section=done&sort=project&type=reply,story&urgency=high")).toEqual({
+    filters: { type: ["reply"], urgency: ["high"] },
+    q: "",
+    section: "all",
+    sort: "newest",
+  });
+});
+
+test("newest keeps the order the reads merged, and the search keeps the rows with every word", () => {
+  expect(ids(VIEW)).toEqual(ROWS.map(rowId));
+  expect(ids({ ...VIEW, q: "retry BUDGET" })).toEqual([rowId(ROWS[0]), rowId(ROWS[2])]);
+});
+
+test("the Type and Urgency filters keep the rows of the chosen values", () => {
+  expect(ids({ ...VIEW, filters: { type: ["reply"] } })).toEqual([rowId(ROWS[0]), rowId(ROWS[3])]);
+  expect(ids({ ...VIEW, filters: { type: ["question"], urgency: ["blocking", "high"] } })).toEqual([
+    rowId(ROWS[2]),
+    rowId(ROWS[4]),
+  ]);
+});
+
+test("Urgency puts the most urgent asks first and the rows with no urgency last", () => {
+  const order = ids({ ...VIEW, sort: "urgency" });
+  expect(order.slice(0, 3)).toEqual([rowId(ROWS[2]), rowId(ROWS[4]), rowId(ROWS[1])]);
+  expect(new Set(order.slice(3))).toEqual(new Set([rowId(ROWS[0]), rowId(ROWS[3])]));
+});
