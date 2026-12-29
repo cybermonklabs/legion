@@ -31,16 +31,16 @@ import type { ReadCut } from "../../sources/types";
  * (`transcripts.loads`): the sessions those batches wrote (`events.session_batches`), and the UTC
  * days their tool calls span. It reads again each such session's tool time on each such day and on
  * each later day it kept hours on, because the pipeline's view keeps a call's time per day and a
- * call's new version can end earlier than its old one, and each such session's cost over the
- * window, as loaded by the cut; every other hour stays as it was read. A list of keys longer than
- * the store's form field is read in parts, and nothing is kept until every part is read. A read by
- * key also tests each (host, session) pair, because the store finds a key's rows through the view's
- * sort key only with the pair: with the day in the tuple alone it scans every session of the day.
+ * call's new version can end earlier than its old one. It reads cost over the window for those
+ * sessions and for any session with a committed usage write or usage reset in the same interval.
+ * Every other hour stays as it was read. A list of keys longer than the store's form field is read
+ * in parts, and nothing is kept until every part is read. The keyed tool read constrains both host
+ * and session so the view's sort key can skip other sessions on those days.
  * Each read's statements, the change read's too, run between two checks of their hosts by the cut
  * guard at the cut's observation: a host whose loads before the cut it does not prove (none, one
  * still loading when the cut is 30 minutes old, or a change between the checks) fails the step, so
- * the kept rows and the last kept read stay. After a reset of one of a session's files, the refresh
- * reads that session's tool time on every day of the window again.
+ * the kept rows and the last kept read stay. A full file reset refreshes that session's tool time
+ * on every day of the window.
  */
 export const experimentSurface = "experiment";
 
@@ -171,10 +171,10 @@ const costHoursSql = (keyed: boolean) => `/* experiment:cost */
   GROUP BY host, session_id, hour`;
 
 /**
- * What the batches loaded from `{since}` to `{observed}` changed: each session they wrote, the UTC
- * days on which their tool calls hold time (as the pipeline's `events.tool_call_days_mv` splits a
- * call into days, at most 32 from its start), and whether they reset one of the session's files, which
- * can change the session's time on any day (`whole`). `days` holds each day's start in milliseconds.
+ * What the batches loaded from `{since}` to `{observed}` changed: sessions with writes or resets,
+ * the UTC days on which their tool calls hold time (as `events.tool_call_days_mv` splits a call
+ * into at most 32 days from its start), and whether a full file reset can change time on any day
+ * (`whole`). Usage-only changes add a session with no tool days. `days` holds day starts in milliseconds.
  */
 export const changesSql = `/* experiment:changes */
   WITH loaded AS (
@@ -195,15 +195,18 @@ export const changesSql = `/* experiment:changes */
         AND (host, batch) IN (SELECT host, batch FROM loaded) AND started_at IS NOT NULL
     )
   ), reset AS (
-    SELECT DISTINCT host, session_id FROM transcripts.resets
+    SELECT host, session_id, max(isNull(scope)) AS whole FROM transcripts.resets
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
-      AND scope IS NULL
+      AND (scope IS NULL OR scope = 'usage')
+    GROUP BY host, session_id
   )
   SELECT host, sessionId, groupUniqArrayIf(day, day >= 0) AS days, max(whole) AS whole FROM (
     SELECT host, session_id AS sessionId, toInt64(-1) AS day, toUInt8(0) AS whole FROM written
     UNION ALL SELECT host, session_id, toInt64(toUnixTimestamp(toDateTime(day, 'UTC'))) * 1000, 0
       FROM call_days
-    UNION ALL SELECT host, session_id, toInt64(-1), 1 FROM reset
+    UNION ALL SELECT host, session_id, toInt64(-1), whole FROM reset
+    UNION ALL SELECT DISTINCT host, session_id, toInt64(-1), toUInt8(0) FROM transcripts.usage
+      WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
   )
   GROUP BY host, sessionId`;
 

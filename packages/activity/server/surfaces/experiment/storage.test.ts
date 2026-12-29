@@ -144,15 +144,18 @@ const utc = (iso: string) => `fromUnixTimestamp64Milli(${at(iso)}, 'UTC')`;
 const changesRelations: Record<string, string> = {
   "transcripts.loads FINAL": `values('host String, batch Int32, loaded_at DateTime64(3, \\'UTC\\')',
     ('h1', 1, ${utc("2026-12-27T11:00:00Z")}), ('h1', 2, ${utc("2026-12-27T12:00:00Z")}),
-    ('h1', 3, ${utc("2026-12-27T12:20:00Z")}), ('h2', 2, ${utc("2026-12-27T12:00:00Z")}))`,
+    ('h1', 3, ${utc("2026-12-27T12:15:00Z")}), ('h2', 2, ${utc("2026-12-27T12:00:00Z")}))`,
   "events.session_batches": `values('host String, batch Int32, session_id String',
     ('h1', 2, 'A'), ('h1', 2, 'B'), ('h1', 1, 'C'), ('h1', 3, 'D'), ('h2', 2, 'E'))`,
   "transcripts.tool_calls": `values('host String, session_id String, batch Int32, started_at Nullable(DateTime64(3, \\'UTC\\')), ended_at Nullable(DateTime64(3, \\'UTC\\'))',
     ('h1', 'B', 2, ${utc("2026-12-27T11:50:00Z")}, ${utc("2026-12-27T11:55:00Z")}),
     ('h1', 'C', 1, ${utc("2026-12-26T09:00:00Z")}, ${utc("2026-12-26T09:05:00Z")}))`,
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
-    ('h1', 2, 'A', NULL), ('h1', 2, 'B', 'usage'), ('h1', 1, 'C', NULL), ('h1', 3, 'D', NULL),
-    ('h2', 2, 'E', NULL))`,
+    ('h1', 2, 'A', NULL), ('h1', 2, 'A', 'usage'), ('h1', 2, 'B', 'usage'), ('h1', 2, 'G', 'usage'),
+    ('h1', 1, 'C', NULL), ('h1', 3, 'D', NULL), ('h2', 2, 'E', NULL),
+    ('h1', 1, 'C', 'usage'), ('h1', 3, 'D', 'usage'), ('h2', 2, 'E', 'usage'), ('h1', 4, 'H', 'usage'))`,
+  "transcripts.usage": `values('host String, batch Int32, session_id String',
+    ('h1', 2, 'B'), ('h1', 2, 'F'), ('h1', 1, 'C'), ('h1', 3, 'D'), ('h2', 2, 'E'), ('h1', 4, 'H'))`,
 };
 
 function changesFixtureSql(sql: string, params: BoundParameters) {
@@ -458,22 +461,42 @@ describe("an Experiment refresh after a kept read", () => {
     });
   });
 
-  test("a reset of a session's file reads every day of that session in the window", async () => {
+  test("file resets read every tool day and usage-only changes replace only cost", async () => {
     const db = model();
+    const costHour = hour("2026-12-27T11:00:00Z");
+    db.run(
+      "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES ('h1', 'F', ?, 'git', 400, 1), ('h1', 'G', ?, 'git', 500, 1)",
+      [costHour, costHour]
+    );
+    db.run(
+      "INSERT INTO experiment_cost_hours (host, session_id, hour, usd, unpriced) VALUES ('h1', 'F', ?, 1.75, 0), ('h1', 'G', ?, 2.75, 0)",
+      [costHour, costHour]
+    );
     const reads: Read[] = [];
-    const answers = { "experiment:tools": () => [], "experiment:cost": () => [] };
+    const answers: Answers = {
+      "experiment:tools": () => [],
+      "experiment:cost": ({ keySessions }) =>
+        (keySessions as string[]).includes("F")
+          ? [{ host: "h1", sessionId: "F", hour: costHour, usd: 5.25, unpriced: 0 }]
+          : [],
+    };
     await withChangesFixture(answers, reads, async (store, changes) => {
       await prepare(db, store, last, 30_000);
-      expect(changes).toHaveLength(2);
+      expect(rows(db).costs).toEqual([{ session: "F", hour: costHour, usd: 5.25, unpriced: 0 }]);
+      expect(changes).toHaveLength(4);
       expect(changes).toEqual(
         expect.arrayContaining([
           { host: "h1", sessionId: "A", days: [], whole: 1 },
           { host: "h1", sessionId: "B", days: [day27], whole: 0 },
+          { host: "h1", sessionId: "F", days: [], whole: 0 },
+          { host: "h1", sessionId: "G", days: [], whole: 0 },
         ])
       );
     });
 
-    const tools = reads.find((r) => r.label === "experiment:tools")?.params;
+    const toolReads = reads.filter((r) => r.label === "experiment:tools");
+    expect(toolReads).toHaveLength(1);
+    const tools = toolReads[0]?.params;
     expect(tools).toMatchObject({ since: "2026-12-25 12:00:00", until: "2026-12-27 12:14:59" });
     const keySessions = (tools?.keySessions ?? []) as string[];
     const keyDays = (tools?.keyDays ?? []) as string[];
@@ -485,8 +508,11 @@ describe("an Experiment refresh after a kept read", () => {
     ]);
     const cost = reads.find((r) => r.label === "experiment:cost")?.params;
     const costSessions = (cost?.keySessions ?? []) as string[];
-    expect([...costSessions].sort()).toEqual(["A", "B"]);
-    expect(rows(db)).toEqual({ tools: [], costs: [] });
+    expect([...costSessions].sort()).toEqual(["A", "B", "F", "G"]);
+    expect(rows(db).tools).toEqual([
+      { session: "F", hour: costHour, class: "git", ms: 400, calls: 1 },
+      { session: "G", hour: costHour, class: "git", ms: 500, calls: 1 },
+    ]);
   });
 
   test("a day the batches wrote outside the window is not read", async () => {
