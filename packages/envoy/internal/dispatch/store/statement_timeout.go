@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
@@ -188,6 +187,11 @@ func (b *LockBatch) QueueExec(what, sql string, args ...any) {
 	QueueExec(&b.batch, what, sql, args...)
 }
 
+// QueueStatementTimeout is QueueStatementTimeout for a batch that also queues lock waits.
+func (b *LockBatch) QueueStatementTimeout(d time.Duration) (restore func()) {
+	return QueueStatementTimeout(&b.batch, d)
+}
+
 // QueueLockWait queues on b, as QueueExec does, sql with args, a statement whose only work is to
 // take a lock, with the session's default statement_timeout lifted for that statement alone
 // (ExecLockWait): the statements b queues after it run under the bound in force before it. what
@@ -255,10 +259,10 @@ func sessionLockExecutionOnly(sql string) bool {
 // ends with one Sync, so their implicit transaction keeps the lift in force while sql runs.
 //
 // Where the batch fails, the server may still have granted the lock, as when a cancel races the
-// grant, so ExecSessionLockWait closes conn's session: pgxpool destroys the connection as its
-// caller releases it, and the session's end frees the lock.
-func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) error {
-	if status := conn.Conn().PgConn().TxStatus(); status != 'I' {
+// grant, so ExecSessionLockWait closes conn: the session's end frees the lock, and pgxpool destroys
+// a pooled connection that is closed as its caller releases it.
+func ExecSessionLockWait(ctx context.Context, conn *pgx.Conn, sql string, args ...any) error {
+	if status := conn.PgConn().TxStatus(); status != 'I' {
 		return fmt.Errorf("a session-level lock wait needs a connection that holds no transaction, and this one's status is %q", status)
 	}
 	if !sessionLockExecutionOnly(sql) && mayDependOnRelation(sql) {
@@ -269,7 +273,7 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 			return errors.New("a session-level lock wait does not accept a QueryRewriter")
 		}
 	}
-	if err := sendSessionLockWait(ctx, conn.Conn(), sql, args); err != nil {
+	if err := sendSessionLockWait(ctx, conn, sql, args); err != nil {
 		return closeSession(conn, err)
 	}
 	return nil
@@ -277,7 +281,7 @@ func ExecSessionLockWait(ctx context.Context, conn *pgxpool.Conn, sql string, ar
 
 // TrySessionLock runs sql with args on conn, a select of pg_try_advisory_lock, and answers whether
 // it took the lock. Where sql fails it closes conn's session, as ExecSessionLockWait does.
-func TrySessionLock(ctx context.Context, conn *pgxpool.Conn, sql string, args ...any) (bool, error) {
+func TrySessionLock(ctx context.Context, conn *pgx.Conn, sql string, args ...any) (bool, error) {
 	var locked bool
 	if err := conn.QueryRow(ctx, sql, args...).Scan(&locked); err != nil {
 		return false, closeSession(conn, err)
@@ -285,10 +289,10 @@ func TrySessionLock(ctx context.Context, conn *pgxpool.Conn, sql string, args ..
 	return locked, nil
 }
 
-func closeSession(conn *pgxpool.Conn, err error) error {
+func closeSession(conn *pgx.Conn, err error) error {
 	cleanup, cancel := duty.LeaseCall()
 	defer cancel()
-	return errors.Join(err, conn.Conn().Close(cleanup))
+	return errors.Join(err, conn.Close(cleanup))
 }
 
 // QueueStatementTimeout is QueueStatementTimeout for a write phase's batch: the statement the

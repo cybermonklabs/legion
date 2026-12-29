@@ -37,7 +37,7 @@ With neither setting it checks nothing and logs `dispatch: no connection budget 
 It never compares the budget with the `max_connections` of Postgres.
 Before you raise a budget, make sure that Postgres has room for the budgets of all role entries and for everything else that connects to it.
 
-The product leaves out three kinds of connection:
+The product leaves out four kinds of connection:
 
 - The [lock watch](#migration-bounds-and-the-lock-watch) of a migration.
   In a budget that you set by hand, leave one more connection for each process that applies migrations at one time.
@@ -48,6 +48,9 @@ The product leaves out three kinds of connection:
 
 - The connection of an index build that still runs when its server stops.
   Postgres keeps that session until the build ends, also after the server has exited.
+
+- A connection whose statement still runs 15 seconds after its connection closed, because the request that sent it ended.
+  The pool counts it until then, and can open another one after that.
 
 The `gcp:Dispatch` component sets both settings from its `connectionBudget` input and checks at preview that all the declared processes fit the database instance.
 Its [Connection budget](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#connection-budget) section says how it counts the pods and the migrate Jobs, and how to declare the lock watch.
@@ -65,8 +68,9 @@ Most [lock waits](#lock-waits) of the server pass the default.
 The setting reaches only the sessions that start after it.
 A connection that a server opened before the migration ran keeps no default until it closes at the end of its lifetime.
 
-To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database, and run an image from before the migration.
-The `.down.sql` also deletes the migration's version row, so the next migration run of a release that carries the migration sets the default again.
+To remove the default, run the migration's `.down.sql` by hand, as the same role in the same database.
+It also deletes the migration's version row, so the next migration run sets the default again.
+Every release that the [rollback floor](/legion/dispatch/server/processes/) permits carries the migration, so no image that you can run leaves the default out.
 A session that is open when you run it keeps the 30 seconds until it ends.
 A rollback of the image alone keeps the default.
 
@@ -98,7 +102,7 @@ Dispatch can answer a repeated keyed request without running it, for example wit
 When a run of the request commits a write or stores its result, Dispatch stores with the key the session that the request names and that this run accepted, or none, in place of what the key held.
 If the key holds a session, a repeat that Dispatch answers without running it is charged to that session, provided that it is sent with a token that proves no session, and that Dispatch has read the repeat and found it the same.
 Every other repeat that Dispatch does not run is charged as its own sender's request.
-A release from before migration `20261227232916` does not write the session.
+A release from before migration `20261229043957` does not write the session.
 So during a roll, a key that such a process runs again keeps the session of an earlier run, and a repeat is charged to that session.
 
 The time shows in two places:
@@ -115,7 +119,8 @@ level=INFO msg="dispatch: caller share" minute=2026-10-25T05:55:00Z caller_kind=
 
 `db_ms` is the time charged to the caller in that minute, and `process_db_ms` is the time charged to all callers.
 `share` is the caller's part of that total, worked out before both times are cut to whole milliseconds.
-A request is charged when it ends, so all of its time counts in that minute.
+A request is charged when it ends, so its time counts in that minute.
+A statement that still runs at that point, as one of the server's own can after the client leaves, is charged to no one.
 Each process reports its own minute, so a share is a share of the process that served the caller.
 A process that is told to stop reports each minute that ends before it exits.
 The minute in which it exits has no line, and only the counter holds its time.

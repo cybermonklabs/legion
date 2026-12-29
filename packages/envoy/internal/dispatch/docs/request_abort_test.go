@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -20,139 +20,101 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestAnAbortNearARoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
+// A room's lock belongs to its writer's transaction, so a request whose client leaves frees it with
+// that transaction, whether it still waits for the lock or holds it. A writer of the rooms pool rolls
+// back on a bound of its own (roomTx.end) and keeps its connection; an append closes its own, as every
+// statement of the room-appends pool does once its context ends (closeWhenContextEnds).
+//
+// Control: roomTx.end that rolls nothing back, and the pool closes the writer's connection for its open
+// transaction, so the rooms pool dials another.
+func TestAnAbortNearARoomsLockLeavesNoTransactionHoldingIt(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-
-	for _, row := range []struct {
-		name string
-		wait bool
-	}{{"lockRoom's wait", true}, {"lockRoom's try", false}} {
-		t.Run("an abort of "+row.name+" once the lock is granted", func(t *testing.T) {
-			room := createDocument(t, database, "# First")
-			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, store.AbortedStatementBound)
-			proxied := storetest.Reopened(t, database, proxy.Carries(1))
-			persistence := NewPgVersioned(proxied)
-			conn, err := persistence.pool().Acquire(ctx)
-			if err != nil {
-				t.Fatalf("warm the room's connection: %v", err)
-			}
-			conn.Release()
-			gate := proxy.HoldLockResult()
-			before := aborttest.AdvisoryLockHolders(t, database.Pool)
-			request := aborttest.Serve(t, func(ctx context.Context) error {
-				return persistence.lockRoom(ctx, room, row.wait, persistence.pool(), func(*pgxpool.Conn) error { return nil })
-			})
-			granted := testwait.Receive(t, "the room's granted lock result", gate.Granted)
-			if holder := newRoomLockHolder(t, database, before, "the room's real session lock to be granted"); holder != granted {
-				t.Fatalf("the granted result is for backend %d, want lock holder %d", granted, holder)
-			}
-			request.End()
-			held := testwait.Receive(t, "the room lock's held cancel", proxy.Held)
-			if held.PID != granted {
-				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, granted)
-			}
-			proxy.Forward(t, held)
-			gate.Cut()
-			if err := request.Answer(t, "the aborted room lock"); err == nil {
-				t.Fatal("the aborted room lock answered no error")
-			}
-			aborttest.RequireBackendGone(t, database.Pool, granted)
-			requireNoKeptRoomLockHolder(t, database, proxied, granted)
-		})
-	}
-
-	t.Run("an abort of a statement under the room's lock", func(t *testing.T) {
-		room := createDocument(t, database, "# First")
-		plain := storetest.Reopened(t, database, func(*pgxpool.Config) {})
-		persistence := NewPgVersioned(plain)
-		const marker = "abort under the room's lock"
-		before := aborttest.AdvisoryLockHolders(t, database.Pool)
-		request := aborttest.Serve(t, func(ctx context.Context) error {
-			return persistence.lockRoom(ctx, room, true, persistence.pool(), func(conn *pgxpool.Conn) error {
-				_, err := conn.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
+	for _, writer := range []struct {
+		name  string
+		kept  bool
+		stats func(pool *store.Pool) *pgxpool.Stat
+		write func(ctx context.Context, persistence *PgVersioned, room string, update []byte) error
+	}{
+		{"a room writer", true, (*store.Pool).Stat, func(ctx context.Context, persistence *PgVersioned, room string, _ []byte) error {
+			return persistence.withRoomTx(ctx, room, true, persistence.pool(), func(ctx context.Context, tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `select count(*) from doc_updates`)
 				return err
 			})
-		})
-		if failed := testwait.Until(t, "the statement under the room's lock to run", func() (error, bool) {
-			var running bool
-			err := database.Pool.QueryRow(ctx, `
-				select exists (
-					select 1 from pg_stat_activity
-					where datname = current_database() and state = 'active' and strpos(query, $1) > 0
-				)`, marker).Scan(&running)
-			return err, err != nil || running
-		}); failed != nil {
-			t.Fatalf("read the statements running: %v", failed)
-		}
-		granted := newRoomLockHolder(t, database, before, "the room's lock to be held under its statement")
-		request.End()
-		if err := request.Answer(t, "the aborted statement under the room's lock"); err == nil {
-			t.Fatal("the aborted statement under the room's lock answered no error")
-		}
-		requireNoKeptRoomLockHolder(t, database, plain, granted)
-	})
+		}},
+		{"an append", false, func(pool *store.Pool) *pgxpool.Stat {
+			_, appends := pool.RoomPoolStats()
+			return appends
+		}, func(ctx context.Context, persistence *PgVersioned, room string, update []byte) error {
+			_, err := persistence.AppendUpdate(ctx, room, update)
+			return err
+		}},
+	} {
+		for _, at := range []struct {
+			name string
+			hold func(ctx context.Context, tx pgx.Tx, room string) error
+		}{
+			{"waits for the room's lock", lockDocumentRoom},
+			{"holds the room's lock", func(ctx context.Context, tx pgx.Tx, _ string) error {
+				_, err := tx.Exec(ctx, `lock table doc_updates in access exclusive mode`)
+				return err
+			}},
+		} {
+			t.Run(writer.name+" whose client leaves while it "+at.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				database := storetest.Open(t)
+				room := createDocument(t, database, "one")
+				served := storetest.SingleConnection(t, database)
+				persistence, history := NewPgVersioned(served), newProofHistory(t, 407)
+				if err := writer.write(ctx, persistence, room, history.write("one\n")); err != nil {
+					t.Fatalf("write once: %v", err)
+				}
+				dialed := writer.stats(served.Pool).NewConnsCount()
 
-	for _, wait := range []bool{true, false} {
-		name := "try"
-		if wait {
-			name = "wait"
-		}
-		t.Run("a "+name+" lock granted during a held cancel closes without an unlock error", func(t *testing.T) {
-			proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.CloseCancelAtOnce, nil, store.AbortedStatementBound)
-			proxied := storetest.Reopened(t, database, proxy.Carries(1))
-			logs, logger := testLogger(slog.LevelWarn)
-			persistence := NewPgVersioned(proxied)
-			persistence.logger = logger
-			conn, err := persistence.pool().Acquire(ctx)
-			if err != nil {
-				t.Fatalf("warm the room's connection: %v", err)
-			}
-			conn.Release()
-			gate := proxy.HoldLockResult()
-			room := createDocument(t, database, "# First")
-			before := aborttest.AdvisoryLockHolders(t, database.Pool)
-			var entered atomic.Bool
-			request := aborttest.Serve(t, func(ctx context.Context) error {
-				return persistence.lockRoom(ctx, room, wait, persistence.pool(), func(*pgxpool.Conn) error {
-					entered.Store(true)
-					return nil
+				holder, err := database.Pool.Begin(ctx)
+				if err != nil {
+					t.Fatalf("begin the transaction in the writer's way: %v", err)
+				}
+				testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
+				var held int32
+				if err := holder.QueryRow(ctx, `select pg_backend_pid()`).Scan(&held); err != nil {
+					t.Fatalf("read the holder's backend: %v", err)
+				}
+				if err := at.hold(ctx, holder, room); err != nil {
+					t.Fatalf("stand in the writer's way: %v", err)
+				}
+				next := history.write("one\n\ntwo\n")
+				request := aborttest.Serve(t, func(ctx context.Context) error { return writer.write(ctx, persistence, room, next) })
+				if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
+					t.Fatalf("%d backends wait behind the transaction in the writer's way, want the writer's", waiting)
+				}
+				request.End()
+				if err := request.Answer(t, "the aborted write"); err == nil {
+					t.Fatal("the aborted write answered no error")
+				}
+				testwait.Until(t, "no session but the holder's to be in a transaction or to hold an advisory lock", func() (int, bool) {
+					var left int
+					if err := database.Pool.QueryRow(ctx, `
+						select count(*) from pg_stat_activity a
+						where a.datname = current_database() and a.pid not in ($1, pg_backend_pid()) and (a.xact_start is not null
+							or exists (select 1 from pg_locks l where l.pid = a.pid and l.locktype = 'advisory' and l.granted))
+					`, held).Scan(&left); err != nil {
+						t.Fatalf("read the sessions the aborted write left: %v", err)
+					}
+					return left, left == 0
 				})
+				if err := holder.Rollback(ctx); err != nil {
+					t.Fatalf("clear the writer's way: %v", err)
+				}
+				if err := writer.write(ctx, persistence, room, next); err != nil {
+					t.Fatalf("write after the aborted write: %v", err)
+				}
+				more := writer.stats(served.Pool).NewConnsCount() - dialed
+				if writer.kept && more != 0 || !writer.kept && more != 1 {
+					t.Errorf("the pool dialed %d connections after the aborted write, want its connection kept: %t", more, writer.kept)
+				}
 			})
-			granted := testwait.Receive(t, "the room's granted lock result", gate.Granted)
-			if holder := newRoomLockHolder(t, database, before, "the room's real session lock to be granted"); holder != granted {
-				t.Fatalf("the granted result is for backend %d, want lock holder %d", granted, holder)
-			}
-			request.End()
-			held := testwait.Receive(t, "the room lock's held cancel", proxy.Held)
-			if held.PID != granted {
-				t.Fatalf("the proxy holds a cancel for backend %d, want %d", held.PID, granted)
-			}
-			made := proxied.Pool.Stat().NewConnsCount()
-			gate.Release()
-			if err := request.Answer(t, "the granted room lock's release"); err != nil {
-				t.Fatalf("the room's lock statement answered %v, want it to finish before its cancel", err)
-			}
-			if idle := proxied.Pool.Stat().IdleConns(); idle != 0 {
-				t.Fatalf("release left abort-marked backend %d idle in the pool (idle=%d)", granted, idle)
-			}
-			proxy.Forward(t, held)
-			if !entered.Load() {
-				t.Error("the room's granted lock never entered its protected operation")
-			}
-			aborttest.RequireBackendGone(t, database.Pool, granted)
-			if lines := logs.Lines("dispatch: free the document room lock"); lines != "" {
-				t.Errorf("the room's release logged an error:\n%s", lines)
-			}
-			var next uint32
-			if err := proxied.Pool.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil {
-				t.Fatalf("acquire after the room's release: %v", err)
-			}
-			if next == granted || proxied.Pool.Stat().NewConnsCount() != made+1 {
-				t.Errorf("the next backend is %d and the pool dialed %d connections, want a replacement for %d", next, proxied.Pool.Stat().NewConnsCount()-made, granted)
-			}
-		})
+		}
 	}
 }
 
@@ -338,20 +300,5 @@ func TestAClientsCloseWhileOnLoadDocumentReadsIsLoggedAsCanceled(t *testing.T) {
 	}
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("let retired clients go: %v", err)
-	}
-}
-
-func newRoomLockHolder(t *testing.T, database *store.Store, before []uint32, what string) uint32 {
-	t.Helper()
-	return testwait.Until(t, what, func() ([]uint32, bool) {
-		fresh := slices.DeleteFunc(aborttest.AdvisoryLockHolders(t, database.Pool), func(holder uint32) bool { return slices.Contains(before, holder) })
-		return fresh, len(fresh) == 1
-	})[0]
-}
-
-func requireNoKeptRoomLockHolder(t *testing.T, database, pool *store.Store, granted uint32) {
-	t.Helper()
-	for _, holder := range aborttest.KeptLockHolders(t, pool.Pool, database.Pool) {
-		t.Errorf("backend %d holds an advisory lock and the pool kept it (the room's lock was granted to backend %d)", holder, granted)
 	}
 }

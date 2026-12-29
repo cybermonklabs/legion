@@ -201,6 +201,7 @@ type deliveryBindingParticipant struct {
 	name     string
 	category deliveryBindingCategory
 	prior    deliveryBindingOperation
+	added    deliveryBindingOperation
 	current  deliveryBindingOperation
 }
 
@@ -227,12 +228,22 @@ func priorDeliveryBindingKeys(t *testing.T, pool *store.Pool, operation delivery
 	return keys
 }
 
+func (p deliveryBindingParticipant) keys(t *testing.T, pool *store.Pool, current bool) []int64 {
+	t.Helper()
+	keys := priorDeliveryBindingKeys(t, pool, p.prior)
+	if current && p.added != nil {
+		keys = append(keys, priorDeliveryBindingKeys(t, pool, p.added)...)
+		slices.Sort(keys)
+	}
+	return keys
+}
+
 func requireDeliveryBindingPair(t *testing.T, pool *store.Pool, hold, wait deliveryBindingParticipant, currentFirst bool) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	wantHeld := priorDeliveryBindingKeys(t, pool, hold.prior)
-	wantWait := priorDeliveryBindingKeys(t, pool, wait.prior)
+	wantHeld := hold.keys(t, pool, currentFirst)
+	wantWait := wait.keys(t, pool, !currentFirst)
 	holdOperation, waitOperation := hold.prior, wait.current
 	if currentFirst {
 		holdOperation, waitOperation = hold.current, wait.prior
@@ -295,6 +306,7 @@ func TestDeliveryLockBindingsKeepEarlierParticipantsExcluded(t *testing.T) {
 		{
 			name: "deploy program", category: deliveryBindingExtended | deliveryBindingConcat | deliveryBindingAdvisory | deliveryBindingOverload,
 			prior: deliveryBindingSQL(`select pg_advisory_xact_lock(hashtextextended('deploy:' || $1 || ':' || $2, 0))`, "Example/Repo", "renderer"),
+			added: deliveryBindingSQL(`select pg_advisory_xact_lock_shared(hashtextextended('deploy-program-set:' || $1, 0))`, "Example/Repo"),
 			current: func(ctx context.Context, tx pgx.Tx) error {
 				return lockDeployProgram(ctx, tx, "Example/Repo", "renderer")
 			},

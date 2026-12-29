@@ -16,9 +16,11 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -65,7 +67,8 @@ import (
 // stored as it committed: KEY_IN_FLIGHT, KEY_COMMITTED, RECOVERY_UNREADABLE, a replay that fails,
 // and, on the status change, which a repeat resumes, a key freed while the repeat's body arrives, a take-over that other
 // repeats win each time, one that fails, a claim or a read of the key that fails after a lost
-// take-over, and the 404 of a repeat whose own run has ended. A repeat answered
+// take-over, the 404 of a repeat whose own run has ended, and the 404 of a repeat whose person may
+// no longer read the row. A repeat answered
 // KEY_IN_FLIGHT before the run committed is charged to its own token, and one that the token's
 // person sends signed in is charged to the person.
 //
@@ -372,6 +375,32 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measured.send(t, write(), "192.0.2.1")
 		measured.send(t, write(), "192.0.2.1")
 	})
+
+	for _, plan := range []struct {
+		form string
+		task map[string]any
+	}{
+		{"positional plan", map[string]any{"id": "work", "steps": []string{"implementer"}}},
+		{"task plan", map[string]any{"id": "work", "role": "implementer"}},
+	} {
+		t.Run("both calls of a keyed "+plan.form+" its gate refuses, by a token without the person scope naming a session", func(t *testing.T) {
+			rig := newRig(t)
+			handler, _, _, _ := newRegisteredTestServer(t, rig.options)
+			issue := createInteractionIssue(t, handler, "ACT", "A "+plan.form+" by a session that is not its daemon", "A spec")
+			token := mintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
+			write := func() *http.Request {
+				req := jsonRequest(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/plans/6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12", token.Token, map[string]any{
+					"generation": 1, "source": "default", "tasks": []any{plan.task},
+					"actor": map[string]any{"kind": "session", "id": bodySession},
+				})
+				req.Header.Set("Idempotency-Key", "a-gated-plan")
+				return req
+			}
+			measured := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusForbidden)
+			measured.send(t, write(), token.ID)
+			measured.send(t, write(), token.ID)
+		})
+	}
 
 	t.Run("both calls of a keyed controller write its gate refuses, by a token without the person scope naming a session", func(t *testing.T) {
 		rig := newRig(t)
@@ -762,6 +791,27 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		measureCharges(handler, rig.logged, rig.charged, "token", http.StatusServiceUnavailable).send(t, write(), token.ID)
 	})
 
+	t.Run("a repeat of a resolve whose person may no longer read the ask, and a first resolve there", func(t *testing.T) {
+		rig := newRig(t)
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A project that turns private between two calls", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		resolved := openAskAs(t, handler, issue.Key, "session-asking", "Which option?")
+		open := openAskAs(t, handler, issue.Key, "session-asking", "Which color?")
+		resolve := func(askID, idempotencyKey string) *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", token.Token,
+				map[string]any{"kind": "resolved", "reason": "Settled in the thread.", "actor": namedActor})
+			req.Header.Set("Idempotency-Key", idempotencyKey)
+			return req
+		}
+		measureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK).send(t, resolve(resolved, "a-resolve-then-hidden"), named)
+		seedExec(t, stored, "ACT made private", `update projects set owner = 'bob', visibility = 'private' where key = 'ACT'`)
+		hidden := measureCharges(handler, rig.logged, rig.charged, "session", http.StatusNotFound)
+		hidden.send(t, resolve(resolved, "a-resolve-then-hidden"), named)
+		hidden.send(t, resolve(resolved, "a-resolve-then-hidden"), named)
+		hidden.send(t, resolve(open, "a-first-resolve-of-a-hidden-ask"), named)
+	})
+
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
 		rig := newRig(t)
 		ended := &failedQuery{sql: answerEndedQuery}
@@ -859,6 +909,120 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			repeat(t, change(), http.StatusNotFound)
 		})
 	})
+
+	t.Run("a take-over of a key that holds a session, whose own run is refused for naming none", func(t *testing.T) {
+		rig := newRig(t)
+		rig.options.store = tracedStore(t, settleNeverLands{})
+		handler, stored, _, _ := newRegisteredTestServer(t, rig.options)
+		issue := createInteractionIssue(t, handler, "ACT", "A status change that a session began", "A spec")
+		token := mintPersonalToken(t, handler, "alice", actingTokenName, nil)
+		const key = "a-keyed-status-change-taken-over"
+		change := func() *http.Request {
+			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/status-change", token.Token, map[string]any{"status": "todo"})
+			req.Header.Set("Idempotency-Key", key)
+			return req
+		}
+		attempt := func() (attempt int) {
+			t.Helper()
+			if err := stored.Pool.QueryRow(context.Background(), `select attempt from request_keys where idempotency_key = $1`, key).Scan(&attempt); err != nil {
+				t.Fatalf("read the key's attempt: %v", err)
+			}
+			return attempt
+		}
+		charged := measureCharges(handler, rig.logged, rig.charged, "token", http.StatusBadRequest)
+		charged.send(t, change(), token.ID)
+		if tag, err := stored.Pool.Exec(context.Background(), `
+			update request_keys set charged_session = $2, leased_at = now() - interval '2 minutes'
+			where idempotency_key = $1 and status is null`, key, named); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("lapse the key and leave it the session of an earlier run: %d rows, %v; want one", tag.RowsAffected(), err)
+		}
+		first := attempt()
+		charged.send(t, change(), token.ID)
+		if again := attempt(); again != first+1 {
+			t.Fatalf("the repeat left the key at attempt %d, want %d: it took nothing over", again, first+1)
+		}
+	})
+}
+
+func TestAnAcceptedPlanWriteIsChargedToTheSessionItNames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, key string }{
+		{"under a key, and its repeat", "a-key-of-an-accepted-plan"},
+		{"with no key, and once more unchanged", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			logged, logger := serverLog()
+			shares, charged := newObservedShares(metrics.New(), clock.Real())
+			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: flooredStore(t), logger: logger, shares: shares})
+			issue := createInteractionIssue(t, handler, "ACT", "A plan that its daemon writes", "A spec")
+			body, err := json.Marshal(map[string]any{
+				"actor": daemonSessionOf("ACT"), "generation": 1, "source": "owner", "artifact_id": uuid.NewString(), "version": 1,
+				"tasks": []map[string]any{{"id": "a", "block_id": uuid.NewString(), "steps": []string{"implementer"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := "/api/v1/issues/" + issue.Key + "/plans/" + uuid.NewString()
+			write := func() *http.Request {
+				request := httptest.NewRequest(http.MethodPut, target, bytes.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("Authorization", "Bearer agent-token")
+				if row.key != "" {
+					request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+				}
+				return request
+			}
+			accepted := measureCharges(handler, logged, charged, "session", http.StatusOK)
+			accepted.send(t, write(), "legion-daemon:ACT")
+			accepted.send(t, write(), "legion-daemon:ACT")
+		})
+	}
+}
+
+// A run's report is charged to the session that the worker's token proves: at its first call, at a
+// repeat that its key answers, and once more after the key was swept, when the run's own record
+// answers it.
+func TestARunReportRepeatedPastItsKeyIsChargedToTheSessionItsTokenProves(t *testing.T) {
+	t.Parallel()
+	logged, logger := serverLog()
+	shares, charged := newObservedShares(metrics.New(), clock.Real())
+	rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true, store: flooredStore(t), logger: logger, shares: shares})
+	issue := rig.issue(t, nil, "", "")
+	daemon := rig.credential(t, legionDaemonToken)
+	const session, run = "ses-reporting-worker", "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+	worker := newBrokerCaller(t)
+	token := liveNamedToken(worker.jkt)
+	token.Session = session
+	rig.broker.Says("reporting-worker", token)
+	prefix := "/api/v2/issues/" + issue
+	wantStatus(t, "start the step", daemon.send(t, http.MethodPut, prefix+"/steps/"+run, implementerStart(daemonSessionOf(brokerTestProject))), http.StatusOK)
+	binding := uuid.NewString()
+	wantStatus(t, "bind the launch", daemon.send(t, http.MethodPut, prefix+"/runs/"+run+"/launches/1"+durableReportBind,
+		map[string]any{"session": session, "start": 1, "binding_id": binding}), http.StatusOK)
+	report := map[string]any{"launch": 1, "binding_id": binding, "summary": "Ready for review", "commit": "0123456789abcdef0123456789abcdef01234567", "body": "{}"}
+	for _, row := range []struct {
+		name   string
+		body   map[string]any
+		status int
+	}{
+		{"a refused report", withFields(report, map[string]any{"binding_id": uuid.NewString()}), http.StatusConflict},
+		{"an accepted report", report, http.StatusOK},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			key := uuid.NewString()
+			write := func() *http.Request {
+				return signedRunReport(t, worker, "reporting-worker", prefix+"/runs/"+run+"/reports", row.body, key)
+			}
+			measured := measureCharges(rig.handler, logged, charged, "session", row.status)
+			measured.send(t, write(), session)
+			measured.send(t, write(), session)
+			if swept, err := rig.database.Pool.Exec(t.Context(), `delete from request_keys where idempotency_key = $1`, key); err != nil || swept.RowsAffected() != 1 {
+				t.Fatalf("sweep the report's key: %d rows, %v; want its one", swept.RowsAffected(), err)
+			}
+			measured.send(t, write(), session)
+		})
+	}
 }
 
 func tracedStore(t *testing.T, tracers ...pgx.QueryTracer) *store.Store {
