@@ -1,0 +1,64 @@
+import { expect, mock, test } from "bun:test";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { type Segment, SegmentedControl } from "./SegmentedControl";
+
+const PARTS: readonly [Segment, Segment] = [
+  { label: "All", value: "all" },
+  { count: 3, label: "Blocked on you", short: "You", value: "needs-you" },
+];
+
+const press = () => {};
+
+test("a segmented control names its group, says which part is chosen and reports a press", () => {
+  const change = mock((_value: string) => {});
+  render(<SegmentedControl label="Section" onChange={change} parts={PARTS} value="all" />);
+  expect(screen.getByRole("group", { name: "Section" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "All", pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Blocked on you 3", pressed: false }));
+  expect(change.mock.calls).toEqual([["needs-you"]]);
+});
+
+test("a narrow control draws a part's short words and keeps its full name and its count", () => {
+  render(<SegmentedControl label="Section" narrow onChange={press} parts={PARTS} value="all" />);
+  const part = screen.getByRole("button", { name: "Blocked on you 3" });
+  expect(part.textContent).toBe("You · 3");
+  expect(screen.getByRole("button", { name: "All" }).textContent).toBe("All");
+});
+
+test("a part with a title is named by it, and a count of zero is not drawn", () => {
+  const [all, blocked] = PARTS;
+  const parts = [all, { ...blocked, count: 0, title: "Blocked on you: nothing waits" }] as const;
+  render(<SegmentedControl label="Section" onChange={press} parts={parts} value="all" />);
+  const part = screen.getByRole("button", { name: "Blocked on you: nothing waits" });
+  expect(part.getAttribute("title")).toBe("Blocked on you: nothing waits");
+  expect(part.textContent).toBe("Blocked on you");
+});
+
+test("a segmented control hands its caller the values of its own parts, by type", () => {
+  type Kind = "ask" | "comment";
+  const chosen: Kind[] = [];
+  const choose = (kind: Kind) => chosen.push(kind);
+  const parts = [
+    { label: "Comment", value: "comment" },
+    { label: "Ask", value: "ask" },
+  ] as const;
+  render(<SegmentedControl label="Kind" onChange={choose} parts={parts} value="comment" />);
+  fireEvent.click(screen.getByRole("button", { name: "Ask" }));
+  expect(chosen).toEqual(["ask"]);
+  const wrong = { label: "Kind", onChange: choose, parts, value: "table" } as const;
+  // @ts-expect-error a value that no part has cannot be the chosen one
+  render(<SegmentedControl {...wrong} />);
+});
+
+test("a segmented control passes its caller's marks to the group", () => {
+  render(
+    <SegmentedControl
+      data-kind="section"
+      label="Section"
+      onChange={press}
+      parts={PARTS}
+      value="all"
+    />
+  );
+  expect(screen.getByRole("group", { name: "Section" }).getAttribute("data-kind")).toBe("section");
+});
