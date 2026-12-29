@@ -16,6 +16,11 @@ const meaningVectorRepeatPassBudget = 50 * time.Second
 
 const meaningVectorRepeatBatch = 100
 
+// Reserve a full marking statement so a pass can record the backlog before its context ends.
+const meaningVectorRepeatStatementBound = 5 * time.Second
+
+const meaningVectorRepeatBounds = `set local lock_timeout = '100ms'; set local statement_timeout = '5s'`
+
 var meaningVectorRepeatOwedSQL = `select coalesce(array_agg(p.key), '{}') from public.projects p
 	where ` + meaningVectorPartitionHasGraph("public.meaning_vectors_partition_name(p.key)")
 
@@ -69,7 +74,7 @@ func MarkMeaningVectorRepeats(ctx context.Context, pool *Pool) (marked int, err 
 			break
 		}
 		for _, queued := range batch {
-			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorOwnerRepairStatementBound {
+			if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < meaningVectorRepeatStatementBound {
 				return marked, pool.noteRepeatBacklog(ctx, owed)
 			}
 			done, err := markOwnerRepeats(ctx, pool, queued)
@@ -92,7 +97,7 @@ func markOwnerRepeats(ctx context.Context, pool *Pool, queued queuedRepeatOwner)
 		return false, fmt.Errorf("begin the repeat pass of %s %s: %w", queued.kind, queued.owner, err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, meaningVectorOwnerRepairBounds); err != nil {
+	if _, err := tx.Exec(ctx, meaningVectorRepeatBounds); err != nil {
 		return false, fmt.Errorf("bound the repeat pass of %s %s: %w", queued.kind, queued.owner, err)
 	}
 	keyed := queued.owner

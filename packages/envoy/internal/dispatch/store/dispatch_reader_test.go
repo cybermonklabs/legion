@@ -117,7 +117,6 @@ var readerSearchColumns = []string{
 	"meaning_vectors.comment_bits",
 	"meaning_vectors.document_bits",
 	"meaning_vectors.text_repeat",
-	"meaning_vectors_owner_repairs.order_at",
 	"meaning_vectors_repeat_queue.id",
 	"meaning_vectors_repeat_queue.kind",
 	"meaning_vectors_repeat_queue.owner_id",
