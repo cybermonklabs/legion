@@ -1020,7 +1020,7 @@ for (const [code, status, reads] of [
         </QueryClientProvider>
       );
       try {
-        await tick(2_000);
+        await tick(65_000);
         expect(client.getQueryState(["github", "/repos/acme/widgets/issues/7"])?.status).toBe(
           "error"
         );

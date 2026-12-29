@@ -185,6 +185,105 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 	}
 }
 
+func TestProxyCacheRevalidatesInsideTheFreshWindow(t *testing.T) {
+	counter := githubrate.NewCounter()
+	client, fake := newProxyRig(t, githubapp.WithRateCounter(counter))
+	now := time.Now()
+	cache := clockedCache(&now)
+	const validator = `W/"unfurl"`
+	var validators []string
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		validators = append(validators, r.Header.Get("If-None-Match"))
+		w.Header().Set("X-RateLimit-Resource", "core")
+		if r.Header.Get("If-None-Match") == validator {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", validator)
+		fmt.Fprint(w, `{"title":"unchanged"}`)
+	}
+	const path = "repos/acme/web/issues/704"
+	read := func(cacheControl string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
+		request.Header.Set("Cache-Control", cacheControl)
+		response := httptest.NewRecorder()
+		proxyREST(response, request.WithContext(githubrate.WithCaller(request.Context(), api.GitHubProxyCaller)), client, nil, cache)
+		if response.Code != http.StatusOK || response.Body.String() != `{"title":"unchanged"}` {
+			t.Fatalf("read with Cache-Control %q: %d %s", cacheControl, response.Code, response.Body.String())
+		}
+	}
+
+	read("")
+	now = now.Add(time.Second)
+	read("")
+	if !slices.Equal(validators, []string{""}) {
+		t.Fatalf("plain read inside the fresh window used validators %q, want one initial request", validators)
+	}
+	read("max-age=0, No-Cache")
+	read("")
+	if !slices.Equal(validators, []string{"", validator}) {
+		t.Fatalf("revalidating read inside the fresh window used validators %q, want empty then %q", validators, validator)
+	}
+	core, _ := counter.Own("11")
+	if want := map[string]int{api.GitHubProxyCaller: 1}; !maps.Equal(core, want) {
+		t.Fatalf("a 200 and a 304 counted %v core calls, want %v", core, want)
+	}
+}
+
+func TestProxyCacheRevalidatingReadWaitsForAnOlderRead(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := clockedCache(&now)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	var calls atomic.Int32
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			w.Header().Set("ETag", `"before"`)
+			fmt.Fprint(w, `{"title":"before"}`)
+			return
+		}
+		if etag := r.Header.Get("If-None-Match"); etag != `"before"` {
+			t.Errorf("the read after the event used validator %q, want before", etag)
+		}
+		w.Header().Set("ETag", `"after"`)
+		fmt.Fprint(w, `{"title":"after"}`)
+	}
+	if _, err := client.RepositoryToken(t.Context(), "acme", "web"); err != nil {
+		t.Fatal(err)
+	}
+	const path = "repos/acme/web/issues/704"
+	before := make(chan *httptest.ResponseRecorder, 1)
+	go func() { before <- cacheRequest(client, cache, path) }()
+	testwait.Receive(t, "the older read to reach GitHub", entered)
+
+	waiter := &joinedCacheContext{Context: t.Context(), joined: make(chan struct{})}
+	after := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
+		request.Header.Set("Cache-Control", "no-cache")
+		response := httptest.NewRecorder()
+		proxyREST(response, request.WithContext(waiter), client, nil, cache)
+		after <- response
+	}()
+	testwait.Receive(t, "the revalidating read to wait in the cache", waiter.joined)
+	free()
+	if got := testwait.Receive(t, "the older read to finish", before); got.Code != 200 || got.Body.String() != `{"title":"before"}` {
+		t.Fatalf("older read: %d %s", got.Code, got.Body.String())
+	}
+	if got := testwait.Receive(t, "the read after the event to finish", after); got.Code != 200 || got.Body.String() != `{"title":"after"}` {
+		t.Fatalf("read after the event joined the older answer: %d %s", got.Code, got.Body.String())
+	}
+	if got := cacheRequest(client, cache, path); got.Code != 200 || got.Body.String() != `{"title":"after"}` || calls.Load() != 2 {
+		t.Fatalf("plain read of the updated cached answer: %d %s after %d upstream reads", got.Code, got.Body.String(), calls.Load())
+	}
+}
+
 func TestProxyCacheReplacesAChangedAnswer(t *testing.T) {
 	client, fake := newProxyRig(t)
 	now := time.Now()

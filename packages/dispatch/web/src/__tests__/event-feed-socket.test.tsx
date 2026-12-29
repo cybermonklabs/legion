@@ -167,13 +167,14 @@ test.each([
     const checksPath = `repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`;
     const runsPath = `repos/Acme/Widgets/actions/runs?head_sha=${PULL_HEAD}&per_page=100&page=1`;
     const unfurlPath = "/repos/Acme/Widgets/issues/7";
+    let unfurlTitle = "Pull request unfurl";
     const answers = {
       [pullPath]: { head: { sha: PULL_HEAD }, state: "open", title: "Ship the header" },
       [checksPath]: { check_runs: [] },
       [runsPath]: { total_count: 0, workflow_runs: [] },
-      [unfurlPath]: { title: "Pull request unfurl" },
     };
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+      if (path === unfurlPath) return Response.json({ title: unfurlTitle });
       if (!Object.hasOwn(answers, path)) throw new Error(`Unexpected GitHub read: ${path}`);
       return Response.json(answers[path]);
     });
@@ -234,6 +235,15 @@ test.each([
       expect(pathsRead()).toEqual(expectedPaths);
       await advance(WHOLE_CACHE_REFRESH_MS);
       expect(pathsRead()).toEqual(expectedPaths);
+      if (replayComplete) {
+        unfurlTitle = "Pull request title from replay";
+        const finalized = { ...pullRequestEvents[1], id: 8, seq: 8 };
+        receive(again, eventFrame(sub, finalized));
+        await advance(1_200);
+        expect(cards.getByText(unfurlTitle)).toBeDefined();
+        expect(pathsRead()).toEqual([...initialPaths, pullPath, unfurlPath].sort());
+        expect(wholeCache.count()).toBe(0);
+      }
     } finally {
       view.unmount();
       random.mockRestore();
@@ -384,7 +394,12 @@ function GitHubFeed({ children }: { children: ReactNode }): ReactNode {
   return children;
 }
 
-function checkChanged(id: number, repo: string, head: string, number: number): DispatchEvent {
+function checkChanged(
+  id: number,
+  repo: string,
+  head: string,
+  number: number
+): Extract<DispatchEvent, { type: "check.state_changed" }> {
   return {
     ...issueUpdated(id),
     type: "check.state_changed",
@@ -479,6 +494,94 @@ test("check.state_changed refreshes the matching pull request and its current ch
   }
 });
 
+test("a fork check event refreshes both parent pull requests and leaves the fork's same-number card alone", async () => {
+  jest.useFakeTimers();
+  const client = newClient({ staleTime: Infinity });
+  const cardsByPath = [
+    ["Acme/Widgets", 7],
+    ["Acme/Widgets", 8],
+    ["Fork/Widgets", 7],
+  ] as const;
+  const pullPaths = cardsByPath.map(([repo, number]) => `repos/${repo}/pulls/${number}`);
+  const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
+    if (pullPaths.includes(path)) {
+      return Response.json({ head: { sha: PULL_HEAD }, state: "open", title: path });
+    }
+    if (path.includes("/check-runs?")) return Response.json({ check_runs: [] });
+    if (path.includes("/actions/runs?")) return Response.json({ total_count: 0, workflow_runs: [] });
+    throw new Error(`Unexpected GitHub read: ${path}`);
+  });
+  const readsOf = (path: string) => githubRest.mock.calls.filter(([read]) => read === path).length;
+  const view = render(
+    <QueryClientProvider client={client}>
+      <GitHubFeed>
+        {cardsByPath.map(([repo, number]) => {
+          const url = `https://github.com/${repo}/pull/${number}`;
+          return <GitHubLink key={url} link={{ kind: "github_pr", url }} />;
+        })}
+      </GitHubFeed>
+    </QueryClientProvider>
+  );
+  try {
+    const cards = within(view.container);
+    await waitFor(() => expect(cards.getAllByText("checks: success")).toHaveLength(3));
+    expect(pullPaths.map(readsOf)).toEqual([1, 1, 1]);
+    githubRest.mockClear();
+    const { socket, sub } = openFeed();
+    const check = checkChanged(1, "fork/widgets", PULL_HEAD, 7);
+    const payload = {
+      ...check.payload,
+      pull_requests: [7, 8],
+      pull_request_refs: [
+        { repo: "acme/widgets", number: 7 },
+        { repo: "ACME/WIDGETS", number: 8 },
+      ],
+    };
+    const event = { ...check, payload };
+    receive(socket, eventFrame(sub, event));
+    await advance(1_200);
+    expect(pullPaths.map(readsOf)).toEqual([1, 1, 0]);
+    expect(readsOf(`repos/Acme/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(2);
+    expect(readsOf(`repos/Fork/Widgets/commits/${PULL_HEAD}/check-runs?per_page=100&page=1`)).toBe(0);
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+    realClock();
+  }
+});
+
+test("a lifecycle event rereads an unfurl after its earlier read settles", async () => {
+  jest.useFakeTimers();
+  const client = newClient({ staleTime: Infinity });
+  const path = "/repos/Acme/Widgets/issues/7";
+  const first = Promise.withResolvers<Response>();
+  const githubRest = spyOn(api, "githubRest")
+    .mockReturnValueOnce(first.promise)
+    .mockResolvedValue(Response.json({ title: "After finalization" }));
+  const view = render(
+    <QueryClientProvider client={client}>
+      <GitHubFeed>
+        <Unfurl body={PULL_URL} />
+      </GitHubFeed>
+    </QueryClientProvider>
+  );
+  try {
+    expect(githubRest.mock.calls).toEqual([[path]]);
+    const { socket, sub } = openFeed();
+    receive(socket, eventFrame(sub, pullRequestEvents[1]));
+    await advance(1_200);
+    expect(githubRest).toHaveBeenCalledTimes(1);
+    first.resolve(Response.json({ title: "Before finalization" }));
+    await advance(1_200);
+    expect(within(view.container).getByText("After finalization")).toBeDefined();
+    expect(githubRest.mock.calls[1]?.[1]?.headers).toEqual({ "Cache-Control": "no-cache" });
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+    realClock();
+  }
+});
+
 const pullRequestEvents = [
   {
     ...issueUpdated(1),
@@ -514,10 +617,10 @@ const pullRequestEvents = [
       repo: "acme/widgets",
       number: 7,
       url: "https://github.com/acme/widgets/pull/7",
-      from: null,
-      to: "CORE-1",
+      from: "CORE-1",
+      to: null,
       source: "webhook",
-      reason: "pull request attributed",
+      reason: "pull request attribution removed",
     },
   },
 ] as const satisfies readonly DispatchEvent[];
@@ -527,20 +630,29 @@ for (const event of pullRequestEvents) {
     jest.useFakeTimers();
     const client = newClient({ staleTime: Infinity });
     let updated = false;
-    const state = event.type === "issue.pull_request_attribution_changed" ? "open" : "closed";
+    const attribution = event.type === "issue.pull_request_attribution_changed";
+    const otherPull = "https://github.com/Other/Repo/pull/9";
+    const pullPath = "repos/Acme/Widgets/pulls/7";
+    const unfurlPath = "/repos/Acme/Widgets/issues/7";
     const merged = event.type === "pull_request.finalized";
     const githubRest = spyOn(api, "githubRest").mockImplementation(async (path) => {
-      if (path === "repos/Acme/Widgets/pulls/7") {
+      if (path === pullPath) {
         return Response.json({
           title: updated ? "Updated pull request link" : "Original pull request link",
-          state: updated ? state : "open",
+          state: updated && !attribution ? "closed" : "open",
           merged: updated && merged,
         });
       }
-      if (path === "/repos/Acme/Widgets/issues/7") {
+      if (path === unfurlPath) {
         return Response.json({
           title: updated ? "Updated pull request unfurl" : "Original pull request unfurl",
         });
+      }
+      if (path === "repos/Other/Repo/pulls/9") {
+        return Response.json({ title: "Unrelated pull request link", state: "open" });
+      }
+      if (path === "/repos/Other/Repo/issues/9") {
+        return Response.json({ title: "Unrelated pull request unfurl" });
       }
       throw new Error(`Unexpected GitHub read: ${path}`);
     });
@@ -549,6 +661,8 @@ for (const event of pullRequestEvents) {
         <GitHubFeed>
           <GitHubLink link={{ kind: "github_pr", url: PULL_URL }} />
           <Unfurl body={PULL_URL} />
+          <GitHubLink link={{ kind: "github_pr", url: otherPull }} />
+          <Unfurl body={otherPull} />
         </GitHubFeed>
       </QueryClientProvider>
     );
@@ -556,17 +670,23 @@ for (const event of pullRequestEvents) {
       const cards = within(view.container);
       await cards.findByText("Original pull request link");
       await cards.findByText("Original pull request unfurl");
-      expect(cards.getByText("open")).toBeDefined();
-      expect(githubRest).toHaveBeenCalledTimes(2);
+      await cards.findByText("Unrelated pull request link");
+      await cards.findByText("Unrelated pull request unfurl");
+      expect(githubRest).toHaveBeenCalledTimes(4);
+      expect(githubRest.mock.calls.every(([, init]) => !init?.headers?.["Cache-Control"])).toBe(true);
+      githubRest.mockClear();
       const { socket, sub } = openFeed();
 
       updated = true;
       receive(socket, eventFrame(sub, event));
       await advance(1_200);
-      expect(githubRest).toHaveBeenCalledTimes(4);
+      expect(githubRest.mock.calls.map(([path]) => path).sort()).toEqual([unfurlPath, pullPath]);
       expect(cards.getByText("Updated pull request link")).toBeDefined();
-      expect(cards.getByText(merged ? "merged" : state)).toBeDefined();
+      if (!attribution) expect(cards.getByText(merged ? "merged" : "closed")).toBeDefined();
       expect(cards.getByText("Updated pull request unfurl")).toBeDefined();
+      for (const [, init] of githubRest.mock.calls) {
+        expect(init?.headers?.["Cache-Control"]).toBe("no-cache");
+      }
     } finally {
       view.unmount();
       githubRest.mockRestore();

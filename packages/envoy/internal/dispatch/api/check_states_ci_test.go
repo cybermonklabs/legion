@@ -1586,6 +1586,23 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKey(t *testing.T) {
 		if events[0].Payload.Repo != ciJobRepository || !slices.Equal(events[0].Payload.PullRequests, []int{70}) {
 			t.Fatalf("k3's event names %s %v, want the fork's %s and the parent's #70", events[0].Payload.Repo, events[0].Payload.PullRequests, ciJobRepository)
 		}
+		body, err := json.Marshal(events[0].Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type pullRequestRef struct {
+			Repo   string `json:"repo"`
+			Number int    `json:"number"`
+		}
+		var wire struct {
+			Refs []pullRequestRef `json:"pull_request_refs"`
+		}
+		if err := json.Unmarshal(body, &wire); err != nil {
+			t.Fatal(err)
+		}
+		if want := []pullRequestRef{{Repo: parent, Number: 70}}; !slices.Equal(wire.Refs, want) {
+			t.Fatalf("the fork's event names pull request refs %v, want %v", wire.Refs, want)
+		}
 	})
 
 	t.Run("b the former heads of an open parent pull request", func(t *testing.T) {
