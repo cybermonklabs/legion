@@ -54,7 +54,7 @@ func readPrivacyAnswer(ctx context.Context, client *Client, replies replyPrefix)
 		listed, listErr := ReadSubject(ctx, JetStreamAPI{Requests: wholeListRequests{ownReplyRequests{client: client, replies: replies}}}, privacyAnswerStream, privacyAnswerSubject, "")
 		switch {
 		case listErr != nil:
-			err = listErr
+			return LeaderEntry{Kind: LeaderAbsent}, nil
 		case !listed.Listed:
 			return LeaderEntry{Kind: LeaderAbsent}, nil
 		default:
