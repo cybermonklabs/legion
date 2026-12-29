@@ -448,7 +448,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
+				writeError(w, r, notFound, noun)
 				return
 			}
 			next(w, r)
@@ -517,7 +517,7 @@ var (
 	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
 	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
 	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
-	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+	sightAskStatement      = `select ` + access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$2") + ` from asks a where a.id = $1`
 	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
 	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
 	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
@@ -545,12 +545,16 @@ type sightRow struct {
 func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	row, held := sightStatements[of]
 	if !held {
-		return apicode.NotFound, "row"
+		return apicode.NotFound, "row not found"
 	}
+	code, message := row.code, row.noun+" not found"
 	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		return ids.NotFound, row.noun
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
 	}
-	return row.code, row.noun
+	return code, message
 }
 
 func (s *server) sightOf(of projectPath) (sightResolver, bool) {

@@ -431,6 +431,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		return nil
 	}
 	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
+	r.beginNoticeAttempt(row)
 	err := r.execute(ctx, row)
 	ended := r.nowFor(row.Kind)
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {
@@ -440,6 +441,11 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	settleCtx, cancel := settleContext(ctx)
 	defer cancel()
 	r.settle(settleCtx, row, err)
+	if architects := r.endNoticeAttempt(row.ID); err != nil && len(architects) > 0 {
+		if err := r.releaseNotices(settleCtx, row.ID, architects); err != nil {
+			r.log.Error("release the notice whose architect became ready during its attempt", "row", row.ID, "architects", architects, "error", err)
+		}
+	}
 	return nil
 }
 

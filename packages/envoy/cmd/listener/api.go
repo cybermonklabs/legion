@@ -2525,7 +2525,7 @@ func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 		return githubRepositoryTopic{}, false
 	}
 	end := 2
-	for end < len(parts) && parts[end] != "*" && parts[end] != ">" && !slices.Contains(contracts.GithubTopicKinds, parts[end]) {
+	for end < len(parts) && parts[end] != "*" && parts[end] != ">" && !githubKindAt(parts, end) {
 		end++
 	}
 	repo := strings.Join(parts[1:end], "_")
@@ -2537,9 +2537,23 @@ func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 		name:        parts[1:end],
 		repo:        repo,
 		spelled:     githubTopicPrefix + strings.Join(append([]string{parts[0], repo}, parts[end:]...), "."),
-		kindFollows: end < len(parts) && slices.Contains(contracts.GithubTopicKinds, parts[end]),
+		kindFollows: end < len(parts) && githubKindAt(parts, end),
 		rest:        parts[end:],
 	}, true
+}
+
+// githubKindAt reports whether parts[at] is the topic's kind: a GitHub topic kind, where a kind that
+// ends its subject (readiness, body) is one only as the topic's last token, so that a repository
+// name with such a word after a dot (docs.body) is read as one name.
+func githubKindAt(parts []string, at int) bool {
+	if githubKindEndsTopic(parts[at]) {
+		return at == len(parts)-1
+	}
+	return slices.Contains(contracts.GithubTopicKinds, parts[at])
+}
+
+func githubKindEndsTopic(kind string) bool {
+	return kind == contracts.GithubReadinessKind || kind == contracts.GithubBodyKind
 }
 
 func (g githubRepositoryTopic) lifecycleOnly() bool {
@@ -2577,6 +2591,9 @@ func (g githubRepositoryTopic) warning(topic string) string {
 		return ""
 	case g.kindFollows || slices.Contains(g.name, ""):
 		return fmt.Sprintf(`%s spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to %s`, topic, g.spelled)
+	case githubKindEndsTopic(g.name[1]):
+		return fmt.Sprintf(`%s: %q is a kind only as a topic's last token, as in notifications.github.%s.%s.%s, and a dot in a repository name is written "_"`,
+			topic, g.name[1], g.owner, g.name[0], g.name[1])
 	default:
 		return fmt.Sprintf(`%s: %q after %s/%s is not a GitHub topic kind (%s), and a dot in a repository name is written "_"`,
 			topic, g.name[1], g.owner, g.name[0], strings.Join(contracts.GithubTopicKinds, ", "))

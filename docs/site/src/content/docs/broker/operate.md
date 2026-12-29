@@ -660,6 +660,8 @@ A URL holding an `@` after its user name and password is refused by the variable
 since Postgres would read the rest of a password as the host, the database or a query and print it:
 write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as
 `%2F`.
+A URL whose first `@` follows a password in its query is refused for the same reason: write a `?` in
+a user name or password as `%3F`.
 A database name holding an `@` is refused however it is written, and so is a host holding a `:`
 that is neither a socket directory nor an IP address (`host=db:5432`; give the port as `port=`).
 

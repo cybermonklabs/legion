@@ -333,6 +333,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"doc_updates",
 		"doc_snapshots",
 		"doc_checkpoints",
+		"doc_room_state",
 		"asks",
 		"comments",
 		"messages",
@@ -485,6 +486,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_person_words_published",
 		"events_delivery_receipts",
 		"events_backlog_moves",
+		"doc_room_state_removed_at",
 		"events_issue_ask_turns",
 		"events_issue_status_marks",
 		"merge_bot_groups_pass_at",
@@ -760,17 +762,16 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
-// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
-// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
-// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
-// it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
-// here, which firstLockNames leaves out.
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, and comment
+// on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit counts, in statement forms the
+// patterns do not read. truncate … cascade is a form they read, and it locks ACCESS EXCLUSIVE each
+// table whose foreign key references the table it empties, others here, which firstLockNames leaves
+// out.
 func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (id integer, kind text)"
 	for name, tc := range map[string]struct{ first, second, missed string }{
 		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
-		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
 		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
 		"truncate cascade": {
 			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
@@ -790,7 +791,7 @@ func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 }
 
 // The first-lock audit accepts what the runner's first lock takes and what no autovacuum blocks:
-// a table the migration alters; a partition and an inheritance child of a table the migration
+// a table the migration alters or whose policy it changes; a partition and an inheritance child of a table the migration
 // alters, which the first lock's LOCK TABLE takes with their parent, since it names no ONLY; the
 // table behind an index it drops or alters, which no statement of it names; the table a dropped
 // table's foreign key references, which DROP TABLE locks ACCESS EXCLUSIVE as it drops the key; a
@@ -817,6 +818,10 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 		"a table the migration alters": {
 			first:  things,
 			second: "alter table things add column note text",
+		},
+		"a table whose policy the migration makes": {
+			first:  things,
+			second: "create policy things_visible on things using (true)",
 		},
 		"a partition of the table the migration alters": {
 			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",

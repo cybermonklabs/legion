@@ -28,7 +28,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"AnswersLatency": true, "RefusesCut": true, "AbsentFields": true, "Freshness": true, "Sight": true,
 		"Deadline": true, "Version": true, "ResultsScope": true,
 		"DelegationRead": true, "Judge": true, "PublisherReads": true, "DeploysScope": true,
-		"OwnProjectOnly": true, "CacheControl": true,
+		"OwnProjectOnly": true, "CacheControl": true, "HidesRow": true,
 	}
 	excluded := map[string]string{
 		"Description":            "the declaration's prose",
@@ -73,6 +73,12 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {
+			if want.FieldByName(field).Kind() == reflect.Func {
+				if want.FieldByName(field).Pointer() != got.FieldByName(field).Pointer() {
+					t.Errorf("%s: its Policy builds another %s than the table mounts", name, field)
+				}
+				continue
+			}
 			if wanted, fromPolicy := want.FieldByName(field).Interface(), got.FieldByName(field).Interface(); !reflect.DeepEqual(wanted, fromPolicy) {
 				t.Errorf("%s: its Policy builds %s %#v, and the table mounts %#v", name, field, fromPolicy, wanted)
 			}

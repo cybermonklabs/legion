@@ -469,6 +469,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * states. A repeat under that key receives the refusal again and never writes the handoff after a
  * later settle.
  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * A repeat of a failed sync of a project's architecture sources imports what the first attempt did
+ * not, and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST

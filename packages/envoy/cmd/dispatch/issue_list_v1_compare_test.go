@@ -947,7 +947,7 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // TestEveryChangedV1IssueListFormAnswersTheBaseBytes reads the issue list of /api/v1 from two
 // servers on one seeded database. DISPATCH_HEAD_SERVER and DISPATCH_BASE_SERVER name builds of
 // their respective source revisions with the identical evidence-only clock-input overlay at
-// routes.mount, after listener construction, and the head boots first on its own migrations. Each
+// routes.mountOn, after listener construction, and the head boots first on its own migrations. Each
 // read must have matching status, v1AnswerHeaders and unchanged response bytes after gzip decoding.
 // Production is the default corpus; ISSUE_LIST_V1_CORPUS=access-tree selects AccessTree.
 //

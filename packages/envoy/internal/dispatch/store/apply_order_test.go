@@ -788,6 +788,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
 	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
 	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
+	"doc_room_state": {
+		meets: "doc_room_state_check, removed exactly where removed_at is set: a live document's row and a removed one's",
+		rows: []map[string]string{
+			{"removed": "false", "removed_at": "null"},
+			{"removed": "true", "removed_at": "'2026-01-03 00:00:00+00'"},
+		},
+	},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},

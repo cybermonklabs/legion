@@ -145,6 +145,72 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			}
 		})
 	}
+
+	const comment = "00000000-0000-0000-0009-000000000002"
+	sessionsKey := map[string]string{session: "agent." + session + "." + comment + ":session:" + session + ":steer"}
+	type mention struct{ target, session, outcome string }
+	for _, row := range []struct {
+		name     string
+		mentions []mention
+		want     sendState
+		keys     map[string]string
+		settled  map[string]string
+	}{
+		{name: "a mention of a session is on its way", mentions: []mention{{"session:" + session, session, "pending"}},
+			want: waiting, settled: sessionsKey},
+		{name: "a pending attempt reads abandoned", mentions: []mention{{"session:" + session, session, "queued"}, {"session:" + session, session, "sent"}},
+			want: unsent, keys: sessionsKey},
+		{name: "the role's own mention was taken beside one on its way", mentions: []mention{{roleTarget, "", "kept"}, {"session:" + session, session, "pending"}},
+			want: skipped},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", nil)
+			event := model.Event{ID: 9102, IssueKey: new("T-1"), Project: "T", Seq: 1, Type: "comment.created",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, CreatedAt: fixtureTime}
+			var targets []string
+			for _, mentioned := range row.mentions {
+				outcome := mentioned.outcome
+				if outcome == "kept" {
+					outcome = "sent"
+				}
+				seedDelivery(t, database, comment, mentioned.target, mentioned.session, outcome)
+				if mentioned.outcome == "kept" {
+					if _, err := database.Pool.Exec(t.Context(), `update comment_deliveries set state = 'queued' where target = $1`, mentioned.target); err != nil {
+						t.Fatalf("settle the mention of %s kept: %v", mentioned.target, err)
+					}
+				}
+				targets = append(targets, mentioned.target)
+			}
+			seedIntents(t, database, event, comment)
+			decide := func() (sendState, *chainSend) {
+				t.Helper()
+				send := &chainSend{dest: destination{subject: contracts.RoleTopicPrefix + role, role: role,
+					postIntentComment: comment, postIntentTargets: targets, forward: &roleForward{keptFor: role}}}
+				state, err := decideIntentCopy(t.Context(), Deps{Store: database}, send)
+				if err != nil {
+					t.Fatalf("decide the role's copy: %v", err)
+				}
+				if send.intentKey != "" {
+					t.Errorf("the role's copy goes under %q, want the event's own key", send.intentKey)
+				}
+				return state, send
+			}
+			state, send := decide()
+			if state != row.want || !maps.Equal(send.dest.forward.settledKeys, row.keys) {
+				t.Fatalf("the role's copy is decided %v with the mention keys %v, want %v with %v", state, send.dest.forward.settledKeys, row.want, row.keys)
+			}
+			if row.settled == nil {
+				return
+			}
+			settleMentions(t, database, comment, model.DeliveryStateSent)
+			if state, send = decide(); state != unsent || !maps.Equal(send.dest.forward.settledKeys, row.settled) {
+				t.Fatalf("once the mention settled, the role's copy is decided %v with the mention keys %v, want it sent with %v",
+					state, send.dest.forward.settledKeys, row.settled)
+			}
+		})
+	}
 }
 
 // A copy of a comment bound for a session that holds none of the comment's role mentions goes out

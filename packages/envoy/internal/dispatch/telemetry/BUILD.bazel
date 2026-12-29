@@ -173,6 +173,9 @@ CONTAINER_PARTS = {
     "telemetry_containers_deliveries_parsed_test": [
         "TestTheParsedDeliveryFieldsEqualTheLiveParse",
     ],
+    "telemetry_containers_deliveries_body_copy_test": [
+        "TestTheTypedDeliveriesLeaveOutTheBodyCopy",
+    ],
     "telemetry_containers_tree_facts_test": [
         "TestTheStoredTreeFactsEqualTheLiveViews",
     ],
@@ -450,6 +453,7 @@ _PART_BUDGETS = {
     "telemetry_containers_claim_visits_mix_test": ("small", 60),
     "telemetry_containers_claim_visits_tl_test": ("small", 60),
     "telemetry_containers_claim_visits_wide_test": ("small", 60),
+    "telemetry_containers_deliveries_body_copy_test": ("small", 60),
     "telemetry_containers_document_versions_test": ("small", 60),
     "telemetry_containers_github_use_anchor_window_test": ("small", 60),
     "telemetry_containers_github_use_copied_message_test": ("small", 60),
@@ -667,6 +671,7 @@ go_test(
         "dispatch_reads_test.go",
         "dispatch_record_golden_test.go",
         "export_test.go",
+        "github_body_copy_test.go",
         "github_deliveries_parsed_fields_test.go",
         "github_deliveries_public_test.go",
         "github_rate_example_test.go",
@@ -856,7 +861,6 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         ] else []),
         deadline = budget[1],
         env = {"TELEMETRY_GITHUB_USE_REQUIRE_SEED": "1"} if github_use_volume else {},
-        package_test_files = not github_use_volume,
         services = [
             clickhouse[0],
             "nats_event_store",

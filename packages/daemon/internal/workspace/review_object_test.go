@@ -494,6 +494,15 @@ func (r *reviewCommandLog) Run(ctx context.Context, command Command) (Result, er
 	return r.Runner.Run(ctx, command)
 }
 
+func (r *reviewCommandLog) startStream(ctx context.Context, command Command) (*streamCommand, error) {
+	starter, ok := r.Runner.(streamStarter)
+	if !ok {
+		return nil, nil
+	}
+	r.argv = append(r.argv, command.Argv)
+	return starter.startStream(ctx, command)
+}
+
 //nolint:paralleltest // changes the package's review staging root.
 func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
 	f := newReviewFixture(t)

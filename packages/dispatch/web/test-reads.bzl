@@ -34,6 +34,7 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/credentials/logic/signins.test.ts": ["../contracts/fixtures/short-thumbprint.json"],
     "web/src/features/dashboard/tiles.test.ts": ["web/src/features/dashboard/fixtures/"],
     "web/src/features/doc/decision-blocks.test.ts": ["../contracts/fixtures/decision-blocks/"],
+    "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
     "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [

@@ -102,11 +102,7 @@ func TestDaemonGrantProtectsProjectWakesAndReplies(t *testing.T) {
 			opts, err := natsserver.ProcessConfigFile(file)
 			require.NoError(t, err)
 			opts.Host, opts.Port, opts.JetStream, opts.StoreDir, opts.NoSigs = "127.0.0.1", -1, true, filepath.Join(dir, "js"), true
-			server, err := natsserver.NewServer(opts)
-			require.NoError(t, err)
-			go server.Start()
-			t.Cleanup(func() { server.Shutdown(); server.WaitForShutdown() })
-			require.True(t, server.ReadyForConnections(10*time.Second))
+			server, _ := testnats.StartOptions(t, opts)
 			connect := func(seed string, options ...nats.Option) (*nats.Conn, <-chan error) {
 				t.Helper()
 				errs := make(chan error, 16)

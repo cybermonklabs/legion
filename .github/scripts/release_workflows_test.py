@@ -388,7 +388,7 @@ case $program in
             [.[] | select(($status == "" or .status == $status) and .created_at >= $created)] as $runs |
             {total_count: ($runs | length), workflow_runs: $runs[(($page - 1) * 100):($page * 100)]}
           ' "$runs" ;;
-        repos/"$GITHUB_REPOSITORY"/compare/*)
+        repos/"$GITHUB_REPOSITORY"/compare/"$GITHUB_SHA"...*)
           candidate=${endpoint#*...}
           candidate=${candidate%%\?*}
           printf '%s\n' "$candidate" >> "$ADMISSION/compared"
@@ -519,7 +519,7 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("release-admission.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -697,7 +697,7 @@ class WorkflowRun:
         self.events.touch()
         self.planned.touch()
         self.artifacts, self.saved_calls, self.job_results = {}, {}, {}
-        self.admission = self.root / "admission"
+        self.admission = self.root / "admission-answers"
         self.admission.mkdir()
         runs = [workflow_run(run_id, candidate, state) for run_id, candidate, state, _ in self.newer]
         own = workflow_run(100, self.sha, "in_progress")
@@ -731,6 +731,12 @@ class WorkflowRun:
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
         }
         self.results = self.run_document(load_workflow(workflow_name), self.inputs, "")
+
+    def admission_answers(self):
+        """What the fake gh answers the admission script, which keys the cache of each job that
+        runs it: a test may change those answers between the admission job and planning."""
+        return {path.name: path.read_text() for path in sorted(self.admission.iterdir())
+                if path.name not in ("calls", "compared")}
 
     def ledger(self, *kinds):
         rows = [tuple(line.split("\t")) for line in self.events.read_text().splitlines()]
@@ -798,7 +804,7 @@ class WorkflowRun:
                         self.record("exposed", scoped, "write token")
                     if self.event == "workflow_dispatch" and job.get("cache-mode", document.get("cache-mode")) not in ("read", "none"):
                         self.record("exposed", scoped, "writable cache")
-                    kind = "publisher" if writes else "control" if job_id in ("plan_releases", "targets", "image_source") else "build"
+                    kind = "publisher" if writes else "control" if job_id in ("admission", "plan_releases", "targets", "image_source") else "build"
                     matrix = (job.get("strategy") or {}).get("matrix")
                     targets = rendered(matrix["target"], ctx) if isinstance(matrix, dict) and "target" in matrix else [None]
                     outcomes = []
@@ -862,7 +868,7 @@ class WorkflowRun:
         targeted_failure = any(f"{name}:{key}" in self.failures for name in (scoped, job_id) for key in step_keys)
         cacheable = not stateful_plan and not targeted_failure
         cache_key = self.normalized((scoped, job, visible, read, self.cancelled, fixture_values, state,
-                                     self.newer if job_id == "plan_releases" else (), self.world.missing, {
+                                     self.admission_answers() if job_id in ("admission", "plan_releases") else (), self.world.missing, {
             name: {path: hashlib.sha256(data).hexdigest() for path, data in files.items()} for name, files in downloads.items()
         }))
         if cacheable and cache_key in self.world.fixtures.jobs:
@@ -1607,29 +1613,66 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         run.assert_published()
         self.assertEqual(run.ledger("reserve", "consume", "worker-input"), [])
 
-    def test_older_source_waits_for_an_active_descendant_without_side_effects(self):
+    def test_older_source_ends_before_the_planning_queue_without_side_effects(self):
         world = self.world("coalesced")
         newer = world.commit()
         run = WorkflowRun("active", world, newer=[(101, newer, "queued", "ahead")])
         self.assertEqual({job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"},
-                         {"plan_and_reserve": "success"})
+                         {"admission": "success"})
+        self.assertEqual(run.results["admission"]["outputs"]["admitted"], "false")
+        self.assertNotIn("plan_and_reserve", run.saved_calls)
+        self.assertEqual((run.ledger(), run.planned.read_text(), run.artifacts), ([], "", {}))
+        self.assertEqual({path for path in world.state() if "/refs/tags/" in path}, {f"origin.git/refs/tags/{PROVIDER_TAG}"})
+        self.assertIn(newer, (run.root / "admission.summary").read_text())
+        run = WorkflowRun("completed", world, newer=[(101, newer, "completed", "ahead")])
+        self.assertEqual(run.results["admission"]["outputs"]["admitted"], "true")
+        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "true")
+        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+
+    def test_source_superseded_while_it_waits_in_the_planning_queue_plans_nothing(self):
+        world = self.world("waited")
+        newer = world.commit()
+
+        def arrive(run):
+            self.assertIn("plan_and_reserve", run.saved_calls)
+            runs = json.loads((run.admission / "runs").read_text())
+            (run.admission / "runs").write_text(json.dumps([workflow_run(101, newer, "queued"), *runs]))
+            (run.admission / f"compare-{newer}").write_text(json.dumps(comparison(run.sha, "ahead")))
+
+        run = WorkflowRun("waited", world, on_before_job={"plan_and_reserve/plan_releases": arrive})
+        self.assertEqual({job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"},
+                         {"admission": "success", "plan_and_reserve": "success"})
+        self.assertEqual(run.results["admission"]["outputs"]["admitted"], "true")
         self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "false")
         self.assertEqual((run.ledger(), run.planned.read_text(), run.artifacts), ([], "", {}))
         self.assertEqual({path for path in world.state() if "/refs/tags/" in path}, {f"origin.git/refs/tags/{PROVIDER_TAG}"})
         self.assertIn(newer, (run.root / "plan_and_reserve__plan_releases.summary").read_text())
-        run = WorkflowRun("completed", world, newer=[(101, newer, "completed", "ahead")])
-        self.assertEqual(run.results["plan_and_reserve"]["outputs"]["planned"], "true")
-        run.assert_published(*PLUGIN_GROUPS, "worker", *LEGION_GROUPS, *ENVOY_GROUPS, "infra", "nats", "postgres")
+
+    def run_admission(self, admission, **env):
+        """Run release-admission.sh against the fake gh, which answers from the files in admission:
+        `own` for this run's own read, `runs` (or `runs-<n>` for the n-th list read) or a verbatim
+        `list-body` for the run list, and `compare-<candidate>` for each comparison."""
+        output = admission / "output"
+        output.touch()
+        env = os.environ | {
+            "PATH": f"{self.fixtures.seed / 'bin'}:{os.environ['PATH']}", "ADMISSION": str(admission),
+            "EVENTS": str(admission / "events"), "GH_TOKEN": "fixture-token", "GITHUB_EVENT_NAME": "push",
+            "GITHUB_REF": "refs/heads/main", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(admission / "summary"),
+            "GITHUB_WORKFLOW_REF": f"{env['GITHUB_REPOSITORY']}/.github/workflows/release.yaml@refs/heads/main",
+        } | env
+        result = subprocess.run(["bash", "--noprofile", "--norc", str(SCRIPTS / "release-admission.sh")],
+                                env=env, capture_output=True, text=True)
+        compared = admission / "compared"
+        return result, output.read_text(), compared.read_text().split() if compared.exists() else []
 
     def test_admission_reads_every_newer_main_run_and_fails_closed(self):
-        [step] = [step for step in load_workflow("release-plan-reserve.yaml")["jobs"]["plan_releases"]["steps"]
-                  if step.get("id") == "admission"]
-        source, newer = "1" * 40, "2" * 40
+        source, newer, unrelated = "1" * 40, "2" * 40, "3" * 40
         own, queued = workflow_run(100, source, "in_progress"), workflow_run(101, newer, "queued")
         latest = workflow_run(2000, newer, "pending")
         completed = [workflow_run(1000 - index, newer) for index in range(100)]
         ahead = json.dumps(comparison(source, "ahead"))
-        for name, states, compared, files, planned in (
+        expected_compares = {"diverged-before-descendant": [unrelated, newer], "status-changes-between-reads": []}
+        for name, states, compared, files, admitted in (
             ("own-only", [[own]], None, {}, "true"),
             ("active-descendant", [[queued, own]], ahead, {}, "false"),
             ("active-descendant-after-own", [[own, queued]], ahead, {}, "false"),
@@ -1638,10 +1681,12 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("same-source", [[workflow_run(101, source, "queued"), own]], None, {}, "true"),
             *((relation, [[queued, own]], json.dumps(comparison(source, relation)), {}, "true")
               for relation in ("behind", "diverged", "identical")),
+            ("diverged-before-descendant", [[workflow_run(102, unrelated, "queued"), queued, own]], ahead,
+             {f"compare-{unrelated}": json.dumps(comparison(source, "diverged"))}, "false"),
             ("own-on-later-page", [[*completed, own]], None, {}, "true"),
             ("descendant-on-later-page", [[*completed, queued, own]], ahead, {}, "false"),
-            ("status-changes-between-reads", [[latest, *completed, own], [latest | {"status": "in_progress"}, *completed, own]],
-             ahead, {}, "false"),
+            ("status-changes-between-reads", [[*completed, queued, own], [*completed, queued | {"status": "completed"}, own]],
+             None, {}, "true"),
             ("arrival-shifts-pages", [[*completed, own], [latest, *completed, own]], ahead, {}, None),
             ("duplicate-boundary-with-stable-count", [[*completed, own], [latest, *completed]], ahead, {}, None),
             ("deletion-shifts-pages", [[*completed, queued, own], [*completed[1:], queued, own]], ahead, {}, None),
@@ -1650,11 +1695,23 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("old-active-outside-window", [[workflow_run(99, newer, "queued", created_at="2026-12-28T20:44:13Z"), own]], ahead, {}, "true"),
             ("unlisted-own", [[]], None, {}, "true"),
             ("wrong-own-source", [[own]], None, {"own": json.dumps(own | {"head_sha": newer})}, None),
+            ("empty-own-read", [[own]], None, {"own": ""}, None),
+            ("multiple-own-answers", [[own]], None,
+             {"own": json.dumps(own | {"head_sha": newer}) + "\n" + json.dumps(own)}, None),
             ("truncated-list", [[own]], None, {"list-body": json.dumps({"total_count": 101, "workflow_runs": [own]})}, None),
+            ("fractional-count", [[own]], None, {"list-body": f'{{"total_count": 101.0, "workflow_runs": {json.dumps(completed)}}}'}, None),
             ("list-error", [[own]], None, {"list-error": ""}, None),
             ("list-malformed", [[own]], None, {"list-body": "{"}, None),
+            ("empty-list-read", [[own]], None, {"list-body": ""}, None),
+            ("multiple-list-answers", [[own]], None,
+             {"list-body": ('{"total_count":0,"workflow_runs":[]}\n' * 2)}, None),
             ("compare-error", [[queued, own]], None, {}, None),
             ("compare-malformed", [[queued, own]], '{"status":"ahead"}', {}, None),
+            ("empty-compare-read", [[queued, own]], "", {}, None),
+            ("multiple-compare-answers", [[queued, own]], ahead + "\n" + json.dumps(comparison(source, "behind")), {}, None),
+            ("invalid-compare-then-ahead", [[queued, own]], '{"status":"ahead"}\n' + ahead, {}, None),
+            ("ahead-with-another-merge-base", [[queued, own]], json.dumps(comparison(source, "ahead") | {"merge_base_commit": {"sha": "4" * 40}}), {}, None),
+            ("ahead-and-behind", [[queued, own]], json.dumps(comparison(source, "ahead") | {"behind_by": 1}), {}, None),
         ):
             with self.subTest(name=name):
                 admission = self.work / name
@@ -1667,19 +1724,75 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                     (admission / f"compare-{newer}").write_text(compared)
                 for filename, content in files.items():
                     (admission / filename).write_text(content)
-                output = admission / "output"
-                output.touch()
-                env = os.environ | {
-                    "PATH": f"{self.fixtures.seed / 'bin'}:{os.environ['PATH']}", "ADMISSION": str(admission),
-                    "EVENTS": str(admission / "events"), "GH_TOKEN": "fixture-token", "GITHUB_REPOSITORY": "example/project",
-                    "GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main", "GITHUB_SHA": source, "GITHUB_RUN_ID": "100",
-                    "GITHUB_WORKFLOW_REF": "example/project/.github/workflows/release.yaml@refs/heads/main",
-                    "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(admission / "summary"),
-                }
-                result = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
-                                        env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode == 0, planned is not None, result.stderr)
-                self.assertEqual(output.read_text(), f"planned={planned}\n" if planned else "")
+                result, output, compared_sources = self.run_admission(admission, GITHUB_REPOSITORY="example/project",
+                                                                      GITHUB_SHA=source, GITHUB_RUN_ID="100")
+                self.assertEqual(result.returncode == 0, admitted is not None, result.stderr)
+                self.assertEqual(output, f"admitted={admitted}\n" if admitted else "")
+                if name in expected_compares:
+                    self.assertEqual(compared_sources, expected_compares[name])
+        for name, override in (("other-event", {"GITHUB_EVENT_NAME": "workflow_dispatch"}), ("other-ref", {"GITHUB_REF": "refs/heads/other"}),
+                               ("other-workflow-ref", {"GITHUB_WORKFLOW_REF": "example/project/.github/workflows/ci.yaml@refs/heads/main"}),
+                               ("malformed-run-id", {"GITHUB_RUN_ID": "0100"})):
+            with self.subTest(name=name):
+                admission = self.work / name
+                admission.mkdir()
+                (admission / "runs").write_text(json.dumps([own]))
+                (admission / "own").write_text(json.dumps(own))
+                result, output, _ = self.run_admission(
+                    admission, **{"GITHUB_REPOSITORY": "example/project", "GITHUB_SHA": source, "GITHUB_RUN_ID": "100"} | override)
+                self.assertEqual((result.returncode == 0, output), (False, ""), result.stderr)
+
+    def test_admission_with_recorded_github_answers(self):
+        """release-admission.sh against GitHub's answers for cybermonklabs/legion, recorded on
+        2026-12-29 from 01:58Z to 02:06Z while main-push runs waited for release-production, and
+        trimmed to the fields the script reads (testdata/release-admission). Run 52428702560 at
+        16fd2352 was queued behind four newer runs; run 52430323073 at 62fc43cb was the newest.
+        GitHub lists a main push on a commit that is not a descendant only after a push of an older
+        commit, in the same second, or a force push, so the behind and diverged cases point the
+        recorded newest entry at a commit whose recorded comparison with 16fd2352 is behind
+        (8f54b716, its parent) or diverged (f4bed909, the head of pull request 15805). The
+        completed-descendants case sets the status of the recorded newer runs to completed, and the
+        queued-descendant case sets the status of the newest entry to queued."""
+        data = SCRIPTS / "testdata/release-admission"
+        source, run_id = "16fd2352ac81ba426f290076beaba3250f70c896", "52428702560"
+        newest, newest_id = "62fc43cb7447df5345b3295379562a5a8e6acf7f", "52430323073"
+        descendant, behind, diverged = ("9228d65c4e6862449de336d9791ea8e99aef43f7", "8f54b7168c0b0dad0080bdd284555a3cdc1cf891",
+                                        "f4bed909d5e5b9635e7bd8dcc097173de5a5415a")
+        recorded = (data / "runs-created-from-2026-12-29T015328Z.json").read_text()
+        window = json.loads(recorded)["workflow_runs"]
+        first, own = window[0], window[-1]
+        self.assertEqual((first["head_sha"], first["status"], str(own["id"])), (descendant, "pending", run_id))
+
+        def listed(*runs):
+            return json.dumps({"total_count": len(runs), "workflow_runs": list(runs)})
+
+        ended = listed(*({**run, "status": "completed"} if run is not own else run for run in window))
+        for name, sha, run, listing, answers, admitted, compares in (
+            ("newest-run", newest, newest_id, (data / "runs-created-from-2026-12-29T020536Z.json").read_text(), (), "true", []),
+            ("pending-descendant", source, run_id, recorded, (descendant,), "false", [descendant]),
+            ("queued-descendant", source, run_id, listed({**first, "status": "queued"}, *window[1:]), (descendant,), "false", [descendant]),
+            ("completed-descendants", source, run_id, ended, (), "true", []),
+            ("behind-candidate", source, run_id, listed({**first, "head_sha": behind}, own), (behind,), "true", [behind]),
+            ("diverged-candidate", source, run_id, listed({**first, "head_sha": diverged}, own), (diverged,), "true", [diverged]),
+            ("failed-compare", source, run_id, recorded, (), None, [descendant]),
+            ("own-read-names-another-commit", newest, run_id, listed(), (), None, []),
+        ):
+            with self.subTest(name=name):
+                admission = self.work / f"recorded-{name}"
+                admission.mkdir()
+                shutil.copy(data / f"run-{run}.json", admission / "own")
+                (admission / "list-body").write_text(listing)
+                for candidate in answers:
+                    shutil.copy(data / f"compare-{source}...{candidate}.json", admission / f"compare-{candidate}")
+                result, output, compared = self.run_admission(admission, GITHUB_REPOSITORY="cybermonklabs/legion",
+                                                              GITHUB_SHA=sha, GITHUB_RUN_ID=run)
+                self.assertEqual((result.returncode == 0, output), (admitted is not None, f"admitted={admitted}\n" if admitted else ""),
+                                 result.stderr)
+                self.assertEqual(compared, compares)
+                if admitted == "false":
+                    self.assertIn(descendant, (admission / "summary").read_text())
+                if name == "own-read-names-another-commit":
+                    self.assertFalse((admission / "calls").exists())
 
 
 class ReleaseWorkflowReservationTest(ReleaseWorkflowTestCase):

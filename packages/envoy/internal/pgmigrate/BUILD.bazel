@@ -20,6 +20,7 @@ go_library(
         "sources.go",
         "tokens.go",
         "touched.go",
+        "warnings.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/pgmigrate",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -67,6 +68,7 @@ go_test(
         "testmain_test.go",
         "tokens_test.go",
         "touched_test.go",
+        "warnings_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":pgmigrate_test_trapchild",  # keep
@@ -87,6 +89,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",

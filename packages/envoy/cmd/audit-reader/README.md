@@ -1,6 +1,6 @@
 # The audit reader
 
-`envoy-audit-reader` records each write of a stream on the Envoy hub.
+`envoy-audit-reader` records each write of a stream on the Envoy hub, and each request for a stream that the hub lacks.
 nats-server publishes an audit event on `$JS.EVENT.ADVISORY.API` for an answer of its JetStream API, a success or an error, in the account that serves the request.
 It publishes none for some answers, among them a pull, a direct get, a consumer reset and a stored message that a get hands out.
 The reader subscribes to that subject and writes one JSON object for each line of its standard output.
@@ -29,6 +29,8 @@ envoy-audit-reader \
 - `--servers`: the hub's URLs, separated by commas.
   At least one server URL with a hostname is required, and no URL may carry userinfo (credentials): the reader always connects with its own service token.
   The reader tries them in the order given at each connect.
+  Each step of a connect to one server ends within 5 seconds, also the TLS handshake of a `wss://` server that accepts the connection and never answers; the attempt then goes on to the next server, and after the last one the next attempt starts.
+  The look-up of the host name is inside that limit for a `wss://` server and outside it for a `nats://` server.
 
 - `--service-token-file`: the platform token that the hub's auth callout admits the reader by, as the service `audit-read` (`packages/envoy/infra/docs/nats-permissions.md`, "Audit reader and drills").
   The reader reads the file again at each connect, and waits for a file that is missing or empty.
@@ -54,8 +56,9 @@ The readiness reply checks for a connection close again after writing any heartb
 
 This is the one description of the lines' form.
 Every line holds `"schema":"envoy.audit-reader.v1"`, its `kind`, and `replica`, the `--replica` of the reader that wrote it.
-A change of any line's keys changes the schema name, so a policy that matches the old name sees no heartbeat and its alert opens.
-`TestAChangeOfALinesKeysChangesTheSchemaName` in `internal/auditreader` holds each schema name to its keys.
+A change of a kind's keys changes the schema name, so a policy that matches the old name sees no heartbeat and its alert opens.
+A new kind keeps the name: whoever reads the lines selects by `kind` and passes over a kind that it does not know.
+`TestAChangeOfALinesKeysChangesTheSchemaName` in `internal/auditreader` holds each schema name to its kinds and their keys.
 Times are RFC 3339 in UTC.
 No line reaches 16 KiB, at which containerd splits one.
 
@@ -86,6 +89,44 @@ It names nobody once the hub's meta layer has restarted from a snapshot.
 The line holds no request and no answer.
 `client.user` is always whole: only the hub sets it.
 Each of the other texts is cut at 1 KiB of JSON.
+
+### `missing_stream`
+
+One for each audit event that answers a request with JetStream's error 10059, "stream not found", from any client.
+An answer to a stream's create, update, delete or restore gives a `write` line instead, which holds the refusal.
+No line is merged, sampled or limited, so two equal requests give two, and one request can give several where more than one server answers it, as each does a `CONSUMER.UNPIN`.
+
+| Key | Value |
+| --- | --- |
+| `event_id`, `event_time`, `server`, `client` | as in a `write` line |
+| `subject` | the request's subject as the event holds it, after the hub's mapping of a domain's prefix |
+| `stream_name` | the stream that was asked for, also where the request is for a consumer; empty for a request that the reader does not list |
+
+It has no `verb`, `answer` or `maker`, so no filter on writes takes it for one.
+Its texts are cut as those of a `write` line.
+
+The reader takes the stream from its place in the subject, which it lists for each request of nats-server 2.15.4 that names a stream and can be answered so (`internal/jsaudit`).
+It never guesses a name.
+
+These show in no such line:
+
+- `STREAM.MSG.GET`, because Envoy's listeners read a store in that way that nothing makes.
+
+- An answer with no subject that is no stream write.
+  nats-server gives it to its own assignment or move of a consumer, for which no client asked.
+  It gives the same answer with a subject too, and then the line's client is the one that last created or updated the consumer, and the hub can hold the stream.
+
+- A request that the client's grant refuses, which the hub logs and does not pass on.
+
+- A direct get, a consumer's pull and a publish on a subject that no stream holds, which leave no audit event.
+
+- A search for a stream by its subject (`STREAM.NAMES`) and a cluster's `CONSUMER.LIST`, which are answered with an empty list.
+
+- A cluster's `STREAM.SNAPSHOT` and any `CONSUMER.RESET`, which get no answer where the stream is missing.
+
+- An event that no line shows for the reasons below.
+
+The reader writes on the goroutine that takes events, so a client that asks for a missing stream in a tight loop can slow it into drops, which its lines show.
 
 ### `heartbeat`
 
@@ -172,6 +213,9 @@ One or more for each disconnect, and one for each minute and cause in which even
 Every audit answer must carry a nonempty string `type`, even for a request that does not write a stream.
 A missing or unreadable type counts as an undecoded event; an unfamiliar readable type alone does not.
 Once the type is readable, the request subject decides whether it is a stream write.
+Of any other answer the reader reads the type and the error's code alone.
+An error whose code it cannot read counts as an undecoded event too, but not in an answer to `STREAM.MSG.GET` or in one with no subject.
+An error with no code is no such event and gives no line.
 
 A disconnect's gap starts when the connection closed.
 Where the connection had gone silent, or the last event read was sent more than 5 seconds before the close, the gap starts at that event's time.
@@ -249,4 +293,4 @@ An independent close of the current connection still writes its genuine gap and 
 
 ## Test it against a hub
 
-[The harness](../../internal/auditreader/cmd/harness/README.md) runs two readers on a hub of three servers with the broker's own auth callout, does writes and server stops, and keeps each reader's lines beside its own steps.
+[The harness](../../internal/auditreader/cmd/harness/README.md) runs two readers on a hub of three servers with the broker's own auth callout, does writes, requests for streams that the hub lacks and server stops, and keeps each reader's lines beside its own steps.

@@ -85,7 +85,7 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 	h := head{"example-org", "example-repo", "44", "9999999999999999999999999999999999999999"}
 	recorded := func(t *testing.T, s *Store) {
 		t.Helper()
-		if err := s.Record(context.Background(), h.check("check-0", 901, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
+		if _, err := s.Record(context.Background(), h.check("check-0", 901, "completed", "success", "2026-09-24T01:00:00Z")); err != nil {
 			t.Fatalf("record the head: %v", err)
 		}
 	}

@@ -562,7 +562,40 @@ func (r *outbox) exceptionNotice(ctx context.Context, exception listenerwire.Rol
 	return reportedNotice{issue: issue, notice: notice, key: exception.DedupeKey, architect: architect}, true, nil
 }
 
+func (r *outbox) beginNoticeAttempt(row record.OutboxRow) {
+	if row.Kind != record.OutboxKindNotice {
+		return
+	}
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	if r.readied == nil {
+		r.readied = map[int64][]claim.Token{}
+	}
+	r.readied[row.ID] = nil
+}
+
+func (r *outbox) noteReadied(architects []claim.Token) {
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	for id := range r.readied {
+		r.readied[id] = append(r.readied[id], architects...)
+	}
+}
+
+func (r *outbox) endNoticeAttempt(id int64) []claim.Token {
+	r.readiedMu.Lock()
+	defer r.readiedMu.Unlock()
+	architects := r.readied[id]
+	delete(r.readied, id)
+	return architects
+}
+
 func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) error {
+	r.noteReadied(architects)
+	return r.releaseNotices(ctx, 0, architects)
+}
+
+func (r *outbox) releaseNotices(ctx context.Context, attempted int64, architects []claim.Token) error {
 	now := r.now()
 	released := []record.OutboxRow{}
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -578,6 +611,9 @@ func (r *outbox) releaseWaiting(ctx context.Context, architects ...claim.Token) 
 			}
 			notice, ok := payload.(record.Notice)
 			if !ok || notice.PacedAt.After(now) {
+				continue
+			}
+			if attempted != 0 && row.ID != attempted && notice.Resends > 0 {
 				continue
 			}
 			issue, route, err := r.readNoticeRoute(ctx, tx, row.Issue, routes)

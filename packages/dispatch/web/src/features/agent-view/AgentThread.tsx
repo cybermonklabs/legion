@@ -7,7 +7,7 @@ import {
   type TextMessagePartComponent,
   type ThreadComposerRuntime,
   ThreadPrimitive,
-  type ToolCallMessagePartComponent,
+  type ToolCallMessagePartProps,
   type Unstable_DirectiveFormatter,
   type Unstable_TriggerItem,
   type Unstable_TriggerMatcher,
@@ -103,7 +103,7 @@ import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
 import { BackgroundResult } from "./BackgroundResult";
-import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
+import { AGENT_EVENT_PART, type AgentEventData, type ToolThreadPart } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
 import { FittedTextarea } from "./FittedTextarea";
 import { type AttachmentTarget, type LivePlace, useLiveViews } from "./live-views";
@@ -124,7 +124,13 @@ export const TOOL_TEXT_NAMES = {
   result: "Tool call result",
 } as const;
 
-const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, isError }) => {
+const ToolCall = ({
+  toolName,
+  argsText,
+  result,
+  isError,
+  title,
+}: ToolCallMessagePartProps & Pick<ToolThreadPart, "title">): ReactNode => {
   const [expanded, setExpanded] = useState(false);
   const previewAsk = useAuiState(
     (state) =>
@@ -159,14 +165,27 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
-        <span className="font-semibold">{toolName}</span>
-        {failed ? <span className={dangerText}>failed</span> : null}
-        {result === undefined ? (
-          <span className={textMutedOnCanvas}>running…</span>
-        ) : (
-          <span className={textMutedOnCanvas}>done</span>
+        <TruncatedText
+          className={
+            title === undefined ? "min-w-0 font-semibold" : "max-w-1/2 shrink-0 font-semibold"
+          }
+          title={toolName}
+        >
+          {toolName}
+        </TruncatedText>
+        {title === undefined ? null : (
+          <TruncatedText className="min-w-0" title={title}>
+            {title}
+          </TruncatedText>
         )}
-        <span className={`ml-auto ${disclosureButtonText}`}>
+        {failed ? (
+          <span className={`shrink-0 ${dangerText}`}>failed</span>
+        ) : result === undefined ? (
+          <span className={`shrink-0 ${textMutedOnCanvas}`}>running…</span>
+        ) : (
+          <span className={`shrink-0 ${textMutedOnCanvas}`}>done</span>
+        )}
+        <span className={`ml-auto shrink-0 ${disclosureButtonText}`}>
           <ChevronIcon expanded={expanded} />
         </span>
       </button>

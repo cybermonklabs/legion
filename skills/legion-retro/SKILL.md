@@ -1,6 +1,8 @@
 ---
 name: legion-retro
 description: "Use when the Legion daemon assigns a retro before or alongside the merge, or after the issue closes."
+metadata:
+  plugins: pi-legion
 ---
 
 # Legion retro
@@ -22,6 +24,7 @@ Do not edit workspace files, branches or bookmarks.
 Only the assigned merger may integrate the base during the merge.
 Make no commit or push. Write no handoff report. Complete as step 9 directs.
 For read failures or refused Dispatch or GitHub writes, follow [When the retro stops](#when-the-retro-stops).
+Outside the retro, a worker can save its own work on a new recovery branch from a separate copy without moving the reviewed head.
 
 ## Steps
 
@@ -98,7 +101,7 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
 8. **Update required path lines.** Check the pull request template, contributing guide, agent guide and workflow that reads the pull request body for required lines based on changed paths.
    If the repository requires those lines, follow `skill://legion-retro/references/update-body.md`; otherwise skip this step.
 
-9. **Complete the retro.** Apply [Before you complete](#before-you-complete), then call the `legion` tool's `handoff_complete` with a two-sentence summary for the architect.
+9. **Complete the retro.** Follow `skill://legion-retro/references/before-you-complete.md`, then call the `legion` tool's `handoff_complete` with a two-sentence summary for the architect.
    Rate how well the plan's actual steps and assigned roles fit the work.
    Give `plan_rating` from 1 (the plan hindered the work) to 5 (the plan fit the work).
    Give `plan_reason` in one nonblank sentence of at most 2,000 characters that cites the step records.
@@ -109,26 +112,3 @@ For read failures or refused Dispatch or GitHub writes, follow [When the retro s
 
 If a read fails or Dispatch or GitHub refuses a write, stop before completion.
 Send the command and its output to the architect's topic on your `Legion addressing` line.
-
-## Before you complete
-
-Report each defect. Confirm that you posted the comment or explained in your summary why you had nothing to record.
-If any check below fails or evidence is missing, follow [When the retro stops](#when-the-retro-stops).
-Never move the checkout.
-
-1. **Identify the revision.** Without a pull request, set `<revision>` to `<head>` and go to step 3.
-   Otherwise read the current pull request head from GitHub as `<revision>`.
-   If it equals `<head>`, go to step 3.
-2. **Verify each update.** Stop unless your task says “the merger merges its pull request beside this retro”.
-   - Trace every push from `<head>` to `<revision>` using the assigned merger's records or direct confirmation from that merger.
-     Match the task, pull request, previous head, new head, base branch and base tip at each push.
-   - Require exactly two parents per update: the previous head first and that base tip second.
-     Run `git show --remerge-diff --format= --no-ext-diff --no-textconv <new-head>` in the backing Git repository for each update.
-     Require success with no diff.
-   - Name `<head>` and `<revision>` in the summary.
-     Keep the assessment, checks and plan rating on `<head>`. Never transfer a pass to the integration commit.
-3. **Check the shared workspace.** Use the directory on the task's `Working copy:` line as `<copy>`.
-   Use `$LEGION_WORKSPACE` if the line names none.
-   Require `@` to be `<revision>` or its direct child with no other parent.
-   `jj -R "<copy>" diff --from <revision> --to @ --name-only` must succeed and list no paths.
-4. **Confirm stability.** If there is a pull request, read its head again and require it to equal `<revision>`.

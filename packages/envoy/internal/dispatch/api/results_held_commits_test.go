@@ -204,6 +204,25 @@ func TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read after a head was written at the commit, inside the backstop", 1)
 }
 
+// A daily results sweep asks GitHub nothing about a commit it asked about the day before, where
+// GitHub named no pull request headed at it: the hold lasts 36 h or more (INFRA-3663). A head
+// written at the commit still ends the hold at once (TestANoPullRequestAnswerIsHeldUntilAHeadNamesIt).
+func TestANoPullRequestAnswerIsHeldPastTheNextDailySweep(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "DAYS", true)
+	first := rig.stamps.Now()
+	held := delivery.CommitPullHeldUntil(headCommit, first)
+	rig.requireAsks(t, rig.handler, "the first read", 1)
+
+	rig.stamps.Set(first.Add(25 * time.Hour))
+	rig.requireAsks(t, rig.handler, "the next day's read", 0)
+	rig.stamps.Set(first.Add(36*time.Hour - time.Second))
+	rig.requireAsks(t, rig.handler, "a read a second before a day and a half", 0)
+
+	rig.stamps.Set(held)
+	rig.requireAsks(t, rig.handler, "a read at the backstop", 1)
+}
+
 func TestAGoneCommitAnswerIsHeldLikeNoPullRequest(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t, "GONE", true)

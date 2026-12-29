@@ -1309,29 +1309,17 @@ func (r *issueSummaryRow) resolveWith(actors actorDecodeCache) (displaymodel.Iss
 	return issue, nil
 }
 
-func (s *server) queryListing(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		batch := &pgx.Batch{}
-		queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
-		queueLocalSetting(batch, "enable_material", "off")
-		batch.Queue(listQuery, arguments...).Query(scan)
-		return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, listQuery, arguments...)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	if err := scan(rows); err != nil {
-		return err
-	}
-	rows.Close()
-	return rows.Err()
+func (s *server) queryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	batch := &pgx.Batch{}
+	queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
+	queueLocalSetting(batch, "enable_material", "off")
+	batch.Queue(listQuery, arguments...).Query(scan)
+	return s.deps.Store.Pool.SendBatch(ctx, batch).Close()
 }
 
 func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
 	issues := []displaymodel.IssueSummary{}
-	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+	err := s.queryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
 		targets := row.targets()
@@ -1357,7 +1345,7 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total := 0
-	err := s.queryListing(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+	err := s.queryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
 		actors := make(actorDecodeCache)
 		var row issueSummaryRow
 		var inPage bool
