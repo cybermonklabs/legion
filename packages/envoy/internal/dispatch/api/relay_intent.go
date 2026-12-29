@@ -625,6 +625,11 @@ func (s *server) settlePastBoundIntent(
 		if triedBefore {
 			failure = fmt.Sprintf(intentPastBoundTriedFormat, hours)
 			known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: fmt.Sprintf(neverAnsweredWhyFormat, hours), Own: true}
+			if routeRole(intent.Target) != "" {
+				hours = int(model.RolePostMaxTryAge / time.Hour)
+				failure = fmt.Sprintf("delivery may already have been delivered; the relay could not settle it within %d hours of its first try", hours)
+				known.Why = fmt.Sprintf("no try was answered within %d hours of its first try", hours)
+			}
 		}
 		if intent.Attempt == 1 && intent.EventID != nil {
 			var unpublished bool
