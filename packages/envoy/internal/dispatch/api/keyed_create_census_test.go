@@ -42,7 +42,6 @@ func createProofCensus(t *testing.T, routes []apiRoute, fixtures []createProofFi
 		t.Logf("keyed-create-noncreating-variant %s: %s", name, reason)
 	}
 	noncreates := createProofNonCreates()
-	conflicts := map[string]string{}
 	mounted := map[string]bool{}
 	keyed, creates := 0, 0
 	for _, route := range routes {
@@ -63,14 +62,11 @@ func createProofCensus(t *testing.T, routes []apiRoute, fixtures []createProofFi
 				variants = append(variants, map[string]any{"variant": fixture.Variant, "status": fixture.Status, "primary_tables": fixture.Primary, "external_primary_tables": fixture.ExternalPrimary, "fixture_source": fixture.Source, "natural_identity": fixture.NaturalIdentity, "expects_events": fixture.ExpectEvents != nil, "event_absence": fixture.EventAbsence})
 			}
 			entry["fixtures"] = variants
-			if noncreates[name] != "" || conflicts[name] != "" {
-				t.Errorf("%s is both a create and an exclusion/conflict", name)
+			if noncreates[name] != "" {
+				t.Errorf("%s is both a create and an exclusion", name)
 			}
 		case noncreates[name] != "":
 			entry["classification"], entry["reason"] = "noncreate", noncreates[name]
-		case conflicts[name] != "":
-			entry["classification"], entry["reason"] = "unresolved-create-boundary", conflicts[name]
-			t.Errorf("%s: %s; no passing create evidence is supplied for this unresolved route", name, conflicts[name])
 		default:
 			entry["classification"] = "UNACCOUNTED"
 			t.Errorf("keyed route %s has neither a successful semantic-create fixture nor an explicit noncreate reason", name)
@@ -89,11 +85,6 @@ func createProofCensus(t *testing.T, routes []apiRoute, fixtures []createProofFi
 	for _, name := range slices.Sorted(maps.Keys(noncreates)) {
 		if !mounted[name] {
 			t.Errorf("noncreate census names an absent or unkeyed route %s", name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(conflicts)) {
-		if !mounted[name] {
-			t.Errorf("create conflict names an absent or unkeyed route %s", name)
 		}
 	}
 	if creates == 0 || keyed == 0 {

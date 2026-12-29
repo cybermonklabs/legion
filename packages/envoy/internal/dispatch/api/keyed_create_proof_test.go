@@ -234,7 +234,7 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 			same = jsonEqual(t, withoutMembers(t, again.Body.Bytes(), fixture.ReplayMoves), string(withoutMembers(t, first.Body.Bytes(), fixture.ReplayMoves)))
 		}
 		if again.Code != first.Code || !replayed(again) || !same {
-			t.Fatalf("replay: %d %s replayed=%v, want original %d %s under declared replay comparison", again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
+			t.Errorf("replay: %d %s replayed=%v, want original %d %s under declared replay comparison", again.Code, again.Body.String(), replayed(again), first.Code, first.Body.String())
 		}
 	}
 	if fixture.Replay != nil {
@@ -247,7 +247,7 @@ func createProofScenario(t *testing.T, tour *routeTour, route apiRoute, fixture 
 		replayedRows = append(replayedRows, external(t)...)
 	}
 	if rows := replayedRows; !reflect.DeepEqual(rows, after) {
-		t.Fatalf("replay changed primary identities: before=%v after=%v", after, rows)
+		t.Fatalf("replay changed primary identities: new=%v before=%v after=%v", createProofNewRows(after, rows), after, rows)
 	}
 	if events := createProofEvents(t, tour.database, firstEvent); !reflect.DeepEqual(events, committed) {
 		t.Fatalf("replay added or changed committed events: before=%v after=%v", committed, events)
