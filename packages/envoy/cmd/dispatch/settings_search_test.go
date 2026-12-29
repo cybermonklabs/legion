@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -40,13 +39,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			if boot.MeaningVectorArms != on {
 				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: MeaningVectorArms = %v, want %v", value, boot.MeaningVectorArms, on)
 			}
-			handed := api.NewMeaningVectorResidency()
-			if options := appContextOptions(boot, routes.AppContextOptions{MeaningVectors: handed}); options.MeaningVectorArms != on || options.MeaningVectors != handed {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %t and the residency %t; want %t, and the residency whatever the switch says",
-					value, options.MeaningVectorArms, options.MeaningVectors == handed, on)
-			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectors != nil {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q with no residency made: the router is handed one, want none: configureRuntime makes it", value)
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectorArms != on {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed MeaningVectorArms = %t, want %t", value, options.MeaningVectorArms, on)
 			}
 		}
 		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {

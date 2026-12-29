@@ -62,7 +62,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	if startup.embedder != nil {
 		runner.startJob(jobMeaningVectorPrewarm, func() {
-			api.RunMeaningVectorPrewarm(ctx, database, startup.built.MeaningVectors, boot.MeaningVectorPrewarm)
+			api.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
 		})
 	}
 	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })

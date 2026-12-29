@@ -2,17 +2,22 @@ package api
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 // TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone holds the issue
-// arm to the vectors the meaning vector fill has not copied yet. A vector written before
-// meaning_vectors stood reaches that table only through the background fill, so until the fill's
-// record reads done an arm that read meaning_vectors alone would miss it: the fixture's fill
-// record reads not done from before the server's first read of it, the issue is embedded, and its
-// copy is removed from meaning_vectors as a fill that has not reached it leaves it. A search of
-// every project and one of the issue's project must still answer the issue by its meaning alone.
-// Its control is an arm that reads meaning_vectors whatever the fill's record says: it misses the
+// arm of a server with its vector arms on to the vectors the meaning vector fill has not copied
+// yet. A vector written before meaning_vectors stood reaches that table only through the background
+// fill, so until the fill's record reads done an arm that read meaning_vectors alone would miss it:
+// the fixture's fill record reads not done from before the server's first read of it, the issue is
+// embedded, and its copy is removed from meaning_vectors as a fill that has not reached it leaves
+// it. A search of every project and one of the issue's project must still answer the issue by its
+// meaning alone, and so run no arm over meaning_vectors (searchShapeVectors). Its control is the
+// same searches of the same server once the record reads done: they run those arms, which miss the
 // issue.
 func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(t *testing.T) {
 	t.Parallel()
@@ -21,7 +26,7 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 		query:                           queryVector(),
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
 	seedExec(t, database, "the meaning vector fill's record not done",
 		`update meaning_vectors_fill set done = false, paused = false, backup_ref = 'test'`)
 	issue := createInteractionIssue(t, handler, "FILL", title, spec)
@@ -40,18 +45,27 @@ func TestAMeaningArmFindsAnIssueWhoseVectorIsOnlyInEmbeddingsUntilTheFillIsDone(
 		`delete from meaning_vectors where kind = 'issue' and id = $1`, issue.Key)
 
 	requireNoKeywordHit(t, handler, "q="+query)
-	for _, search := range []string{"q=" + query, "q=" + query + "&project=FILL"} {
-		response := searchResponse(t, handler, search)
-		if response.Degraded != "" {
-			t.Fatalf("GET /api/v1/search?%s: Degraded = %q, want empty", search, response.Degraded)
+	for _, filled := range []bool{false, true} {
+		if filled {
+			seedExec(t, database, "the meaning vector fill's record done", `update meaning_vectors_fill set done = true`)
+			served.detached.Wait()
+			served.meaningVectorsFill.rereadAt.Store(0)
 		}
-		found := false
-		for _, result := range response.Results {
-			found = found || result.Kind == "issue" && result.ID == issue.Key
-		}
-		if !found {
-			t.Errorf("GET /api/v1/search?%s answers %+v; want %s, whose vector is in embeddings alone while the fill is not done",
-				search, response.Results, issue.Key)
+		for _, search := range []string{"q=" + query, "q=" + query + "&project=FILL"} {
+			response := searchResponse(t, handler, search)
+			if response.Degraded != "" {
+				t.Fatalf("GET /api/v1/search?%s: Degraded = %q, want empty", search, response.Degraded)
+			}
+			if shape := searchShapeOf(t, served, database, response.SearchID); strings.HasSuffix(shape, searchShapeVectors) != filled {
+				t.Errorf("GET /api/v1/search?%s ran as %q; want an arm over meaning_vectors run: %t, as the fill's record reads done", search, shape, filled)
+			}
+			found := slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {
+				return result.Kind == "issue" && result.ID == issue.Key
+			})
+			if found == filled {
+				t.Errorf("GET /api/v1/search?%s answers %+v with the fill's record done: %t; want %s, whose vector is in embeddings alone, found only before it is",
+					search, response.Results, filled, issue.Key)
+			}
 		}
 	}
 }
