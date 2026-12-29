@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/pmdoc/attrs.go
 +++ b/packages/envoy/internal/dispatch/pmdoc/attrs.go
-@@ -538,6 +538,9 @@
+@@ -540,6 +540,9 @@
  		}
  	case rawTokenEntries:
 +		if decl.name == "href" {

@@ -312,3 +312,40 @@ func TestDocumentTotalsRejectIncompleteExceptionalMeasure(t *testing.T) {
 		t.Fatal("an exceptional reading's render-refusal sentinels were rejected")
 	}
 }
+
+func TestCarriedTotalsKeepTheUnreadDocumentsSchemaVersion(t *testing.T) {
+	t.Parallel()
+	tree, err := Parse("Lead.\n\n:::plan_task{#held steps=\"tester\"}\nWork.\n:::\n\nTail.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	markdown, _, layout := measuredReadbackLayout(t, tree)
+	want := DocumentSince(tree)
+	carried, err := layout.Schema().MeasureOwnedTotals(layout, markdown, func(index int) (*Node, error) {
+		return tree.Children[index], nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	totals, held := carried.DocumentTotals()
+	if !held {
+		t.Fatal("the fixture has no complete totals")
+	}
+	_, _, source, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sparse := sparseValidationDocument(t, tree, 0)
+	for name, measured := range map[string]*Layout{"records": layout, "totals": source.WithDocumentTotals(totals)} {
+		got, err := measured.Since(sparse)
+		if err != nil || got != want {
+			t.Fatalf("%s: schema version=%d error=%v, want %d", name, got, err, want)
+		}
+	}
+	if _, err := source.Since(sparse); !errors.Is(err, ErrStandIn) {
+		t.Fatalf("unmeasured schema version error=%v, want unread-block refusal", err)
+	}
+	if _, read := sparse.Block(1); read {
+		t.Fatal("schema-version lookup decoded the untouched task")
+	}
+}

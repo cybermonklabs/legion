@@ -21,8 +21,12 @@ type askReading struct {
 }
 
 func askReadings(tree *pmdoc.Node) []askReading {
+	return askReadingsSparse(pmdoc.WholeDocument(tree))
+}
+
+func askReadingsSparse(tree *pmdoc.SparseDocument) []askReading {
 	var found []askReading
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	tree.WalkRead(func(node *pmdoc.Node) bool {
 		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			found = append(found, closingReadings(node)...)
 		}
@@ -168,14 +172,18 @@ func readingWithoutAnswer(reading askReading, answers map[string]askAnswer) erro
 }
 
 func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node) error {
+	return refuseReadingsWithoutAnswersSparse(ctx, tx, artifactID, pmdoc.WholeDocument(tree), pmdoc.WholeDocument(prior))
+}
+
+func refuseReadingsWithoutAnswersSparse(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.SparseDocument) error {
 	held := map[askReading]struct{}{}
-	for _, reading := range askReadings(prior) {
+	for _, reading := range askReadingsSparse(prior) {
 		held[reading] = struct{}{}
 	}
 	var introduced []askReading
 	var blockIDs []string
 	var blocks []askBlock
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	tree.WalkRead(func(node *pmdoc.Node) bool {
 		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}

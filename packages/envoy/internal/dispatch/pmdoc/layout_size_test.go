@@ -90,6 +90,14 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 		{"source lookup keys", func() *Layout {
 			return &Layout{footnotes: layoutFootnotes{keys: keyFootnoteSources([]string{strings.Repeat("k", 1000)})}}
 		}, 2000 + int(unsafe.Sizeof(footnoteKey{}))},
+		{"carry census", func() *Layout {
+			writing := carryWriting{text: strings.Repeat("w", 1000)}
+			unit := &carryUnit{
+				nodes: []carryNode{{id: strings.Repeat("i", 1000), held: &carryHeld{parts: []carryAskPart{{text: strings.Repeat("p", 1000)}}}}},
+				more:  &carryUnitMore{leading: &writing, record: &carryRecord{leaves: []carryLeaf{{writings: [4]carryWriting{writing}}}}},
+			}
+			return &Layout{census: &[]blockCarryUnit{{unit: unit}}}
+		}, 4000 + int(unsafe.Sizeof(blockCarryUnit{})+unsafe.Sizeof(carryUnit{})+unsafe.Sizeof(carryNode{}))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if held := layoutSize(row.make()) - base; held < row.min {
@@ -110,5 +118,64 @@ func TestLayoutSizeCountsRetainedStructuralPayloads(t *testing.T) {
 		if held := layoutSize(layout); held < base+perBlock {
 			t.Errorf("%s: counts %d bytes, less than block bounds and flags %d", shape.name, held, base+perBlock)
 		}
+	}
+}
+
+func TestLayoutSizeCountsRetainedSourceFacts(t *testing.T) {
+	t.Parallel()
+	const mapWithOneGroup = 48 + 8 + 8*int(unsafe.Sizeof("")+unsafe.Sizeof(any(nil)))
+	sourceSize := int(unsafe.Sizeof(carrySource{}))
+	nodeSize := int(unsafe.Sizeof(carrySourceNode{}))
+	for _, row := range []struct {
+		name string
+		make func() *carrySource
+		want int
+	}{
+		{"absent source", func() *carrySource { return nil }, 0},
+		{"shared schema handle", func() *carrySource {
+			return &carrySource{schema: ServedSchema()}
+		}, sourceSize},
+		{"node capacity", func() *carrySource {
+			return &carrySource{nodes: make([]carrySourceNode, 0, 11)}
+		}, sourceSize + 11*nodeSize},
+		{"original attributes and pointer values", func() *carrySource {
+			id := strings.Repeat("i", 13)
+			pointers := append(make([]string, 0, 11), strings.Repeat("p", 23))
+			return &carrySource{nodes: []carrySourceNode{{
+				id: id, typ: strings.Repeat("t", 29),
+				attrs: Attrs{
+					BlockID: Some(id),
+					Core: CodeBlockAttrs{Language: Some(strings.Repeat("l", 17))},
+					carried: carriedAttrs{"future": map[string]any{"payload": strings.Repeat("c", 43)}},
+				},
+				block: append(make([]carryAttr, 0, 3), carryAttr{name: strings.Repeat("a", 19), value: pointers}),
+			}}}
+		}, sourceSize + nodeSize + 13 + 29 + int(unsafe.Sizeof(CodeBlockAttrs{})) + 17 +
+			2*mapWithOneGroup + 6 + 7 + int(unsafe.Sizeof("")) + 43 +
+			3*int(unsafe.Sizeof(carryAttr{})) + 19 + int(unsafe.Sizeof([]string(nil))) + 11*int(unsafe.Sizeof("")) + 23},
+		{"question options and direct readings", func() *carrySource {
+			options := append(make([]carryAskOption, 0, 5), carryAskOption{typ: strings.Repeat("o", 31), text: strings.Repeat("v", 37)})
+			parts := append(make([]carryAskPart, 0, 3), carryAskPart{typ: strings.Repeat("p", 17), text: strings.Repeat("q", 29), options: options})
+			return &carrySource{nodes: []carrySourceNode{{
+				parts: parts, readings: append(make([]string, 0, 7), strings.Repeat("r", 41)),
+			}}}
+		}, sourceSize + nodeSize + 3*int(unsafe.Sizeof(carryAskPart{})) + 17 + 29 +
+			5*int(unsafe.Sizeof(carryAskOption{})) + 31 + 37 + 7*int(unsafe.Sizeof("")) + 41},
+		{"empty retained capacities", func() *carrySource {
+			nodes := append(make([]carrySourceNode, 0, 2), carrySourceNode{
+				block: make([]carryAttr, 0, 3), parts: make([]carryAskPart, 0, 5), readings: make([]string, 0, 7),
+			})
+			return &carrySource{nodes: nodes}
+		}, sourceSize + 2*nodeSize + 3*int(unsafe.Sizeof(carryAttr{})) + 5*int(unsafe.Sizeof(carryAskPart{})) + 7*int(unsafe.Sizeof(""))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			unit := &carryUnit{}
+			layout := &Layout{census: &[]blockCarryUnit{{unit: unit}}}
+			withoutSource := layoutSize(layout)
+			unit.source = row.make()
+			if added := layoutSize(layout) - withoutSource; added != row.want {
+				t.Errorf("source facts add %d retained bytes, want %d", added, row.want)
+			}
+		})
 	}
 }

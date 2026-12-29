@@ -214,6 +214,40 @@ func (l *Layout) DocumentTotals() (DocumentTotals,bool) {
 	return DocumentTotals{},false
 }
 
+// Since returns the schema version required by the complete measured rendering.
+func (l *Layout) Since(document *SparseDocument) (int, error) {
+	if l == nil {
+		whole, err := document.Whole()
+		if err != nil {
+			return 0, err
+		}
+		return DocumentSince(whole), nil
+	}
+	if l.Schema() != ServedSchema() {
+		return 0, ErrSchemaChangedTwice
+	}
+	highest := int(l.Schema().manifest.versions[Element{Kind: NodeElement, Name: "doc"}].Since)
+	if l.HoldsDocumentTotals() {
+		counts := l.partial.totals.Since
+		if len(counts) > 0 {
+			highest = max(highest, int(counts[len(counts)-1].Since))
+		}
+		return highest, nil
+	}
+	if records := l.measurements(); records != nil {
+		records.each(func(_ int, block *measuredBlock) bool {
+			highest = max(highest, int(block.since))
+			return true
+		})
+		return highest, nil
+	}
+	whole, err := document.Whole()
+	if err != nil {
+		return 0, err
+	}
+	return DocumentSince(whole), nil
+}
+
 // SameRendering reports whether two layouts share the same rendered block boundaries.
 func (l *Layout) SameRendering(other *Layout) bool {
 	return l != nil && other != nil && l.Schema() == other.Schema() && len(l.ends) == len(other.ends) && (len(l.ends) == 0 || &l.ends[0] == &other.ends[0])

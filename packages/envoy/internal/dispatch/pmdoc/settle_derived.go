@@ -6,7 +6,7 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	if readBack == nil {
 		readBack = ReadBackBlock
 	}
-	tops := blocksByID(before.Children)
+	var tops map[string]*Node
 	var held *heldDerived
 	heldBefore := func() *heldDerived {
 		if held == nil {
@@ -18,6 +18,9 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 	for index, block := range doc.Children {
 		if !holdsDerived(block) {
 			continue
+		}
+		if tops == nil {
+			tops = blocksByID(before.Children)
 		}
 		if previous := tops[block.ID()]; previous == block || previous.Equal(block) {
 			continue
@@ -53,6 +56,16 @@ func SettleDerived(before, doc *Node, readBack func(*Node) BlockReadBack) *Node 
 		out.Children[index] = withDerived(block, settled, emptied)
 	}
 	return out
+}
+
+// SettleDerivedSparse never reads an unread block: no operation can change content it did not
+// read, and reading it only to compare derived attributes would make the edit cost the document.
+func SettleDerivedSparse(before, after *SparseDocument, readBack func(*Node) BlockReadBack) *SparseDocument {
+	settled := SettleDerived(before.node(), after.node(), readBack)
+	if settled == after.node() {
+		return after
+	}
+	return after.derived(settled)
 }
 
 func emptiedTask(node *Node) bool {
@@ -97,7 +110,13 @@ func holdsDerived(block *Node) bool {
 }
 
 func blocksByID(blocks []*Node) map[string]*Node {
-	byID := make(map[string]*Node, len(blocks))
+	held := 0
+	for _, block := range blocks {
+		if block.ID() != "" {
+			held++
+		}
+	}
+	byID := make(map[string]*Node, held)
 	for _, block := range blocks {
 		if id := block.ID(); id != "" {
 			byID[id] = block
@@ -140,6 +159,9 @@ type heldDerived struct {
 func newHeldDerived(before *Node, readBack func(*Node) BlockReadBack) *heldDerived {
 	held := &heldDerived{derived: map[string]*Node{}, blocks: map[string]*Node{}, stale: map[*Node]map[string]bool{}, readBack: readBack}
 	for _, block := range before.Children {
+		if block.unfilled() {
+			continue
+		}
 		for id, node := range derivedByID(block) {
 			held.derived[id], held.blocks[id] = node, block
 		}

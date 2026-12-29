@@ -270,7 +270,7 @@ func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Sto
 	if err != nil { return model.Version{},err }
 	rendered := l.writtenRendering(artifactID)
 	if rendered.markdown == stored.Markdown {
-		if err := recordVersionRows(joined,l.writes.Tx(),artifactID,version.Number,stored.Markdown,pmdoc.WholeDocument(rendered.tree),rendered.layout,rendered.state); err != nil {
+		if err := recordVersionRows(joined,l.writes.Tx(),artifactID,version.Number,stored.Markdown,rendered.sparseDocument(),rendered.layout,rendered.state); err != nil {
 			return model.Version{},err
 		}
 	}
@@ -1050,8 +1050,10 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 	if l == nil {
 		return renderedTree{}
 	}
-	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, layout:write.layout, schema:write.layout.Schema(), state:write.versionState}
+	if write := l.liveWriteFor(artifactID); write != nil {
+		if rendered, held := write.rendering(); held {
+			return rendered
+		}
 	}
 	return l.seeds[artifactID].rendered
 }
