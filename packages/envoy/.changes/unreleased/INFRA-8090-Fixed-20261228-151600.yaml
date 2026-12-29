@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A question answered in an issue's margin stays out of Needs you. An older read of the issue's
+  questions could bring its card back as open for a moment.
+time: 2026-12-28T15:16:00Z
+custom:
+  Issue: INFRA-8090

@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 	if _, ok := os.LookupEnv(heldLinesEnv); ok {
 		os.Exit(receiverWithItsLinesHeld())
 	}
-	os.Exit(cmdtest.Run(func() int { return testnats.Main(m) }))
+	os.Exit(cmdtest.Main(m))
 }
 
 func ownSettings(t *testing.T) []string {

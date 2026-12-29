@@ -30,7 +30,7 @@ import {
   natsFailureReason,
   natsRefusal,
 } from "./errors";
-import { RECONNECT_FLUSH_MS, reconnectAfterFlush } from "./nats-reconnect";
+import { reconnectAfterFlush } from "./nats-reconnect";
 import { tradeFailureReason } from "./trade-failure";
 
 export const NATS_AUTH_VAR = "NATS_AUTH";
@@ -495,11 +495,8 @@ export function keepNatsCredential(
       landed = Date.now();
       if (stopped) return;
       if (credential.needsReconnect()) {
-        await reconnectAfterFlush(
-          connection,
-          RECONNECT_FLUSH_MS,
-          () => !stopped && credential.needsReconnect()
-        );
+        const isOwed = owedReconnect(credential);
+        await reconnectAfterFlush(connection, () => !stopped && isOwed());
       }
     } catch (error) {
       if (stopped) return;
@@ -608,8 +605,18 @@ function seconds(ms: number): number {
   return Math.round(ms / 100) / 10;
 }
 
+function owedReconnect(
+  credential: Pick<BrokerNatsCredential, "needsReconnect" | "tokenGeneration">
+): () => boolean {
+  const generation = credential.tokenGeneration();
+  return () => credential.needsReconnect() && credential.tokenGeneration() === generation;
+}
+
 export async function followNatsCredential(
-  connection: Pick<NatsConnection, "reconnect" | "status" | "closed" | "flush" | "stats">,
+  connection: Pick<
+    NatsConnection,
+    "reconnect" | "isClosed" | "closed" | "status" | "flush" | "stats"
+  >,
   credential: SessionNatsCredential,
   boundMs: number = FOLLOW_DEADLINE_MS
 ): Promise<void> {
@@ -617,7 +624,7 @@ export async function followNatsCredential(
     await credential.ready({ boundMs });
     return;
   }
-  const started = Date.now();
+  const started = performance.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);
   try {
@@ -630,16 +637,13 @@ export async function followNatsCredential(
     );
   }
   if (!credential.needsReconnect()) return;
-  const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, bound - (Date.now() - started)));
+  const left = bound - (performance.now() - started);
+  const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
-  const endsAt = Date.now() + reconnectMs;
-  let following = true;
-  const reconnect = () =>
-    reconnectAfterFlush(
-      connection,
-      Math.min(RECONNECT_FLUSH_MS, Math.max(0, endsAt - Date.now()) / 4),
-      () => following && credential.needsReconnect()
-    );
+  const reconnect = () => {
+    const isOwed = owedReconnect(credential);
+    return reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
+  };
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const back = (async () => {
     for await (const status of statuses) {
@@ -668,7 +672,6 @@ export async function followNatsCredential(
     await Promise.race([reconnect(), outcome]);
     await outcome;
   } finally {
-    following = false;
     deadline.removeEventListener("abort", expire);
     statuses.stop?.();
   }

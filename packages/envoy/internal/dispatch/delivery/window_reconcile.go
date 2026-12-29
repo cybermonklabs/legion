@@ -1076,17 +1076,18 @@ type windowGitHubPull struct {
 	ReadinessBase  *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
-	ReadinessHead       json.RawMessage            `json:"readinessHead"`
-	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
-	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
-	Stack               *windowStack               `json:"stack"`
-	StackUnread         bool                       `json:"-"`
-	ReviewsUnread       bool                       `json:"-"`
-	ApprovalCheck       *windowApprovalCheckAnswer `json:"approvalCheck"`
-	ApprovalCheckUnread bool                       `json:"-"`
-	Causes              map[string]string          `json:"-"`
-	Refused             string                     `json:"-"`
-	Labels              *windowLabels              `json:"labels"`
+	ReadinessBaseOID    string                         `json:"baseRefOid"`
+	ReadinessHead       json.RawMessage                `json:"readinessHead"`
+	ReadinessMerge      windowReadinessMergeProjection `json:"potentialMergeCommit"`
+	Reviews             windowReviews                  `json:"latestOpinionatedReviews"`
+	Stack               *windowStack                   `json:"stack"`
+	StackUnread         bool                           `json:"-"`
+	ReviewsUnread       bool                           `json:"-"`
+	ApprovalCheck       *windowApprovalCheckAnswer     `json:"approvalCheck"`
+	ApprovalCheckUnread bool                           `json:"-"`
+	Causes              map[string]string              `json:"-"`
+	Refused             string                         `json:"-"`
+	Labels              *windowLabels                  `json:"labels"`
 }
 
 func (p windowGitHubPull) approved() bool {

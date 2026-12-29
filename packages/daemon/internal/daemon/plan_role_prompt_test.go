@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -38,10 +39,18 @@ func planRoleLauncher(t *testing.T, stateDir string, promptOf map[string]string)
 		if err != nil {
 			t.Fatalf("the spawn spec of %s: %v", c.Token, err)
 		}
-		if len(spec.Prompt.RolePromptPaths) != 3 {
-			t.Fatalf("the role prompt paths of %s = %q, want the pod part, the copy of the plan's prompt and the common part", c.Token, spec.Prompt.RolePromptPaths)
+		copied := runtime.SecretFilePath(stateDir, planRolePromptName(c.Token))
+		requireTestingRolePromptParts(t, spec.Prompt.RolePromptPaths, composer, copied)
+		return spec, copied
+	}
+}
+
+func requireTestingRolePromptParts(t *testing.T, paths []string, composer *prompts.Composer, copied string) {
+	t.Helper()
+	for _, want := range []string{composer.Part("pod.md"), composer.Part("tester.md"), copied, composer.Part("common.md")} {
+		if !slices.Contains(paths, want) {
+			t.Fatalf("the role prompt paths %q are missing %s", paths, want)
 		}
-		return spec, spec.Prompt.RolePromptPaths[1]
 	}
 }
 
@@ -199,9 +208,7 @@ func TestAPlanRolesLaunchesUnderAPaneUserLeaveTheSecretsDirectoryToTheGroup(t *t
 			if err != nil {
 				t.Fatalf("the spawn spec of %s: %v", c.Token, err)
 			}
-			if len(spec.Prompt.RolePromptPaths) != 3 || spec.Prompt.RolePromptPaths[1] != copied {
-				t.Fatalf("the role prompt paths of %s = %q, want the pod part, the copy %s and the common part", c.Token, spec.Prompt.RolePromptPaths, copied)
-			}
+			requireTestingRolePromptParts(t, spec.Prompt.RolePromptPaths, composer, copied)
 			if !copyHolds(copied, prompt) {
 				t.Fatalf("launch %d left the copy %s without the prompt it read", launch, copied)
 			}
