@@ -48,13 +48,11 @@ function ToolRun({
   const ids = useMemo(() => run.members.map((member) => member.id), [run]);
   const open = useRunOpen(ids);
   const parts = useMemo(() => ({ tools: { Fallback: Tool } }), [Tool]);
-  const words = RUN_WORDS[run.kind];
-  if (words === undefined) return children;
   return (
     <ToolGroup
       counts={runCounts(run.members.map((member) => member.tool))}
       kind={run.kind}
-      label={words(run.members.length)}
+      label={RUN_WORDS[run.kind](run.members.length)}
       onOpenChange={(next) => store?.setRunOpen(ids, next)}
       open={open}
     >
