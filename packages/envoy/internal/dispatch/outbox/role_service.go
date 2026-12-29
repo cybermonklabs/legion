@@ -77,6 +77,35 @@ func (f *roleForward) storedByRoleService() bool {
 	return answered != nil && answered.Outcome == rolesend.Stored
 }
 
+// answerLost says whether the role service may have taken the copy with nobody knowing it.
+func (f *roleForward) answerLost() bool {
+	if f == nil || f.service == nil {
+		return false
+	}
+	answered := f.service.answered.Load()
+	return answered != nil && answered.Reason == rolesend.MaybeStored
+}
+
+// awaitForward is awaitAnswer, but waits for the answer of the role service also once ctx has ended,
+// since it tells whether the copy went out.
+func awaitForward(ctx context.Context, forward *roleForward, answer <-chan error) error {
+	if forward != nil && forward.service != nil {
+		return <-answer
+	}
+	return awaitAnswer(ctx, answer)
+}
+
+// earlierTryCause is the cause of an event's earlier tries at the role service, where one failed. Only
+// their number is stored, so a try that is known not to have gone out counts as one that may have
+// arrived: the comment then says less than Dispatch knew, and nothing that is wrong. At the listener a
+// wait for the holder counts too, and is common, so nothing is told from the number there.
+func (d Deps) earlierTryCause(failed bool) string {
+	if d.RoleSender != nil && failed {
+		return rolesend.UnconfirmedCause
+	}
+	return ""
+}
+
 var errKeepHeldBack = errors.New("an earlier copy for the role was not taken")
 
 func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, item contracts.Envelope, after <-chan bool, attrs []any) (answer <-chan error, passed <-chan bool) {
@@ -151,16 +180,16 @@ func endRefusedSends(ctx context.Context, deps Deps, holder uuid.UUID, event *ba
 		if send.state != refused || !errors.As(send.err, &ended) {
 			continue
 		}
-		if err := deps.lanes.statement(func() error { return endRefusedSend(ctx, deps, holder, event.event, send.dest, ended) }); err != nil {
+		if err := deps.lanes.statement(func() error { return endRefusedSend(ctx, deps, holder, event.pendingEvent, send.dest, ended) }); err != nil {
 			send.state, send.err = failed, fmt.Errorf("record that the role service refused the copy (%w): %w", ended, err)
 		}
 	}
 }
 
-func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, ended roleSendEnded) error {
+func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, item pendingEvent, dest destination, ended roleSendEnded) error {
 	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
 		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{
-			Role: dest.role, Known: rolesend.TellAnswer("", ended.answer), EventID: event.ID,
+			Role: dest.role, Known: rolesend.TellAnswer(deps.earlierTryCause(item.attempts > 0), ended.answer), EventID: item.event.ID,
 		})
 		if err != nil {
 			return holderWrite{}, err
@@ -168,7 +197,7 @@ func endRefusedSend(ctx context.Context, deps Deps, holder uuid.UUID, event mode
 		_, err = tx.Exec(ctx, `
 			update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
 			where id = $1
-		`, event.ID, dest.subject, ended.Error())
+		`, item.event.ID, dest.subject, ended.Error())
 		return holderWrite{commitComment: commit}, err
 	})
 }

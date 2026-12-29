@@ -146,9 +146,11 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: "session s (S) does not advertise btw, but an earlier try may have arrived"}},
 		{"an unconfirmed store, then maybe_stored", rolesend.TellAnswer(store, rolesend.Answer{Outcome: "unavailable", Reason: "maybe_stored"}),
 			rolesend.Account{Failure: store, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
-		{"an expiry notice", rolesend.TellExpiry(false),
+		{"an expiry notice", rolesend.TellExpiry("", false),
 			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice, Own: true}},
-		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry(true),
+		{"an expiry notice after a try that may have arrived", rolesend.TellExpiry(roleSend, false),
+			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: expiredNotice + ", but an earlier try may have arrived", Own: true}},
+		{"an expiry notice with an unconfirmed forward", rolesend.TellExpiry("", true),
 			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
