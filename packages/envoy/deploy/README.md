@@ -649,10 +649,10 @@ That delete is refused until a later release gives Dispatch's grant the delete o
 
 ```bash
 d='listener-<machine id>'
-nats consumer info ENVOY_NOTIFICATIONS "$d" --json > "$d.json"
-jq '(.ack_floor.stream_seq + 1) as $next | .config | del(.idle_heartbeat, .flow_control) | .ack_policy = "explicit" | .deliver_policy = "by_start_sequence" | .opt_start_seq = $next' "$d.json" > "$d.recreate.json"
+nats consumer info ENVOY_NOTIFICATIONS "$d" --json > old.json
+jq '(.ack_floor.stream_seq + 1) as $next | .config | del(.idle_heartbeat, .flow_control) | .ack_policy = "explicit" | .deliver_policy = "by_start_sequence" | .opt_start_seq = $next' old.json > new.json
 nats consumer rm ENVOY_NOTIFICATIONS "$d" -f
-nats consumer add ENVOY_NOTIFICATIONS --config "$d.recreate.json"
+nats consumer add ENVOY_NOTIFICATIONS --config new.json
 ```
 
 The listener's next start applies the rest of its consumer policy to the recreated durable (its
@@ -667,25 +667,31 @@ a durable named `listener-<machine id>~` and 22 random characters. This build re
 `listener-<machine id>` alone. Where that consumer does not exist, the listener creates it at
 deliver policy `new`, and skips each message that the old one had not acknowledged.
 
-So before such a listener gets this build, look for the old consumer:
+So before such a listener gets this build, look for the old consumer. List the names with the
+operator's login: its grant reads them in every phase of the writer hold, and an edge machine's
+grant does not.
 
 ```bash
-nats consumer ls ENVOY_NOTIFICATIONS --names | grep '^listener-.*~'
+names=$(nats --inbox-prefix _INBOX_envoy._operator consumer ls ENVOY_NOTIFICATIONS --names) &&
+  { grep '^listener-.*~' <<< "$names" || echo 'no old consumer'; }
 ```
 
-If there is one, and `listener-<machine id>` does not exist, make the fixed durable first, from
-the old one's own configuration. This is the procedure above with three differences: the new
-consumer has another name, it needs a deliver subject of its own, and nothing is deleted. The old
-listener can run meanwhile. It holds the old deliver subject, so a new consumer on the same
-subject would deliver to the old listener.
+An error of `nats` is no answer: go on only after a name or `no old consumer`.
+
+If there is one, and `listener-<machine id>` does not exist, make the fixed durable first, with
+that machine's own listener credential, as above. The old listener can run meanwhile, and nothing
+is deleted. The new consumer takes one thing from the old one, the position up to which it had
+acknowledged. Copy no other setting: another listener can have changed one, such as `headers_only`,
+and the new listener's start corrects only its own consumer policy. The deliver subject is a new
+one too, since the old listener holds the old one and would get the new consumer's messages.
 
 ```bash
 old='listener-<machine id>~<22 characters>'
 d="${old%~*}"
 inbox="_INBOX.$(openssl rand -hex 11)"
-nats consumer info ENVOY_NOTIFICATIONS "$old" --json > "$old.json"
-jq --arg d "$d" --arg inbox "$inbox" '(.ack_floor.stream_seq + 1) as $next | .config | del(.idle_heartbeat, .flow_control, .metadata) | .name = $d | .durable_name = $d | .deliver_subject = $inbox | .ack_policy = "explicit" | .deliver_policy = "by_start_sequence" | .opt_start_seq = $next' "$old.json" > "$d.create.json"
-nats consumer add ENVOY_NOTIFICATIONS --config "$d.create.json"
+nats consumer info ENVOY_NOTIFICATIONS "$old" --json > old.json &&
+  jq --arg d "$d" --arg inbox "$inbox" '{name: $d, durable_name: $d, deliver_subject: $inbox, ack_policy: "explicit", replay_policy: "instant", deliver_policy: "by_start_sequence", opt_start_seq: (.ack_floor.stream_seq + 1)}' old.json > new.json &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json
 ```
 
 For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes, not `_INBOX`.

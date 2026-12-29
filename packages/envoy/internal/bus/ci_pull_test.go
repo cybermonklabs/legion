@@ -123,7 +123,7 @@ func watchPulls(t *testing.T, client *Client) *pullWatch {
 	}); err != nil {
 		t.Fatalf("subscribe %s: %v", requests, err)
 	}
-	inboxes := client.replyInboxPrefix() + ">"
+	inboxes := replyInboxPrefix(client) + ">"
 	if _, err := conn.Subscribe(inboxes, func(msg *nats.Msg) {
 		if status := msg.Header.Get("Status"); status != "" && len(msg.Data) == 0 {
 			watch.ends.Add(status)
@@ -271,4 +271,11 @@ func TestAPullReturnsOnceAMessageIsThereAndAQuietPullWaitsOutItsExpiry(t *testin
 		t.Fatalf("a pull of up to 100 beside one delivery = %d messages, %v; want the one at %d, before the pull's expiry at the give-up",
 			len(got.messages), got.err, seqs[0])
 	}
+}
+
+func replyInboxPrefix(c *Client) string {
+	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
+		return prefix + "."
+	}
+	return nats.InboxPrefix
 }

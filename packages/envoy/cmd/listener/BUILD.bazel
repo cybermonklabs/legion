@@ -1150,6 +1150,7 @@ go_test(
         "session_rewrites_observers_test.go",
         "session_rewrites_rig_test.go",
         "session_rewrites_test.go",
+        "session_selection_health_test.go",
         "session_state_test.go",
         "session_stop_hang_up_test.go",
         "session_successors_test.go",

@@ -22,11 +22,10 @@ const SessionConsumerNamePrefix = consumernames.SessionPrefix
 const SessionIDMetadataKey = consumernames.SessionIDMetadataKey
 
 type freshSessions struct {
-	names        *consumernames.Names
-	store        *consumernames.KVStore
-	observe      atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
-	storeRefusal atomic.Pointer[error]
-	key          atomic.Pointer[keyRefusal]
+	names   *consumernames.Names
+	store   *consumernames.KVStore
+	observe atomic.Pointer[func(consumernames.Operation, consumernames.Outcome)]
+	key     atomic.Pointer[keyRefusal]
 }
 
 type keyRefusal struct {
@@ -162,10 +161,8 @@ func (s *SessionConsumers) SelectionHealth(ctx context.Context) error {
 	if s.fresh == nil {
 		return nil
 	}
-	if s.fresh.storeRefusal.Load() != nil {
-		if err := s.CheckSelection(ctx); err != nil {
-			return err
-		}
+	if err := s.CheckSelection(ctx); err != nil {
+		return err
 	}
 	if refusal := s.fresh.key.Load(); refusal != nil {
 		return refusal.err
@@ -178,31 +175,21 @@ func (s *SessionConsumers) CheckSelection(ctx context.Context) error {
 		return nil
 	}
 	state, err := s.fresh.store.State(ctx)
-	if err == nil {
-		err = consumernames.Admit(state)
+	if err != nil {
+		return err
 	}
-	switch {
-	case err == nil:
-		s.fresh.storeRefusal.Store(nil)
-	case errors.Is(err, consumernames.ErrCutoverNotRun), consumernames.IsSelectionStateLost(err):
-		s.fresh.storeRefusal.Store(&err)
-	}
-	return err
+	return consumernames.Admit(state)
 }
 
 func (s *SessionConsumers) freshAnswer(sessionID string, err error) error {
-	switch {
-	case err == nil:
-		s.fresh.storeRefusal.Store(nil)
+	if err == nil {
 		if refusal := s.fresh.key.Load(); refusal != nil && refusal.sessionID == sessionID {
 			s.fresh.key.CompareAndSwap(refusal, nil)
 		}
 		return nil
-	case errors.Is(err, consumernames.ErrRecordDeleted), errors.Is(err, consumernames.ErrMalformedRecord):
-		s.fresh.storeRefusal.Store(nil)
+	}
+	if errors.Is(err, consumernames.ErrRecordDeleted) || errors.Is(err, consumernames.ErrMalformedRecord) {
 		s.fresh.key.Store(&keyRefusal{sessionID: sessionID, err: err})
-	case errors.Is(err, consumernames.ErrCutoverNotRun), consumernames.IsSelectionStateLost(err):
-		s.fresh.storeRefusal.Store(&err)
 	}
 	switch {
 	case errors.Is(err, consumernames.ErrInvalidKey):
