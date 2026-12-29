@@ -260,10 +260,10 @@ The id is what makes the answer that round's:
 the daemon takes an answer only for the round the claim is in now and refuses any other, naming both ids, so an answer given to a message the role read before the round changed counts for nothing.
 
 The round stops waiting for its roles at its bound, `pod_update_grace_minutes` after it opened (a `legion.yaml` key, a decimal number of minutes, 30 by default), whatever its roles answered (`roundBound`).
-An answer only brings that moment forward: once every claim the round asks has answered and no claim that a project's pause still keeps is left unanswered (`unansweredClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next sweep can end the round before its bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
-A claim that records a process in the round's pod holds the round if it is not `failed`, `retired` or `suspended` and its current activity report names running background work.
-This applies even to claims the round has not asked, such as a role launched after the round opened.
+An answer only brings that moment forward: once every claim the round asks has answered (`waitingClaims`), no claim of the issue is in a turn and no claim holds the round by its activity report, the next sweep can end the round before its bound (`roundEnd.holding` in `packages/daemon/internal/daemon/podupdate.go`).
+A claim holds the round by its report while it runs a process — its state is neither `failed` nor `queued`, the state of a claim whose session ended, with no launch since — it records a process in the round's pod, and its last activity report names a subagent or a background job that runs, or it has sent no report since its last turn started; a claim the round has not asked is weighed too, such as a role launched into the pod after the round opened.
 That report is the one the close of a left pod reads ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)): what the role's plugin last sent to `POST /legion/v1/claims/activity` about its session's own subagents and background jobs.
+This applies even to claims the round has not asked, such as a role launched after the round opened.
 Oh My Pi's plugin reads its session's jobs every 5 seconds, and sends a report when what it read changes and at the end of each run that was not aborted; Claude Code's plugin sends one from its `Stop` hook.
 No answer, no turn and no background work holds a round past its bound: a turn, a subagent or a background job that still runs then ends with the pod.
 So a round whose background work outlives the bound runs to the bound, where the answers alone would have ended it earlier.
@@ -448,7 +448,7 @@ This release drops that task and never sends it, whichever round the task names 
 The text of that task can tell the role that the end of its turn is its answer, and this release reads no end of a turn as an answer.
 So this release never sends the earlier release's task, and a role that read it before the deploy gets the Envoy ask of this release as well.
 Only a `ready_for_update` call answers the round.
-The migration drops two columns that every release from `legion-v19.16.0` on reads and writes, and it resets the open pod rounds of every project in the database, so deploy this release to every daemon that shares the database in the same change ([Rolling back the release whose update round ends at its bound](../rollbacks/20261113082214_outbox_kinds_with_the_update_ask.md#rolling-back-the-release-whose-update-round-ends-at-its-bound)).
+The migration drops two columns that every release from `legion-v19.16.0` on reads and writes, and it resets the open pod rounds of every project in the database, so deploy this release to every daemon that shares the database in the same change.
 
 How many update rounds run at once is the project's to cap, with two optional top-level `legion.yaml` keys, each a positive integer (`beginPodUpdateSweep`, `podUpdateSweep`):
 `pod_update_max_open_rounds` is how many issues may hold an open round at once, counted over the whole project at the top of every sweep, and `pod_update_rounds_per_minute` how many rounds one sweep may open, where a sweep within 50 seconds of this daemon's last opening opens none (`podUpdateOpeningGap`);

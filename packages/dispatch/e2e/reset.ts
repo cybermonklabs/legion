@@ -36,6 +36,7 @@ const tables = [
   "delivery_owed_envelopes",
   "branch_commits",
   "ci_merged_head_runs",
+  "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
   "ci_event_gaps",
@@ -52,6 +53,7 @@ const tables = [
   "ci_head_evidence",
   "pull_request_event_window_checks",
   "check_states_owed",
+  "check_state_pull_scope_owed",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
@@ -80,6 +82,7 @@ const tables = [
   "doc_checkpoints",
   "doc_snapshots",
   "doc_updates",
+  "doc_room_state",
   "artifact_versions",
   "artifact_version_forms",
   "artifacts",
@@ -89,9 +92,11 @@ const tables = [
   "issues_never_appended",
   "projects",
   "project_rank_orders",
+  "project_repository_ids",
   "core_outage_items",
   "delivery_rank_issue_revisions",
   "delivery_rank_project_revisions",
+  "delivery_rank_order_wakes",
   "people",
   "priority_tuples",
   "priority_nodes",
@@ -111,7 +116,6 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
-  // Deleting embeddings can append write counts; the next reset pass empties this table.
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "reference_excerpt_backoff",
@@ -186,6 +190,10 @@ const tables = [
   "merge_window_reconcile_attempts",
   "merge_window_repairs",
   "merge_window_repositories",
+  "repository_default_branches",
+  "repository_default_branch_read_retries",
+  "workflow_task_readiness_base_tips",
+  "workflow_task_readiness_repositories",
   "merge_window_stack_lending",
   "merge_window_verdicts",
   "check_run_verdicts",
@@ -214,8 +222,6 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
-  // No foreign key reaches the merge-bot's repository-keyed state from the roots above.
-  // It is optional here too, since an older server schema has none of these tables.
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
@@ -336,7 +342,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   search_items_bm25_terms_fill: keptFillRecord,
   search_builtin_ranking:
-    "the record of a boot that ranked with Postgres's built-in text search, written at boot and keyed by no row a scenario writes (internal/dispatch/store/search_ranking.go)",
+    "a table that the server neither reads nor writes, whatever its migration's header says (migration 20261225134546_search_builtin_ranking)",
   meaning_vectors_fill:
     "the meaning-vector fill's one row (migration 20261212052520), its cursor and its done and paused state, which its migration inserts: without it the fill stops for good (store.ErrMeaningVectorsFillProgressGone) and no partition gets its index, since the index build reads it first (internal/dispatch/store/meaning_vectors_indexes.go)",
   session_projects_filled: "marks a fill done",
@@ -375,6 +381,10 @@ const kept: Readonly<Record<string, string>> = {
   // kept for one release: one-source-ref-repair
   refs_one_source_seed_cursor:
     "the forms duty owns this cursor. Resetting it would restart the stored-edge repair.",
+  qualified_need_legacy_instances:
+    "each live process below block schema 25, written by the trigger on its server_processes registration (migration 20261228190652_qualified_need_activation) and kept with that row: the deployer's fence compares its own inventory with this list, and no row of it is a scenario's",
+  qualified_need_activation:
+    "the one rollout row of the qualified-need floor, which its migration inserts (20261228190652): emptied, begin_qualified_need_activation would update no row and answer null for every fence, and qualified_need_fleet_shares_graph would read the fleet as never activated",
 };
 
 const slowStatementMs = 1000;

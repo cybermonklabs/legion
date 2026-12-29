@@ -42,7 +42,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 			kinds := map[string]int{}
 			for _, route := range routes {
 				declared[route.Method+" "+route.Pattern] = true
-				kinds[route.Caller.Kind.String()]++
+				kinds[callerKindName(route.Caller.Kind)]++
 				t.Logf("%s %s: %s", route.Method, route.Pattern, ruleText(route.Caller))
 			}
 			mux := &routing.RecordingMux{}
@@ -75,11 +75,11 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 }
 
 func ruleText(rule callerRule) string {
-	text := rule.Kind.String()
-	if scopes := rule.scopes(); len(scopes) > 0 {
+	text := callerKindName(rule.Kind)
+	if scopes := callerRuleScopes(rule); len(scopes) > 0 {
 		text += " (scopes " + strings.Join(scopes, ", ") + ")"
 	}
-	if code := rule.refusalCode(); !code.IsZero() {
+	if code := callerRuleRefusalCode(rule); !code.IsZero() {
 		text += " (refuses " + strconv.Itoa(code.Status()) + " " + code.Name() + ")"
 	}
 	return text
@@ -203,18 +203,39 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 // declares to the facts the router reads of it (callerKindFacts.lacks), which register refuses a
 // kind without (callerRuleRefusals), and lacks to name each fact a kind's facts leave out: the auth
 // the route indexes name, a code for a kind that refuses a caller, a part of the gate that gives a
-// code the kind states, and the message it is written with.
+// code the kind states, the message it is written with, the service list of a kind that refuses an
+// account outside its list, and the part of the gate that holds a caller to a list the kind names.
+// It holds lacks to refuse a kind that states two facts of which a part of the gate reads one alone
+// too: an own session beside a service list, and a late refusal beside a late gate.
 func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	t.Parallel()
-	declared := 0
-	for kind := callerUndeclared + 1; kind.facts().name != ""; kind++ {
-		declared++
-		if lack := kind.facts().lacks(); lack != "" {
-			t.Errorf("%s %s", kind, lack)
+	names := map[string]CallerKind{}
+	for value := range 256 {
+		kind := CallerKind(value)
+		facts := callerKindFactsOf(kind)
+		name := facts.name
+		switch {
+		case kind == callerUndeclared:
+			continue
+		case name == "":
+			if facts.auth != "" {
+				t.Errorf("kind %d states its facts and has no name of its own: callerKindName gives %q", value, callerKindName(kind))
+			}
+			continue
 		}
+		if lack := facts.lacks(); lack != "" {
+			t.Errorf("%s %s", name, lack)
+		}
+		if other, taken := names[name]; taken {
+			t.Errorf("kinds %d and %d share the name %s", int(other), value, name)
+		}
+		names[name] = kind
 	}
-	if declared == 0 {
+	if len(names) == 0 {
 		t.Fatal("route_callers.go declares no kind of caller rule past callerUndeclared")
+	}
+	if undeclared := callerKindName(250); undeclared != "callerKind(250)" {
+		t.Errorf("an undeclared kind is named %q, want the numbered name callerKind(250)", undeclared)
 	}
 	refuses := func(*server, *http.Request, model.Actor, bool) bool { return true }
 	for _, partial := range []struct {
@@ -225,6 +246,13 @@ func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 		{"a test of the caller and no code", callerKindFacts{name: "made-up", auth: "any", refuses: refuses}},
 		{"a code and no part of the gate that gives it", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused"}},
 		{"a code and no message", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, refuses: refuses}},
+		{"a refusal of every account outside its service list and no list", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", refusesUnlisted: true}},
+		{"a late refusal of every account outside its service list and no list", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", lateRefusesUnlisted: true}},
+		{"a service list and no refusal of an account outside it", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", refuses: refuses, services: serviceListPrivacyStores}},
+		{"an own session, whose early gate asks no service list", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, refusesUnlisted: true}},
+		{"a late service list, whose gate asks no upload for its own session", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", ownSession: true, services: serviceListPrivacyStores, lateRefusesUnlisted: true}},
+		{"a late refusal, beside which the late gate never runs", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", lateRefuses: refuses, lateGate: (*server).gateDaemonWriter}},
+		{"a late service list, beside which the late gate never runs", callerKindFacts{name: "made-up", auth: "any", code: apicode.ProjectScope, message: "refused", services: serviceListPrivacyStores, lateRefusesUnlisted: true, lateGate: (*server).gateDaemonWriter}},
 	} {
 		if lack := partial.facts.lacks(); lack == "" {
 			t.Errorf("facts with %s lack nothing, want the fact they leave out named", partial.why)
@@ -550,9 +578,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
-		{"PUT /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
-		{"GET /api/v2/issues/{key}/runs/{run}/report", reportCases(false)},
-		{"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}", reportCases(false)},
+		{reportWriteRow, reportCases(false)},
+		{latestReportReadRow, reportCases(false)},
+		{receiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
 			{why: "a person at a browser", caller: person, refusal: apicode.NotAuthor},
 			{why: "a personal token that holds person", caller: personToken, refusal: apicode.NotAuthor},
@@ -696,7 +724,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		}
 		served := rule.served
 		for _, c := range rule.cases {
-			t.Run(route.Caller.Kind.String()+"/"+rule.route+"/"+c.why, func(t *testing.T) {
+			t.Run(callerKindName(route.Caller.Kind)+"/"+rule.route+"/"+c.why, func(t *testing.T) {
 				t.Parallel()
 				reached := 0
 				var received []byte
@@ -723,7 +751,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.dpop {
 						request.Header.Set("Authorization", "DPoP presented")
 					}
-					if keyedMethod(route) && !(route.Caller.Kind.facts().ownSession && !route.decoded()) {
+					if keyedMethod(route) && !(callerKindFactsOf(route.Caller.Kind).ownSession && !route.decoded()) {
 						request.Header.Set(contracts.IdempotencyKeyHeader, callerCaseKey)
 					}
 					for name, value := range c.path {
@@ -745,7 +773,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, c.caller))
 				response := httptest.NewRecorder()
 				withAPIVersion(route.Version, gate)(response, request)
-				scoped := c.caller.err == nil && !slices.ContainsFunc(route.Caller.scopes(), func(scope string) bool {
+				scoped := c.caller.err == nil && !slices.ContainsFunc(callerRuleScopes(route.Caller), func(scope string) bool {
 					return !c.caller.actor.Credential.Holds(scope)
 				})
 				inHandlersPlace := scoped && !c.admitted && c.refusal != apicode.SessionScope
@@ -765,7 +793,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						t.Errorf("callerRuleAdmits answers %t of a caller the gate answered %d %s", admits, response.Code, response.Body.String())
 					}
 					holdsPerson := c.caller.actor.Credential.Holds(model.ScopePerson)
-					if own := route.Caller.refusalCode(); !admits && !own.IsZero() && c.refusal == own && lateRefusal != route.Caller.refusalIsLate(holdsPerson) {
+					if own := callerRuleRefusalCode(route.Caller); !admits && !own.IsZero() && c.refusal == own && lateRefusal != refusalIsLate(route.Caller, holdsPerson) {
 						t.Errorf("callerRuleAdmits answers late %t of the rule's own refusal, and refusalIsLate(%t) answers %t", lateRefusal, holdsPerson, !lateRefusal)
 					}
 				}
@@ -815,7 +843,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
 	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), resolvedCallerKey{}, admitted), admittedCallerKey{}, admitted))
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
 	if gate := facts.socketGate; gate != nil {
 		gate(s, func(http.ResponseWriter, *http.Request) { admits = true })(httptest.NewRecorder(), r)
 		return admits, false
@@ -836,7 +864,8 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	return admits, early && !admits
 }
 
-func (rule callerRule) refusalIsLate(holdsPerson bool) bool {
-	facts := rule.Kind.facts()
-	return (facts.lateRefuses != nil || facts.lateGate != nil) && (facts.refuses == nil || !holdsPerson)
+func refusalIsLate(rule callerRule, holdsPerson bool) bool {
+	facts := callerKindFactsOf(rule.Kind)
+	early, late := facts.refuses != nil || facts.refusesUnlisted, facts.lateRefuses != nil || facts.lateRefusesUnlisted || facts.lateGate != nil
+	return late && (!early || !holdsPerson)
 }

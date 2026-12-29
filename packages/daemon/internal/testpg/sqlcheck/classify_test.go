@@ -43,3 +43,29 @@ func TestMutationDoesNotHideAnIndependentRead(t *testing.T) {
 		})
 	}
 }
+
+func TestRetroLifecycleJoinIsKeyedByItsQualifiedIssue(t *testing.T) {
+	t.Parallel()
+	s := &schema{
+		tables: map[string]bool{"run_retros": true},
+		relationColumns: map[string][]string{
+			"retro_lifecycles": {"issue", "generation", "task", "ended_at"},
+			"run_retros":       {"issue", "generation", "retro_beside_merge"},
+		},
+	}
+	const joined = `select l.task, r.retro_beside_merge
+		from retro_lifecycles l left join run_retros r using (issue, generation)`
+	for _, tc := range []struct {
+		name, where string
+		projectWide bool
+	}{
+		{"one issue", ` where l.issue = $1 and l.ended_at is null`, false},
+		{"all open retros", ` where l.ended_at is null`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, err := classify(joined+tc.where, nil, "", s, nil); err != nil || got != tc.projectWide {
+				t.Fatalf("classify project-wide = %t, %v; want %t and no error", got, err, tc.projectWide)
+			}
+		})
+	}
+}
