@@ -104,11 +104,11 @@ end $$;
 create function public.settle_pull_request_item_claim_marks(p_repo text, p_number integer, p_writes jsonb default '[]') returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_repo text := lower(p_repo);
     v_seen_ids bigint[];
     v_writes jsonb;
 begin
-    perform pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || regexp_replace(lower(v_repo), '\.git$', '') || '#' || number::text, 0)) from (values (p_number)) pr(number);
+    perform pg_advisory_xact_lock(hashtextextended('pull-request-link-read:' || lower(v_repo) || '#' || number::text, 0)) from (values (p_number)) pr(number);
     select array_agg(m.id), coalesce(jsonb_agg(to_jsonb(m)), '[]'::jsonb) || p_writes into v_seen_ids, v_writes
     from public.pull_request_item_claim_marks m where m.repo = v_repo and m.number = p_number;
     if v_writes = '[]'::jsonb then
@@ -197,6 +197,8 @@ begin
     delete from public.pull_request_item_claim_marks m where m.id = any(v_seen_ids);
 end $$;
 
+-- Each write names its item. The name of an item can itself end in .git, so only a writer that reads a repository as it
+-- is stored elsewhere takes one .git off.
 create function public.maintain_pull_request_item_claims(p_writes jsonb, p_writer boolean default false) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -207,21 +209,20 @@ begin
         v_marked := coalesce(nullif(current_setting('dispatch.pull_request_item_writers', true), ''), '[]')::jsonb;
     end if;
     insert into public.pull_request_item_claim_marks (repo, number, head_sha, head_ref, read_via, own_issue_keys, own_unread, own_words_unread)
-    select distinct n.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
+    select distinct w.repo, w.number, w.head_sha, w.head_ref, w.read_via, coalesce(w.own_issue_keys, '{}'::text[]), coalesce(w.own_unread, false), w.own_words_unread
     from jsonb_to_recordset(p_writes) w(repo text, number integer, head_sha text, head_ref text, read_via text,
         own_issue_keys text[], own_unread boolean, own_words_unread boolean)
-    cross join lateral (select regexp_replace(lower(w.repo), '\.git$', '') as repo) n
-    where n.repo <> '' and w.number > 0 and not (v_marked ? (n.repo || '#' || w.number::text));
+    where w.repo <> '' and w.number > 0 and not (v_marked ? (w.repo || '#' || w.number::text));
     for r in
         select item.repo, item.number, item.writes
         from (
-            select regexp_replace(lower(w.value->>'repo'), '\.git$', '') as repo, (w.value->>'number')::integer as number,
+            select w.value->>'repo' as repo, (w.value->>'number')::integer as number,
                 jsonb_agg(w.value) as writes
             from jsonb_array_elements(p_writes) w(value)
             group by 1, 2
         ) item
         where v_marked ? (item.repo || '#' || item.number::text)
-        order by hashtextextended('pull-request-link-read:' || regexp_replace(lower(item.repo), '\.git$', '') || '#' || number::text, 0)
+        order by hashtextextended('pull-request-link-read:' || lower(item.repo) || '#' || number::text, 0)
     loop
         perform public.settle_pull_request_item_claim_marks(r.repo, r.number, r.writes);
     end loop;
@@ -368,7 +369,7 @@ returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unr
     cited_addresses text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 with norm as (
-    select regexp_replace(lower(p_repo), '\.git$', '') as repo
+    select lower(p_repo) as repo
 ), heads as materialized (
     select h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
         case when h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = 1 then h.commit_keys end as commit_keys,
@@ -420,7 +421,7 @@ with norm as (
     cross join lateral (select distinct l.issue_key
 		from public.issue_external_links l
 		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
-			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(n.repo)::text || '/pull/' || (p_number)::text, (n.repo)::text || '/issues/' || (p_number)::text, (n.repo)::text || '.git/pull/' || (p_number)::text, (n.repo)::text || '.git/issues/' || (p_number)::text])) lk
+			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(n.repo)::text || '.git/pull/' || (p_number)::text, case when right((n.repo)::text, 4) <> '.git' then (n.repo)::text || '/pull/' || (p_number)::text end, (n.repo)::text || '.git/issues/' || (p_number)::text, case when right((n.repo)::text, 4) <> '.git' then (n.repo)::text || '/issues/' || (p_number)::text end])) lk
     union
     select b.issue_key
     from public.workflow_task_pull_requests b cross join norm n
@@ -598,7 +599,7 @@ end $$;
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
-    v_repo text := regexp_replace(lower(p_repo), '\.git$', '');
+    v_repo text := lower(p_repo);
     v_keys text[];
     v_unread boolean;
     v_own_claimed boolean;
@@ -643,7 +644,7 @@ end $$;
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void
 language sql security definer set search_path = pg_catalog, public, pg_temp as $$
 -- The words of a stored head have been unread since its last event, however late the fill reaches it.
-select public.settle_pull_request_item_claim_marks(p_repo, p_number, jsonb_build_array(jsonb_build_object('head_sha', '',
+select public.settle_pull_request_item_claim_marks(regexp_replace(lower(p_repo), '\.git$', ''), p_number, jsonb_build_array(jsonb_build_object('head_sha', '',
     'first_unread_at', coalesce((select min(h.event_at) from public.pull_request_heads h
         where regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(p_repo), '\.git$', '') and h.number = p_number), now()))))
 $$;
@@ -655,11 +656,11 @@ declare
     v_removed jsonb;
 begin
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)) into v_writes from new_rows h;
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)) into v_writes from new_rows h;
     elsif tg_op = 'DELETE' then
         select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o;
     else
-        select jsonb_agg(jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)) into v_writes from (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)) into v_writes from (
             select repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title,
                 commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, read_inputs_digest from new_rows
             except
@@ -692,7 +693,7 @@ begin
     end if;
     if v_removed is not null then
         v_writes := coalesce(v_writes, '[]'::jsonb) || (
-        select jsonb_agg(jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via) || jsonb_build_object(
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(h.repo), '\.git$', ''), 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via) || jsonb_build_object(
             'own_issue_keys', array(
                 select distinct i.key
                 from public.attribution_keys(h.repo, h.head_ref, h.title, '', array[]::text[]) ak
@@ -777,16 +778,16 @@ declare
     v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from new_rows f where f.head_sha <> '';
     elsif tg_op = 'DELETE' then
-        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from old_rows f where f.head_sha <> '' and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(f.repo), '\.git$', '') and i.number = f.number);
     else
-        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(f.repo), '\.git$', ''), 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from (
             select repo, number, head_sha from new_rows
@@ -805,11 +806,11 @@ declare
     v_removed jsonb;
 begin
     if tg_op = 'INSERT' then
-        select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number, 'head_sha', '')) into v_writes from new_rows d;
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(d.repo), '\.git$', ''), 'number', d.number, 'head_sha', '')) into v_writes from new_rows d;
     elsif tg_op = 'DELETE' then
         select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o;
     else
-        select jsonb_agg(jsonb_build_object('repo', d.repo, 'number', d.number, 'head_sha', '')) into v_writes from (
+        select jsonb_agg(jsonb_build_object('repo', regexp_replace(lower(d.repo), '\.git$', ''), 'number', d.number, 'head_sha', '')) into v_writes from (
             select repo, number, title, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale from new_rows
@@ -833,7 +834,7 @@ begin
     if v_removed is not null then
         v_writes := coalesce(v_writes, '[]'::jsonb) || (
         select jsonb_agg(jsonb_build_object(
-            'repo', d.repo, 'number', d.number, 'head_sha', '',
+            'repo', n.repo, 'number', d.number, 'head_sha', '',
             'own_issue_keys', case when not n.unread then
                 array(
                     select distinct i.key
@@ -888,7 +889,7 @@ begin
     with urls as materialized (
         select u.url, regexp_match(u.url, '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$') as part from unnest(v_urls) u(url)
     ), affected (repo, number) as (
-        select part[1] || '/' || part[2], part[3]::integer from urls where part is not null and length(part[3]) <= 9
+        select regexp_replace(part[1] || '/' || part[2], '\.git$', ''), part[3]::integer from urls where part is not null and length(part[3]) <= 9
         union
         select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
     )
@@ -933,13 +934,13 @@ begin
         select distinct lower(l.url) as url
         from public.issue_external_links l join subtree s on s.key = l.issue_key
     ), affected (repo, number) as (
-        select h.repo, h.number from public.pull_request_heads h
+        select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h
         where h.issue_key in (select key from subtree)
             or h.item_claim_issue_keys && (select array_agg(key) from subtree)
             or h.commit_keys && (select array_agg(key) from subtree)
             or h.commit_trailer_keys && (select array_agg(key) from subtree)
         union
-        select d.repo, d.number from public.delivery_pull_requests d
+        select regexp_replace(lower(d.repo), '\.git$', ''), d.number from public.delivery_pull_requests d
         where d.issue_key in (select key from subtree)
             or d.item_claim_issue_keys && (select array_agg(key) from subtree)
             or d.attribution_title_keys && (select array_agg(key) from subtree)
@@ -1039,28 +1040,28 @@ revoke all on function
 from public, dispatch_app, dispatch_row_limited;
 create or replace function public.pull_request_repository_named_unseen(p_repo text, p_projects text[]) returns boolean
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
-select (exists (select from public.projects naming_project where naming_project.default_repo = any((array[p_repo, p_repo || '.git'])::text[]) and naming_project.key = any((unseen.projects)::text[]))
-		or exists (select from public.architecture_sources naming_source where lower(naming_source.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and naming_source.project_key = any((unseen.projects)::text[]))
-		or exists (select from public.spec_sources naming_spec where lower(naming_spec.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and naming_spec.project_key = any((unseen.projects)::text[]))
-		or exists (select from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and naming_issue.project_key = any((unseen.projects)::text[]))
-		or exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and lower(naming_head.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and split_part(naming_head.issue_key, '-', 1) = any((unseen.projects)::text[]))
-		or exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null and lower(naming_head.read_via) = any((array[p_repo, p_repo || '.git'])::text[]) and split_part(naming_head.issue_key, '-', 1) = any((unseen.projects)::text[]))
-		or exists (select from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null and lower(naming_delivery.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and split_part(naming_delivery.issue_key, '-', 1) = any((unseen.projects)::text[]))
+select (exists (select from public.projects naming_project where naming_project.default_repo = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_project.key = any((unseen.projects)::text[]))
+		or exists (select from public.architecture_sources naming_source where lower(naming_source.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_source.project_key = any((unseen.projects)::text[]))
+		or exists (select from public.spec_sources naming_spec where lower(naming_spec.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_spec.project_key = any((unseen.projects)::text[]))
+		or exists (select from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_issue.project_key = any((unseen.projects)::text[]))
+		or exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and lower(naming_head.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and split_part(naming_head.issue_key, '-', 1) = any((unseen.projects)::text[]))
+		or exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null and lower(naming_head.read_via) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and split_part(naming_head.issue_key, '-', 1) = any((unseen.projects)::text[]))
+		or exists (select from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null and lower(naming_delivery.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and split_part(naming_delivery.issue_key, '-', 1) = any((unseen.projects)::text[]))
 		or exists (select from public.pull_request_closes naming_close where naming_close.closed_at is null and naming_close.dropped_at is null
 			and (exists (select from public.pull_request_heads naming_head where naming_head.repo = naming_close.repo and naming_head.number = naming_close.number)
-				or exists (select from public.pull_request_heads naming_head where lower(naming_head.repo) = lower(naming_close.repo) and naming_head.number = naming_close.number)) and lower(naming_close.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and split_part(naming_close.issue_key, '-', 1) = any((unseen.projects)::text[]))
-		or exists (select from public.check_results naming_result where naming_result.commit_repo is not null and lower(naming_result.commit_repo) = any((array[p_repo, p_repo || '.git'])::text[]) and split_part(naming_result.check_issue_key, '-', 1) = any((unseen.projects)::text[]))
+				or exists (select from public.pull_request_heads naming_head where lower(naming_head.repo) = lower(naming_close.repo) and naming_head.number = naming_close.number)) and lower(naming_close.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and split_part(naming_close.issue_key, '-', 1) = any((unseen.projects)::text[]))
+		or exists (select from public.check_results naming_result where naming_result.commit_repo is not null and lower(naming_result.commit_repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and split_part(naming_result.check_issue_key, '-', 1) = any((unseen.projects)::text[]))
 		or exists (select from public.merge_window_stack_lending naming_stack
 			join public.issues naming_lower on naming_lower.key = naming_stack.lower_issue
 			join public.issues naming_lender on naming_lender.key = naming_stack.lender_issue
-			cross join lateral (values (naming_lower.project_key), (naming_lender.project_key)) naming_endpoint (project) where lower(naming_stack.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and naming_endpoint.project = any((unseen.projects)::text[]))
-		or exists (select from public.merge_bot_staging_left naming_left join public.issues naming_issue on naming_issue.key = naming_left.issue_key where naming_left.told_at is null and lower(naming_left.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and naming_issue.project_key = any((unseen.projects)::text[]))
+			cross join lateral (values (naming_lower.project_key), (naming_lender.project_key)) naming_endpoint (project) where lower(naming_stack.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_endpoint.project = any((unseen.projects)::text[]))
+		or exists (select from public.merge_bot_staging_left naming_left join public.issues naming_issue on naming_issue.key = naming_left.issue_key where naming_left.told_at is null and lower(naming_left.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_issue.project_key = any((unseen.projects)::text[]))
 		or exists (select from public.merge_bot_stagings naming_staging
 			cross join lateral jsonb_array_elements(case when jsonb_typeof(naming_staging.members) = 'array' then naming_staging.members else '[]' end) naming_member
 			join public.issues naming_issue on naming_issue.key = naming_member -> 'rank' ->> 'issue_key' where naming_staging.verdict in ('unknown', 'stalled') and cardinality(naming_staging.told_members) <
 				case when jsonb_typeof(naming_staging.members) = 'array' then jsonb_array_length(naming_staging.members) else 0 end
-			and not (naming_member ->> 'number')::int = any(naming_staging.told_members) and lower(naming_staging.repo) = any((array[p_repo, p_repo || '.git'])::text[]) and naming_issue.project_key = any((unseen.projects)::text[]))
-		or exists (select from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null and substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') = any((array[p_repo, p_repo || '.git'])::text[]) and split_part(naming_link.issue_key, '-', 1) = any((unseen.projects)::text[])))
+			and not (naming_member ->> 'number')::int = any(naming_staging.told_members) and lower(naming_staging.repo) = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and naming_issue.project_key = any((unseen.projects)::text[]))
+		or exists (select from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null and substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') = any((array[case when right(p_repo, 4) <> '.git' then p_repo end, p_repo || '.git'])::text[]) and split_part(naming_link.issue_key, '-', 1) = any((unseen.projects)::text[])))
 from (select array(select p.key from public.projects p
 	where not exists (select from unnest(p_projects) seen(key) where seen.key = p.key)) as projects offset 0) unseen
 $$;
@@ -1076,8 +1077,8 @@ begin
 	if not found then
 		return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread,
 			(exists (select from public.pull_request_items i where i.repo = p_repo and i.number = p_number)
-				or exists (select from public.pull_request_heads h where lower(h.repo) = p_repo and h.number = p_number)
-				or exists (select from public.delivery_pull_requests d where lower(d.repo) = p_repo and d.number = p_number))
+				or exists (select from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = p_repo and h.number = p_number)
+				or exists (select from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = p_repo and d.number = p_number))
 		from public.pull_request_item_claims(p_repo, p_number) c;
 	end if;
 end $$;
@@ -1116,7 +1117,7 @@ with metadata as materialized (
 			not m.observed and not (v.every_project) and (exists (select distinct l.issue_key
 		from public.issue_external_links l
 		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
-			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(c.repo)::text || '/pull/' || (c.number)::text, (c.repo)::text || '/issues/' || (c.number)::text, (c.repo)::text || '.git/pull/' || (c.number)::text, (c.repo)::text || '.git/issues/' || (c.number)::text])) or coalesce((select n.unseen from named n where n.repo = c.repo), true)) as unknown_kind,
+			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(c.repo)::text || '.git/pull/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/pull/' || (c.number)::text end, (c.repo)::text || '.git/issues/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/issues/' || (c.number)::text end])) or coalesce((select n.unseen from named n where n.repo = c.repo), true)) as unknown_kind,
 			m.projects
 		from metadata m
 	)
