@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -81,7 +82,30 @@ type sizingRoleReading struct {
 	ConnectionsPerPod *int                `json:"connections_per_pod"`
 	PoolSizes         map[string]int      `json:"pool_sizes,omitempty"`
 	Pools             []sizingPoolReading `json:"pools"`
-	Gaps              []string            `json:"gaps,omitempty"`
+	PoolPods          []string            `json:"pool_pods,omitempty"`
+	AcquireUnmeasured string              `json:"acquire_unmeasured,omitempty"`
+	Pods              []sizingPodReading  `json:"pods,omitempty"`
+	BusiestPod        *sizingPodReading   `json:"busiest_pod,omitempty"`
+	sizingThrottling
+	Gaps []string `json:"gaps,omitempty"`
+}
+
+type sizingPodReading struct {
+	Pod              string   `json:"pod"`
+	Minutes          int      `json:"minutes"`
+	CPUCoresP95      *float64 `json:"cpu_cores_p95"`
+	CPUCoresMax      *float64 `json:"cpu_cores_max"`
+	CPULimitCores    *float64 `json:"cpu_limit_cores"`
+	CPUP95OfLimit    *float64 `json:"cpu_p95_of_limit"`
+	MemoryBytesMax   *float64 `json:"memory_bytes_max"`
+	MemoryLimitBytes *float64 `json:"memory_limit_bytes"`
+	sizingThrottling
+}
+
+type sizingThrottling struct {
+	ThrottledS       *float64 `json:"throttled_s"`
+	ThrottledPeriods *float64 `json:"throttled_periods"`
+	CPUPeriods       *float64 `json:"cpu_periods"`
 }
 
 type sizingPoolReading struct {
@@ -92,6 +116,7 @@ type sizingPoolReading struct {
 	AcquireP99       *float64 `json:"acquire_p99_s"`
 	AcquireMax       *float64 `json:"acquire_max_s"`
 	AcquireAboveLast bool     `json:"acquire_above_last_bucket,omitempty"`
+	AcquireEdges     string   `json:"acquire_edges,omitempty"`
 }
 
 func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, ws, we time.Time, restarts *podRestarts) (*sizingReadings, error) {
@@ -124,7 +149,7 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 		if samples == nil {
 			role.Gaps = append(role.Gaps, "the step holds no cgroup.jsonl, so CPU and memory were not read")
 		} else {
-			readRoleCgroup(&role, samples, d.Name, ws, we)
+			readRoleCgroup(&role, samples, layout.Pods, procs, ws, we)
 		}
 		var mine []dispatchProcess
 		for _, p := range procs {
@@ -133,7 +158,8 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 			}
 		}
 		if len(mine) == 0 {
-			role.Gaps = append(role.Gaps, "no scraped process names a pod of this Deployment, so its pools were not read")
+			role.AcquireUnmeasured = "no scraped process names a pod of this Deployment, so its pools were not read"
+			role.Gaps = append(role.Gaps, role.AcquireUnmeasured)
 		} else {
 			readRolePools(&role, mine, ws, we)
 		}
@@ -146,28 +172,90 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 	return out, nil
 }
 
-func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, deployment string, ws, we time.Time) {
-	type podMinutes struct {
-		minutes []*cgroupMinute
-		in      []cgroupSample
+type sizingPod struct {
+	sizingPodReading
+	in, good     []cgroupSample
+	cut          []bool
+	minutes      []*cgroupMinute
+	began, ended time.Time
+	missing      []time.Time
+}
+
+func (p *sizingPod) sampledIn(from, to time.Time) bool {
+	return slices.ContainsFunc(p.in, func(s cgroupSample) bool { return !s.At.Before(from) && s.At.Before(to) })
+}
+
+func (p *sizingPod) ranIn(from, to time.Time) bool {
+	return p.began.Before(to) && !p.ended.Before(from)
+}
+
+func newSizingPod(name string, rs *roleSamples, inLayout bool, procs []dispatchProcess, ws, we time.Time) sizingPod {
+	p := sizingPod{sizingPodReading: sizingPodReading{Pod: name}, began: ws, ended: we}
+	if rs != nil {
+		p.in, p.good, p.cut = rs.series()
 	}
-	var pods []podMinutes
-	for key, rs := range samples {
-		if d, _, _ := strings.Cut(key, "\x00"); d != deployment {
+	p.minutes = cgroupMinutes(p.good, p.cut, ws, we)
+	startKnown, endKnown := !inLayout, !inLayout
+	var seen []time.Time
+	for _, s := range slices.Concat(p.in, p.good) {
+		seen = append(seen, s.At)
+	}
+	for _, proc := range procs {
+		if proc.Pod != name {
 			continue
 		}
-		in, good, cut := rs.series()
-		pods = append(pods, podMinutes{minutes: cgroupMinutes(good, cut, ws, we), in: in})
+		if !proc.StartTime.IsZero() {
+			startKnown, seen = true, append(seen, proc.StartTime)
+		}
+		endKnown = proc.Ended
+		for _, s := range proc.Scrapes {
+			if s.Series != nil {
+				seen = append(seen, s.At)
+			}
+		}
 	}
-	if len(pods) == 0 {
-		role.Gaps = append(role.Gaps, "cgroup.jsonl holds no sample of this Deployment's "+cgroupDispatchContainer+" containers")
+	if len(seen) == 0 {
+		return p
+	}
+	if startKnown {
+		p.began = slices.MinFunc(seen, time.Time.Compare)
+	}
+	if endKnown {
+		p.ended = slices.MaxFunc(seen, time.Time.Compare)
+	}
+	return p
+}
+
+func roleSizingPods(deployment string, samples map[string]*roleSamples, layoutPods []layoutPod, procs []dispatchProcess, ws, we time.Time) []sizingPod {
+	inLayout := map[string]bool{}
+	for _, p := range layoutPods {
+		if p.Deployment == deployment {
+			inLayout[p.Pod] = true
+		}
+	}
+	names := maps.Clone(inLayout)
+	for key, rs := range samples {
+		if d, pod, _ := strings.Cut(key, "\x00"); d == deployment && len(rs.in) > 0 {
+			names[pod] = true
+		}
+	}
+	var pods []sizingPod
+	for _, name := range sortedKeys(names) {
+		pods = append(pods, newSizingPod(name, samples[deployment+"\x00"+name], inLayout[name], procs, ws, we))
+	}
+	return pods
+}
+
+func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, layoutPods []layoutPod, procs []dispatchProcess, ws, we time.Time) {
+	pods := roleSizingPods(role.Deployment, samples, layoutPods, procs, ws, we)
+	if !slices.ContainsFunc(pods, func(p sizingPod) bool { return len(p.in) > 0 }) {
+		role.Gaps = append(role.Gaps, "cgroup.jsonl holds no sample of this Deployment's "+cgroupDispatchContainer+" containers in the window")
 		return
 	}
-	for _, p := range pods {
-		for _, s := range p.in {
-			if limit, err := strconv.ParseFloat(s.MemoryMax, 64); err == nil && limit > 0 && (role.MemoryLimitBytes == nil || limit > *role.MemoryLimitBytes) {
-				role.MemoryLimitBytes = new(limit)
-			}
+	for i := range pods {
+		pods[i].readLimits()
+		if limit := pods[i].MemoryLimitBytes; limit != nil && (role.MemoryLimitBytes == nil || *limit > *role.MemoryLimitBytes) {
+			role.MemoryLimitBytes = limit
 		}
 	}
 	if role.MemoryLimitBytes == nil {
@@ -177,33 +265,183 @@ func readRoleCgroup(role *sizingRoleReading, samples map[string]*roleSamples, de
 	for m := range role.MinutesExpected {
 		from := ws.Add(time.Duration(m) * time.Minute)
 		to := from.Add(time.Minute)
-		total, largest, read := 0.0, 0.0, true
-		for _, p := range pods {
-			sampled := slices.ContainsFunc(p.in, func(s cgroupSample) bool { return !s.At.Before(from) && s.At.Before(to) })
+		total, largest, broken, whole := 0.0, 0.0, false, true
+		for i := range pods {
+			p := &pods[i]
+			sampled := p.sampledIn(from, to)
 			switch {
 			case p.minutes[m] != nil:
 				total += p.minutes[m].Cores
 				largest = max(largest, p.minutes[m].WorkingSetBytesMean)
-			case sampled:
-				read = false
+			case sampled || p.ranIn(from, to):
+				broken, whole = broken || sampled, false
+				p.missing = append(p.missing, from)
 			}
 		}
-		if read && largest > 0 {
-			cores = append(cores, total)
+		if largest > 0 && !broken {
 			memory = append(memory, largest)
+			if whole {
+				cores = append(cores, total)
+			}
 		}
 	}
 	role.Minutes = len(cores)
 	if role.Minutes < role.MinutesExpected {
-		role.Gaps = append(role.Gaps, fmt.Sprintf("%d of the window's %d minutes have no reading of every pod", role.MinutesExpected-role.Minutes, role.MinutesExpected))
+		role.Gaps = append(role.Gaps, minutesGap(role, pods))
 	}
-	if len(cores) == 0 {
-		return
+	role.CPUCoresP95, role.CPUCoresMax = p95AndMax(cores)
+	role.MemoryBytesP95, role.MemoryBytesMax = p95AndMax(memory)
+	for i := range pods {
+		pods[i].readCPU()
 	}
-	slices.Sort(cores)
-	slices.Sort(memory)
-	role.CPUCoresP95, role.CPUCoresMax = new(nearestRank(cores, 0.95)), new(cores[len(cores)-1])
-	role.MemoryBytesP95, role.MemoryBytesMax = new(nearestRank(memory, 0.95)), new(memory[len(memory)-1])
+	readRoleThrottling(role, pods, ws, we)
+	for i := range pods {
+		role.Pods = append(role.Pods, pods[i].sizingPodReading)
+	}
+	role.BusiestPod = busiestPod(role.Pods)
+}
+
+func minutesGap(role *sizingRoleReading, pods []sizingPod) string {
+	gap := fmt.Sprintf("%d of the window's %d minutes have no reading of every pod, so the role's CPU leaves them out", role.MinutesExpected-role.Minutes, role.MinutesExpected)
+	var lacking []string
+	for _, p := range pods {
+		if len(p.missing) > 0 {
+			lacking = append(lacking, p.Pod+" has none in "+minuteSpans(p.missing))
+		}
+	}
+	if len(lacking) > 0 {
+		gap += ": " + strings.Join(lacking, "; ") + " (UTC)"
+	}
+	return gap
+}
+
+func minuteSpans(minutes []time.Time) string {
+	var spans []string
+	for i := 0; i < len(minutes); i++ {
+		span := minutes[i].UTC().Format("15:04")
+		from := i
+		for i+1 < len(minutes) && minutes[i+1].Sub(minutes[i]) == time.Minute {
+			i++
+		}
+		if i > from {
+			span += " to " + minutes[i].UTC().Format("15:04")
+		}
+		spans = append(spans, span)
+	}
+	return strings.Join(spans, ", ")
+}
+
+func p95AndMax(values []float64) (p95, highest *float64) {
+	if len(values) == 0 {
+		return nil, nil
+	}
+	slices.Sort(values)
+	return new(nearestRank(values, 0.95)), new(values[len(values)-1])
+}
+
+func (p *sizingPod) readLimits() {
+	for _, s := range p.in {
+		if limit, err := strconv.ParseFloat(s.MemoryMax, 64); err == nil && limit > 0 && (p.MemoryLimitBytes == nil || limit > *p.MemoryLimitBytes) {
+			p.MemoryLimitBytes = new(limit)
+		}
+		if limit := cpuMaxCores(s.CPUMax); limit != nil {
+			p.CPULimitCores = limit
+		}
+	}
+}
+
+func (p *sizingPod) readCPU() {
+	var cores, memory []float64
+	for _, m := range p.minutes {
+		if m != nil {
+			cores, memory = append(cores, m.Cores), append(memory, m.WorkingSetBytesMean)
+		}
+	}
+	p.Minutes = len(cores)
+	p.CPUCoresP95, p.CPUCoresMax = p95AndMax(cores)
+	_, p.MemoryBytesMax = p95AndMax(memory)
+	if p.CPUCoresP95 != nil && p.CPULimitCores != nil {
+		p.CPUP95OfLimit = new(*p.CPUCoresP95 / *p.CPULimitCores)
+	}
+}
+
+func busiestPod(pods []sizingPodReading) *sizingPodReading {
+	var busiest *sizingPodReading
+	for i := range pods {
+		p := &pods[i]
+		if p.CPUCoresP95 == nil {
+			continue
+		}
+		if busiest == nil || cmp.Or(compareFloats(p.CPUP95OfLimit, busiest.CPUP95OfLimit), compareFloats(p.CPUCoresP95, busiest.CPUCoresP95)) > 0 {
+			busiest = p
+		}
+	}
+	return busiest
+}
+
+func compareFloats(a, b *float64) int {
+	switch {
+	case a == nil && b == nil:
+		return 0
+	case a == nil:
+		return -1
+	case b == nil:
+		return 1
+	}
+	return cmp.Compare(*a, *b)
+}
+
+func readRoleThrottling(role *sizingRoleReading, pods []sizingPod, ws, we time.Time) {
+	const noSpan = "its good samples do not span the window"
+	var gaps []string
+	for i := range pods {
+		p := &pods[i]
+		rise := func(good []cgroupSample, value func(*cgroupSample) int64) *float64 {
+			if len(good) == 0 {
+				return nil
+			}
+			from, to := ws, we
+			if p.began.After(ws) {
+				from = good[0].At
+			}
+			if p.ended.Before(we) {
+				to = good[len(good)-1].At
+			}
+			if v, ok := counterBetween(good, restartCuts(good), from, to, value); ok {
+				return new(v)
+			}
+			return nil
+		}
+		if usec := rise(p.good, throttledUsec); usec != nil {
+			p.ThrottledS = new(*usec / 1e6)
+		} else {
+			gaps = append(gaps, "the throttled time of "+p.Pod+": "+noSpan)
+		}
+		counted := slices.DeleteFunc(slices.Clone(p.good), func(s cgroupSample) bool { return s.Periods == nil || s.Throttled == nil })
+		p.CPUPeriods, p.ThrottledPeriods = rise(counted, cpuPeriods), rise(counted, throttledPeriods)
+		switch {
+		case p.CPUPeriods != nil:
+		case len(p.good) > 0 && len(counted) == 0:
+			gaps = append(gaps, "the throttled periods of "+p.Pod+": its samples hold no nr_periods and nr_throttled")
+		default:
+			gaps = append(gaps, "the throttled periods of "+p.Pod+": "+noSpan)
+		}
+	}
+	role.Gaps = append(role.Gaps, gaps...)
+	sum := func(of func(*sizingPod) *float64) *float64 {
+		total := 0.0
+		for i := range pods {
+			v := of(&pods[i])
+			if v == nil {
+				return nil
+			}
+			total += *v
+		}
+		return &total
+	}
+	role.ThrottledS = sum(func(p *sizingPod) *float64 { return p.ThrottledS })
+	role.ThrottledPeriods = sum(func(p *sizingPod) *float64 { return p.ThrottledPeriods })
+	role.CPUPeriods = sum(func(p *sizingPod) *float64 { return p.CPUPeriods })
 }
 
 func readRoleRestarts(role *sizingRoleReading, restarts *podRestarts, pods []layoutPod) {
@@ -327,8 +565,15 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 
 	window := sampleWindow(ws, we, procs, judgeScrapeInterval)
 	if window.Unmeasured {
-		role.Gaps = append(role.Gaps, "the acquire waits are unmeasured: "+window.Reason)
+		role.AcquireUnmeasured = "the acquire waits are unmeasured: " + window.Reason
+		role.Gaps = append(role.Gaps, role.AcquireUnmeasured)
 	}
+	for _, p := range procs {
+		if !slices.Contains(role.PoolPods, p.Pod) {
+			role.PoolPods = append(role.PoolPods, p.Pod)
+		}
+	}
+	slices.Sort(role.PoolPods)
 	pools := map[string]bool{}
 	for p := range inUse {
 		pools[p] = true
@@ -346,8 +591,8 @@ func readRolePools(role *sizingRoleReading, procs []dispatchProcess, ws, we time
 		}
 		if !window.Unmeasured {
 			h := window.histogram(poolAcquireMetric, func(labels map[string]string) bool { return sizingPoolName(labels["pool"]) == name })
-			if reason := h.edgeReason(); reason != "" {
-				role.Gaps = append(role.Gaps, name+" acquire waits: "+reason)
+			if reading.AcquireEdges = h.edgeReason(); reading.AcquireEdges != "" {
+				role.Gaps = append(role.Gaps, name+" acquire waits: "+reading.AcquireEdges)
 			}
 			if p99, ok := h.interpolatedPercentile(0.99); ok {
 				reading.AcquireP99 = new(p99)
@@ -818,8 +1063,8 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 		}
 		return fmt.Sprintf("%.2f GiB", *p/(1<<30))
 	}
-	fmt.Fprintln(b, "| deployment | roles | run's replicas | pod CPU / memory | CPU cores p95 / highest minute | p95 of the run's requests | largest pod's memory p95 / highest minute | actual pooled and direct backends, highest | connections a pod (boot ceiling) | replicas | autoscaler | memory share of its limit | memory fits | pod memory the rule gives | pods at the roll | connections at the roll |")
-	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	fmt.Fprintln(b, "| deployment | roles | run's replicas | pod CPU / memory | CPU cores p95 / highest minute | p95 of the run's requests | busiest pod's p95 | largest pod's memory p95 / highest minute | actual pooled and direct backends, highest | connections a pod (boot ceiling) | replicas | autoscaler | memory share of its limit | memory fits | pod memory the rule gives | pods at the roll | connections at the roll |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 	for _, r := range s.Roles {
 		autoscaler := "—"
 		if r.AutoscalerMin != nil && r.AutoscalerMax != nil {
@@ -837,17 +1082,25 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 		if r.MemoryShare != nil {
 			memoryShare = fmt.Sprintf("%.0f%% of %s", *r.MemoryShare*100, gib(r.MemoryLimitBytes))
 		}
-		fmt.Fprintf(b, "| %s | %s | %d | %s / %s | %s / %s | %s | %s / %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
+		busiest := "—"
+		if p := r.BusiestPod; p != nil {
+			busiest = fmt.Sprintf("%s: %.2f cores, %s", p.Pod, *p.CPUCoresP95, p.ofLimit())
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %s / %s | %s / %s | %s | %s | %s / %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 			r.Deployment, strings.Join(r.Roles, ","), r.sizingRoleReading.Replicas, r.CPU, r.Memory,
-			num(r.CPUCoresP95, "%.2f"), num(r.CPUCoresMax, "%.2f"), share, gib(r.MemoryBytesP95), gib(r.MemoryBytesMax),
+			num(r.CPUCoresP95, "%.2f"), num(r.CPUCoresMax, "%.2f"), share, busiest, gib(r.MemoryBytesP95), gib(r.MemoryBytesMax),
 			num(r.ConnectionsMax, "%.0f"), whole(r.ConnectionsPerPod), whole(r.Replicas), autoscaler, memoryShare, fits,
 			cmp.Or(r.MemoryPodSize, "—"), whole(r.RollPods), whole(r.RollConnections))
 	}
 	for _, r := range s.Roles {
+		if r.Replicas != nil && r.BusiestPod != nil {
+			fmt.Fprintf(b, "\n%s: its replicas and autoscaler follow from the sum of its pods. %s\n", r.Deployment, busiestPodSentence(r.BusiestPod))
+		}
 		if r.MemoryWhy != "" {
 			fmt.Fprintf(b, "\n%s's memory: %s.\n", r.Deployment, r.MemoryWhy)
 		}
 	}
+	renderSizingPodsMarkdown(b, s.Roles, num, gib)
 	for _, r := range s.Roles {
 		fmt.Fprintf(b, "\n%s: %d of %d whole minutes read; pool sizes ", r.Deployment, r.Minutes, r.MinutesExpected)
 		if len(r.PoolSizes) == 0 {
@@ -912,4 +1165,93 @@ func renderSizingMarkdown(b *strings.Builder, s *reportSizing) {
 		}
 		fmt.Fprintln(b)
 	}
+}
+
+func (p *sizingPodReading) ofLimit() string {
+	if p.CPUP95OfLimit == nil {
+		return "its CPU limit not read"
+	}
+	return fmt.Sprintf("%.0f%% of its %g", *p.CPUP95OfLimit*100, *p.CPULimitCores)
+}
+
+func busiestPodSentence(p *sizingPodReading) string {
+	held := fmt.Sprintf("Its busiest pod, %s, held %.2f cores at its p95 minute", p.Pod, *p.CPUCoresP95)
+	if p.CPUP95OfLimit == nil {
+		return held + "; its CPU limit was not read."
+	}
+	held += fmt.Sprintf(", %.0f%% of its own limit of %g", *p.CPUP95OfLimit*100, *p.CPULimitCores)
+	if *p.CPUP95OfLimit <= sizingCPUShare {
+		return held + "."
+	}
+	return held + fmt.Sprintf(": above the %.0f%% the count aims at, so another replica helps only where that pod's work can move to it.", sizingCPUShare*100)
+}
+
+func renderSizingPodsMarkdown(b *strings.Builder, roles []reportSizingRole, num func(*float64, string) string, gib func(*float64) string) {
+	if !slices.ContainsFunc(roles, func(r reportSizingRole) bool { return len(r.Pods) > 0 }) {
+		return
+	}
+	fmt.Fprintln(b, "\n| deployment | pod | CPU cores p95 / highest minute | p95 of its CPU limit | memory's highest minute | throttled in the window | CFS periods throttled | minutes read |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, r := range roles {
+		if len(r.Pods) == 0 {
+			continue
+		}
+		fmt.Fprintf(b, "| %s | all %d, summed | %s / %s | — | — | %s | %d of %d |\n", r.Deployment, len(r.Pods),
+			num(r.CPUCoresP95, "%.2f"), num(r.CPUCoresMax, "%.2f"), r.throttlingCells(), r.Minutes, r.MinutesExpected)
+		for _, p := range r.Pods {
+			ofLimit, memory := "—", gib(p.MemoryBytesMax)
+			if p.CPUP95OfLimit != nil {
+				ofLimit = fmt.Sprintf("%.0f%% of %g", *p.CPUP95OfLimit*100, *p.CPULimitCores)
+			}
+			if p.MemoryBytesMax != nil && p.MemoryLimitBytes != nil {
+				memory = fmt.Sprintf("%.0f%% of %s", *p.MemoryBytesMax / *p.MemoryLimitBytes * 100, gib(p.MemoryLimitBytes))
+			}
+			fmt.Fprintf(b, "| %s | %s | %s / %s | %s | %s | %s | %d of %d |\n", r.Deployment, p.Pod,
+				num(p.CPUCoresP95, "%.2f"), num(p.CPUCoresMax, "%.2f"), ofLimit, memory, p.throttlingCells(), p.Minutes, r.MinutesExpected)
+		}
+	}
+}
+
+func (t sizingThrottling) throttlingCells() string {
+	throttled, periods := "unmeasured", "unmeasured"
+	if t.ThrottledS != nil {
+		throttled = fmt.Sprintf("%.1f s", *t.ThrottledS)
+	}
+	if t.ThrottledPeriods != nil && t.CPUPeriods != nil {
+		periods = fmt.Sprintf("%.0f of %.0f", *t.ThrottledPeriods, *t.CPUPeriods)
+		if *t.CPUPeriods > 0 {
+			periods += fmt.Sprintf(" (%.0f%%)", *t.ThrottledPeriods / *t.CPUPeriods * 100)
+		}
+	}
+	return throttled + " | " + periods
+}
+
+func rolePoolMeasures(s *sizingReadings) []measure {
+	if s == nil {
+		return nil
+	}
+	var out []measure
+	for _, r := range s.Roles {
+		idOf := func(pool string) string {
+			return fmt.Sprintf(measurePoolAcquireFormat, pool) + "." + strings.Join(r.Roles, ",")
+		}
+		pods := fmt.Sprintf("the pods of %s alone: %s", r.Deployment, strings.Join(r.PoolPods, ", "))
+		if r.AcquireUnmeasured != "" {
+			if len(r.Pools) == 0 {
+				out = append(out, unmeasuredReport(idOf("*"), unitSeconds, r.AcquireUnmeasured))
+			}
+			for _, p := range r.Pools {
+				out = append(out, unmeasuredReport(idOf(p.Pool), unitSeconds, pods+"; "+r.AcquireUnmeasured))
+			}
+			continue
+		}
+		for _, p := range r.Pools {
+			if p.AcquireP99 != nil {
+				m := diagnostic(idOf(p.Pool), *p.AcquireP99, unitSeconds)
+				m.Reason = joinReasons(pods, p.AcquireEdges)
+				out = append(out, m)
+			}
+		}
+	}
+	return out
 }

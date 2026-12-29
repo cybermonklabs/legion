@@ -38,6 +38,8 @@ type cgroupSample struct {
 	Deployment    string     `json:"deployment,omitempty"`
 	UsageUsec     *int64     `json:"usage_usec"`
 	ThrottledUsec *int64     `json:"throttled_usec"`
+	Periods       *int64     `json:"nr_periods,omitempty"`
+	Throttled     *int64     `json:"nr_throttled,omitempty"`
 	CPUMax        string     `json:"cpu_max"`
 	MemoryCurrent *int64     `json:"memory_current"`
 	InactiveFile  *int64     `json:"inactive_file"`
@@ -58,8 +60,10 @@ func (s *cgroupSample) good() bool {
 
 func (s *cgroupSample) workingSet() int64 { return max(0, *s.MemoryCurrent-*s.InactiveFile) }
 
-func usageUsec(s *cgroupSample) int64     { return *s.UsageUsec }
-func throttledUsec(s *cgroupSample) int64 { return *s.ThrottledUsec }
+func usageUsec(s *cgroupSample) int64        { return *s.UsageUsec }
+func throttledUsec(s *cgroupSample) int64    { return *s.ThrottledUsec }
+func cpuPeriods(s *cgroupSample) int64       { return *s.Periods }
+func throttledPeriods(s *cgroupSample) int64 { return *s.Throttled }
 
 type roleSamples struct {
 	seen          bool

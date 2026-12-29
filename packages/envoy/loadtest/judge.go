@@ -41,6 +41,8 @@ const (
 
 const cpuMinuteCompleteness = 0.90
 
+const measurePoolAcquireFormat = "db.pool.%s.acquire_p99"
+
 type judgeInput struct {
 	Window                windowSeries
 	Families              []routeClass
@@ -308,12 +310,13 @@ func judgeDiagnostics(in judgeInput) []measure {
 		for _, pool := range distinctLabel(in.Window.Delta, poolAcquireMetric+"_count", "pool") {
 			h := in.Window.histogram(poolAcquireMetric, func(labels map[string]string) bool { return labels["pool"] == pool })
 			if p99, ok := h.interpolatedPercentile(0.99); ok {
-				m := diagnostic(fmt.Sprintf("db.pool.%s.acquire_p99", pool), p99, unitSeconds)
+				m := diagnostic(fmt.Sprintf(measurePoolAcquireFormat, pool), p99, unitSeconds)
 				m.Reason = h.edgeReason()
 				out = append(out, m)
 			}
 		}
 	}
+	out = append(out, rolePoolMeasures(in.Sizing)...)
 	for _, path := range events.DeliveryPaths {
 		out = append(out, liveDeliveryMeasures(in.Window, path)...)
 	}
