@@ -1161,6 +1161,50 @@ func TestASearchNoteOfAnEarlierIndexIsNotTaken(t *testing.T) {
 	}
 }
 
+// TestASearchNoteAcrossARepublishOfTheSameLeadersIndexIsTaken opens a stretch of a role's lane in
+// an index, lets a drain read the index, then publishes the index again for the same stream under
+// the same leader, as each pass does: it publishes once before it hands the roles over, and once
+// more with its state, while the drains it started still read. The drain then notes progress in
+// the stretch. Its reads rest on the same leader's disk as the index that stands, so the index must
+// take the note and name the copy: where the note is lost, the stretch stays open from its start,
+// and a pass does not read a stretch that starts below its read floor. In the control row another
+// leader publishes the second time, so the index refuses the note.
+func TestASearchNoteAcrossARepublishOfTheSameLeadersIndexIsTaken(t *testing.T) {
+	t.Parallel()
+	lane := keptLane{role: "republished-index"}
+	now := time.Now()
+	found := bus.StoredMessage{Sequence: 7, Time: now, Subject: lane.subject()}
+	publish := func(x *keptLaneIndex, leader string) {
+		var open keptCopyWalk
+		open.openLane(lane, keptOpenRange{from: 5, through: 9})
+		x.publish(open, 1, 10, now, "stream", bus.StreamLeader{Name: leader, Since: now})
+	}
+	for _, row := range []struct {
+		name, next string
+		taken      bool
+	}{
+		{name: "the same leader publishes again", next: "the-leader", taken: true},
+		{name: "control: another leader publishes", next: "the-next-leader"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			x := newKeptLaneIndex()
+			publish(x, "the-leader")
+			read := x.view(lane).gen
+			publish(x, row.next)
+			x.noteFound(lane, 5, found, read)
+			noted, ok := x.foundIn("stream", lane)
+			var named []uint64
+			for _, walked := range x.view(lane).named {
+				named = append(named, walked.seq)
+			}
+			if ok != row.taken || slices.Contains(named, found.Sequence) != row.taken {
+				t.Fatalf("the index holds the progress %+v (%v) and names %v; want the note taken and the copy at %d named: %v", noted, ok, named, found.Sequence, row.taken)
+			}
+		})
+	}
+}
+
 // TestAGivenUpStretchTheSweepProvesHoldsNoCopyWritesNoNotice ends a role's copy, lets a pass with
 // no record list the lanes and read the role's head, then removes every message below the message
 // the passes read through, as age removes them, so a drain from the lane's cursor starts below the
