@@ -126,7 +126,8 @@ A session row's `startedAt` and `endedAt` bound the session's recorded time in t
 ## Reproduce the comparison calibration
 
 From `packages/activity`, use the archived study's readers, experiment pool configuration, and input manifest.
-The adapter verifies the recorded input files and constructs pairs of different periods in each experiment.
+The adapter checks the configuration digest and verifies each recorded input against the manifest before the archived readers load a temporary copy of those bytes.
+It refuses unlisted input paths and constructs pairs of different periods in each experiment from the verified copies.
 The calibration holds out each experiment in turn and reports false alarms and detection among the pairs it can judge.
 The unchanged case uses the recorded period as observed, including ordinary changes and incidents in that period.
 Pairs can share hours, so their counts are not independent samples.
