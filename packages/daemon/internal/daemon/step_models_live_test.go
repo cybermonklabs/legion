@@ -2062,7 +2062,6 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 	if ended == nil {
 		return time.Time{}, false
 	}
-	time.Sleep(time.Until(stop.clock.Add(stepModelsLocalStopBound + 300*time.Millisecond)))
 	return *ended, true
 }
 
