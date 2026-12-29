@@ -632,7 +632,9 @@ func txFromContext(ctx context.Context) (pgx.Tx, bool) {
 // among them) can refuse the transaction. Then no COMMIT was sent, so the outcome is known: Commit
 // returns the *store.BeforeCommitError that holds the step's error, the live writes are dropped, and
 // no room fails. When the commit itself returns any other error its outcome is taken as unknown, so
-// the rooms the transaction wrote are failed and reload the durable document.
+// the rooms the transaction wrote are failed and reload the durable document. They fail before Commit
+// lets go of their state: the rollback has already let go of the documents' locks, and a request that
+// waited for one must not read a room that holds what was not stored.
 func (l *Ledger) Commit(ctx context.Context) error {
 	return l.CommitReading(ctx, nil)
 }
@@ -670,8 +672,8 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		if l.service.checkRendering != nil && !write.finished {
 			l.service.checkRendering("commit", write)
 		}
-		if shadow := write.newShadow(); shadow != nil {
-			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: shadow})
+		if len(write.updates) > 0 {
+			captures = append(captures, roomCapture{room: artifactID, capture: authorCapture{state: write.state}, shadow: write.newShadow()})
 		}
 	}
 	defer func() {
@@ -679,8 +681,9 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 		l.inFlight = nil
 	}()
 	l.takeRoomCursors()
-	err := l.service.commitConsuming(ctx, commit, captures, func(error) {
+	err := l.service.commitConsuming(ctx, commit, captures, func(err error) []roomFailure {
 		l.endRebuilds()
+		return l.failures(err)
 	})
 	if err == nil {
 		resolveInFlightRuns(l.inFlight, true)
@@ -697,7 +700,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 			l.Discard()
 			return err
 		}
-		l.fail(err)
+		l.finishLiveWrites()
 		l.flushes = nil
 		return err
 	}
@@ -769,7 +772,13 @@ func flushCapture(flush *RoomFlush) roomCapture {
 	return roomCapture{room: flush.room, capture: authorCapture{state: flush.state}, flush: flush}
 }
 
-func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error)) error {
+type roomFailure struct {
+	room  string
+	state *roomState
+	cause error
+}
+
+func (s *Service) commitConsuming(ctx context.Context, commit func(context.Context) error, captures []roomCapture, ended func(error) []roomFailure) error {
 	sorted := slices.Clone(captures)
 	slices.SortStableFunc(sorted, func(a, b roomCapture) int { return strings.Compare(a.room, b.room) })
 	locked := make([]roomCapture, 0, len(sorted))
@@ -799,11 +808,26 @@ func (s *Service) commitConsuming(ctx context.Context, commit func(context.Conte
 			}
 		}
 	}
+	var replaced []roomFailure
 	if ended != nil {
-		ended(err)
+		for _, failure := range ended(err) {
+			if failure.state.released {
+				replaced = append(replaced, failure)
+				continue
+			}
+			s.failRoomLocked(failure.room, failure.state, failure.cause)
+		}
 	}
 	for _, held := range locked {
 		s.unlockState(held.room, held.capture.state)
+	}
+	if err != nil && s.afterCommitFailed != nil {
+		for _, held := range locked {
+			s.afterCommitFailed(held.room)
+		}
+	}
+	for _, failure := range replaced {
+		s.failRoom(failure.room, failure.cause)
 	}
 	for _, shadow := range dropped {
 		shadow.release()
@@ -825,9 +849,7 @@ func (l *Ledger) Discard() {
 }
 
 func (l *Ledger) release() {
-	for _, artifactID := range l.order {
-		l.service.finishLiveWrite(l.live[artifactID])
-	}
+	l.finishLiveWrites()
 	l.versions = nil
 	l.flushes = nil
 	l.readBacks = nil
@@ -1099,20 +1121,26 @@ func (l *Ledger) publish() {
 	}
 }
 
-func (l *Ledger) fail(cause error) {
+func (l *Ledger) failures(cause error) []roomFailure {
+	if cause == nil || errors.As(cause, new(*store.BeforeCommitError)) {
+		return nil
+	}
+	var failures []roomFailure
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
-			l.service.failRoom(flush.room, fmt.Errorf("commit flushed document updates: %w", cause))
+			failures = append(failures, roomFailure{room: flush.room, state: flush.state, cause: fmt.Errorf("commit flushed document updates: %w", cause)})
 		}
 	}
 	for _, artifactID := range l.order {
-		write := l.live[artifactID]
-		if write.finished {
-			continue
+		if write := l.live[artifactID]; len(write.updates) > 0 {
+			failures = append(failures, roomFailure{room: artifactID, state: write.state, cause: fmt.Errorf("commit live document write: %w", cause)})
 		}
-		if len(write.updates) > 0 {
-			l.service.failRoom(artifactID, fmt.Errorf("commit live document write: %w", cause))
-		}
-		l.service.finishLiveWrite(write)
+	}
+	return failures
+}
+
+func (l *Ledger) finishLiveWrites() {
+	for _, artifactID := range l.order {
+		l.service.finishLiveWrite(l.live[artifactID])
 	}
 }
