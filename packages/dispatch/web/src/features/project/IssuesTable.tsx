@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
 import {
@@ -48,12 +49,7 @@ import {
   usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -803,20 +799,10 @@ export function IssuesTable({
                 {...HAND_OFF_CONTAINER}
               >
                 <p>{interruptedDescription}</p>
-                <button
-                  type="button"
-                  onClick={finish}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
-                >
-                  Finish
-                </button>{" "}
-                <button
-                  type="button"
-                  onClick={dismiss}
-                  className={`min-h-11 rounded-lg border px-3 text-sm ${borderDefault} ${focusVisibleRing}`}
-                >
-                  Dismiss
-                </button>
+                <div className="flex gap-2">
+                  <Button onClick={finish}>Finish</Button>
+                  <Button onClick={dismiss}>Dismiss</Button>
+                </div>
               </section>
             ) : null}
             {unansweredEpic ? (
@@ -824,27 +810,29 @@ export function IssuesTable({
                 <LandedWithoutAnswer what={`The epic “${unansweredEpic}”`}>
                   The selected issues have not been moved. Find the epic in the project before
                   moving them.{" "}
-                  <button type="button" onClick={dismissUnansweredEpic}>
+                  <Button onClick={dismissUnansweredEpic} variant="link">
                     Dismiss
-                  </button>
+                  </Button>
                 </LandedWithoutAnswer>
               </div>
             ) : null}
             {duplicateEpic && newEpic ? (
               <div role="alert" className={textSecondaryOnCanvas} {...HAND_OFF_CONTAINER}>
                 <p>{duplicateEpic.message}</p>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() =>
-                    void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
-                  }
-                >
-                  Create anyway
-                </button>
-                <button type="button" onClick={() => setDuplicateEpic(undefined)}>
-                  Cancel new epic
-                </button>
+                <div className="flex flex-wrap items-center gap-x-3 xl:any-pointer-coarse:min-h-11">
+                  <Button
+                    onClick={() =>
+                      void newEpic(duplicateEpic.keys, { force: true, title: duplicateEpic.title })
+                    }
+                    pending={busy}
+                    variant="link"
+                  >
+                    Create anyway
+                  </Button>
+                  <Button onClick={() => setDuplicateEpic(undefined)} variant="link">
+                    Cancel new epic
+                  </Button>
+                </div>
               </div>
             ) : null}
           </div>

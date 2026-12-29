@@ -11,6 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -231,16 +232,16 @@ const BoardColumnView = memo(function BoardColumnView({
         </SortableContext>
       )}
       {read.hasMore ? (
-        // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
-        <button
-          // biome-ignore lint/plugin/literal-style: a rounded-xl corner outside the scale; the shared design's migration replaces it
-          className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
-          data-board-next
-          {...more.props}
-          type="button"
-        >
-          {more.label}
-        </button>
+        <div className="mt-3 grid">
+          <Button
+            data-board-next
+            onClick={more.props.onClick}
+            pending={more.out}
+            ref={more.props.ref}
+          >
+            {more.label}
+          </Button>
+        </div>
       ) : null}
     </section>
   );

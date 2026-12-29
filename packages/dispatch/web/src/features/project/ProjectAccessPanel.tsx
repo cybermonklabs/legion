@@ -1,3 +1,4 @@
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 import { ApiError, api, apiErrorMessage } from "../../api/client";
@@ -11,7 +12,7 @@ import {
   focusNoScroll,
   useFocusLossOwner,
 } from "../../components/focus-place";
-import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
+import { heldField, heldPress } from "../../components/held-press";
 import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
@@ -19,8 +20,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
-  secondaryButtonCompact,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -60,21 +59,20 @@ function EmailForm({
         if (!held && address !== "") onSubmit(address);
       }}
     >
-      <label className={`grid min-w-0 flex-1 basis-48 gap-1 text-sm ${textSecondaryOnCanvas}`}>
-        {label}
-        <input
-          className={`min-h-11 w-full rounded-md px-3 py-2 md:min-h-9 ${inputClasses(false)}`}
-          {...heldField(held)}
-          onChange={(event) => onChange(event.target.value)}
-          required
-          type="email"
-          value={email}
-        />
-      </label>
-      {/* biome-ignore lint/plugin/native-control: main's native control; the design Button takes no className, so it cannot draw this control unchanged */}
-      <button className={secondaryButtonCompact} type="submit" {...heldOrDisabled(held, false)}>
+      <div className="min-w-0 flex-1 basis-48">
+        <Field label={label}>
+          <Input
+            {...heldField(held)}
+            onChange={(event) => onChange(event.target.value)}
+            required
+            type="email"
+            value={email}
+          />
+        </Field>
+      </div>
+      <Button pending={held} type="submit" variant="secondary-compact">
         {action}
-      </button>
+      </Button>
     </form>
   );
 }
@@ -263,19 +261,17 @@ export function ProjectAccessPanel({
                   ) : null}
                 </div>
                 {canEdit ? (
-                  <button
+                  <Button
                     aria-label={`Remove ${email}`}
-                    className={secondaryButtonCompact}
-                    aria-disabled={change.isPending || undefined}
                     onClick={(event) => {
-                      if (change.isPending) return;
                       armAcceptedPress(event.currentTarget);
                       submit({ kind: "remove-person", email });
                     }}
-                    type="button"
+                    pending={change.isPending}
+                    variant="secondary-compact"
                   >
                     Remove
-                  </button>
+                  </Button>
                 ) : null}
               </li>
             ))}

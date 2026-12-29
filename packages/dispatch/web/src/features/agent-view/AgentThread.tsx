@@ -32,6 +32,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useImperativeHandle,
   useMemo,
   useRef,
   useState,
@@ -102,6 +103,8 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT, WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { ActivityPills } from "./ActivityPills";
+import type { Activity } from "./activity";
 import { BackgroundResult } from "./BackgroundResult";
 import { AGENT_EVENT_PART, type AgentEventData } from "./conversation";
 import { readDispatchMarks, turnKey } from "./dispatch-marks";
@@ -112,7 +115,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { BOX_WITH_KEYBOARD } from "./use-keyboard-overlay";
-import { useLiveFollow } from "./use-live-follow";
+import { type LineHold, useLiveFollow } from "./use-live-follow";
 import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
@@ -931,6 +934,8 @@ export interface StopPresentation {
 }
 
 export function AgentThread({
+  activity,
+  activityShown = false,
   commands,
   composer,
   contentIds,
@@ -943,6 +948,7 @@ export function AgentThread({
   held,
   historyPages,
   initialPlace,
+  lineHold,
   modes,
   notice,
   onPickMode,
@@ -959,6 +965,8 @@ export function AgentThread({
   storedPending,
   submittedAt,
 }: {
+  activity?: Activity | undefined;
+  activityShown?: boolean;
   commands: readonly AgentStreamCommand[] | undefined;
   composer: ThreadComposerRuntime;
   contentIds: readonly string[];
@@ -971,6 +979,7 @@ export function AgentThread({
   held: boolean;
   historyPages?: number | undefined;
   initialPlace: LivePlace | null;
+  lineHold?: Ref<LineHold> | undefined;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -1003,6 +1012,7 @@ export function AgentThread({
     storedPending,
     viewport,
   });
+  useImperativeHandle(lineHold, () => follow.holdLine, [follow.holdLine]);
   useEffect(() => {
     if (showRest !== undefined) startTransition(showRest);
   }, [showRest]);
@@ -1154,6 +1164,16 @@ export function AgentThread({
           )}
         </div>
       </ErrorBoundary>
+      {activity === undefined ? null : (
+        <ErrorBoundary region="the to-do list and subagents" resetKey={resetKey}>
+          <ActivityPills
+            key={sessionId}
+            paneShown={activityShown}
+            plan={activity.plan}
+            subagents={activity.subagents}
+          />
+        </ErrorBoundary>
+      )}
       {}
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
         <ComposerPrimitive.Root
