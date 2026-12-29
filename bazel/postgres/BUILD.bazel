@@ -269,6 +269,23 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
+postgres_snapshot(
+    name = "search_nearest_corpus_snapshot",
+    testonly = True,
+    builder = "//packages/envoy/internal/dispatch/api/searchcorpus/cmd/buildnearestcorpus",
+    # PostgreSQL assigns random artifact-version IDs in a column default.
+    check = False,
+    stepped_clock = True,
+)
+
+postgres_server(
+    name = "server_search_nearest_corpus",
+    # The parallel subtests each clone the corpus into their own database.
+    shm_mib = 1536,
+    snapshot = ":search_nearest_corpus_snapshot",
+    visibility = ["//visibility:public"],
+)
+
 postgres_server(
     name = "server17",
     args = [

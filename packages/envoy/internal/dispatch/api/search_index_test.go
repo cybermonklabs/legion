@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -177,29 +178,15 @@ func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database 
 
 func setEmbeddingsTriggers(t testing.TB, ctx context.Context, database *store.Store, action string, triggers ...string) {
 	t.Helper()
-	actions := make([]string, len(triggers))
-	for at, trigger := range triggers {
-		actions[at] = action + " trigger " + trigger
-	}
-	if _, err := database.Pool.Exec(ctx, "alter table public.embeddings "+strings.Join(actions, ", ")); err != nil {
-		t.Fatalf("%s the triggers %s of embeddings: %v", action, strings.Join(triggers, ", "), err)
+	if err := searchcorpus.SetEmbeddingsTriggers(ctx, database, action, triggers...); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func fillMeaningVectors(t testing.TB, ctx context.Context, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill
-		set kind = '', id = '', done = false, paused = false, requires_backup = false, backup_ref = null`); err != nil {
-		t.Fatalf("start the fill of meaning_vectors from the first row of embeddings: %v", err)
-	}
-	for {
-		batch, err := database.FillMeaningVectorsBatch(ctx)
-		if err != nil {
-			t.Fatalf("fill meaning_vectors: %v", err)
-		}
-		if batch.Done {
-			return
-		}
+	if err := searchcorpus.FillMeaningVectors(ctx, database); err != nil {
+		t.Fatal(err)
 	}
 }
 

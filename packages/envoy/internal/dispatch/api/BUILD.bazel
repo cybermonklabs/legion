@@ -201,6 +201,7 @@ _TEST_MEMBERSHIP = {
         "issue_list_totals",
         "listing_blocks",
         "long_queue",
+        "nearest_snapshot",
         "norace",
         "on_request",
         "pg_stat",
@@ -280,6 +281,7 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_scale"] +
             _TEST_MEMBERSHIP["issue_list_stream"] +
             _TEST_MEMBERSHIP["listing_blocks"] +
+            _TEST_MEMBERSHIP["nearest_snapshot"] +
             _TEST_MEMBERSHIP["on_request"] +
             _TEST_MEMBERSHIP["phrase_bound"] +
             _TEST_MEMBERSHIP["reads_rest_on"] +
@@ -1079,6 +1081,27 @@ go_test_part(
     services = ["postgres_pg_stat"],
     shared = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+go_test_part(
+    name = "api_nearest_snapshot_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["nearest_snapshot"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    env = _API_ENV,
+    services = ["postgres_nearest_corpus"],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:2200",
+    ],
 )
 
 # The phrase case clones its corpus (searchcorpus.PhraseFilled) from the archive
