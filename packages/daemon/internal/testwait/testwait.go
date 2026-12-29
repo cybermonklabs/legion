@@ -16,7 +16,7 @@ const Poll = pace
 
 const marginCeiling = 30 * time.Second
 
-var marginFlag = flag.Duration("testwait.margin", 0, "how long before the test binary's deadline a wait gives up, in place of testwait.Margin's 30 s")
+var marginFlag = flag.Duration("testwait.margin", 0, "how long before the test binary's deadline a wait gives up, at most a quarter of -test.timeout, in place of testwait.Margin's 30 s")
 
 // Margin is what a wait leaves its test before the test binary's deadline to fail in and run its
 // cleanups: 30 s (or -testwait.margin, where above 0), or a quarter of the binary's -test.timeout

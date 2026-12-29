@@ -43,7 +43,7 @@ var controls = []control{
 
 const staleReportDelay = 20 * time.Millisecond
 
-var suiteChild = flag.Bool("runtimetest.child", false, "run the runtime suite lifecycle in this process; Run and Control set it on the child process they start")
+var suiteChild = flag.Bool("runtimetest.child", false, "run the runtime suite lifecycle in this process; runChild sets it on the child process it starts")
 
 const controlMargin = 5 * time.Second
 
@@ -73,7 +73,7 @@ func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 		name[i] = "^" + regexp.QuoteMeta(part) + "$"
 	}
 	ctx, timeout := controlRun(t)
-	args := append([]string{"-test.run=" + strings.Join(name, "/"), timeout, "-testwait.margin=" + childMargin.String()}, flags...)
+	args := append([]string{"-test.run=" + strings.Join(name, "/"), timeout, "-testwait.margin=" + childMargin.String(), "-runtimetest.child"}, flags...)
 	began := time.Now()
 	out, err := exec.CommandContext(ctx, bin, args...).CombinedOutput()
 	t.Logf("child %s ran %.3fs", strings.Join(args, " "), time.Since(began).Seconds())
@@ -82,10 +82,11 @@ func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 
 func checkSuiteControl(t *testing.T, c control) {
 	t.Helper()
-	out, err := runChild(t, string(c.backend), "-runtimetest.child")
+	out, err := runChild(t, string(c.backend))
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), c.want) {
-		t.Fatalf("runtime suite control %s: want failure %q, got %v\n%s", c.fault, c.want, err, out)
+	lifecycleFailed := "--- FAIL: " + t.Name() + "/" + string(c.backend) + " ("
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), lifecycleFailed) || !strings.Contains(string(out), c.want) {
+		t.Fatalf("runtime suite control %s: want the lifecycle in the child process to fail with %q, got %v\n%s", c.fault, c.want, err, out)
 	}
 	t.Logf("runtime suite control %s failed at the intended assertion:\n%s", c.fault, out)
 }

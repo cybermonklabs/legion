@@ -34,7 +34,7 @@ type Fixture struct {
 // top-level test of its own, and give the Bazel target a shard for each such test, so that each
 // has a deadline that no other test shares: under Bazel, a test process that runs a second suite
 // test fails it. The lifecycle runs in a child process of this test binary, as a control's does,
-// so that its waits keep childMargin before its deadline, not testwait.Margin.
+// so that its waits keep childMargin before its deadline, not testwait.Margin's 30 s.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backend runtime.Backend) {
 	t.Helper()
 	aloneInProcess(t)
@@ -42,7 +42,7 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, backen
 		lifecycle(t, factory(t, backend), backend, nil)
 		return
 	}
-	out, err := runChild(t, "", "-runtimetest.child", "-test.v")
+	out, err := runChild(t, "", "-test.v")
 	if err != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" (") {
 		t.Fatalf("runtime suite %s in a child process: want a pass of %s, got %v\n%s", backend, t.Name(), err, out)
 	}
