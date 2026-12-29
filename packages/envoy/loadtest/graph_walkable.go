@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -558,20 +559,23 @@ const (
 	graphWaitStalled     = "stalled"
 	graphWaitStallLog    = "stall-log"
 	graphWaitUnknownKind = "unknown-kind"
+	graphWaitUnmeasured  = "unmeasured"
 )
 
 const (
-	graphWaitLateStatus      = 3
-	graphWalkableFaultStatus = 4
+	graphWaitLateStatus           = 3
+	graphWalkableFaultStatus      = 4
+	graphWalkableUnmeasuredStatus = 5
 )
 
 type graphWaitOptions struct {
-	bounds     map[string]meaningBound
-	interval   time.Duration
-	timeout    time.Duration
-	deadline   time.Time
-	stallLog   string
-	stallAfter time.Duration
+	bounds        map[string]meaningBound
+	interval      time.Duration
+	timeout       time.Duration
+	deadline      time.Time
+	stallLog      string
+	stallAfter    time.Duration
+	imageMigrated bool
 }
 
 func waitForLargeGraphs(ctx context.Context, read func(context.Context) (meaningGraphsReading, error), opt graphWaitOptions, lg *log.Logger) graphWalkableOut {
@@ -607,6 +611,10 @@ func waitForLargeGraphs(ctx context.Context, read func(context.Context) (meaning
 		}
 		out.meaningGraphsReading = r
 		out.Series = append(out.Series, graphWalkableStepOf(r))
+		if opt.imageMigrated && r.Unmeasured == "not measured: this server keeps no such record" {
+			out.GaveUp = graphWaitUnmeasured
+			return out
+		}
 		if unknownErr := unknownMeaningGraphs(r); unknownErr != nil {
 			out.GaveUp = graphWaitUnknownKind
 			return out
@@ -704,6 +712,9 @@ func coldReadRate(graphs []meaningGraph, seconds float64) (*int64, *float64) {
 }
 
 func graphWaitRefusal(out graphWalkableOut, opt graphWaitOptions) error {
+	if out.GaveUp == graphWaitUnmeasured {
+		return exitStatusError{graphWalkableUnmeasuredStatus, errors.New(out.Unmeasured)}
+	}
 	if out.GaveUp == graphWaitStallLog {
 		return exitStatusError{graphWalkableFaultStatus, fmt.Errorf("-stall-log %s cannot be read, so the wait cannot tell a prewarm that stalled, at reading %d: %s", opt.stallLog, out.Readings, out.StallLogError)}
 	}
@@ -755,6 +766,7 @@ func runGraphWalkable(args []string) error {
 	bounds := meaningBoundsFlag{}
 	fs.Var(bounds, "bound", "a kind's exact-read bound, KIND>N (large above N copies) or KIND>=N (large at N or more), repeated or comma-separated, one for each kind the catalog holds, as loadgen meaning-bounds prints them from the server's build (no default)")
 	graphKindsFile := fs.String("graph-kinds", "", "loadgen meaning-bounds -out's JSON record of each kind's key, column, predicate and bound, used to match catalog HNSW indexes to kinds (required)")
+	copyMeta := fs.String("copy-meta", "", "the reused copy.json; its image_migrated record selects live-schema compatibility, without a version flag")
 	wait := fs.Bool("wait", false, "read every -interval until each large graph is walkable, then write the last reading with no_large_graph, walkable_at, seconds_from_start and readings; give up at the first of -timeout, -deadline and -stall-after, at least one of which it needs")
 	timeout := fs.Duration("timeout", 0, "with -wait, how long to read before giving up, gave_up timeout and exit 1; 0 sets no such bound")
 	interval := fs.Duration("interval", 5*time.Second, "with -wait, how long between two readings")
@@ -834,6 +846,7 @@ The file's fields:
   ("timeout", "late", "stalled", "stall-log", "unknown-kind" or "signal") and, for "stall-log",
   stall_log_error. The large graphs still cold are the last reading's graphs entries that are
   large and not walkable.`)
+		_, _ = fmt.Fprintln(fs.Output(), "With -copy-meta naming an image-migrated copy, absent residency ends the wait at its first reading with gave_up unmeasured and exit 5: not measured: this server keeps no such record. It never records such a graph warm.")
 		fs.PrintDefaults()
 	}
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -888,6 +901,20 @@ The file's fields:
 	if err != nil {
 		return err
 	}
+	imageMigrated := false
+	if *copyMeta != "" {
+		raw, err := readCopyMeta(*copyMeta)
+		if err != nil {
+			return err
+		}
+		var copy struct {
+			ImageMigrated bool `json:"image_migrated"`
+		}
+		if err := json.Unmarshal(raw, &copy); err != nil {
+			return fmt.Errorf("-copy-meta: %w", err)
+		}
+		imageMigrated = copy.ImageMigrated
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -899,7 +926,11 @@ The file's fields:
 			return meaningGraphsReading{}, err
 		}
 		defer db.close()
-		return db.meaningGraphs(ctx, kinds)
+		r, err := db.meaningGraphs(ctx, kinds)
+		if imageMigrated && strings.HasPrefix(r.Unmeasured, "the database holds no public.meaning_vectors_residency and public.meaning_vectors_residency_epochs") {
+			r.Unmeasured = "not measured: this server keeps no such record"
+		}
+		return r, err
 	}
 	lg := newLogger("graph-walkable")
 	if !*wait {
@@ -917,7 +948,7 @@ The file's fields:
 		lg.Printf("wrote %s: all_large_walkable %t, all_valid_resident %t", *out, r.AllLargeWalkable, r.AllValidResident)
 		return nil
 	}
-	opt := graphWaitOptions{bounds: bounds, interval: *interval, timeout: *timeout, deadline: deadlineAt, stallLog: *stallLog, stallAfter: *stallAfter}
+	opt := graphWaitOptions{bounds: bounds, interval: *interval, timeout: *timeout, deadline: deadlineAt, stallLog: *stallLog, stallAfter: *stallAfter, imageMigrated: imageMigrated}
 	f := waitForLargeGraphs(ctx, read, opt, lg)
 	if f.refusal != nil {
 		return exitStatusError{graphWalkableFaultStatus, f.refusal}
