@@ -1,5 +1,7 @@
 package main
 
+const testersChange = "a string of cmd/dispatch/main.go"
+
 func main() {
 	runDispatch(prepareStartup())
 }
