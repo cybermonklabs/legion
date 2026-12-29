@@ -797,7 +797,8 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		if ctx.Err() != nil {
 			for len(inflight) > 0 {
-				settle(0, ctx.Err())
+				send := inflight[0].sends[inflight[0].next]
+				settle(0, awaitForward(ctx, send.dest.forward, send.answer))
 			}
 			break
 		}

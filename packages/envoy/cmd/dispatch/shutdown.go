@@ -20,23 +20,32 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
-	timer := clk.NewTimer(natsExitCloseBound)
-	defer timer.Stop()
-	closed := make(chan struct{})
-	go func() {
-		closeClient()
-		close(closed)
-	}()
-	select {
-	case <-closed:
-	case <-timer.C():
+type natsExitClient struct {
+	name  string
+	close func()
+}
+
+func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
+	bound, cancel := clk.WithTimeout(context.Background(), natsExitCloseBound)
+	defer cancel()
+	closed := make([]chan struct{}, len(clients))
+	for i, client := range clients {
+		closed[i] = make(chan struct{})
+		go func() {
+			client.close()
+			close(closed[i])
+		}()
+	}
+	for i, client := range clients {
 		select {
-		case <-closed:
-			return
-		default:
+		case <-closed[i]:
+		case <-bound.Done():
+			select {
+			case <-closed[i]:
+			default:
+				slog.Warn("dispatch: NATS close timed out at exit", "client", client.name, "bound", natsExitCloseBound)
+			}
 		}
-		slog.Warn("dispatch: NATS close timed out at exit", "client", client, "bound", natsExitCloseBound)
 	}
 }
 
