@@ -211,11 +211,6 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
 	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
-		answers.Total = first.Total
-	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

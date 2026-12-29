@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -59,6 +60,7 @@ func (c *Client) HandoverSuccessors(ctx context.Context, previous string) ([]str
 		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 		})
+		eventline.APIError("Client.HandoverSuccessors", "STREAM.INFO", err)
 		if err != nil {
 			return nil, fmt.Errorf("bus: read %s's handover records of %s: %w", Stream, previous, err)
 		}
@@ -127,13 +129,23 @@ func (c *Client) heldTakeoverClaim(ctx context.Context, subject string, record T
 	return held.Role == record.Role && held.Previous == record.Previous && held.ClaimedAt == record.ClaimedAt
 }
 
+const handoverRecordWriter = "handover_record"
+
+// WriteHandoverRecord stores record on subject while the subject is empty, through the guard of a
+// write that expects its subject empty (CreateIfAbsent). A subject that already holds a record
+// answers nil, since the handover it records stands. Every other answer of the guard is an error,
+// so the caller answers unavailable; a subject the stream's leader lists but cannot read is among
+// them, and sends no write. A write whose acknowledgement was lost answers nil once the stream's
+// leader holds a record on subject.
 func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record TakeoverRecord) error {
 	data, err := takeoverBody(subject, record)
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(0))
-	if err == nil || IsCASConflict(err) {
+	_, err = CreateIfAbsent(ctx, c.subjectGuard, Stream, subject, handoverRecordWriter, func(ctx context.Context, expected uint64) (StoredAck, error) {
+		return c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(expected))
+	})
+	if err == nil || errors.Is(err, ErrSubjectExists) {
 		return nil
 	}
 	if errors.Is(err, ErrUnacknowledged) {
@@ -177,6 +189,7 @@ func (c *Client) TakeoverRecords(ctx context.Context, role string) ([]StoredTake
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
 	})
+	eventline.APIError("Client.TakeoverRecords", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("bus: read %s's takeover records: %w", Stream, err)
 	}
