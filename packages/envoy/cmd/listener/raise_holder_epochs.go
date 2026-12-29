@@ -82,14 +82,21 @@ func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 
 func raiseHolderEpochsDialOptions(cfg config.Service) ([]bus.ConnectOption, error) {
 	options := append(listenerBuildDialOptions(), bus.WithName("envoy-"+raiseHolderEpochsCommand))
-	if len(cfg.EdgeProjects) == 0 {
+	switch {
+	case len(cfg.EdgeProjects) != 0:
+		edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
+		if err != nil {
+			return nil, err
+		}
+		return append(options, edge.connectOptions()...), nil
+	case cfg.HostListener:
 		return options, nil
 	}
-	edge, err := newEdgeGrant(cfg.MachineID, cfg.EdgeProjects, metrics.New())
+	replies, err := storeReplies(cfg.MachineID, bucketStream(bus.RoleClaimBucket))
 	if err != nil {
 		return nil, err
 	}
-	return append(options, edge.connectOptions()...), nil
+	return append(options, replies...), nil
 }
 
 func raiseHolderEpochs(ctx context.Context, registry *store.Registry, out, stderr io.Writer) int {
