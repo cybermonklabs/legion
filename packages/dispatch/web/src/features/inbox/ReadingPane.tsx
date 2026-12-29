@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -31,6 +32,7 @@ import { ApprovalDocumentFloor } from "./ApprovalDocumentFloor";
 import {
   ApprovalRequestReview,
   HeldApprove,
+  RequestAwaits,
   RequestDocumentList,
   useRequestDocuments,
 } from "./ApprovalRequestReview";
@@ -47,6 +49,7 @@ import {
 } from "./PaneDocument";
 import { holdSection, type SectionHold } from "./pane-placement";
 import { ApprovalLines, askPagePath } from "./ReadingPaneHead";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isUnassigned } from "./sections";
 import { ThreadPane } from "./ThreadPane";
 
@@ -259,6 +262,7 @@ function ApprovalBody({
   const hold = useRef<SectionHold | undefined>(undefined);
   const settled = useSettledOnDocument(artifactId);
   const approvedVersion = approval.approved?.version;
+  const onPhone = useContext(ReadingViewSlotsContext) !== null;
 
   const user = useQuery(whoAmIQuery()).data;
   const artifactQuery = useQuery({ ...artifactQueryOptions(artifactId), enabled: settled });
@@ -386,6 +390,11 @@ function ApprovalBody({
           failed ? undefined : (
             <div data-inbox-approval-content="">
               <ApprovalDocumentFloor per={ask.id} settled={drawn}>
+                {onPhone && documents.length > 1 ? (
+                  <div className="mb-3 flex flex-wrap empty:hidden">
+                    <RequestAwaits documents={documents} />
+                  </div>
+                ) : null}
                 {opening ? (
                   <div className="min-h-[calc(24rem+3.5rem)]">
                     <LoadingSkeleton label={`Opening ${approval.name}`} />

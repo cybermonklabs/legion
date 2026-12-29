@@ -957,6 +957,14 @@ function expectNoApprovalState(container: HTMLElement): void {
   expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
+function expectWaitingState(item: HTMLElement, label: string, readOut = label): void {
+  const pill = within(item).getByText(label);
+  expect(pill).toHaveAttribute("data-request-awaits");
+  expect(pill).toHaveAttribute("title", readOut);
+  expect(pill.textContent).toBe(readOut);
+  expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+}
+
 function expectUnknownSecondDocument(menu: HTMLElement): void {
   const list = within(menu).getByRole("list", { name: "Documents of this request" });
   expect(
@@ -1204,7 +1212,7 @@ test("on a phone the card lists the second document with no state, and holds App
         "verification.md v2 · Awaiting approval",
       ])
     );
-    expectNoApprovalState(item);
+    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
@@ -1230,7 +1238,7 @@ test("on a phone the card lists the waiting lead document as awaiting approval w
       "spec.md v4 · Awaiting approval",
       "verification.md v2",
     ]);
-    expectNoApprovalState(item);
+    expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
   } finally {
@@ -1260,7 +1268,7 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
       documents.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeGreaterThan(0);
     expect(item).not.toHaveTextContent("Approved");
-    expectNoApprovalState(item);
+    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
   } finally {
@@ -1283,7 +1291,7 @@ test("on a phone the card lists each document that waits as awaiting approval", 
         "verification.md v2 · Awaiting approval",
       ])
     );
-    expectNoApprovalState(approvalItem());
+    expectWaitingState(approvalItem(), "2 await you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
@@ -1370,6 +1378,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
     const pane = screen.getByTestId("inbox-pane");
     const states = ["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"];
     await waitFor(() => expect(requestDocumentLines()).toEqual(states));
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
     await userEvent.setup().click(within(pane).getByRole("button", { name: "Approve" }));
@@ -1390,7 +1399,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expect(requestDocumentLines()).toEqual(states);
-    expectNoApprovalState(approvalItem());
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
   } finally {
