@@ -17,6 +17,8 @@ func CountedArgumentBytesForTest(arg any) int {
 
 func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline = d }
 
+func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
+
 func RetiredIndexRebuildsForTest() []string {
 	statements := make([]string, len(retiredIndexes))
 	for i, index := range retiredIndexes {

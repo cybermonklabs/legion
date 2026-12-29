@@ -110,18 +110,30 @@ type LeaderEntry struct {
 func (e LeaderEntry) WrittenByServer() bool { return e.Kind == LeaderServerWritten }
 
 func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry, error) {
-	newest, err := kv.NewestFromLeader(ctx, key)
+	return leaderReadOf(kv.NewestFromLeader(ctx, key))
+}
+
+// ReadRevisionFromLeader reads key's message at revision from the stream's leader
+// (GetRevisionFromLeader) and classifies it as ReadFromLeader classifies the newest: a message the
+// server wrote is LeaderServerWritten, never a value. A revision the leader answers for no record
+// of key, a marker among them, is LeaderAbsent, since GetRevisionFromLeader answers those as the
+// key being absent.
+func (kv KeyValue) ReadRevisionFromLeader(ctx context.Context, key string, revision uint64) (LeaderEntry, error) {
+	return leaderReadOf(kv.GetRevisionFromLeader(ctx, key, revision))
+}
+
+func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
 		return LeaderEntry{Kind: LeaderAbsent}, nil
 	case err != nil:
 		return LeaderEntry{}, err
 	}
-	return LeaderEntryOf(newest), nil
+	return LeaderEntryOf(entry), nil
 }
 
 // LeaderEntryOf classifies newest, a key's newest message as a read of the bucket's stream leader
-// answered it (NewestFromLeader, GetFromLeader): a delete or purge marker is LeaderMarker, a put
+// answered it (NewestFromLeader, GetFromLeader, GetRevisionFromLeader): a delete or purge marker is LeaderMarker, a put
 // the server wrote is LeaderServerWritten, and a writer's put is LeaderPut with its value, each at
 // the sequence it is stored at. An entry a direct get answered carries none of the headers that
 // tell the server's put from a writer's, so it is no entry to classify here.

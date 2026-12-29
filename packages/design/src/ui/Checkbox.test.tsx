@@ -11,6 +11,35 @@ test("a checkbox is named by its label and draws the state it is given", () => {
   expect(box.getAttribute("aria-checked")).toBe("true");
 });
 
+test("a checkbox keeps the fuller name its caller gives it beside its label", () => {
+  render(<Checkbox aria-label="Approve (new token)" label="Approve" />);
+  expect(screen.getByRole("checkbox", { name: "Approve (new token)" })).toBeDefined();
+  expect(screen.getByText("Approve").tagName).toBe("LABEL");
+});
+
+test("a checkbox with a hidden label draws the box alone, with the label as its name", () => {
+  const changes: [boolean, boolean][] = [];
+  const { container } = render(
+    <Checkbox
+      label="Select CORE-1"
+      labelHidden
+      onCheckedChange={(checked, { event }) =>
+        changes.push([checked, event instanceof MouseEvent && event.shiftKey])
+      }
+    />
+  );
+  const box = screen.getByRole("checkbox", { name: "Select CORE-1" });
+  expect(container.querySelector("label")).toBeNull();
+  expect(container.textContent).toBe("");
+  expect(box.hasAttribute("data-checkbox-alone")).toBe(true);
+  fireEvent.click(box);
+  fireEvent.click(box, { shiftKey: true });
+  expect(changes).toEqual([
+    [true, false],
+    [false, true],
+  ]);
+});
+
 test("a checkbox drawn at medium weight sets its label at 500, and one drawn plain at 400", () => {
   const { rerender } = render(<Checkbox label="Notify" weight="medium" />);
   const label = screen.getByText("Notify");
