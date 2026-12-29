@@ -109,6 +109,8 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 		couldNotTake  = "the session that held the role could not take it (`recipient_refused`)"
 		keyTaken      = "Envoy already holds another message under its id (`key_taken`)"
 		unconfirmed   = "Envoy did not confirm it, so it may have arrived (`maybe_stored`)"
+		modeEnd       = "the session that holds this role does not take this kind of message (`delivery_mode`)"
+		keyEnd        = "Envoy already holds another message under its id (`key_conflict`)"
 	)
 	for _, row := range []struct {
 		name      string
@@ -155,6 +157,16 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 			rolesend.Account{Failure: kept, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
 		{"a text that runs into a cause with no sentence before it", rolesend.Tell("", "role:planner"+forward),
 			rolesend.Account{Failure: "role:planner" + forward, Arrival: rolesend.NotDelivered, Why: "role:planner" + forward}},
+		{"a kept copy that expired", rolesend.TellKeptEnd(false, "expired"),
+			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice, Own: true}},
+		{"a kept copy whose holder does not take its delivery mode", rolesend.TellKeptEnd(false, "delivery_mode"),
+			rolesend.Account{Failure: modeEnd, Arrival: rolesend.NotDelivered, Why: modeEnd, Own: true}},
+		{"a kept copy whose id the hub holds for another message", rolesend.TellKeptEnd(false, "key_conflict"),
+			rolesend.Account{Failure: keyEnd, Arrival: rolesend.NotDelivered, Why: keyEnd, Own: true}},
+		{"a kept copy ended for a cause Dispatch does not know", rolesend.TellKeptEnd(false, "a_later_word"),
+			rolesend.Account{Failure: expiredNotice, Arrival: rolesend.NotDelivered, Why: expiredNotice, Own: true}},
+		{"a kept copy ended after a forward nobody confirmed", rolesend.TellKeptEnd(true, "delivery_mode"),
+			rolesend.Account{Failure: forward, Arrival: rolesend.MayHaveArrived, Why: "Envoy did not confirm it, so it may have arrived", Own: true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

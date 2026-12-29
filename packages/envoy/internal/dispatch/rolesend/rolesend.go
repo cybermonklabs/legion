@@ -281,6 +281,21 @@ func TellExpiry(forwardUnconfirmed bool) Account {
 	return Tell("", Words(expired))
 }
 
+func TellKeptEnd(forwardUnconfirmed bool, cause string) Account {
+	plain, known := keptEndWords[cause]
+	if forwardUnconfirmed || !known {
+		return TellExpiry(forwardUnconfirmed)
+	}
+	told := Tell("", withReason(plain, cause))
+	told.Own = true
+	return told
+}
+
+var keptEndWords = map[string]string{
+	listenerwire.KeptExpiryCauseDeliveryMode: plainWords[ForbiddenMode],
+	listenerwire.KeptExpiryCauseKeyConflict:  plainWords[keyTaken],
+}
+
 // Tell combines the Failure that was kept of the earlier tries, or none, with the text of the last one:
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the

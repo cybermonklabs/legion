@@ -477,7 +477,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil {
 		return holderWrite{}, false, err
 	}
-	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellExpiry(notice.ForwardUnconfirmed), Post: post}
+	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellKeptEnd(notice.ForwardUnconfirmed, notice.Cause), Post: post}
 	for _, one := range settled {
 		receipt := attempts.owner
 		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload

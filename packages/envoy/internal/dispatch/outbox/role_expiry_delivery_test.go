@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -351,17 +352,22 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 			forward     bool
 			cause, mode string
 			failure     string
+			why         string
 		}{
 			{"the forward may have reached the holder", true, "expired", "",
-				"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause},
-			{"the copy's hour ended", false, "expired", "", hourEndedFailure(role)},
-			{"a notice of an earlier listener names no cause", false, "", "", hourEndedFailure(role)},
+				"The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause,
+				"Envoy did not confirm it, so it may have arrived"},
+			{"the copy's hour ended", false, "expired", "", hourEndedFailure(role), "no session took it in time (`expired`)"},
+			{"a notice of an earlier listener names no cause", false, "", "", hourEndedFailure(role), "no session took it in time (`expired`)"},
 			{"the holder does not advertise the mode", false, "delivery_mode", "steer",
-				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode steer."},
+				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode steer.",
+				"the session that holds this role does not take this kind of message (`delivery_mode`)"},
 			{"the holder does not advertise a mode the notice does not name", false, "delivery_mode", "",
-				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode aside."},
+				"The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode aside.",
+				"the session that holds this role does not take this kind of message (`delivery_mode`)"},
 			{"the hub holds another role's message under the copy's id", false, "key_conflict", "",
-				"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id."},
+				"The listener deferred the message, and did not forward it to the holder of role:" + role + ": the Envoy hub already stores a message for another role under its id.",
+				"Envoy already holds another message under its id (`key_conflict`)"},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)
@@ -390,6 +396,9 @@ func TestAKeptDeliverysNoticeSaysWhetherItsForwardMayHaveReachedAHolder(t *testi
 					forward: tc.forward, cause: tc.cause, mode: tc.mode}}
 				if got := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(got, want) {
 					t.Fatalf("the recorded ends of kept deliveries are %+v, want %+v", got, want)
+				}
+				if comments := undeliveredComments(t, rig.database); len(comments) != 1 || !strings.Contains(comments[0].body, ": "+tc.why+". ") {
+					t.Fatalf("the comments about the post's end are %+v, want one that gives its end as %q", comments, tc.why)
 				}
 			})
 		}

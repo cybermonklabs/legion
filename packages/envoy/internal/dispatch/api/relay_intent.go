@@ -420,7 +420,7 @@ func keptDeliveryEnded(
 	failed := model.KeptDeliveryFailure(role, end.ForwardUnconfirmed, end.Cause, mode)
 	return keptDeliveryEnd{
 		state: model.DeliveryStateFailed, failure: &failed, expiryEnvelopeID: envelopeID,
-		undelivered: new(rolesend.TellExpiry(end.ForwardUnconfirmed)),
+		undelivered: new(rolesend.TellKeptEnd(end.ForwardUnconfirmed, end.Cause)),
 	}, nil
 }
 

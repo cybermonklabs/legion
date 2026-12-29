@@ -881,7 +881,7 @@ tells of another project's issue, such as `child.status` or a check's result, is
 the server's log has the rest.
 
 A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
-for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
+for the role and no session takes it, and when Dispatch gives it up with no final answer from
 Envoy. The comment is on the issue or the project document that the post is on. It names the post and
 the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
 Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post

@@ -20,8 +20,9 @@ body: |-
     `20261224234620_kept_expiry_envelope_messages`). The listener's expiry notice of a kept copy
     names its cause in the optional `cause` field (`expired`, `delivery_mode` with the mode in
     `mode`, or `key_conflict`), and Dispatch records it (store migration
-    `20261224234618_kept_delivery_expiry_causes`) and words the attempt's failure by it; a notice
-    with no cause reads as the end of the hour. An attempt whose copy's forward to the holder may
+    `20261224234618_kept_delivery_expiry_causes`) and words by it the attempt's failure and the
+    comment about the post that ended undelivered; a notice with no cause reads as the end of the
+    hour. An attempt whose copy's forward to the holder may
     have reached it fails with `The listener deferred the message, and its forward to the holder
     of role:<token> was not confirmed. The holder may already have the message.` The dashboard
     reads a queued attempt for a role as `Queued for <role>. No live session is its holder. The
