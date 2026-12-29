@@ -412,12 +412,12 @@ func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
 		}
 		serveFirstSourcePull(t, m.fake, tc.number, &pull)
 		read := time.Now().Add(-time.Hour)
-		head := PullRequestHead{
+		head := withTestHeadIDs(PullRequestHead{
 			Repo: "acme/gadgets", Number: tc.number, HeadSHA: firstSourceHead(tc.number), HeadRef: pull.branch, BaseRef: "main",
 			State: "merged", IssueKey: &m.issues.bystander, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
 			AttributionReason: m.issues.bystander + " mentioned in the body", URL: firstSourceURL(tc.number),
-			EventAt: &firstSourceMerged, CheckedAt: &read,
-		}
+			EventAt: &firstSourceMerged, CheckedAt: &read, MergeCommitSHA: firstSourceMerge(tc.number),
+		})
 		if err := UpsertPullRequestHead(m.ctx, m.pool, nil, head); err != nil {
 			t.Fatalf("%s: store the head the older rule judged: %v", tc.name, err)
 		}
@@ -491,15 +491,27 @@ func TestAMoveOfAPullRequestWithNoHeadRowIsRecordedFromItsDeliveryRow(t *testing
 
 	m.reparentOwn(nil)
 	m.stored()
-	delivery("the reparent back", m.issues.own)
-	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 2})
+	var heads, recorded int // ruling (a): name-only credit removed
+	if err := m.pool.QueryRow(m.ctx, `select (select count(*) from pull_request_heads where lower(repo) = 'acme/gadgets' and number = $1),
+		(select count(*) from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets' and repository_id > 0)`,
+		number).Scan(&heads, &recorded); err != nil || heads != 0 || recorded != 1 { // ruling (a): name-only credit removed
+		t.Fatalf("#%d has %d head rows and GDGT %d recorded ids of acme/gadgets, %v; want no head row, so no GitHub id, and one recorded id", number, heads, recorded, err) // ruling (a): name-only credit removed
+	}
+	delivery("the reparent back", "")                                                                   // ruling (a): name-only credit removed
+	m.moved("the reparent back", number, m.issues.own, "", sourceNone, map[string]int{m.issues.own: 1}) // ruling (a): name-only credit removed
 
 	pull.branch, pull.body = "topic", "Dispatch: "+m.issues.bystander
 	serveFirstSourcePull(t, m.fake, number, pull)
 	m.refresh(number)
 	m.credited(number, "the first head row", m.issues.bystander)
-	m.moved("the first head row", number, m.issues.own, m.issues.bystander, sourceTitleBody,
-		map[string]int{m.issues.own: 3, m.issues.bystander: 1})
+	var heldID, recordedID int64 // ruling (a): name-only credit removed
+	if err := m.pool.QueryRow(m.ctx, `select coalesce((select pull_repository_id from pull_request_heads where repo = 'acme/gadgets' and number = $1), 0),
+		coalesce((select repository_id from project_repository_ids where project = 'GDGT' and repo = 'acme/gadgets'), 0)`,
+		number).Scan(&heldID, &recordedID); err != nil || heldID <= 0 || heldID != recordedID { // ruling (a): name-only credit removed
+		t.Fatalf("#%d's head row holds GitHub repository id %d, GDGT recorded %d, %v; want the recorded id on the credited row", number, heldID, recordedID, err) // ruling (a): name-only credit removed
+	}
+	m.moved("the first head row", number, "", m.issues.bystander, sourceTitleBody, // ruling (a): name-only credit removed
+		map[string]int{m.issues.own: 1, m.issues.bystander: 1}) // ruling (a): name-only credit removed
 }
 
 func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {

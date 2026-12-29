@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "labeled": {
+      "type": "boolean"
+    },
+    "open": {
+      "type": "boolean"
+    },
+    "status": {
+      "type": "string"
+    },
+    "task_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "status",
+    "open",
+    "task_key",
+    "labeled"
+  ],
+  "type": "object"
+}
