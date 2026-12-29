@@ -1382,11 +1382,6 @@ const windowsStatementTimeout = 150 * time.Second
 
 const takeWindowSlot = `select public.search_upkeep_touch_slots(array[public.search_upkeep_slot($1, $2)])`
 
-const lockWindows = `
-	select from embeddings
-	where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
-	order by kind, id
-	for update`
 
 // queueWindows is writeWindows' locks and statements queued on a write phase's batch, for a writer
 // that decides the windows before it writes anything and sends its writes as one batch: the delete
@@ -1402,7 +1397,6 @@ func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []i
 	}
 	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
 	b.QueueLockWait(fmt.Sprintf("take the search upkeep slot of %s %s", kind, ownerKey), takeWindowSlot, kind, ownerKey)
-	b.QueueLockWait(fmt.Sprintf("lock the windows of %s %s", kind, ownerKey), lockWindows, kind, ownerKey)
 	restore := func() {}
 	if bound > 0 {
 		restore = b.QueueStatementTimeout(bound)
