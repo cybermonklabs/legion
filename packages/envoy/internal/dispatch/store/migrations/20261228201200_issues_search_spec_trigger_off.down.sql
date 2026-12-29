@@ -1,26 +1,24 @@
 -- Run this before a release that reads issues.search for its searches serves again. It gives the
--- trigger's function its work back and builds issues.search for each issue whose primary document has a
--- version from the time the function did nothing. No person has to build anything after it.
+-- trigger's function its work back and checks every issue's current primary document, updating
+-- issues.search only where its stored vector differs. No person has to build anything after it.
 --
 -- A release that carries this migration applies it again when it next runs its migrations: by its
 -- migrate command, by a maintenance command that migrates first, and at a start unless
--- DISPATCH_MIGRATE_STEP is on. A release that reads issues.search then finds no issue by a word that
--- only a later version holds, and reports no error. Once none of these can happen, look for version
--- 20261228201200 in schema_migrations: if it is there, run this file again, which also builds the
--- versions written since.
+-- DISPATCH_MIGRATE_STEP is on. A release that reads issues.search can then miss words written while
+-- the function does nothing, without reporting an error. Once none of these migration runs can
+-- happen, look for version 20261228201200 in schema_migrations: if it is there, run this file again
+-- to check the current primary documents.
 --
--- Every write of a document version waits until this file commits, so that none is written after the
--- build has read its issue and before the function works again. The file builds the words of each such
--- document once, so that wait grows with the number and the length of the documents edited since.
+-- The table lock waits for active version writers and holds back later version writes until this
+-- file commits, so none is missed between the check and the function working again. Under this
+-- lock the file checks all primary documents, including versions imported with historical
+-- created_at dates. The wait grows with the number and length of all primary documents, even
+-- those whose stored search vectors are already current.
 --
--- created_at is the start of the transaction that wrote the version, and a write that began before the
--- up file could commit after it. The hour covers such a write. Without the migration's version row,
--- every issue is built.
---
--- A writer that holds an issue's row while it waits to write a version closes a cycle with this file.
--- As a rule lock_timeout ends this file's wait first, and the file changes nothing: run it again. A
--- wait has one deadlock check, deadlock_timeout (1 s) after it began. If the writer's falls inside this
--- file's half second, PostgreSQL ends the writer's statement (40P01) and this file goes on.
+-- A writer that holds an issue's row while it waits to write a version can close a cycle with this
+-- file. lock_timeout usually ends this file's wait first, and the file changes nothing: run it again.
+-- PostgreSQL can instead detect the deadlock in the writer first and end its statement (40P01),
+-- allowing this file to continue.
 set local lock_timeout = '500ms';
 
 lock table artifact_versions in share row exclusive mode;
@@ -47,10 +45,7 @@ end $$;
 update issues i
    set search = issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))
   from artifacts a
-  cross join lateral (
-    select v.created_at from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) newest
  where a.issue_key = i.key and a.is_primary
-   and newest.created_at >= coalesce(
-         (select m.applied_at - interval '1 hour' from schema_migrations m where m.version = 20261228201200), '-infinity');
+   and i.search is distinct from issue_search_vector(i.key, i.title, issue_embedding_spec(i.key));
 
 delete from schema_migrations where version = 20261228201200;

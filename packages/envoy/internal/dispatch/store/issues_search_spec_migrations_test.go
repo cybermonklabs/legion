@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -104,12 +106,15 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 	}
 }
 
-func writeSpecVersion(t *testing.T, ctx context.Context, store *Store, key string, number int, markdown string) {
+func writeSpecVersion(t *testing.T, ctx context.Context, db interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}, key string, number int, markdown string, createdAt *time.Time) {
 	t.Helper()
-	if _, err := store.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select a.id, $2, $3, '[]' from artifacts a where a.issue_key = $1 and a.is_primary
-	`, key, number, markdown); err != nil {
+	if _, err := db.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
+		select a.id, $2, $3, '[]', coalesce($4::timestamptz, now())
+		from artifacts a where a.issue_key = $1 and a.is_primary
+	`, key, number, markdown, createdAt); err != nil {
 		t.Fatalf("write version %d of the spec of %s: %v", number, key, err)
 	}
 }
@@ -131,7 +136,7 @@ func TestANewSpecVersionDoesNotBuildItsIssuesSearchWords(t *testing.T) {
 	}
 
 	vector, queued := words()
-	writeSpecVersion(t, ctx, store, key, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.")
+	writeSpecVersion(t, ctx, store.Pool, key, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.", nil)
 	if after, afterQueued := words(); after != vector || afterQueued != queued {
 		t.Errorf("the version changed the issue's words from %s to %s and queued them %d times, want neither", vector, after, afterQueued-queued)
 	}
@@ -154,8 +159,7 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	unedited := seedIssueWithSpec(t, ctx, store, 1, "Sailing directions", "The lee shore of Gallura.\n")
 	edited := seedIssueWithSpec(t, ctx, store, 2, "Tide tables for the equinox", "Nothing of note.\n")
 	straddled := seedIssueWithSpec(t, ctx, store, 3, "Pilot book", "The roads of Porto Torres.\n")
-	execFixture(t, ctx, store, "date the versions before the migration",
-		`update artifact_versions set created_at = now() - interval '2 hours'`)
+	imported := seedIssueWithSpec(t, ctx, store, 4, "List of lights", "The mole at Alghero.\n")
 	function := func() (definition string) {
 		t.Helper()
 		if err := store.Pool.QueryRow(ctx, `select pg_get_functiondef('artifact_versions_issues_search()'::regprocedure)`).Scan(&definition); err != nil {
@@ -172,7 +176,7 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
 	off := function()
 
-	writeSpecVersion(t, ctx, store, edited, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.")
+	writeSpecVersion(t, ctx, store.Pool, edited, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.", nil)
 	if matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
 		t.Fatal("the issue has the version's words before the down file ran")
 	}
@@ -185,24 +189,21 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	}
 	uneditedRow := rowOf(unedited)
 
-	if _, err := writer.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select a.id, 2, 'Anchorage off the Tavolara light.', '[]' from artifacts a where a.issue_key = $1 and a.is_primary
-	`, straddled); err != nil {
-		t.Fatalf("write a version in the transaction that began before the migration: %v", err)
+	createdAt := time.Date(2025, time.January, 1, 0, 0, 0, 0, time.UTC)
+	writeSpecVersion(t, ctx, store.Pool, imported, 2, "Leading marks for the Asinara channel.", &createdAt)
+	if matchesIssue(t, ctx, store, imported, "Asinara") {
+		t.Fatal("the issue has the imported version's words before the down file ran")
 	}
+	writeSpecVersion(t, ctx, writer, straddled, 2, "Anchorage off the Tavolara light.", nil)
 
 	name := fmt.Sprintf("%d_issues_search_spec_trigger_off.down.sql", issuesSearchSpecTriggerOff)
-	text, err := migrationFiles.ReadFile("migrations/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
+	text := readMigrationText(t, name)
 	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatalf("connect to run %s: %v", name, err)
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	if err := runDownFile(ctx, conn, name, string(text)); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+	if err := runDownFile(ctx, conn, name, text); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 		t.Fatalf("%s beside an open write of a version answered %v, want it to give up its wait for the table", name, err)
 	}
 	if left := function(); left != off {
@@ -211,7 +212,7 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the write that began before the migration: %v", err)
 	}
-	if err := runDownFile(ctx, conn, name, string(text)); err != nil {
+	if err := runDownFile(ctx, conn, name, text); err != nil {
 		t.Fatalf("run %s: %v", name, err)
 	}
 
@@ -227,10 +228,13 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 	if !matchesIssue(t, ctx, store, straddled, "Tavolara") {
 		t.Error("the down file did not build the words of the version whose transaction began before the migration")
 	}
-	if row := rowOf(unedited); row != uneditedRow {
-		t.Errorf("the down file wrote an issue with no version since the migration: its row was %s and is %s", uneditedRow, row)
+	if !matchesIssue(t, ctx, store, imported, "Asinara") {
+		t.Error("the down file did not build the words of the version imported with an older date after the migration")
 	}
-	writeSpecVersion(t, ctx, store, edited, 3, "Soundings off the Dalmatian coast.")
+	if row := rowOf(unedited); row != uneditedRow {
+		t.Errorf("the down file wrote an issue whose search words were current: its row was %s and is %s", uneditedRow, row)
+	}
+	writeSpecVersion(t, ctx, store.Pool, edited, 3, "Soundings off the Dalmatian coast.", nil)
 	if !matchesIssue(t, ctx, store, edited, "Dalmatian") || matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
 		t.Error("a version written after the down file did not replace the issue's words")
 	}

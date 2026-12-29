@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// ageHeartbeat dates the run's last heartbeat age before this call, not before the press, so that a
-// slow press takes nothing from what a caller has left until the heartbeat lapses.
 func (rig *rewriteRig) ageHeartbeat(id string, age time.Duration) {
 	rig.t.Helper()
 	if _, err := rig.database.Pool.Exec(context.Background(), `
