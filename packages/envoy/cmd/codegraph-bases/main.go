@@ -98,10 +98,13 @@ func parse(command string, args []string, diag io.Writer) (commandOptions, error
 
 func run(ctx context.Context, args []string, out, diag io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		_, _ = fmt.Fprintln(out, "Usage: codegraph-bases {sources|prepare|gc|marks|ready|retire-index|lag|guard|publish|fetch} [options]")
+		_, _ = fmt.Fprintln(out, "Usage: codegraph-bases {sources|prepare|gc|marks|ready|retire-index|lag|guard|publish|fetch|build} [options]")
 		return nil
 	}
 	command := args[0]
+	if command == "build" {
+		return runBuild(ctx, args[1:], out, diag)
+	}
 	o, err := parse(command, args[1:], diag)
 	if err != nil {
 		return err

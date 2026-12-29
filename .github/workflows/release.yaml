@@ -1007,6 +1007,160 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
+  codegraph_builder_build:
+    needs: image_source
+    if: >-
+      always() && !cancelled() && needs.image_source.result == 'success' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    cache-mode: read
+    permissions:
+      contents: read
+    env:
+      RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
+    outputs:
+      digest: ${{ steps.archive.outputs.digest }}
+    steps:
+      - *image_checkout
+      - name: Check for the CodeGraph builder recipe
+        id: builder_recipe
+        shell: bash
+        run: |
+          if [[ -f bazel/images/codegraph_builder.bzl ]]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+          elif [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            echo 'The selected commit predates the CodeGraph builder image.'
+          else
+            echo '::error::Missing CodeGraph builder image recipe on main.'
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: &has_codegraph_builder_recipe steps.builder_recipe.outputs.present == 'true'
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .release-workflow
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /bazel/images/codegraph-builder-smoke.sh
+      - uses: ./.github/actions/setup-bazel
+        if: *has_codegraph_builder_recipe
+      - name: Archive and smoke-test the builder image
+        id: archive
+        if: *has_codegraph_builder_recipe
+        shell: bash
+        run: |
+          target=//packages/envoy/cmd/codegraph-bases:builder_image
+          bazel build --config=ci --platforms=//bazel/remote:linux_x86_64 "$target"
+          execroot=$(bazel info --config=ci execution_root)
+          layout=$(bazel cquery --config=ci --platforms=//bazel/remote:linux_x86_64 --output=files "$target")
+          layout="$execroot/$layout"
+          digest=$(jq -er '.manifests | select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$layout/index.json")
+          archive="$RUNNER_TEMP/codegraph-builder.oci.tar"
+          tar -C "$layout" --dereference --mode=u+w -cf "$archive" .
+          smoke_image="legion-codegraph-builder:smoke-$RELEASE_SHA"
+          skopeo copy "oci-archive:$archive" "docker-daemon:$smoke_image"
+          smoke=.release-workflow/bazel/images/codegraph-builder-smoke.sh
+          mask=$(mktemp "$RUNNER_TEMP/codegraph-builder-mask.XXXXXXXX")
+          chmod 644 "$mask"
+          if output=$(bash "$smoke" "$smoke_image" --mount "type=bind,src=$mask,dst=/usr/bin/zstd,readonly" 2>&1); then
+            echo '::error::The builder smoke test accepted an unusable zstd.'
+            exit 1
+          fi
+          printf '%s\n' "$output"
+          grep -Fx 'Builder cannot execute zstd.' <<< "$output"
+          bash "$smoke" "$smoke_image"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - uses: *upload_archive_action
+        if: *has_codegraph_builder_recipe
+        with:
+          name: codegraph-builder-oci
+          path: ${{ runner.temp }}/codegraph-builder.oci.tar
+          if-no-files-found: error
+          compression-level: 0
+      - *image_credential_tripwire
+
+  codegraph_builder_publish:
+    needs: codegraph_builder_build
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.codegraph_builder_build.result == 'success' && needs.codegraph_builder_build.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: release
+      deployment: false
+    cache-mode: none
+    permissions:
+      contents: read
+      packages: write
+      attestations: write
+      id-token: write
+    env:
+      DIGEST: ${{ needs.codegraph_builder_build.outputs.digest }}
+    steps:
+      - name: Check the main release source
+        id: source
+        shell: bash
+        run: |
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/release.yaml@refs/heads/main"
+          [[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
+          image="ghcr.io/$GITHUB_REPOSITORY/ci"
+          printf 'image=%s\nref=%s:codegraph-builder-sha-%s\n' "$image" "$image" "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codegraph-builder-oci
+          path: ${{ runner.temp }}/codegraph-builder-oci
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Check the existing builder commit tag
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ steps.source.outputs.ref }}
+        run: |
+          held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" "$REF" release.yaml "$DIGEST" --allow-unsigned)
+          if [ -n "$held" ]; then
+            echo 'present=true' >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$held" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Publish the builder under its source commit
+        env:
+          IMAGE: ${{ steps.source.outputs.image }}
+          REF: ${{ steps.source.outputs.ref }}
+          PRESENT: ${{ steps.existing.outputs.present }}
+        shell: bash
+        run: |
+          archive="oci-archive:$RUNNER_TEMP/codegraph-builder-oci/codegraph-builder.oci.tar"
+          raw=$(skopeo inspect --raw "$archive" | sha256sum)
+          test "sha256:${raw%% *}" = "$DIGEST"
+          if [[ $PRESENT != true ]]; then
+            skopeo copy --preserve-digests "$archive" "docker://$REF"
+          fi
+          for published_ref in "$REF" "$IMAGE@$DIGEST"; do
+            raw=$(skopeo inspect --raw "docker://$published_ref" | sha256sum)
+            test "sha256:${raw%% *}" = "$DIGEST"
+          done
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.existing.outputs.signed != 'true'
+        with:
+          subject-name: ${{ steps.source.outputs.image }}
+          subject-digest: ${{ env.DIGEST }}
+      - name: Record the attested builder digest
+        env:
+          IMAGE: ${{ steps.source.outputs.image }}
+        run: printf 'CodeGraph bases builder for %s is %s@%s.\n' "$GITHUB_SHA" "$IMAGE" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
   postgres_fixture_test:
     if: always() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.image_source.result == 'success'
     needs: image_source

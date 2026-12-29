@@ -1,0 +1,125 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// Not parallel: the Google clients read their emulator endpoints from the environment.
+func TestBuildRefusesProductionMarkerBeforeWritesAndRecordsTermination(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker, buckets string
+		reads                 int32
+		termination           bool
+	}{
+		{"production marker", `{"role":"production"}`, `{"example-east":"east-test","example-west":"west-test"}`, 1, true},
+		{"missing marker", ``, `{"example-east":"east-test","example-west":"west-test"}`, 1, true},
+		{"production target", `{"role":"test"}`, `{"example-east":"east-production","example-west":"west-test"}`, 0, false},
+		{"duplicate test target", `{"role":"test"}`, `{"example-east":"east-test","example-west":"east-test"}`, 0, false},
+		{"swapped test targets", `{"role":"test"}`, `{"example-east":"west-test","example-west":"east-test"}`, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reads, writes, identityReads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					writes.Add(1)
+					http.Error(w, "unexpected write", http.StatusForbidden)
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/computeMetadata/v1/") {
+					identityReads.Add(1)
+					w.Header().Set("Metadata-Flavor", "Google")
+					switch r.URL.Path {
+					case "/computeMetadata/v1/instance/attributes/cluster-name":
+						io.WriteString(w, "example-worker")
+					case "/computeMetadata/v1/instance/service-accounts/default/email":
+						io.WriteString(w, "worker@example.iam.gserviceaccount.com")
+					default:
+						http.NotFound(w, r)
+					}
+					return
+				}
+				if !strings.HasSuffix(r.URL.Path, "/v1/bucket-role.json") || !strings.Contains(r.URL.Path, "/east-test/") {
+					http.NotFound(w, r)
+					return
+				}
+				reads.Add(1)
+				if tc.marker == "" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("X-Goog-Generation", "7")
+				io.WriteString(w, tc.marker)
+			}))
+			defer srv.Close()
+			t.Setenv("GCE_METADATA_HOST", strings.TrimPrefix(srv.URL, "http://"))
+			t.Setenv("STORAGE_EMULATOR_HOST", srv.URL)
+			t.Setenv("POD_JOB_NAME", "marker-control")
+			t.Setenv("POD_NAMESPACE", "example-builds")
+			t.Setenv("POD_SERVICE_ACCOUNT", "example-builder")
+
+			request := `{"repo":"github.com/example/input","attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) + `"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":` + tc.buckets + `,"testBuckets":{"example-east":"east-test","example-west":"west-test"},"productionBuckets":{"example-east":"east-production","example-west":"west-production"}}`
+			termination := filepath.Join(t.TempDir(), "termination-log")
+			err := runBuildWithTerminationLog(t.Context(), []string{"list", "--request", request}, io.Discard, io.Discard, termination)
+			if err == nil || reads.Load() != tc.reads || writes.Load() != 0 || identityReads.Load() != 0 {
+				t.Fatalf("guard reads=%d writes=%d identity reads=%d error=%v", reads.Load(), writes.Load(), identityReads.Load(), err)
+			}
+			if tc.termination {
+				text, readErr := os.ReadFile(termination)
+				if readErr != nil || strings.TrimSpace(string(text)) != strings.TrimSpace(err.Error()) || !strings.Contains(string(text), "east-test") || !strings.Contains(string(text), "v1/bucket-role.json") || !strings.Contains(string(text), "decision 33") {
+					t.Fatalf("termination message = %q, %v, refusal error = %v", text, readErr, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildBucketFlagsReachTheBuilderAndCannotOverrideAnExplicitPair(t *testing.T) {
+	t.Parallel()
+	req := `{"repo":"github.com/example/input","attempt":1,"engine":{"hash":"` + strings.Repeat("1", 64) +
+		`"},"sources":{"revision":1,"sources":[]},"test":true,"buckets":{"west":"fixture-west","central":"fixture-central"}}`
+	args := []string{
+		"render", "--kind", "list", "--request", req, "--job-name", "example-list",
+		"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
+		"--service-account", "example-builder", "--chain", "fixture", "--spot-class", "fixture-spot",
+		"--test-buckets", "west=fixture-west,central=fixture-central",
+		"--production-buckets", "west=fixture-west-prod,central=fixture-central-prod",
+	}
+	var manifest, stderr bytes.Buffer
+	if err := runBuild(t.Context(), args, &manifest, &stderr); err != nil {
+		t.Fatalf("render with explicit buckets: %v (%s)", err, &stderr)
+	}
+	var job struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct{ Args []string }
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(manifest.Bytes(), &job); err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Spec.Template.Spec.Containers) != 1 {
+		t.Fatalf("job has %d containers", len(job.Spec.Template.Spec.Containers))
+	}
+	argv := job.Spec.Template.Spec.Containers[0].Args
+	want := "--test-buckets central=fixture-central,west=fixture-west --production-buckets central=fixture-central-prod,west=fixture-west-prod"
+	if len(argv) != 8 || strings.Join(argv[4:], " ") != want {
+		t.Fatalf("rendered builder args = %q", argv)
+	}
+	argv[5] = "central=fixture-central,west=unexpected-fixture"
+	err := runBuild(t.Context(), argv[1:], io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--test-buckets disagrees") {
+		t.Fatalf("runtime did not reject changed flags before client creation: %v", err)
+	}
+}

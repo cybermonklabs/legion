@@ -770,6 +770,7 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/scripts/release-plan.sh",
     ".github/scripts/release-plan-envoy-infra.sh",
     ".github/scripts/release-push.sh",
+    ".github/scripts/release-registry-image.sh",
     ".github/scripts/release-version-args.jq",
     ".github/scripts/release_workflows_test.py",
     ".github/workflows/aws-provider.yaml",
