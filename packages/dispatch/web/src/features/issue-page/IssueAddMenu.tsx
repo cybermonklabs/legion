@@ -11,7 +11,7 @@ import {
 import type { IssueDetails } from "../../api/types";
 import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
-import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
+import { pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
@@ -23,6 +23,7 @@ import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
+import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
@@ -134,18 +135,15 @@ export function IssueAddMenu({
   }
   return (
     <div className="relative flex shrink-0" ref={wrapper}>
-      <button
+      <PageButton
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={CONTROL_LABELS.add}
-        className={pageHeaderControl}
         onClick={() => setOpen((shown) => !shown)}
         ref={trigger}
-        type="button"
-        {...pageChrome}
       >
         {CONTROL_LABELS.add}
-      </button>
+      </PageButton>
       {open ? (
         <div
           aria-label={CONTROL_LABELS.add}
