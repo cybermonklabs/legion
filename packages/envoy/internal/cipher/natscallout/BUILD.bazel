@@ -28,6 +28,48 @@ CLUSTER = [
 ]
 
 # keep
+REPLICAS = [
+    "TestARefusalForNoCredentialDoesNotBlockTheNextDelivery",
+    "TestAReplicaClosedWhileReconnectingStaysOutOfTheGroup",
+    "TestAReplicaRedialsAtOnceWhenItsAdmittedConnectionDrops",
+    "TestAReplicaThatReconnectsWhileItDrainsLeavesTheGroup",
+    "TestAReplicaTheHubRefusesRedialsOnABackoffAndStaysLive",
+    "TestAnOverflowRefusalDoesNotBlockTheNextDelivery",
+    "TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires",
+    "TestOneStoppedReplicaDelaysNoConnection",
+    "TestQueuedConnectionsAreReadmittedAfterAHubRestart",
+]
+
+# keep
+DROPS = [
+    "TestABudgetSpentWaitingForASlotNamesTheWait",
+    "TestAClosingReplicaAnswersTheRequestsItHolds",
+    "TestAClosingReplicaCountsWhatNatsDroppedSinceItsLastTick",
+    "TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt",
+    "TestARefusalForAPathIsAnsweredWhileTheLogCannotBeWritten",
+    "TestARefusalForAPathIsLoggedWithItsSessionOnceAMinute",
+    "TestARefusalIsAnsweredWhileTheLogCannotBeWritten",
+    "TestARefusalStuckOnTheLogHoldsNoDecisionSlot",
+    "TestARequestDroppedPastThePendingLimitIsCounted",
+    "TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute",
+    "TestARequestPastTheWaitingBoundIsRefusedAtOnce",
+    "TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads",
+    "TestASessionIsDueALineOnceAMinute",
+    "TestAStalledLogHoldsOneWriteAndCountsTheRest",
+    "TestAStalledScrapeHoldsNoneOfTheDeployedSlots",
+    "TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent",
+    "TestCloseEndsTheHeartbeatBeforeItReturns",
+    "TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed",
+    "TestLinesThatTheLogDoesNotTakeAreBounded",
+    "TestLivezIsLiveWithNoService",
+    "TestTheBudgetCountsTheTimeARequestWaitsForASlot",
+    "TestTheDropMetricMovesWhileTheLogIsStalled",
+    "TestTheLivenessHandlerFailsWhileTheCalloutLoopIsStalled",
+    "TestTheMemoryOfRefusedSessionsIsBounded",
+    "TestTheServiceRefusesAVerifierThatUsesTheDecisionBudget",
+]
+
+# keep
 LEVEL_FOLLOW = [
     "TestLoginLevelFollowAHubWithoutALevel",
     "TestLoginLevelFollowARaiseAndALowering",
@@ -214,7 +256,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]),
@@ -779,6 +821,32 @@ go_test_part(
         "-test.run",
         anchored(CLUSTER),
         "-test.parallel=%d" % len(CLUSTER),
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_replicas_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(REPLICAS),
+        "-test.parallel=4",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_drops_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(DROPS),
+        "-test.parallel=4",
     ],
     race = "on",
 )
