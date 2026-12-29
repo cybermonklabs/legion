@@ -161,7 +161,7 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	defer func() { _ = conn.Close(ctx) }()
 	listed, err := conn.Query(ctx, `select n.nspname, c.relname
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'p') and not c.relispartition and `+dbcompare.UserSchema("n.nspname")+`
+		where c.relkind in ('r', 'p') and not c.relispartition and `+userSchema("n.nspname")+`
 			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
 		order by 1, 2`)
 	if err != nil {
