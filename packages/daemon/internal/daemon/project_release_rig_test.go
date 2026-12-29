@@ -471,6 +471,9 @@ func TestProjectReleaseLeavesAPodWhoseStopTheStoreDidNotTake(t *testing.T) {
 		},
 	}, nil, "refused")
 	refused := rig.issue("refused")
+	idleRigEventually(t, "the end of the start task's turn of "+refused.key+"'s role", func() bool {
+		return rig.api.claim(rig.token(refused)).LastTurnEnd != nil
+	})
 	rig.refuseReleaseStops(rig.token(refused))
 
 	started := rig.startRelease("10s")
