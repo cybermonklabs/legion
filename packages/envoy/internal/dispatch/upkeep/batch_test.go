@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -66,7 +67,7 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 	for _, batches := range []string{"one batch", "two batches"} {
 		t.Run(batches, func(t *testing.T) {
-			f := openFixture(t, true)
+			f := openFixture(t, false)
 			f.api(t)
 			w, _ := f.worker(t)
 			must(t, w.Activate(t.Context()))
@@ -83,9 +84,12 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 				drain(t, w, f)
 				requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
 			}
+			exec(t, f.Pool, kepttriggers.DropSQL)
 			f.title(t, issue.Key, "Original title")
 			a := queuedWrite(t, f, issue.Key)
 			a.outcome = "satisfied"
+			returnedAt := textAt(t, f, `select written_at::text from search_upkeep_marks where source = 'issue_text' and key = $1
+				order by id desc limit 1`, issue.Key)
 			f.title(t, issue.Key, "Original title")
 			f.named(t, issue)
 			drain(t, w, f)
@@ -95,6 +99,11 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			}
 			if got := textAt(t, f, `select embedded_hash from embeddings where kind = 'issue' and id = $1 and embedding is not null`, issue.Key); got != hash(original) {
 				t.Fatalf("stored vector hash = %q, want original %q", got, hash(original))
+			}
+			if n := number(t, f, `select count(*) from embeddings where kind = 'issue' and id = $1
+				and text_snapshot = $2 and content_hash = $3 and pending_since = $4::text::timestamptz`,
+				issue.Key, original, hash(original), returnedAt); n != 1 {
+				t.Fatalf("the vector's row does not hold the text that the issue went back to at %s", returnedAt)
 			}
 		})
 	}
