@@ -56,7 +56,7 @@ func (s *Postgres) clearSlotBindings(ctx context.Context, tx pgx.Tx, by clearIss
 			hold_released_at = greatest(hold_released_at,
 				coalesce(case when lease_until > (select at from unmarked_at) then lease_slot_admitted_at end,
 					(select slots.admitted_at from slots where slots.issue = outbox.issue),
-					(select at from unmarked_at))) -- the clear statement's time, so the age includes no barrier wait
+					(select at from unmarked_at) + interval '1 hour'))) -- control mutation: a late stamp
 		where issue in (select key from cleared) and `+phaseStartRow+`
 			and payload->>'needsSlot' = 'true' and payload->>'phase' = any($2)
 	)
