@@ -43,7 +43,7 @@ const NEXT_STEP: Readonly<Record<string, string>> = {
   NEGATIVE_CONTROL_REQUIRED:
     "give --negative-control: the change to the code or data that must make the check fail",
   NODE_CHANGED:
-    "the node changed since you wrote it: read the change in the issue's Tree tab, then send again with --revision set to the revision this refusal names",
+    "the node changed: read it again with `dispatch read --issue KEY --view conversation` and name its revision",
   NODE_GONE: "the node is deleted: write a new one",
   DELETE_NOT_PERMITTED:
     "a session deletes only a proposal it wrote that a person never accepted: ask a person to reject this one in the issue's Tree tab",
@@ -205,7 +205,9 @@ async function writeConversationNode(
     });
   } catch (error) {
     const step =
-      error instanceof DispatchServiceError && error.fromDispatch ? NEXT_STEP[error.code] : undefined;
+      error instanceof DispatchServiceError && error.fromDispatch
+        ? NEXT_STEP[error.code]?.replace("--issue KEY", `--issue ${issueKey}`)
+        : undefined;
     throw refusalWithCode(error, step ?? "");
   }
   const node = written.nodes.at(-1);
