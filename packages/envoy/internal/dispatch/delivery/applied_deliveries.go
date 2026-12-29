@@ -23,6 +23,15 @@ const (
 	effectGitHubAuthority = "github_authority"
 	effectMergeWindow     = "merge_window"
 	effectPushHandOff     = "push_hand_off"
+	// effectResultsReadOwed is a completed CI-results delivery whose read GitHub answered pending
+	// or failed: the delivery is handled, and the CI-results repair pass (CIResultsRepair) owes
+	// the run's read, as it owes every completed run with no recorded read. Its name keeps clear of
+	// the CI receipts' "ci_<kind>" effects.
+	effectResultsReadOwed = "results_read_owed"
+	// effectJobEvent is a job event the job intake is done with (JobIntake.receive): its run was
+	// not tracked, its run's stored jobs were final for it, or the read of the run's jobs it
+	// scheduled stored them. A repeat of it schedules no read of the run's jobs.
+	effectJobEvent = "job_event"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour
