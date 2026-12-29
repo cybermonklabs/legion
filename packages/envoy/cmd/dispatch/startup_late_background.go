@@ -57,6 +57,9 @@ func (state *startupState) startLateBackgroundLoops() {
 	if runner.recordJob(jobCommentListWarm) {
 		background.WarmCommentLists()
 	}
+	if runner.recordJob(jobHorizonObserver) {
+		background.StartHorizonObserver()
+	}
 }
 
 func (state *startupState) startEventStoreMigrations() {
