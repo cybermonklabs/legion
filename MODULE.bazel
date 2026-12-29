@@ -60,6 +60,7 @@ single_version_override(
         "//bazel/patches:rules_itest-processstate-race.patch",
         "//bazel/patches:rules_itest-hold-service-ports.patch",
         "//bazel/patches:rules_itest-service-test-binary.patch",
+        "//bazel/patches:rules_itest-share-svcinit.patch",
     ],
 )
 
@@ -488,11 +489,6 @@ change_base(
         "packages/dispatch/web/src/",
         "packages/proof-editor/src/",
     ],
-)
-
-change_base(
-    name = "dispatch_migrations_base",
-    paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
 change_base(
