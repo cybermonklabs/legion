@@ -54,7 +54,7 @@ func openControllerDeliveryService(ctx context.Context, client *bus.Client, gate
 		return nil, fmt.Errorf("read or install the controller delivery projection: %w", err)
 	}
 	return client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
-		return handleControllerDelivery(ctx, gate, operation, data)
+		return handleControllerDelivery(ctx, client, gate, operation, data)
 	})
 }
 
@@ -102,7 +102,7 @@ func readControllerDeliveryCensus(ctx context.Context, client *bus.Client) (map[
 	return holders, nil
 }
 
-func handleControllerDelivery(ctx context.Context, gate *store.ControllerDeliveryGate, operation string, data []byte) bus.ControllerDeliveryAnswer {
+func handleControllerDelivery(ctx context.Context, client *bus.Client, gate *store.ControllerDeliveryGate, operation string, data []byte) bus.ControllerDeliveryAnswer {
 	switch operation {
 	case bus.ControllerDeliveryStateOperation:
 		return answerControllerDelivery(data, func(req bus.ControllerDeliveryStateRequest) (listenerwire.ControllerDeliveryState, error) {
@@ -115,6 +115,11 @@ func handleControllerDelivery(ctx context.Context, gate *store.ControllerDeliver
 	case bus.ControllerDeliveryFinishOperation:
 		return answerControllerDelivery(data, func(req bus.ControllerDeliveryFinishRequest) (struct{}, error) {
 			return struct{}{}, gate.FinishReservation(ctx, req.Permit, req.Result)
+		})
+	case bus.ControllerDeliveryReturnArchitectOperation:
+		return answerControllerDelivery(data, func(req bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectReturnAnswer, error) {
+			err := gate.ReturnArchitectDelivery(ctx, client, req)
+			return bus.ControllerArchitectReturnAnswer{Recorded: err == nil}, err
 		})
 	case bus.ControllerDeliveryBeginClaimOperation:
 		return answerControllerDelivery(data, func(req listenerwire.ControllerClaimChange) ([]listenerwire.ControllerDeliveryReservation, error) {

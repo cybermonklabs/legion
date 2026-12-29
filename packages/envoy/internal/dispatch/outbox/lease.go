@@ -124,6 +124,8 @@ type Outbox struct {
 	// without blocking, so wakes that come while one is pending fold into it.
 	wake     chan struct{}
 	rankWake chan struct{}
+
+	architectReturnsWake chan struct{}
 	// intentWake is the one-slot wake channel of the intent pass, which runs beside the scan
 	// (signalIntents): a dispatch_delivery_intents notice, every batch that got as far as its
 	// record (publishBatch, whose doc holds what such a record frees for the pass), and a new
@@ -216,6 +218,9 @@ func New(deps Deps) *Outbox {
 		clock:       clock.Real(),
 		unsent:      newOldestUnsent(clock.Real()),
 	}
+	if deps.ControllerDeliveryGate {
+		o.architectReturnsWake = make(chan struct{}, 1)
+	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
 	}
@@ -275,10 +280,10 @@ func (o *Outbox) Publishing() bool {
 // process's own commits (the events broker, which still reaches the outbox while the LISTEN
 // connection redials), the NATS connection changing (the prompt resend of the events a lost
 // connection released), and the holder's one retry timer, armed to the earliest back-off due
-// (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
-// a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
-// passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
-// of the attempts an older build left (adoptEvery).
+// (nextRetry), which the intent pass beside it is no part of (nextIntentPass). With the controller
+// delivery gate on, the holder also scans on the expiry tick to find architects that became eligible
+// without an event wake. The expiry notices are read every keptExpiryReadEvery, and the intent pass
+// reads the attempts an older build left every adoptEvery.
 //
 // On ctx's end the holder takes no further batch. In each batch in flight it makes no further
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
@@ -352,6 +357,11 @@ func (o *Outbox) listen(ctx context.Context) {
 		},
 		OnNotify: func(channel, payload string) {
 			switch {
+			case channel == eventsChannel && payload == architectReturnsWakePayload:
+				select {
+				case o.architectReturnsWake <- struct{}{}:
+				default:
+				}
 			case channel == eventsChannel:
 				o.signal()
 			case channel == "dispatch_rank_orders":
@@ -622,8 +632,8 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 // for roles whose hour ended, and keeps each such event again or records it undelivered. A pass
 // that failed is a failed scan's back-off. Those notices arrive over NATS and wake nothing, so the
 // expiry pass also runs by itself every keptExpiryReadEvery while nothing else wakes the holder,
-// with no scan of events before it; a row its pass backed off is taken by the first pass after its
-// wait. A full read or a full claim leaves the holder due again. Both runs of the pass are bound to
+// and takes a row it backed off on the first pass after its wait. A full read or a full claim leaves
+// the holder due again. Both runs of the pass are bound to
 // the NATS connection: none starts while the client reads disconnected, one in flight ends at the
 // client's next connection event, so natsLossGrace counts a cut inside the pass from the cut, and a
 // pass that runs probeTimeout or longer, or reports a failure, probes the connection and ends as
@@ -666,6 +676,22 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				disconnected.Stop()
 				disconnected, disconnectedFor = nil, nil
 			}
+			var fullReturns, failedReturns bool
+			if o.deps.ControllerDeliveryGate && (due || expiriesDue) {
+				count, held, err := o.reopenArchitectReturns(ctx, hold)
+				switch {
+				case ctx.Err() != nil:
+					return stopping
+				case o.pastDeadline(hold) || (err == nil && !held):
+					return holdLost
+				case err != nil:
+					slog.Error("dispatch outbox: reopen returned architect copies", "instance", o.instance, "error", err)
+					due, failedReturns = true, true
+				default:
+					fullReturns = count == batchSize
+					due = due || count != 0
+				}
+			}
 			if due {
 				due = false
 				end := o.scan(ctx, hold)
@@ -685,12 +711,12 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 					return natsLost
 				}
 				fullFeeds := o.passControllerFeedCustody(ctx, hold)
-				due, expiriesDue = fullExpiries || fullFeeds, false
+				due, expiriesDue = fullExpiries || fullFeeds || fullReturns, false
 				if retryTimer != nil {
 					retryTimer.Stop()
 					retryTimer, retryDue = nil, nil
 				}
-				if wait, ok := o.nextRetry(ctx, end.failed || failedExpiries); ok {
+				if wait, ok := o.nextRetry(ctx, end.failed || failedExpiries || failedReturns); ok {
 					retryTimer = o.clock.NewTimer(wait)
 					retryDue = retryTimer.C()
 					if o.afterRetryArmed != nil {
@@ -739,6 +765,8 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			due = true
 		case <-o.wake:
 			due = true
+		case <-o.architectReturnsWake:
+			due = true
 		case <-controllerClaims.ready:
 			o.makeControllerFeedsDue(ctx, controllerClaims.take())
 			due = true
@@ -747,6 +775,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 			due = true
 		case <-expiries.C:
 			expiriesDue = true
+			due = due || o.deps.ControllerDeliveryGate
 		}
 	}
 }
@@ -988,6 +1017,10 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 	if failed {
 		return retry.BaseDelay, true
 	}
+	architectReady := architectFactReady
+	if o.deps.ControllerDeliveryGate {
+		architectReady = architectHandoverFactReady
+	}
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `
 		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
@@ -995,7 +1028,7 @@ func (o *Outbox) nextRetry(ctx context.Context, failed bool) (time.Duration, boo
 		where published_at is null
 		  and next_attempt_at is not null
 		  and (payload ->> 'pending') is distinct from 'true'
-		  and `+architectFactReady+`
+		  and `+architectReady+`
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)

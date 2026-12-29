@@ -16,8 +16,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+type edgeControllerDeliveryRequest struct {
+	bus.ControllerArchitectReturnRequest
+	Operation string `json:"operation,omitempty"`
+}
+
 func edgeControllerState(ctx context.Context, client *bus.Client, sessions *session.SessionRegistry, machine string, data []byte) bus.ControllerDeliveryAnswer {
-	var request bus.ControllerDeliveryStateRequest
+	var request edgeControllerDeliveryRequest
 	if err := json.Unmarshal(data, &request); err != nil || request.SessionID == "" {
 		return bus.ControllerDeliveryAnswer{Error: "invalid controller delivery state request"}
 	}
@@ -27,6 +32,16 @@ func edgeControllerState(ctx context.Context, client *bus.Client, sessions *sess
 	}
 	if !written || entry.SessionID != request.SessionID || bus.ListenerSpelling(entry.MachineID) != machine {
 		return bus.ControllerDeliveryAnswer{Error: "delivery state is available only to the edge that admitted this session"}
+	}
+	if request.Operation == bus.ControllerDeliveryReturnArchitectOperation && !request.Handover {
+		answer, err := client.CallControllerDelivery(ctx, request.Operation, request.ControllerArchitectReturnRequest)
+		if err != nil {
+			return bus.ControllerDeliveryAnswer{Error: err.Error()}
+		}
+		return answer
+	}
+	if request.Operation != "" || request.Handover {
+		return bus.ControllerDeliveryAnswer{Error: "invalid edge controller delivery operation"}
 	}
 	state, err := client.ControllerDeliveryState(ctx, request.SessionID)
 	if err != nil {
@@ -52,6 +67,39 @@ func readControllerDeliveryForSession(ctx context.Context, client *bus.Client, s
 	var state listenerwire.ControllerDeliveryState
 	err = json.Unmarshal(answer.Value, &state)
 	return state, err
+}
+
+func returnControllerArchitectCopy(ctx context.Context, client *bus.Client, machineID string, edge bool, request bus.ControllerArchitectReturnRequest) error {
+	if !edge {
+		answer, err := bus.ControllerDeliveryRequest[bus.ControllerArchitectReturnAnswer](ctx, client, bus.ControllerDeliveryReturnArchitectOperation, request)
+		if err != nil {
+			return err
+		}
+		if !answer.Recorded {
+			return errors.New("Dispatch did not record the returned architect copy")
+		}
+		return nil
+	}
+	machine := bus.ListenerSpelling(machineID)
+	answer, err := client.RequestControllerDeliveryRPC(ctx, bus.EdgeControllerClaimPrefix+bus.EdgeControllerStateProject+"."+machine,
+		bus.EdgeControllerClaimReplyPrefix+machine+".", edgeControllerDeliveryRequest{
+			ControllerArchitectReturnRequest: request,
+			Operation:                        bus.ControllerDeliveryReturnArchitectOperation,
+		})
+	if err != nil {
+		return err
+	}
+	if answer.Error != "" {
+		return errors.New(answer.Error)
+	}
+	var result bus.ControllerArchitectReturnAnswer
+	if err := json.Unmarshal(answer.Value, &result); err != nil {
+		return err
+	}
+	if !result.Recorded {
+		return errors.New("Dispatch did not record the returned architect copy")
+	}
+	return nil
 }
 
 func controllerDeliveryIntakeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
@@ -84,10 +132,21 @@ func controllerDeliveryIntakeHandler(d *listenerDeps, machineID string, logger *
 	}
 }
 
-func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID string, msg bus.SessionMessage) frameVerdict {
+func hasControllerDeliveryPurpose(data []byte) bool {
+	var envelope struct {
+		Purpose json.RawMessage `json:"controller_delivery"`
+	}
+	_ = json.Unmarshal(data, &envelope)
+	return len(envelope.Purpose) != 0
+}
+
+func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage) frameVerdict {
 	epoch := msg.Header.Get(bus.ControllerDeliveryEpochHeader)
-	if epoch == "" {
+	if epoch == "" && !hasControllerDeliveryPurpose(msg.Data) {
 		return framePasses()
+	}
+	if epoch == "" {
+		return frameGivesBack()
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
 	defer cancel()
@@ -98,11 +157,22 @@ func (m *sessionRelays) controllerDeliveryFrame(ctx context.Context, sessionID s
 	if !state.Controller && strconv.FormatUint(state.Epoch, 10) == epoch {
 		return framePasses()
 	}
-	if m.cfg.edge != nil {
-		return frameGivesBack()
-	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(msg.Data, &item); err != nil {
+		return frameGivesBack()
+	}
+	if item.ControllerDelivery == bus.ControllerDeliveryArchitect && msg.Subject == contracts.LegacyAgentSubject(sessionID) {
+		// Keep the source in JetStream until Dispatch records custody.
+		if err := returnControllerArchitectCopy(ctx, m.cfg.client, m.machineID, m.cfg.edge != nil, bus.ControllerArchitectReturnRequest{
+			SessionID: sessionID, StreamID: streamID, Sequence: msg.StreamSeq,
+		}); err != nil {
+			m.logger.Warn("could not return an architect notice refused at controller intake",
+				slog.String("session_id", sessionID), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
+			return frameGivesBack()
+		}
+		return frameDrops("controller_architect_returned")
+	}
+	if m.cfg.edge != nil {
 		return frameGivesBack()
 	}
 	lane, found := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)

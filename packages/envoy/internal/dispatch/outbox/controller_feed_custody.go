@@ -95,6 +95,30 @@ func observeAcceptedControllerFeeds(ctx context.Context, deps Deps, items []*bat
 	}
 }
 
+func acceptedControllerFeedForExpiry(ctx context.Context, deps Deps, eventID int64, item contracts.Envelope) (bool, error) {
+	read, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	var settled bool
+	if err := deps.Store.Pool.QueryRow(read, `
+		select exists (select 1 from outbox_controller_feeds where event_id = $1 and accepted_at is not null)
+	`, eventID).Scan(&settled); err != nil || settled {
+		return settled, err
+	}
+	lane, ok := deps.Publisher.(controllerFeedLane)
+	if !ok {
+		return false, nil
+	}
+	ids := bus.ControllerFeedReceiptIDs(item)
+	if len(ids) == 0 {
+		return false, fmt.Errorf("invalid controller feed %d in expiry replay", eventID)
+	}
+	accepted, err := bus.AcceptedControllerFeed(read, lane, ids)
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return false, nil
+	}
+	return !accepted.IsZero(), err
+}
+
 type controllerFeedDebt struct {
 	id        bus.ControllerFeedID
 	placement controllerFeedPlacement

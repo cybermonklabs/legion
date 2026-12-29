@@ -100,6 +100,11 @@ commit_pull_reads owned repositories
 component_depends project content
 component_facts project content
 components project content
+controller_delivery_claim_changes server operations
+controller_delivery_epochs server operations
+controller_delivery_memberships server operations
+controller_delivery_projection server operations
+controller_delivery_reservations server operations
 core_outage_effects project content
 core_outage_items project content
 dashboard_assets none issues
@@ -278,7 +283,10 @@ message_send_request_keys owned content
 messages link content
 near_copy_checks project content
 new_issue_settings server issues
+outbox_architect_returns owned content
+outbox_controller_feeds project content
 outbox_kept_expiry_cursor none content
+outbox_marked_role_copy_expiries owned content
 outbox_role_copy_expiries owned content
 outbox_role_undelivered_notes server content
 owner_lock_legacy_mark none issues

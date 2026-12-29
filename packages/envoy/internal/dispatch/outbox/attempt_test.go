@@ -220,6 +220,48 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
+func TestAFormerPublisherCannotSettleAReturnedArchitectFact(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	event := seedRoutedCommentReply(t, database, events.NewBroker())
+	deps := Deps{Store: database, ControllerDeliveryGate: true}
+	const returned = "notifications.agent.old_architect"
+	const retained = "notifications.dispatch.issue.T-1"
+
+	var version string
+	err := database.Pool.QueryRow(ctx, `
+		update events set published_destinations = $2 where id = $1 returning xmin::text
+	`, event.ID, []string{retained, returned}).Scan(&version)
+	if err != nil || version == "" {
+		t.Fatalf("read the original event version: %q, %v", version, err)
+	}
+	former := holding(t, deps).instance
+	current := holding(t, deps)
+	_, err = database.Pool.Exec(ctx, `
+		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject)
+		values ('stream', 6, $1, $2)
+	`, event.ID, returned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count, held, err := current.reopenArchitectReturns(ctx, unfenced{}); count != 1 || !held || err != nil {
+		t.Fatalf("reopen the returned event under the next hold: count %d, held %t, error %v", count, held, err)
+	}
+	stale := outcome{id: event.ID, rowVersion: version, state: published, reached: []string{returned}}
+	if held, err := recordBatch(ctx, deps, []outcome{stale}, former, graphWrite{}); held || err != nil {
+		t.Fatalf("write the old publisher's stored results: held %t, error %v", held, err)
+	}
+	var destinations []string
+	var unpublished bool
+	err = database.Pool.QueryRow(ctx, `
+		select published_destinations, published_at is null from events where id = $1
+	`, event.ID).Scan(&destinations, &unpublished)
+	if err != nil || !unpublished || len(destinations) != 1 || destinations[0] != retained {
+		t.Fatalf("after the late record: destinations %v, unpublished %t, error %v", destinations, unpublished, err)
+	}
+}
+
 func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event model.Event) error {
 	t.Helper()
 	raw, err := json.Marshal(event.Payload)

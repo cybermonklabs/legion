@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -32,6 +33,9 @@ type pendingEvent struct {
 	record        *recordIssue
 	asksUnfollow  bool
 	architectOnly bool
+	rowVersion    string
+
+	architectHandoverSubjects []string
 }
 
 type recordIssue struct {
@@ -51,10 +55,19 @@ type routing struct {
 }
 
 const architectFactOnly = `array['` + model.OwedIssueArchitect + `']`
-const architectFactReady = `(e.owed_keys is distinct from ` + architectFactOnly + `
-	or exists (` + selectIssueArchitect + `e.issue_key` + eligibleIssueArchitect + `))`
+const architectFactEligibility = `(e.owed_keys is distinct from ` + architectFactOnly + `
+	or exists (` + selectIssueArchitect + `e.issue_key` + eligibleIssueArchitect
+const architectFactReady = architectFactEligibility + `))`
+const architectHandoverSubjectsSQL = `select r.subject from public.outbox_architect_returns r
+	where r.event_id = e.id and r.handover and r.processed_at is not null`
+const architectHandoverFactReady = architectFactEligibility + `
+	and ('` + contracts.AgentTopicPrefix + `' || h.session) not in (` + architectHandoverSubjectsSQL + `)))`
 
-const readBatchSQL = `
+var readBatchSQL = fmt.Sprintf(readBatchTemplate, architectFactReady, "null::text[]")
+var readBatchWithArchitectHandoversSQL = fmt.Sprintf(readBatchTemplate, architectHandoverFactReady,
+	"case when e.issue_key is not null and e.notify then array("+architectHandoverSubjectsSQL+") end")
+
+const readBatchTemplate = `
 	with fresh as (
 		select id, coalesce(issue_key, artifact_id::text, project_key) as owner, next_attempt_at, ` + controllerFeedSQL + ` as feed
 		from events e
@@ -62,7 +75,7 @@ const readBatchSQL = `
 		  and (payload ->> 'pending') is distinct from 'true'
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
-		  and ` + architectFactReady + `
+		  and %[1]s
 		order by id
 		limit $1
 	), retried as (
@@ -73,7 +86,7 @@ const readBatchSQL = `
 		  and ` + inFlightOwnerSQL + ` <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
-		  and ` + architectFactReady + `
+		  and %[1]s
 		order by next_attempt_at, id
 		limit $1
 	), due as (
@@ -97,7 +110,7 @@ const readBatchSQL = `
 			  and (e.` + controllerFeedSQL + `) = o.feed
 			  and e.published_at is null
 			  and (e.payload ->> 'pending') is distinct from 'true'
-			  and ` + architectFactReady + `
+			  and %[1]s
 			order by e.id
 			limit $1
 		) w
@@ -119,9 +132,10 @@ const readBatchSQL = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, coalesce(e.owed_keys = ` + architectFactOnly + `, false)
+	       r.window_size, ri.key, ri.project_key, coalesce(e.owed_keys = ` + architectFactOnly + `, false),
+	       %[2]s, e.xmin::text
 	from ranked r
-	cross join lateral (select * from events where id = r.id limit 1) e
+	cross join lateral (select candidate.*, candidate.xmin from events candidate where candidate.id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id
 	left join issues ai on ai.key = ar.issue_key
@@ -141,7 +155,11 @@ func readBatch(ctx context.Context, deps Deps) (pending []pendingEvent, stopped,
 func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
+	query := readBatchSQL
+	if deps.ControllerDeliveryGate {
+		query = readBatchWithArchitectHandoversSQL
+	}
+	rows, err := deps.Store.Pool.Query(ctx, query, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
@@ -177,6 +195,8 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&recordKey,
 			&recordProject,
 			&item.architectOnly,
+			&item.architectHandoverSubjects,
+			&item.rowVersion,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)
 			item.failureLog = "dispatch outbox: read event"

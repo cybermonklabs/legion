@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +36,7 @@ type lookup interface {
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
-	issueArchitect(issueKey, childProject, routeSession string) (architectRoute, error)
+	issueArchitect(issueKey, childProject, routeSession string, excludedSubjects ...string) (architectRoute, error)
 	// failedMentionSessions answers the sessions a mention of the comment did not reach
 	// (loadFailedMentionSessions), which is all a comment's edit asks of its mentions: whether a
 	// session a rule would leave out was named by the comment and never reached by that mention
@@ -126,7 +127,7 @@ func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) issueArchitect(issueKey, childProject, routeSession string) (architectRoute, error) {
+func (w *wanted) issueArchitect(issueKey, childProject, routeSession string, _ ...string) (architectRoute, error) {
 	if w.architects == nil {
 		w.architects = make(map[string]struct{})
 	}
@@ -272,15 +273,24 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	return l.primaries[issueKey], nil
 }
 
-func (l *lookups) issueArchitect(issueKey, childProject, _ string) (architectRoute, error) {
+func (l *lookups) issueArchitect(issueKey, childProject, _ string, excludedSubjects ...string) (architectRoute, error) {
 	if childProject != "" && l.privateArchitectErr != nil {
 		return architectRoute{}, l.privateArchitectErr
 	}
 	route := l.architects[issueKey]
 	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
+	if slices.Contains(excludedSubjects, contracts.LegacyAgentSubject(route.session)) {
+		route.session = ""
+	}
 	_, controller := l.holders[route.session]
-	if controller || readers.outsideScope[route.session] {
+	if route.session == "" || controller || readers.outsideScope[route.session] {
 		for _, candidate := range route.alternates {
+			if slices.Contains(excludedSubjects, contracts.LegacyAgentSubject(candidate)) {
+				continue
+			}
+			if route.session == "" {
+				route.session = candidate
+			}
 			if _, controller := l.holders[candidate]; !controller && !readers.outsideScope[candidate] {
 				route.session = candidate
 				break

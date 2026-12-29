@@ -187,7 +187,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 			routeSession = session
 		}
 	}
-	route, err := look.issueArchitect(*event.IssueKey, childProject, routeSession)
+	route, err := look.issueArchitect(*event.IssueKey, childProject, routeSession, item.architectHandoverSubjects...)
 	if item.routing.route != nil && ((childProject != "" && err != nil) || route.routeOutsideScope) {
 		address := *item.routing.route
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.id == address })
@@ -197,7 +197,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	}
 	switch {
 	case route.session == "":
-		if route.managed || item.architectOnly {
+		if route.managed || item.architectOnly || len(item.architectHandoverSubjects) != 0 {
 			d.awaitingArchitect = architectVacant
 		}
 	case event.Actor.SameAs(model.Actor{Kind: "session", ID: route.session}):

@@ -20,6 +20,7 @@ issued_at: z.number().int("must be a whole number of milliseconds since 1970, fr
 expires_at: z.number().int("must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").min(-9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").max(9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").optional(),
 kept_at: z.number().int("must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").min(-9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").max(9007199254740991, "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991").optional(),
 holder_epoch: z.number().int().min(1).max(9007199254740991).optional(),
+controller_delivery: z.enum(["routine","search","architect"]).optional(),
 mention_dedupe_keys: z.record(z.string(), z.string()).optional(),
 role: z.string().regex(TEXT).optional(),
 payload_summary: z.string().regex(TEXT),

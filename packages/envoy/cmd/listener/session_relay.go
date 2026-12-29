@@ -2546,7 +2546,7 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID, streamID stri
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
 	if verdict.action == framePass {
-		verdict = m.controllerDeliveryFrame(ctx, sessionID, msg)
+		verdict = m.controllerDeliveryFrame(ctx, sessionID, streamID, msg)
 	}
 	return verdict, roleFrameResult{}
 }

@@ -26,6 +26,7 @@ EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 go_library(
     name = "outbox",
     srcs = [
+        "architect_returns.go",
         "batch.go",
         "batch_read.go",
         "controller_delivery.go",

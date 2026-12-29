@@ -4404,11 +4404,13 @@ function installDelivery(
   ): Promise<void> => {
     const session = owner.sessionID;
     const deliveryEpoch = relayed.controllerDeliveryEpoch;
-    const canHandGuardedFrame =
-      deliveryEpoch === undefined
-        ? undefined
-        : async (): Promise<boolean> => {
-            const state = relayOpen(owner)
+    const guardedDelivery =
+      deliveryEpoch !== undefined || initial.envelope?.controller_delivery !== undefined;
+    const canHandGuardedFrame = !guardedDelivery
+      ? undefined
+      : async (): Promise<boolean> => {
+          const state =
+            deliveryEpoch !== undefined && relayOpen(owner)
               ? await active?.client.controllerDeliveryState?.(session).catch((error: unknown) => {
                   logger.warn("envoy: could not verify the recipient's controller delivery epoch", {
                     session,
@@ -4418,13 +4420,19 @@ function installDelivery(
                   return undefined;
                 })
               : undefined;
-            const open = relayOpen(owner);
-            if (open && state?.epoch === deliveryEpoch && !state.controller && !state.pending)
-              return true;
-            held.release();
-            relayed.nak(open ? "claim_release" : closedRelayRefusal());
-            return false;
-          };
+          const open = relayOpen(owner);
+          if (
+            open &&
+            state !== undefined &&
+            state.epoch === deliveryEpoch &&
+            !state.controller &&
+            !state.pending
+          )
+            return true;
+          held.release();
+          relayed.nak(open ? "claim_release" : closedRelayRefusal());
+          return false;
+        };
     let rendered = initial;
     const cardSession = (): string =>
       controllerRole !== undefined || deliveryEpoch !== undefined || rendered.delivery !== undefined

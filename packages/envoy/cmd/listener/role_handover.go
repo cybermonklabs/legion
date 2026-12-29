@@ -461,6 +461,23 @@ func messageToSession(frame roleframe.Frame, subject, session string) bool {
 
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame roleframe.Frame, message bus.StoredMessage) error {
 	item := frame.Envelope()
+	if item.ControllerDelivery == bus.ControllerDeliveryArchitect {
+		streamID, err := cfg.client.StreamID(ctx)
+		if err != nil {
+			return err
+		}
+		return returnControllerArchitectCopy(ctx, cfg.client, "", false, bus.ControllerArchitectReturnRequest{
+			SessionID: previous, StreamID: streamID, Sequence: message.Sequence, Handover: true, MessageID: message.MsgID,
+		})
+	}
+	guarded := item.ControllerDelivery != ""
+	if len(message.HeaderBlock) != 0 {
+		header, err := nats.DecodeHeadersMsg(message.HeaderBlock)
+		if err != nil {
+			return fmt.Errorf("read delivery admission for handover of sequence %d: %w", message.Sequence, err)
+		}
+		guarded = guarded || header.Get(bus.ControllerDeliveryEpochHeader) != ""
+	}
 	handed := item
 	handed.Topic = contracts.LegacyAgentSubject(successor)
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
@@ -470,8 +487,14 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
 	keep.OriginDropped = originDropReport(cfg, originCopyHandover, keep.Origin)
 	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		if guarded {
+			return cfg.client.PublishAutomaticEnvelope(ctx, successor, handed.Topic, handed, msgID, keep)
+		}
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
 	})
+	if guarded && errors.Is(err, bus.ErrAutomaticDeliveryIneligible) && !errors.Is(err, bus.ErrUnacknowledged) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)
 	}

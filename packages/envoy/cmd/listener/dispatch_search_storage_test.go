@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -40,6 +43,189 @@ func TestSearchIntakeOfflinePublishStopsAtControllerClaim(t *testing.T) {
 func TestSearchIntakeRetainsAnUnconfirmedStoreAfterControllerClaim(t *testing.T) {
 	t.Parallel()
 	searchIntakeStopsAtControllerClaim(t, false, true)
+}
+
+func TestSearchIntakeHandoverChecksSuccessor(t *testing.T) {
+	t.Parallel()
+	for _, path := range []struct {
+		name       string
+		live       bool
+		wantIntent string
+	}{
+		{name: "live_listener", live: true, wantIntent: model.IntentSent},
+		{name: "offline_dispatch", wantIntent: model.IntentQueued},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			const previous, ordinary, controller = "ses_search_previous", "ses_search_ordinary", "ses_search_controller"
+			const role = "legion-test-controller"
+			const automatic, deliberate = "Automatic Search capture before handover", "A deliberately addressed message before handover"
+			var cfg listenerDeliveryHandlerConfig
+			rig := newRoleRouteRig(t, func(relays *sessionRelays) { cfg = relays.cfg })
+			reader := rig.warm.client
+			js, err := jetstream.New(reader.Conn)
+			require.NoError(t, err)
+			stream, err := js.Stream(ctx, bus.Stream)
+			require.NoError(t, err)
+			info, err := stream.Info(ctx)
+			require.NoError(t, err)
+			info.Config.AllowAtomicPublish = true
+			_, err = js.UpdateStream(ctx, info.Config)
+			require.NoError(t, err)
+
+			database := migratedDispatchDatabase(t)
+			gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+			require.NoError(t, gate.Initialize(ctx, nil))
+			serveKeptControllerDelivery(t, reader, gate)
+			registry, err := store.Open(t.Context(), reader.Conn, store.WithReplicas(1), store.WithControllerDeliveryClaims(reader))
+			require.NoError(t, err)
+			t.Cleanup(registry.StopWatch)
+			waitForRegistry(t, registry)
+			cfg.registry, cfg.controllerDeliveryGate = registry, true
+
+			if path.live {
+				startSessionStandIn(t, rig.nats, previous, nil)
+				registration := dispatchRequest(t, http.MethodPost, "/v1/interests/subscribe", map[string]any{
+					"session_id": previous, "self_subscribed": true, "topics": []string{},
+					"capabilities": []string{"aside", "btw", "steer"},
+					"delivery":     map[string]any{"consumer": true, "epoch": "search-handover"},
+				}, rigUserHeader, rigHuman)
+				response := httptest.NewRecorder()
+				subscribeHandler(rig.warm, rigMachineID, cfg.logger).ServeHTTP(response, registration)
+				require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+				require.Contains(t, response.Body.String(), `"mode":"consumer"`)
+			}
+
+			claims := roles.NewBuckets(reader, roles.Windows{})
+			token := accountTokenFile(t, rig.issuer.token(t, rigDispatchPrincipal))
+			dispatch := &dispatchRig{database: database}
+			dispatch.dispatch = roleRouteDispatchMux(t, database, rig.url, reader, func(input *dispatchapi.DepsInput) {
+				presentAccountToken(input, token)
+				input.NewIssueSession = previous
+				input.ControllerHolders = claims.ReadControllerHolders
+				input.ControllerDeliveryGate = true
+				input.ListenerTakeoverWindow = time.Nanosecond
+			})
+			issue := dispatch.issueKey(t, "Search storage before session handover")
+			testwait.Until(t, "the Search intent relay to acquire its lease", func() (string, bool) {
+				token, _, err := duty.HoldToken(ctx, database.Pool, "dispatch-outbox")
+				return token, err == nil && strings.HasPrefix(token, model.SearchIntakeRelayTokenPrefix)
+			})
+
+			send := func(t *testing.T, target, reason string, body map[string]string, from uint64) (bus.StoredMessage, roleframe.Frame) {
+				t.Helper()
+				response := dispatch.asHuman(t, http.MethodPost, target, body)
+				require.Equal(t, http.StatusCreated, response.Code, response.Body.String())
+				post := decodeRigBody[rigMessage](t, response)
+				state, envelopeID, failure := searchIntentAtRest(t, dispatch, post.ID, reason)
+				require.Equal(t, path.wantIntent, state, failure)
+				require.NotEmpty(t, envelopeID)
+				subject := contracts.LegacyAgentSubject(previous)
+				messages, err := readStoredFrom(ctx, reader, subject, from)
+				require.NoError(t, err)
+				require.Len(t, messages, 1, "the original message on %s", subject)
+				stored := messages[0]
+				require.Equal(t, subject, stored.Subject)
+				frame, err := roleframe.Read(stored.Data)
+				require.NoError(t, err)
+				item := frame.Envelope()
+				require.Equal(t, envelopeID, item.EventID)
+				require.Equal(t, body["body"], item.PayloadSummary)
+				return stored, frame
+			}
+			stored, automaticFrame := send(t, "/api/v2/issues/"+issue+"/search-intake", model.IntentReasonSearchIntake,
+				map[string]string{"session": previous, "body": automatic}, 1)
+			header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)
+			require.NoError(t, err)
+			previousState, err := reader.ControllerDeliveryState(ctx, previous)
+			require.NoError(t, err)
+			require.False(t, previousState.Controller)
+			require.False(t, previousState.Pending)
+			require.Equal(t, strconv.FormatUint(previousState.Epoch, 10), header.Get(bus.ControllerDeliveryEpochHeader))
+			if path.live {
+				consumer, err := rig.warm.consumers.consumers.Info(ctx, previous)
+				require.NoError(t, err)
+				require.Less(t, consumer.AckFloor.Stream, stored.Sequence, "the source message is still unread")
+			}
+			require.Equal(t, bus.ControllerDeliverySearch, automaticFrame.Envelope().ControllerDelivery)
+			// Exercise a handover after the broker headers have been lost. The original
+			// stored envelope still identifies this as an automatic Search offer.
+			withoutEpoch := stored
+			withoutEpoch.HeaderBlock = nil
+
+			for _, session := range []string{ordinary, controller} {
+				_, claim, err := registry.SetRole(session, rigMachineID, role, false)
+				require.NoError(t, err)
+				require.Equal(t, session, claim.HolderSessionID)
+			}
+			handover := func(t *testing.T, successor string, frame roleframe.Frame, source bus.StoredMessage) ([]bus.StoredMessage, error) {
+				t.Helper()
+				err := handOverDirectFrame(ctx, cfg, previous, successor, frame, source)
+				copies, readErr := readStoredFrom(ctx, reader, contracts.LegacyAgentSubject(successor), source.Sequence+1)
+				require.NoError(t, readErr)
+				return copies, err
+			}
+
+			t.Run("controller", func(t *testing.T) {
+				state, err := reader.ControllerDeliveryState(ctx, controller)
+				require.NoError(t, err)
+				require.True(t, state.Controller)
+				require.False(t, state.Pending)
+				copies, err := handover(t, controller, automaticFrame, withoutEpoch)
+				if len(copies) > 0 {
+					t.Fatalf("automatic Search handover stored %d copies on %s, first at sequence %d with data %s; want zero (handover error %v)",
+						len(copies), copies[0].Subject, copies[0].Sequence, copies[0].Data, err)
+				}
+				if err != nil {
+					require.ErrorIs(t, err, bus.ErrAutomaticDeliveryIneligible)
+				}
+			})
+
+			t.Run("ordinary", func(t *testing.T) {
+				state, err := reader.ControllerDeliveryState(ctx, ordinary)
+				require.NoError(t, err)
+				require.False(t, state.Controller)
+				require.False(t, state.Pending)
+				require.Greater(t, state.Epoch, previousState.Epoch, "the controller role transfer raised the ordinary successor's epoch")
+				copies, err := handover(t, ordinary, automaticFrame, withoutEpoch)
+				require.NoError(t, err)
+				require.Len(t, copies, 1)
+				copied := copies[0]
+				require.Equal(t, contracts.LegacyAgentSubject(ordinary), copied.Subject)
+				frame, err := roleframe.Read(copied.Data)
+				require.NoError(t, err)
+				item := frame.Envelope()
+				require.Equal(t, automaticFrame.Envelope().EventID, item.EventID)
+				require.Equal(t, bus.ControllerDeliverySearch, item.ControllerDelivery, "handover must preserve the source's Search purpose in the body")
+				require.Equal(t, automatic, item.PayloadSummary)
+				header, err := natsgo.DecodeHeadersMsg(copied.HeaderBlock)
+				require.NoError(t, err)
+				require.Equal(t, strconv.FormatUint(state.Epoch, 10), header.Get(bus.ControllerDeliveryEpochHeader),
+					"the copy must carry the ordinary successor's current delivery epoch")
+				intake := &sessionRelays{cfg: cfg}
+				relaid := bus.SessionMessage{
+					Subject: copied.Subject, Header: header, Data: copied.Data, StreamSeq: copied.Sequence, StoredAt: copied.Time,
+				}
+				require.Equal(t, framePasses(), intake.controllerDeliveryFrame(ctx, ordinary, "", relaid))
+				header.Del(bus.ControllerDeliveryEpochHeader)
+				require.Equal(t, frameGivesBack(), intake.controllerDeliveryFrame(ctx, ordinary, "", relaid),
+					"intake must refuse the handed-over Search body if the new epoch is lost too")
+			})
+
+			t.Run("deliberate", func(t *testing.T) {
+				manual, frame := send(t, "/api/v1/issues/"+issue+"/messages", model.IntentReasonDirect,
+					map[string]string{"target": "session:" + previous, "delivery": "aside", "body": deliberate}, stored.Sequence+1)
+				copies, err := handover(t, controller, frame, manual)
+				require.NoError(t, err)
+				require.Len(t, copies, 1)
+				require.Equal(t, contracts.LegacyAgentSubject(controller), copies[0].Subject)
+				delivered, err := roleframe.Read(copies[0].Data)
+				require.NoError(t, err)
+				require.Equal(t, frame.Envelope().EventID, delivered.Envelope().EventID)
+				require.Equal(t, deliberate, delivered.Envelope().PayloadSummary)
+			})
+		})
+	}
 }
 
 func searchIntakeStopsAtControllerClaim(t *testing.T, offline, uncertain bool) {

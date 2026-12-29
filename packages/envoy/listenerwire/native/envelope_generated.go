@@ -44,6 +44,7 @@ var envelopeWireShape = envelopeShape{kind: "object", fields: []envelopeShape{
 	{key: "expires_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
 	{key: "kept_at", kind: "integer", minimum: -9007199254740991, maximum: 9007199254740991, rule: "must be a whole number of milliseconds since 1970, from -9007199254740991 to 9007199254740991"},
 	{key: "holder_epoch", kind: "integer", minimum: 1, maximum: 9007199254740991, rule: "must be a whole number from 1 to 9007199254740991"},
+	{key: "controller_delivery", kind: "string", values: []string{"\"routine\"", "\"search\"", "\"architect\""}},
 	{key: "mention_dedupe_keys", kind: "object", items: &envelopeShape{kind: "string"}},
 	{key: "role", kind: "string", text: true},
 	{key: "payload_summary", required: true, kind: "string", text: true},

@@ -20,6 +20,12 @@ import (
 // ControllerDeliveryEpochHeader names the recipient's membership generation at admission.
 const ControllerDeliveryEpochHeader = "Envoy-Controller-Delivery-Epoch"
 
+const (
+	ControllerDeliveryRoutine   = "routine"
+	ControllerDeliverySearch    = "search"
+	ControllerDeliveryArchitect = "architect"
+)
+
 // ControllerDeliveryDuplicates carries proof of a prior commit with the same message ID and epoch.
 const ControllerDeliveryDuplicates = KeptTopicPrefix + "delivery-duplicate."
 
@@ -93,10 +99,10 @@ func (c *Client) FinishControllerDelivery(ctx context.Context, permit DeliveryPe
 
 // StoreAutomaticDelivery reserves and commits a session-bound effect before releasing the claim.
 func (c *Client) StoreAutomaticDelivery(ctx context.Context, session string, effect nats.Msg) (StoredAck, error) {
-	return c.storeAutomaticDelivery(ctx, session, effect, nil)
+	return c.storeAutomaticDelivery(ctx, session, effect, false, nil)
 }
 
-func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, effect nats.Msg, fit func(*nats.Msg) error) (StoredAck, error) {
+func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, effect nats.Msg, epochMessageID bool, fit func(*nats.Msg) error) (StoredAck, error) {
 	state, err := c.ControllerDeliveryState(ctx, session)
 	if err != nil {
 		return StoredAck{}, err
@@ -127,7 +133,11 @@ func (c *Client) storeAutomaticDelivery(ctx context.Context, session string, eff
 	if effect.Header == nil {
 		effect.Header = make(nats.Header)
 	}
-	effect.Header.Set(ControllerDeliveryEpochHeader, strconv.FormatUint(state.Epoch, 10))
+	epoch := strconv.FormatUint(state.Epoch, 10)
+	effect.Header.Set(ControllerDeliveryEpochHeader, epoch)
+	if messageID := effect.Header.Get(nats.MsgIdHdr); epochMessageID && messageID != "" {
+		effect.Header.Set(nats.MsgIdHdr, messageID+":epoch:"+epoch)
+	}
 	duplicate := automaticDeliveryDuplicate(session, effect)
 	ack, sendErr := c.commitDeliveryPermit(ctx, permit, effect, duplicate, fit)
 	record, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*PublishBound)
@@ -215,17 +225,21 @@ func sameDeliveryEffect(stored, attempted []byte, duplicate bool) bool {
 	}
 	return first.DedupeKey != "" && first.DedupeKey == retry.DedupeKey &&
 		first.Source == retry.Source && first.SourceSession == retry.SourceSession &&
+		first.ControllerDelivery == retry.ControllerDelivery &&
 		first.SourceEventID == retry.SourceEventID && first.Topic == retry.Topic && first.Payload == retry.Payload
 }
 
 // PublishAutomaticEnvelope stores an ordinary-only Dispatch notification on its recipient's subject.
 func (c *Client) PublishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, messageID string, keep Keep) (StoredAck, error) {
+	if item.ControllerDelivery == "" {
+		item.ControllerDelivery = ControllerDeliveryRoutine
+	}
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
 	header := withMsgID(keep.header(), messageID)
-	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, func(message *nats.Msg) error {
+	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
 		return c.fitForward(message, item, keep.OriginDropped)
 	})
 }

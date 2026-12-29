@@ -1,13 +1,16 @@
 package main
 
 import (
+	"strconv"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -42,6 +45,15 @@ func TestControllerDeliveryService(t *testing.T) {
 
 	conn := bustest.Connect(t, url)
 	t.Cleanup(conn.Close)
+	streams, err := jetstream.New(conn)
+	require.NoError(t, err)
+	streamHandle, err := streams.Stream(ctx, bus.Stream)
+	require.NoError(t, err)
+	streamInfo, err := streamHandle.Info(ctx)
+	require.NoError(t, err)
+	streamInfo.Config.AllowAtomicPublish = true
+	_, err = streams.UpdateStream(ctx, streamInfo.Config)
+	require.NoError(t, err)
 	js, err := conn.JetStream()
 	require.NoError(t, err)
 	claims, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Storage: nats.MemoryStorage})
@@ -81,6 +93,36 @@ func TestControllerDeliveryService(t *testing.T) {
 	before, err := client.ControllerDeliveryState(ctx, newHolder)
 	require.NoError(t, err)
 	require.False(t, before.Controller)
+	var eventID int64
+	require.NoError(t, database.Pool.QueryRow(ctx, `
+		insert into events (type, actor, payload, notify, seq)
+		values ('comment.created', '{"kind":"user","id":"alice"}', '{}', true, 0)
+		returning id
+	`).Scan(&eventID))
+	source := strconv.FormatInt(eventID, 10)
+	subject := contracts.LegacyAgentSubject(newHolder)
+	item := contracts.Envelope{
+		Source: "dispatch", SourceEventID: source, EventID: "dispatch-" + source,
+		Topic: subject, ControllerDelivery: bus.ControllerDeliveryArchitect,
+	}
+	ack, err := client.PublishAutomaticEnvelope(ctx, newHolder, subject, item, bus.StoredMsgID(item), bus.Keep{})
+	require.NoError(t, err)
+	stream, err := client.StreamID(ctx)
+	require.NoError(t, err)
+	returnCopy := func(request bus.ControllerArchitectReturnRequest) (bus.ControllerArchitectReturnAnswer, error) {
+		return bus.ControllerDeliveryRequest[bus.ControllerArchitectReturnAnswer](ctx, client, bus.ControllerDeliveryReturnArchitectOperation, request)
+	}
+	architectReturn := bus.ControllerArchitectReturnRequest{SessionID: newHolder, StreamID: stream, Sequence: ack.Sequence}
+	_, err = returnCopy(architectReturn)
+	require.ErrorContains(t, err, "still eligible")
+	wrongStream := architectReturn
+	wrongStream.StreamID += "-replaced"
+	_, err = returnCopy(wrongStream)
+	require.ErrorContains(t, err, "another broker stream")
+	var returns int
+	require.NoError(t, database.Pool.QueryRow(ctx, `select count(*) from outbox_architect_returns`).Scan(&returns))
+	require.Zero(t, returns)
+
 	permit, err := client.PrepareDeliveryPermit(ctx, "controller-delivery-service-test")
 	require.NoError(t, err)
 	_, err = bus.ControllerDeliveryRequest[struct{}](ctx, client, bus.ControllerDeliveryReserveOperation, bus.ControllerDeliveryReserveRequest{
@@ -131,6 +173,20 @@ func TestControllerDeliveryService(t *testing.T) {
 		SessionID: newHolder, Epoch: after.Epoch, Permit: permit,
 	})
 	require.ErrorIs(t, err, bus.ErrAutomaticDeliveryIneligible)
+	wrongSession := architectReturn
+	wrongSession.SessionID = oldHolder
+	_, err = returnCopy(wrongSession)
+	require.Error(t, err)
+	for range 2 {
+		answer, err := returnCopy(architectReturn)
+		require.NoError(t, err)
+		require.True(t, answer.Recorded)
+	}
+	require.NoError(t, database.Pool.QueryRow(ctx, `
+		select count(*) from outbox_architect_returns
+		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4
+	`, stream, ack.Sequence, eventID, subject).Scan(&returns))
+	require.Equal(t, 1, returns)
 	old, err = client.ControllerDeliveryState(ctx, oldHolder)
 	require.NoError(t, err)
 	require.False(t, old.Controller)

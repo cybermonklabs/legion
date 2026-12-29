@@ -99,6 +99,7 @@ func (s *server) publishQueuedMessage(ctx context.Context, envelope contracts.En
 			if owner, alias := contracts.TaskSubagentOwner(recipient); alias {
 				recipient = owner
 			}
+			envelope.ControllerDelivery = bus.ControllerDeliverySearch
 			ack, err := guarded.PublishAutomaticEnvelope(publishing, recipient, envelope.Topic, envelope, bus.StoredMsgID(envelope), bus.Keep{})
 			return ack.Duplicate, err
 		}

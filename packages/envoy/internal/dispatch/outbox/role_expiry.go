@@ -262,6 +262,22 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 	deps.holdDeadline = hold.Deadline
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
+	mayReissueFeed := func(held expiredCopy, item contracts.Envelope) bool {
+		if !held.controllerFeed {
+			return true
+		}
+		accepted, err := acceptedControllerFeedForExpiry(ctx, deps, held.eventID, item)
+		switch {
+		case err != nil:
+			slog.Warn("dispatch outbox: read the receipt before reissuing an expired feed", "event_id", held.eventID, "role", held.role, "error", err)
+			fail(held)
+		case accepted:
+			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+		default:
+			return true
+		}
+		return false
+	}
 	maySend := func(keep sentKeep) bool {
 		held, forward := keep.held, keep.forward
 		if held.deferredForOrdinaryHolder && forward.keptFor != "" {
@@ -299,7 +315,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 		return keep.forward.forwardWithin(ctx, deps, sender, item)
 	}
 	sendStandIn := func(keep *sentKeep) bool {
-		if !maySend(*keep) {
+		if !mayReissueFeed(keep.held, keep.item) || !maySend(*keep) {
 			return false
 		}
 		keep.standIn, keep.answer = true, send(*keep, standInEnvelope(keep.item))
@@ -328,6 +344,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence, marked 
 			continue
 		case taken:
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+			continue
+		}
+		if !mayReissueFeed(held, event.item) {
 			continue
 		}
 		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1

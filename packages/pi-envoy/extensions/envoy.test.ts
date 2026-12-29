@@ -9980,6 +9980,24 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("Pi gives back a guarded notice that arrived without its delivery epoch", async () => {
+    const { agent, sends } = await bootDirectSession("controller-missing-epoch");
+    const inbox = "_INBOX.guarded-without-epoch";
+    const text = "routine notice without its epoch";
+    const original = forwardedRoleEnvelope("legion-acme-reviewer", text, "missing-epoch");
+    const body = JSON.parse(original) as Record<string, unknown>;
+    const answered = (expected: string) =>
+      natsState.published.some(
+        ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === expected
+      );
+    const written = () => sends.some(({ content }) => String(content).includes(text));
+    agent.push(JSON.stringify({ ...body, controller_delivery: "routine" }), inbox);
+    await until("Pi gives back or writes the guarded notice", () => answered("nak") || written());
+    expect(written()).toBe(false);
+    expect(answered("nak")).toBe(true);
+    expect(answered("done")).toBe(false);
+  });
+
   test("a replacement controller gets one turn with all 280 changes from a split feed", async () => {
     const id = 9487;
     const role = "legion-acme-controller";

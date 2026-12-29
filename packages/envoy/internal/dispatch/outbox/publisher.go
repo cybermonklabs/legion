@@ -482,9 +482,13 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 		var settled []*batchEvent
 		var done settlement
 		for _, event := range owned {
+			rowVersion := ""
+			if deps.ControllerDeliveryGate && event.event.Notify && event.event.IssueKey != nil {
+				rowVersion = event.rowVersion
+			}
 			if !event.due {
 				outcomes = append(outcomes, outcome{
-					id: event.event.ID, state: owedAgain, owed: owedKeys(event, nil, nil), owedKnown: true, owedSeq: event.ownerSeq,
+					id: event.event.ID, rowVersion: rowVersion, state: owedAgain, owed: owedKeys(event, nil, nil), owedKnown: true, owedSeq: event.ownerSeq,
 				})
 				continue
 			}
@@ -492,6 +496,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 				endRefusedSends(record, deps, holder, event)
 			}
 			event.outcome = deps.settleEvent(event, releaseUnacknowledged)
+			event.outcome.rowVersion = rowVersion
 			event.outcome.feed = controllerFeedPlacementOf(event)
 			event.outcome.owed, event.outcome.owedKnown, event.outcome.owedSeq = owedKeys(event, event.outcome.reached, event.outcome.refused), true, event.ownerSeq
 			outcomes = append(outcomes, event.outcome)
@@ -759,6 +764,9 @@ const (
 type outcome struct {
 	id    int64
 	state outcomeState
+	// rowVersion binds a guarded issue notice to the version the batch read. A later
+	// publisher may have reopened that event after Dispatch accepted a returned copy.
+	rowVersion string
 	// reached is every destination the batch reached, in the order of the event's destinations,
 	// and refused every one NATS refused for good, with its error (sendState refused).
 	reached []string
@@ -1153,6 +1161,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	failures := make([]*string, 0, len(outcomes))
 	owedKnown := make([]bool, 0, len(outcomes))
 	owedSeqs := make([]int32, 0, len(outcomes))
+	rowVersions := make([]string, 0, len(outcomes))
 	var reachedIDs []int64
 	var reachedTopics []string
 	var owedIDs []int64
@@ -1165,6 +1174,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	for _, result := range outcomes {
 		ids = append(ids, result.id)
 		states = append(states, string(result.state))
+		rowVersions = append(rowVersions, result.rowVersion)
 		var attempt *int32
 		var failure *string
 		if result.state == backedOff {
@@ -1205,7 +1215,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 	// arms bind. A batch that reached no node of the store adds neither text nor parameter.
 	args := []any{publisherHold, holder, ids, states, attempts, delays, until, failures, reachedIDs, reachedTopics,
 		owedKnown, owedIDs, owed, owedSeqs, refusedIDs, refusedSubjects, refusedErrors, invalidDirectSubject,
-		feedIDs, feedHolders, feedSentSince}
+		feedIDs, feedHolders, feedSentSince, rowVersions}
 	arms, stored, err := graphstore.WriteArms(len(args)+1, reached.nodes, reached.tuples, reached.claims)
 	if err != nil {
 		return false, fmt.Errorf("record the batch's outcome: %w", err)
@@ -1224,8 +1234,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 				select 1 from duty_holds where name = $1 and holder = $2 and expires_at > now()
 			) as mine
 		), outcome as (
-			select * from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[])
-				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq)
+			select * from unnest($3::bigint[], $4::text[], $5::int[], $6::float8[], $7::timestamptz[], $8::text[], $11::bool[], $14::int[], $22::text[])
+				as o(id, state, attempts, delay, until, failure, owed_known, owed_seq, row_version)
 		), reached as (
 			select id, array_agg(topic order by position) as topics
 			from unnest($9::bigint[], $10::text[]) with ordinality as r(id, topic, position)
@@ -1283,6 +1293,7 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 			left join refused f on f.id = o.id
 			left join first_direct_refusal d on d.id = o.id
 			where e.id = o.id and e.published_at is null
+			  and (o.row_version = '' or e.xmin::text = o.row_version)
 			  and (o.state = 'published' or h.mine or r.id is not null or f.id is not null)
 			  and (o.state <> 'owed_again' or e.owed_keys is distinct from coalesce(w.keys, '{}') or e.owed_seq is distinct from o.owed_seq)
 			returning e.id, e.project_key, o.state = 'published' as closed, d.id as warning_id

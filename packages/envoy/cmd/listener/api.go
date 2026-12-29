@@ -842,6 +842,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		searchIntake := item.Source == "dispatch" && request.SearchIntake
 		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 			if searchIntake {
+				item.ControllerDelivery = bus.ControllerDeliverySearch
 				msgID := bus.StoredMsgID(item)
 				if body.IdempotencyKey != "" {
 					msgID = bus.KeyedMsgID(item, item.Topic)

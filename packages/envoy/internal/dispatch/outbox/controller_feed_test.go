@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -662,6 +663,135 @@ func TestARecordedControllerFeedExpirySurvivesRepeatedNoticesAndLossOfTheKeptCop
 	}
 	if publishedAt(t, rig.database, ordinary.ID) == nil {
 		t.Fatal("the control feed without an unread takeover copy was reopened")
+	}
+}
+
+func TestAControllerFeedExpiryReissuesOnlyWithoutAnExactReceipt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		accepted   bool
+		persisted  bool
+		wantCopies int
+		wantExpiry string
+	}{
+		{name: "exact_receipt", accepted: true, wantCopies: 1, wantExpiry: expirySkipped},
+		{name: "persisted_exact_receipt", accepted: true, persisted: true, wantCopies: 1, wantExpiry: expirySkipped},
+		{name: "different_time_or_payload", wantCopies: 2, wantExpiry: expiryForwarded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			rig := newRoleRig(t)
+			testnats.CreateStreamOn(t, rig.conn, natsgo.StreamConfig{
+				Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+				MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1,
+			})
+			seedProject(t, rig.database)
+			const previous = "ses_controller_before_expiry"
+			registered := roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer}
+			rig.claim(t, feedRole, previous, registered)
+			recv := rig.receiver(t, previous)
+			event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+			outbox := holding(t, rig.deps())
+			outbox.scan(ctx, unfenced{})
+			taken := requireOneFeedForward(t, rig, recv, event)
+
+			const heldKey = "agent.takeover.0123456789abcdef0123456789abcdef"
+			taken.DedupeKey = heldKey
+			rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
+			if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(feedRole), taken, "feed-takeover-copy"); err != nil {
+				t.Fatalf("store the unread takeover copy: %v", err)
+			}
+			notice := expire(t, rig.client, feedRole, newestCopyOf(t, rig, feedRole, event.ID))
+			passExpiries(t, outbox)
+			if rows := expiryRows(t, rig.database, event.ID, feedRole); len(rows) != 1 || rows[0].sequence != notice.Sequence || rows[0].settled {
+				t.Fatalf("expiry rows = %+v, want one pending row for takeover sequence %d", rows, notice.Sequence)
+			}
+
+			rig.claim(t, feedRole, feedHolder, registered)
+			if _, err := rig.database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = now() where event_id = $1`, event.ID); err != nil {
+				t.Fatalf("make custody recovery due: %v", err)
+			}
+			outbox.passControllerFeedCustody(ctx, unfenced{})
+			subject := contracts.LegacyAgentSubject(feedHolder)
+			before := storedOn(t, rig.client, subject)
+			if len(before) != 1 {
+				t.Fatalf("custody recovery stored %d copies on the successor's subject, want one", len(before))
+			}
+			recovered := envelopeOf(t, before[0])
+			id, valid := bus.ControllerFeedOf(recovered)
+			if !valid || recovered.EventID != taken.EventID || recovered.IssuedAt != taken.IssuedAt || recovered.Payload != taken.Payload {
+				t.Fatalf("custody recovery stored %+v, want the original feed %s with the same source time and payload", recovered, taken.EventID)
+			}
+			streamID, err := rig.client.StreamID(ctx)
+			if err != nil {
+				t.Fatalf("read the notification stream's identity: %v", err)
+			}
+			receipt := bus.ControllerFeedReceipt{Recipient: feedHolder, StreamID: streamID, Sequence: before[0].Sequence}
+			ids := []bus.ControllerFeedID{id}
+			if !tc.accepted {
+				wrongTime, wrongPayload := id, id
+				wrongTime.IssuedAt--
+				wrongPayload.Digest = contracts.ControllerFeedPayloadDigest(recovered.Payload + "\n")
+				ids = []bus.ControllerFeedID{wrongTime, wrongPayload}
+			}
+			for _, receiptID := range ids {
+				if err := rig.client.StoreControllerFeedReceipt(ctx, receiptID, receipt); err != nil {
+					t.Fatalf("store the feed receipt: %v", err)
+				}
+			}
+			_, acceptedAt, err := rig.client.ReadControllerFeedReceipt(ctx, id)
+			if hasReceipt := !acceptedAt.IsZero(); err != nil || hasReceipt != tc.accepted {
+				t.Fatalf("exact receipt accepted at %s (%v), want receipt present = %t", acceptedAt, err, tc.accepted)
+			}
+			if tc.persisted {
+				if _, err := rig.database.Pool.Exec(ctx, `update outbox_controller_feeds set check_at = now() where event_id = $1`, event.ID); err != nil {
+					t.Fatalf("make the accepted feed due for the custody check: %v", err)
+				}
+				outbox.passControllerFeedCustody(ctx, unfenced{})
+				var recorded *time.Time
+				if err := rig.database.Pool.QueryRow(ctx, `select accepted_at from outbox_controller_feeds where event_id = $1`, event.ID).Scan(&recorded); err != nil ||
+					recorded == nil || !recorded.Equal(acceptedAt.Truncate(time.Microsecond)) {
+					t.Fatalf("custody recorded acceptance at %v, want %s, error %v", recorded, acceptedAt, err)
+				}
+				js, err := rig.conn.JetStream()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := js.PurgeStream(topology.ControllerFeedReceiptsStream, natsgo.Context(ctx)); err != nil {
+					t.Fatalf("expire the receipt from JetStream: %v", err)
+				}
+				if _, left, err := rig.client.ReadControllerFeedReceipt(ctx, id); err != nil || !left.IsZero() {
+					t.Fatalf("read exact broker receipt after expiry: accepted at %s, error %v", left, err)
+				}
+			}
+
+			if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries
+				set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
+				t.Fatalf("make the pending takeover expiry due: %v", err)
+			}
+			passExpiries(t, outbox)
+
+			copies := storedOn(t, rig.client, subject)
+			if len(copies) != tc.wantCopies {
+				t.Errorf("successor stores %d feed copies after expiry, want %d", len(copies), tc.wantCopies)
+			}
+			if !tc.accepted && len(copies) == tc.wantCopies {
+				reissued := envelopeOf(t, copies[1])
+				requireFeedFrame(t, reissued, event, contracts.RoleForwardDedupePrefix+heldKey)
+				if reissued.IssuedAt != recovered.IssuedAt || reissued.Payload != recovered.Payload {
+					t.Errorf("expiry reissued a different source time or payload for feed %s", recovered.EventID)
+				}
+			}
+			rows := expiryRows(t, rig.database, event.ID, feedRole)
+			if len(rows) != 1 || rows[0].sequence != notice.Sequence || !rows[0].settled || rows[0].outcome == nil || rows[0].due != nil {
+				t.Fatalf("expiry rows = %+v, want the takeover row settled with no further retry", rows)
+			}
+			if *rows[0].outcome != tc.wantExpiry {
+				t.Errorf("expiry outcome = %q, want %q", *rows[0].outcome, tc.wantExpiry)
+			}
+		})
 	}
 }
 

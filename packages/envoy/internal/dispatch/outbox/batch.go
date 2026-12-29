@@ -675,6 +675,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 					break
 				}
 				if deps.ControllerDeliveryGate {
+					if send.dest.architectNotice {
+						routed.ControllerDelivery = bus.ControllerDeliveryArchitect
+					}
 					old := routed
 					old.Topic = subjectnames.OldForm(routed.Topic)
 					send.answer, send.published = publishAutomaticCopy(ctx, deps, sessionID, routed.Topic, routed, bus.StoredMsgID(old)), plainSendKind(routed.Topic)
