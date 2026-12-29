@@ -44,14 +44,14 @@ func seedConversationPlan(t *testing.T, ctx context.Context, exec func(string) e
 			select 'requirement', id, t.kind, t.to_kind, t.to_id, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
 			from seed_requirements cross join lateral (values
 				('of_issue', 'issue', issue), ('part_of', 'message', source),
-				('text', 'value', 'Requirement ' || n), ('rank', 'value', 'U' || n)) t(kind, to_kind, to_id)
+				('text', 'value', 'Requirement ' || n), ('` + AttributePlace + `', 'value', 'U' || n)) t(kind, to_kind, to_id)
 			order by id, t.kind`},
 		{"state the checks' tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'check', id, t.kind, t.to_kind, t.to_id, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
 			from seed_checks cross join lateral (values
 				('of_issue', 'issue', issue), ('part_of', 'requirement', requirement), ('serves', 'requirement', requirement),
-				('text', 'value', 'Check ' || k), ('rank', 'value', 'U' || k), ('when', 'value', 'after_merge')) t(kind, to_kind, to_id)
+				('text', 'value', 'Check ' || k), ('` + AttributePlace + `', 'value', 'U' || k), ('when', 'value', 'after_merge')) t(kind, to_kind, to_id)
 			order by id, t.kind`},
 		{"store a constraint of each issue", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
