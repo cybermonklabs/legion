@@ -1999,7 +1999,6 @@ test("register_plan takes the document reference the Dispatch tools take and ans
   await expect(
     run({ issue: "LEGION-209", artifactId: plan, version: 3 }, "LEGION-209", real.daemon)
   ).resolves.toEqual({ content: [{ type: "text", text: JSON.stringify(taken) }], details: taken });
-  const lookups = board.paths.length;
 
   const cancellations = [{ task: "drop", reason: "Retire the duplicate check. Keep its report." }];
   await expect(
@@ -2015,6 +2014,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
     ["/legion/v1/plans/register", { ...httpRegistration, cancellations }],
   ]);
 
+  const lookups = board.paths.length;
   const before = calls.length;
   for (const [parameters, text] of [
     [{ artifactId: "plan", version: 1 }, "register_plan requires issue"],
@@ -2048,6 +2048,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     "/legion/v1/grants": "grant.json",
     "/legion/v1/plans/register": { status: 200, body: taken },
   });
+  const board = treeDispatch();
   const tool = createLegionTool({
     pi,
     daemon: real.daemon,
@@ -2055,12 +2056,12 @@ test("register_plan forwards native disposition from the public tool schema to t
     onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
     branchHead: noBranchHead,
-    dispatch: noDispatch,
+    dispatch: board.dispatch,
     session: () => claimSession("architect"),
   });
   const request = {
-    issue: "LEGION-208",
-    artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+    issue: "LEGION-209",
+    artifactId: CHILD_PLAN,
     version: 2,
     cancellations: [{ task: "duplicate", reason: "Keep its previous work." }],
     transfers: [{ task: "obsolete", binding: "continued" }],
@@ -2080,6 +2081,7 @@ test("register_plan forwards native disposition from the public tool schema to t
   await expect(
     tool.execute("", parameters, undefined, undefined, context())
   ).resolves.toMatchObject({ details: taken });
+  expect(board.paths).toEqual(["/api/v1/issues/LEGION-209?referenced_by_count=none"]);
   expect(real.posted.filter(([route]) => route === "/legion/v1/plans/register")).toEqual([
     ["/legion/v1/plans/register", { grantId: "grant-for-one-command", ...request }],
   ]);
