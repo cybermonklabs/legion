@@ -78,7 +78,7 @@ Those runs pass Bazel's cap for one test case, so the check runs with `go test` 
    gcloud storage objects describe "gs://<bucket>/in/$object" --format='value(generation)'
    ```
 
-3. Run each test in a Job of its own.
+3. Run each test in a Job of its own, at a pushed commit.
    The test fails before it starts a server where `STOREAUDIT_NATS_SERVER` is unset.
 
    ```sh
@@ -90,8 +90,10 @@ Those runs pass Bazel's cap for one test case, so the check runs with `go test` 
 4. Read the three lines that the test prints, each one JSON value after its title.
 
    - `storeaudit server` is the server's path, its SHA-256 and its build, as `go version -m` prints it.
+     The SHA-256 must be the one of step 1.
 
    - `storeaudit summary` holds sorted names alone: the stores that the process asked for, the durables that it subscribed to, and the unnamed stores of each run.
+     It leaves out the runs on the start hub, which lacks most stores on purpose.
 
    - `storeaudit report` holds each run's record: the SHA-256 and the build tags of the program, its settings, its grant and where that came from, how the hub was filled, the stores that it asked for, the durables that it subscribed to, its events and connections, and the run's problems.
 
@@ -99,38 +101,57 @@ Those runs pass Bazel's cap for one test case, so the check runs with `go test` 
    sed -n 's/.*storeaudit summary //p' "$log" | jq -S .
    ```
 
+The check passes where the test ends in `--- PASS`.
+Where it fails, each fault of the process is a line of the test's output that names the run, and the report holds it under `problems`.
+[The table for a merge](#when-a-target-fails) says what most of them ask for.
+Two more faults come from the runs that lack one store: the process never served or stopped and named the store in no line, or it went on, named the store, and then did not ask for it or name it again.
+
 A store is unnamed where the process asked for it, the hub lacked it and no line said so.
-The run passes, because a process may ask for a store that it does not need.
-So the reviewer of the first check judges each unnamed store from the source.
-Where the check runs again, compare the two summaries with `diff`: a new unnamed store fails the check, unless the result says from the source why the process does not need it.
+That fails no run, because a process may ask for a store that it does not need, so a person judges it.
+Keep the summary with the result of the check, where the next one can find it.
+
+- With no earlier summary of the same process, judge each unnamed store from the source, and write with the result why the process does not need it.
+
+- With an earlier one, compare the two with `diff`, and judge only what is new.
+
+A store that the process needs and does not name fails the check.
 
 ## A release that has no audit
 
-1. Make a commit on that release that adds only `packages/envoy/internal/storeaudit` and `packages/envoy/internal/testnats/processhub`.
-   Where the release's `calloutd` (`packages/envoy/internal/testnats/cmd/calloutd`) has no `-service-grants` flag, add that too.
+1. On the release's commit `$release`, make a commit that adds `packages/envoy/internal/storeaudit` and `packages/envoy/internal/testnats/processhub` as they are on `main`.
+   Where the release's `calloutd` (`packages/envoy/internal/testnats/cmd/calloutd`), the auth service of the test hub, has no `-service-grants` flag, add that too.
+   Where the audit does not compile on the release, change only these directories.
 
-2. Add the grants that the deployment's broker gives, since the broker can run another release: one file for each machine id in `packages/envoy/internal/storeaudit/testdata/grants`.
-   At a commit on the broker's release that holds the audit and no such directory, print them:
+2. Add the grants that the deployment's broker gives, since the broker can run another release than the process.
+   They are one file for each machine id in `packages/envoy/internal/storeaudit/testdata/grants`, and the code of the broker's release prints them.
+   In a checkout of the broker's release that holds the audit, by step 1 where it has none, and not that directory, run this from the root.
+   It starts no server, so it needs no Job.
 
    ```sh
+   mkdir -p "$grants"
    go -C packages/envoy test ./internal/storeaudit -tags storerelease -run '^TestPrintTheTreesGrants$' -count 1 -v |
      sed -n 's/.*storeaudit grant \([^ ]*\) /\1 /p' |
      while read -r machine grant; do printf '%s\n' "$grant" >"$grants/$machine.json"; done
    ```
 
+   Then copy the files of `$grants` into the directory on the commit of step 1.
    Once the directory is there, a process with no file in it fails its runs.
 
-3. Show with `git diff --stat` that the commit changes no program.
+3. Push the commit, and show with `git diff --stat "$release" "$commit"` that it changes nothing outside those directories, so the programs are the release's.
 
 4. Run the release checks at that commit.
 
-5. Show that the runs started the release's programs.
-   In a checkout of the release at the path that the run's log gives, since the build has no `-trimpath` and another path changes the hash, run these in `packages/envoy` and compare each SHA-256 with the report's:
+5. Show that the runs started the release's programs: build them at `$release` itself, and compare each SHA-256 with `program_sha256` in the report, by its `program_build_tags`.
+   Build in a Job, because the hash holds the paths of the checkout and of Go.
 
    ```sh
-   go build -buildvcs=false -o "$dir/envoy-listener" ./cmd/listener
-   go build -buildvcs=false -o "$dir/envoy-dispatch" ./cmd/dispatch
-   go build -buildvcs=false -o "$dir/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch
+   "$LEGION_REMOTE_TEST" --ref "$release" --class build-nosandbox-spot --out "$hashes" \
+     --sh 'cd packages/envoy &&
+       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-listener" ./cmd/listener &&
+       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-dispatch" ./cmd/dispatch &&
+       go build -buildvcs=false -o "$RUNNER_TEMP/envoy-dispatch-testhooks" -tags testhooks ./cmd/dispatch &&
+       sha256sum "$RUNNER_TEMP"/envoy-*'
+   sed -n 's/.*storeaudit report //p' "$log" | jq -r '.runs[] | "\(.program_sha256) \(.program_build_tags)"' | sort -u
    ```
 
 `worker` runs on the build with the tag `testhooks` and with the four settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
@@ -138,10 +159,11 @@ One full run and one run on the start hub use production's build with none of th
 
 ## A new value of a setting
 
-Each process runs with the values of its `settings` in `processes_test.go`, so no run covers another value or a setting that the table lacks.
+Each process runs with the values of its `settings` in `packages/envoy/internal/storeaudit/processes_test.go`, a map of environment variables, so no run covers another value or a setting that the table lacks.
 Before a deployment gives a process such a value:
 
-1. On a scratch commit on the release that the deployment runs, write the value into the `settings` of the process.
+1. On a scratch commit on the release that the deployment runs, write the value into the `settings` of the process, and push it.
+   Where that release has no audit, follow [the section above](#a-release-that-has-no-audit) first.
 
 2. Run that process's release check at that commit.
 
@@ -159,5 +181,9 @@ Before a deployment gives a process such a value:
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
   `envoy-infra topology check` against the deployment's hub shows it.
+
+- At a merge, a store that nothing makes and that the process names in words of its own, or in no line.
+  A merge test knows a missing store only by the message that `internal/bus` makes for it, so such a process passes.
+  The release check lists that store as unnamed.
 
 - At a merge, a fault that only a longer run shows, such as a process that never names one missing store.
