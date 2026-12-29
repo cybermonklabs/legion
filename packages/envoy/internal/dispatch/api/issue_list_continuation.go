@@ -492,11 +492,20 @@ func (s *server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	summaries, err := readPageSummaries(ctx, pool, access.VisibilityArgument(viewer), filters.Moved, keys, v2OrderStatus)
+	wider := slices.Clone(keys)
+	for _, key := range keys[:min(10, len(keys))] {
+		project, number, _ := strings.Cut(key, "-")
+		n, _ := strconv.Atoi(number)
+		if next := fmt.Sprintf("%s-%d", project, n+1); !slices.Contains(wider, next) {
+			wider = append(wider, next)
+		}
+	}
+	summaries, err := readPageSummaries(ctx, pool, access.VisibilityArgument(viewer), filters.Moved, wider, v2OrderStatus)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	summaries = slices.DeleteFunc(summaries, func(item issueListItemV2) bool { return !slices.Contains(keys, item.Key) })
 	items, ok := inKeptOrder(summaries, keys)
 	if !ok {
 		writeError(w, r, apicode.PageTokenExpired, pageTokenLostMessage)
