@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -29,6 +30,22 @@ var _ clock.Clock = (*Fake)(nil)
 func New(start time.Time) *Fake { return &Fake{now: start} }
 
 func Held() *Fake { return &Fake{held: true} }
+
+// AfterSleep is noted as the clocks of a machine read it that slept for slept since: the wall clock went on, and the
+// monotonic one stood still. No other way to make a time moves one reading without the other.
+func AfterSleep(t *testing.T, noted time.Time, slept time.Duration) time.Time {
+	t.Helper()
+	now := noted.Add(slept)
+	(*struct {
+		wall uint64
+		ext  int64
+		loc  *time.Location
+	})(unsafe.Pointer(&now)).ext -= int64(slept)
+	if now.Sub(noted) != 0 || now.Round(0).Sub(noted.Round(0)) != slept {
+		t.Fatalf("UNKNOWN: the clocks say %s and %s after a sleep of %s, want none and all of it", now.Sub(noted), now.Round(0).Sub(noted.Round(0)), slept)
+	}
+	return now
+}
 
 func WithNow(c clock.Clock, now func() time.Time) clock.Clock {
 	return nowFrom{Clock: c, now: now}
