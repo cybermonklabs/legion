@@ -7,6 +7,8 @@ import type {
 import {
   isAnswerBeingSaved,
   type ListAt,
+  listAt,
+  listBase,
   type NewsQueue,
   queueNews,
   type TopicChange,
@@ -68,8 +70,7 @@ export function newFollows(options: SessionMailOptions): Follows {
       due: "start",
       ...(options.savedList === undefined
         ? {}
-        : { base: { log_id: options.savedList.at.logId, list_seq: options.savedList.at.listSeq } }),
-      ...(options.savedList === undefined ? {} : { savedList: options.savedList }),
+        : { base: listBase(options.savedList.at), savedList: options.savedList }),
       ...(options.pathChangeSaved === undefined
         ? {}
         : { pathChangeSaved: options.pathChangeSaved }),
@@ -173,10 +174,10 @@ export function nextList(state: Follows, now: number): ListCall | undefined {
     whole: state.due === "whole",
     base:
       restoring !== undefined
-        ? { log_id: restoring.at.logId, list_seq: restoring.at.listSeq }
+        ? listBase(restoring.at)
         : state.due === "whole" || state.base === undefined
           ? null
-          : { log_id: state.base.log_id, list_seq: state.base.list_seq },
+          : listBase(listAt(state.base)),
     topics: restoring?.topics ?? state.list?.topics ?? state.savedList?.topics ?? [],
     new_session: state.isNew,
     ...((state.due === "start" || state.due === "whole") && state.pathChangeSaved !== undefined

@@ -1,4 +1,8 @@
-import type { SessionTopicGap, SessionTopicRefusal } from "@legion/contracts/envoy-native";
+import type {
+  SessionListBase,
+  SessionTopicGap,
+  SessionTopicRefusal,
+} from "@legion/contracts/envoy-native";
 
 export interface TopicChange {
   readonly id: string;
@@ -46,6 +50,16 @@ export interface NewsQueue {
   readonly newsCount: number;
   readonly saved: ReadonlySet<string>;
 }
+
+export const listAt = ({ log_id, list_seq }: SessionListBase): ListAt => ({
+  logId: log_id,
+  listSeq: list_seq,
+});
+
+export const listBase = ({ logId, listSeq }: ListAt): SessionListBase => ({
+  log_id: logId,
+  list_seq: listSeq,
+});
 
 const NO_NEWS: SessionNews = { answered: [], refused: [], takenOff: [], takenOn: [] };
 
