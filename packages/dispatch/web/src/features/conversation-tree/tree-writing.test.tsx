@@ -836,7 +836,7 @@ test("the Enter that picks the kind of a new row stays in its words, and the Ent
     await user.keyboard("{Enter}");
     expect(document.activeElement, "the kind's Enter kept the caret in the words").toBe(words);
     await user.keyboard("The map holds every row.");
-    expect(words.value.trim(), "the words land in the row, not in Fails when").toBe(
+    expect(words.value, "the words land in the row, with no space before them").toBe(
       "The map holds every row."
     );
     expect(fails.value).toBe("");

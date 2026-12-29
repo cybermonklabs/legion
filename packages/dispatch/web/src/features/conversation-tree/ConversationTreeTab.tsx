@@ -934,8 +934,10 @@ export default function ConversationTreeTab({
       type: (key: string, text: string) => {
         const { itemOf: items, kindsAt: kinds, lines: held } = linesNow.current;
         const tag = readKindTag(text, kinds(items.get(key)?.parent ?? null));
+        // A row's words never start with a space: the tag a writer types takes the row's kind as
+        // soon as it reads, and the space the writer typed after it would stand before the words.
         if (tag !== undefined) pick(key, tag.kind, tag.rest);
-        else held.type(key, text);
+        else held.type(key, text.replace(/^\s+/u, ""));
       },
     };
   }, [focusRow]);
