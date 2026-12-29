@@ -208,8 +208,8 @@ type createHandoffV2Input struct {
 	StepSession *string      `json:"step_session"`
 }
 
-func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error, more ...any) bool {
-	held, err := s.heldV2(r, id, what, exists, more...)
+func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what, exists string, missing error) bool {
+	held, err := s.heldV2(r, id, what, exists)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
@@ -220,11 +220,11 @@ func (s *server) requireHeldV2(w http.ResponseWriter, r *http.Request, id, what,
 	return held
 }
 
-func (s *server) heldV2(r *http.Request, id, what, exists string, more ...any) (held bool, err error) {
+func (s *server) heldV2(r *http.Request, id, what, exists string) (held bool, err error) {
 	if _, err := uuid.Parse(id); err != nil || hidesID(r.Context(), id) {
 		return false, nil
 	}
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, append([]any{id}, more...)...).Scan(&held); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(r.Context(), exists, id).Scan(&held); err != nil {
 		return false, fmt.Errorf("read whether the %s exists: %w", what, err)
 	}
 	return held, nil
