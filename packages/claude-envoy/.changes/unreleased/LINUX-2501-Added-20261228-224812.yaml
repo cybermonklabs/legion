@@ -53,8 +53,8 @@ body: |-
   `sessions` directory of the session's Codex home, such as a compressed one, or finds and cannot
   open, or finds empty or holding no record newer than the main agent's, shows only what the main
   agent's rollout records, except that a host which started after that record shows it as
-  incomplete from a first read that gives no turn start or end until its own rollout gives one, as
-  said above, so it
+  incomplete from a first read that gives no turn start or end until its own rollout gives one or
+  a later record in the main agent's rollout replaces that state, as said above, so it
   can show an end while it works on a second task and show as running after an end that only its
   own rollout records; a Codex subagent whose row left the list
   and that then works on a task that the main agent's rollout does not record as one, such as a
