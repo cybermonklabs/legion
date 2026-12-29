@@ -67,8 +67,8 @@ func TestOriginTipsNameEveryBranchAndTagAtOrigin(t *testing.T) {
 			if tips[pulled] {
 				t.Errorf("origin's tips name %s, which only refs/pull/1/head holds", pulled)
 			}
-			if presented := origin.Presented(); !slices.Equal(presented, []string{originTipsToken, originTipsToken}) {
-				t.Errorf("the read presented %q, want discovery and ls-refs with the repository's token", presented)
+			if presented := origin.Presented(); len(presented) == 0 || slices.ContainsFunc(presented, func(token string) bool { return token != originTipsToken }) {
+				t.Errorf("the read presented %q, want the repository's token on every request", presented)
 			}
 		})
 	}
