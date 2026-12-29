@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,7 +27,11 @@ type nativeParityStepPage struct {
 
 func nativeParitySteps(t *testing.T, rig taskWorkflowRig, reader tourCaller) nativeParityStepPage {
 	t.Helper()
-	return decodeBody[nativeParityStepPage](t, wantStatus(t, "read dedicated steps", rig.call(t, http.MethodGet, "/steps?limit=200", reader, nil), http.StatusOK))
+	mounted := rig.requireMounted(t, http.MethodGet, "/issues/{key}/steps")
+	request := rig.request(t, mounted, tourRequest{
+		As: reader, Path: map[string]string{"key": rig.issue.Key}, Query: url.Values{"limit": {"200"}},
+	}, "")
+	return decodeBody[nativeParityStepPage](t, wantStatus(t, "read dedicated steps", rig.serve(request), http.StatusOK))
 }
 
 func checkNativeStepListParity(t *testing.T, rig taskWorkflowRig, reader tourCaller, steps nativeParityStepPage, checkQueries func(string)) {
@@ -56,36 +61,117 @@ func checkNativeStepListParity(t *testing.T, rig taskWorkflowRig, reader tourCal
 	}
 }
 
-func checkHistoricalStepVisits(t *testing.T, rig taskWorkflowRig, trace *returnedRows, expected int) func(string) {
+func explainMountedStepRead(t *testing.T, rig taskWorkflowRig, path string, read returnedStatement) []byte {
 	t.Helper()
-	trace.take()
-	return func(path string) {
-		t.Helper()
-		var reads []returnedStatement
-		for _, statement := range trace.take() {
-			if readsRunNodes(statement) {
-				reads = append(reads, statement)
+	var plan []byte
+	if err := rig.database.Pool.QueryRow(t.Context(),
+		"explain (analyze, buffers, verbose, timing off, format json) "+read.sql, read.args...).Scan(&plan); err != nil {
+		t.Fatalf("%s: explain the mounted step query: %v", path, err)
+	}
+	return plan
+}
+
+func checkHistoricalStepVisits(t *testing.T, rig taskWorkflowRig, path string, statements []returnedStatement, expected int) {
+	t.Helper()
+	var reads []returnedStatement
+	for _, statement := range statements {
+		if readsRunNodes(statement) {
+			reads = append(reads, statement)
+		}
+	}
+	if len(reads) != 1 {
+		t.Fatalf("%s sent %d queries reading historical payloads, want 1", path, len(reads))
+	}
+	plan := explainMountedStepRead(t, rig, path, reads[0])
+	var visits float64
+	var found bool
+	for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, plan)) {
+		if node.Relation == "workflow_nodes" {
+			found = true
+			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
+		}
+	}
+	if !found || visits != float64(expected) {
+		t.Errorf("%s visited %.0f workflow node rows (scan present: %t), want %d historical payloads:\n%s", path, visits, found, expected, plan)
+	}
+}
+
+var nativeAttemptBodyColumn = regexp.MustCompile(`\b([a-zA-Z_][a-zA-Z_0-9]*)\.(task|fix_check)\b`)
+
+func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string) {
+	t.Helper()
+	metadata := map[string]bool{}
+	for _, node := range nodes {
+		if node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias && node.Loops > 0 {
+			metadata[node.Alias] = true
+		}
+	}
+	if len(metadata) == 0 {
+		t.Errorf("%s %s plan did not execute an attempt metadata scan", path, phase)
+		return
+	}
+	for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(read.sql, -1) {
+		if metadata[ref[1]] {
+			t.Errorf("%s %s query reads attempt payload %s before the bound", path, phase, ref[0])
+		}
+	}
+	for _, node := range nodes {
+		if node.Loops == 0 {
+			continue
+		}
+		for _, expr := range []string{node.Filter, node.JoinFilter, node.IndexCond, node.RecheckCond, node.HashCond, node.MergeCond} {
+			for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(expr, -1) {
+				if metadata[ref[1]] {
+					t.Errorf("%s %s plan evaluates attempt payload %s before the bound: %s", path, phase, ref[0], expr)
+				}
 			}
 		}
-		if len(reads) != 1 {
-			t.Fatalf("%s sent %d queries reading historical payloads, want 1", path, len(reads))
+	}
+}
+
+func checkNativeStepPayloadReads(t *testing.T, rig taskWorkflowRig, path string, statements []returnedStatement) {
+	t.Helper()
+	var reads []returnedStatement
+	var counts []returnedStatement
+	for _, statement := range statements {
+		if strings.Contains(statement.sql, "a.plan_version, a.task") &&
+			strings.Contains(statement.sql, "from workflow_task_attempts") {
+			reads = append(reads, statement)
 		}
-		var plan []byte
-		if err := rig.database.Pool.QueryRow(t.Context(),
-			"explain (analyze, buffers, timing off, format json) "+reads[0].sql, reads[0].args...).Scan(&plan); err != nil {
-			t.Fatalf("%s: explain the mounted run query: %v", path, err)
+		if strings.Contains(statement.sql, "workflow_task_attempts") && strings.Contains(statement.sql, "count(*) as runs") {
+			counts = append(counts, statement)
 		}
-		var visits float64
-		var found bool
-		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, plan)) {
-			if node.Relation == "workflow_nodes" {
-				found = true
-				visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
-			}
+	}
+	if len(reads) != 1 {
+		t.Errorf("%s sent %d queries reading native attempt payloads, want 1", path, len(reads))
+		return
+	}
+	if len(counts) != 1 {
+		t.Errorf("%s sent %d native count queries, want 1", path, len(counts))
+	} else {
+		countPlan := explainMountedStepRead(t, rig, path, counts[0])
+		countNodes := explaintest.Nodes(t, explaintest.OnePlan(t, countPlan))
+		checkNativeStepMetadataReads(t, path, "count", counts[0], countNodes, "")
+	}
+	read := reads[0]
+	plan := explainMountedStepRead(t, rig, path, read)
+	var visits float64
+	scans := 0
+	indexed := true
+	nodes := explaintest.Nodes(t, explaintest.OnePlan(t, plan))
+	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a")
+	for _, node := range nodes {
+		if node.Relation == "workflow_task_attempts" && node.Alias == "a" {
+			scans++
+			indexed = indexed && (node.Type == "Index Scan" || node.Type == "Index Only Scan")
+			indexed = indexed && strings.Contains(node.IndexCond, "issue_key =") &&
+				strings.Contains(node.IndexCond, "id =") && node.Filter == "" && node.RecheckCond == ""
+			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		}
-		if !found || visits != float64(expected) {
-			t.Errorf("%s visited %.0f workflow node rows (scan present: %t), want %d historical payloads:\n%s", path, visits, found, expected, plan)
-		}
+	}
+	if read.rows != 200 || visits != 200 || scans == 0 || !indexed {
+		t.Errorf("%s returned %d native payload rows and visited %.0f in %d attempt scans (all indexed: %t), want 200 returned and 200 visited by index:\n%s",
+			path, read.rows, visits, scans, indexed, plan)
 	}
 }
 
@@ -123,7 +209,235 @@ func TestIssueListsKeepNativeStepsInTheirOrderedPrefix(t *testing.T) {
 	if ids := runIDs(t, "dedicated mixed steps", steps.Items); steps.Total != 206 || !slices.Equal(ids, wantIDs) {
 		t.Fatalf("dedicated steps returned %d rows of %d, want the early native run followed by 199 historical runs and an exact total of 206", len(ids), steps.Total)
 	}
-	checkNativeStepListParity(t, rig, reader, steps, checkHistoricalStepVisits(t, rig, trace, 199))
+	trace.take()
+	checkNativeStepListParity(t, rig, reader, steps, func(path string) {
+		checkHistoricalStepVisits(t, rig, path, trace.take(), 199)
+	})
+	t.Run("reference lookup in the same snapshot", checkNativeStepReferenceSnapshot)
+}
+
+type nativeStepRefReadKey struct{}
+
+type nativeStepRefRead struct{ afterTheViewerRead }
+
+func (h *nativeStepRefRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(nativeStepRefReadKey{}) == h &&
+		strings.Contains(data.SQL, "from issue_external_links where lower(url)") {
+		return context.WithValue(ctx, viewerReadKey{}, true)
+	}
+	return ctx
+}
+
+func checkNativeStepReferenceSnapshot(t *testing.T) {
+	const ref = "example-org/example-repo#4242"
+	const link = "https://github.com/example-org/example-repo/issues/4242"
+	const before = "title while the reference is attached"
+	const after = "title written after removing the reference"
+	const firstOwner, nextOwner = "alice@example.com", "bob@example.com"
+	type billedIssue struct {
+		includedStepsRow
+		BillingOwner *string `json:"billing_owner_email"`
+	}
+	for _, routeStatus := range []string{"", "no_holder"} {
+		t.Run("status="+routeStatus, func(t *testing.T) {
+			hook := &nativeStepRefRead{}
+			rig := tracedStepParityRig(t, hook)
+			rig.setPlan(t, graphTask("work"))
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			rig.confirm(t, attempt, team, rig.worker(t, "reference-snapshot-worker"))
+			if routeStatus != "" {
+				wantStatus(t, "set the issue's route", dispatchRequest(t, rig.handler, http.MethodPatch,
+					"/api/v1/issues/"+rig.issue.Key, map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
+			}
+			seedExec(t, rig.database, "make the fixture project public",
+				`update projects set visibility = 'public' where key = $1`, legionProjectOf(rig.issue.Key))
+			seedExec(t, rig.database, "name and assign the issue before removing the reference",
+				`update issues set title = $2, assignee = $3 where key = $1`, rig.issue.Key, before, firstOwner)
+			seedExec(t, rig.database, "attach the reference", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, rig.issue.Key, link)
+			query := url.Values{"ref": {ref}, "key": {rig.issue.Key}, "include": {"steps", "billing_owner_email"}}
+			if routeStatus != "" {
+				query.Set("route_status", routeStatus)
+			}
+			mounted := rig.requireMounted(t, http.MethodGet, "/issues")
+			request := func() *http.Request {
+				return rig.request(t, mounted, tourRequest{As: tourPerson("alice"), Query: query}, "")
+			}
+			hook.act = func() {
+				seedExec(t, rig.database, "replace the title and remove the reference together", `
+					with removed as (delete from issue_external_links where issue_key = $1 and url = $2 returning issue_key)
+					update issues set title = $3, assignee = $4 where key in (select issue_key from removed)`, rig.issue.Key, link, after, nextOwner)
+			}
+			hook.armed.Store(true)
+			racing := request()
+			response := wantStatus(t, "list the issue across a reference change", rig.serve(racing.WithContext(
+				context.WithValue(racing.Context(), nativeStepRefReadKey{}, hook))), http.StatusOK)
+			if !hook.ran.Load() {
+				t.Fatal("the reference read did not release the concurrent update")
+			}
+			if !strings.Contains(response.Body.String(), before) || strings.Contains(response.Body.String(), after) {
+				t.Errorf("reference lookup and issue title came from different snapshots: %s", response.Body)
+			}
+			page := decodeBody[logPage[billedIssue]](t, response)
+			if page.Total == nil || *page.Total != 1 || len(page.Items) != 1 {
+				t.Fatalf("the list did not keep the snapshot's linked issue: %s", response.Body)
+			}
+			row := page.Items[0]
+			if row.Key != rig.issue.Key || row.Steps == nil || row.StepCount == nil || *row.StepCount != 1 ||
+				!slices.Equal(runIDs(t, "reference snapshot", *row.Steps), []string{attempt}) {
+				t.Errorf("the linked issue's snapshot did not include its native attempt: %s", response.Body)
+			}
+			if row.BillingOwner == nil || *row.BillingOwner != firstOwner {
+				t.Errorf("the linked issue's snapshot did not keep its billing owner: %s", response.Body)
+			}
+			gone := decodeBody[logPage[includedStepsRow]](t, wantStatus(t, "read the reference after removal", rig.serve(request()), http.StatusOK))
+			if gone.Total == nil || *gone.Total != 0 || len(gone.Items) != 0 {
+				t.Errorf("the removed reference still listed issues: %+v", gone)
+			}
+			query.Del("ref")
+			visible := wantStatus(t, "read the issue directly after removal", rig.serve(request()), http.StatusOK)
+			visiblePage := decodeBody[logPage[billedIssue]](t, visible)
+			if !strings.Contains(visible.Body.String(), after) || len(visiblePage.Items) != 1 ||
+				visiblePage.Items[0].BillingOwner == nil || *visiblePage.Items[0].BillingOwner != nextOwner {
+				t.Errorf("the independently visible issue did not get its new title and billing owner: %s", visible.Body)
+			}
+		})
+	}
+}
+
+func requireNativeParityStepIDs(t *testing.T, what string, steps nativeParityStepPage, want []string) {
+	t.Helper()
+	if ids := runIDs(t, what, steps.Items); steps.Total != len(want) || !slices.Equal(ids, want) {
+		t.Fatalf("%s returned step IDs %v of %d, want %v of %d", what, ids, steps.Total, want, len(want))
+	}
+}
+
+func seedNativeParityRerun(t *testing.T, rig taskWorkflowRig, reader tourCaller) (ids []string, worker string) {
+	t.Helper()
+	rig.setPlan(t, graphTask("work"))
+	team := uuid.NewString()
+	attempt := rig.take(t, "work", team)
+	rig.confirm(t, attempt, team, rig.worker(t, "first-launch-"+rig.issue.Key))
+	path := "/runs/" + attempt + "/launches/"
+	wantStatus(t, "retire the first native launch", rig.call(t, http.MethodDelete, path+"1?cancel=true", rig.daemon, nil), http.StatusOK)
+	rerun := rig.worker(t, "rerun-launch-"+rig.issue.Key)
+	wantStatus(t, "confirm the second native launch", rig.call(t, http.MethodPut, path+"2"+durableReportBind, rig.daemon, map[string]any{
+		"team_run": team, "session": rerun.Token, "binding_id": uuid.NewString(), "readiness_revision": rig.launchRevision(t, attempt),
+	}), http.StatusOK)
+
+	const tied = "00000000-0000-0000-0000-000000000001"
+	seedExec(t, rig.database, "record a second native attempt with the same start time", `
+		with held as (
+			update workflow_task_attempts set started_at = $4
+			where issue_key = $1 and id = $2::uuid
+			returning issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at
+		), tied as (
+			insert into workflow_task_attempts
+				(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+			select issue_key, $3::uuid, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at
+			from held returning id
+		)
+		insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+		select l.issue_key, tied.id, l.launch, tied.id::text, l.kind, l.place, l.start_no, $5, gen_random_uuid()
+		from workflow_run_launches l cross join tied
+		where l.issue_key = $1 and l.run_id = $2::uuid and l.launch = 1`,
+		rig.issue.Key, attempt, tied, stepStart, "tied-attempt-"+rig.issue.Key)
+
+	writeHistory := func(id string, started time.Time) {
+		t.Helper()
+		wantStatus(t, "write a historical step", rig.call(t, http.MethodPut, "/steps/"+id, rig.daemon, map[string]any{
+			"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "started_at": started,
+		}), http.StatusOK)
+	}
+	history := uuid.NewString()
+	writeHistory(history, stepStart.Add(-2*time.Minute))
+	writeHistory(attempt, stepStart.Add(-time.Minute))
+	requireNativeParityStepIDs(t, "dedicated steps before deleting the historical twin", nativeParitySteps(t, rig, reader),
+		[]string{history, attempt, tied})
+
+	seedExec(t, rig.database, "delete the historical step node", `delete from workflow_nodes where kind = 'step' and id = $1`, attempt)
+	if edges := countRows(t, rig.database, `
+		select count(*) from workflow_tuples where from_kind = 'step' and from_id = $1 and kind = 'part_of'
+			and to_kind = 'issue' and to_id = $2 and asserted`, attempt, rig.issue.Key); edges != 1 {
+		t.Fatalf("the deleted historical step still needs one ownership edge, got %d", edges)
+	}
+	return []string{history, tied, attempt}, rerun.Token
+}
+
+func TestIssueListsMatchDedicatedStepsAcrossPagesAfterDeletingHistoricalTwins(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	project := tour.project(t)
+	daemon := outageByItsDaemon(t, tour, project, nil).As
+	reader := tourPerson("alice")
+	const pageSize = 20
+	keys := make([]string, pageSize+1)
+	for index := range keys {
+		key := createProjectIssue(t, tour.handler, project, "Step parity issue "+strconv.Itoa(index+1), "")
+		setBoardRank(t, tour.database, key, string(rune('a'+index)))
+		keys[index] = key
+	}
+
+	wantIDs := map[string][]string{}
+	dedicated := make(map[string]nativeParityStepPage, len(keys))
+	for index, key := range keys {
+		rig := taskWorkflowRig{routeTour: tour, issue: tourIssue{Key: key}, daemon: daemon}
+		var worker string
+		if index == 0 || index == pageSize {
+			wantIDs[key], worker = seedNativeParityRerun(t, rig, reader)
+		}
+		steps := nativeParitySteps(t, rig, reader)
+		requireNativeParityStepIDs(t, "dedicated steps for "+key, steps, wantIDs[key])
+		if worker != "" {
+			for index, item := range steps.Items[1:] {
+				var record model.StepRecord
+				if err := json.Unmarshal(item, &record); err != nil {
+					t.Fatalf("decode native step for %s: %v", key, err)
+				}
+				if record.Attempt != index+1 || record.StartedAt == nil || !record.StartedAt.Equal(stepStart) {
+					t.Fatalf("native step for %s did not have tied start %s and attempt ordinal %d: %s", key, stepStart, index+1, item)
+				}
+				if index == 1 && (record.Session != worker || record.Result != "") {
+					t.Fatalf("rerun step for %s did not use the active second launch with worker %s: %s", key, worker, item)
+				}
+			}
+		}
+		dedicated[key] = steps
+	}
+
+	for _, pattern := range []string{"/issues", "/projects/{key}/issues"} {
+		mounted := tour.requireMounted(t, http.MethodGet, pattern)
+		for _, offset := range []int{0, 20} {
+			query := url.Values{
+				"include": {"steps"}, "sort": {"rank"}, "limit": {strconv.Itoa(pageSize)}, "offset": {strconv.Itoa(offset)},
+			}
+			if pattern == "/issues" {
+				query.Set("project", project)
+			}
+			request := tour.request(t, mounted, tourRequest{
+				As: reader, Path: map[string]string{"key": project}, Query: query,
+			}, "")
+			target := request.URL.RequestURI()
+			page := decodeBody[logPage[includedStepsRow]](t, wantStatus(t, target, tour.serve(request), http.StatusOK))
+			wantKeys := keys[offset:min(offset+pageSize, len(keys))]
+			if page.Total == nil || *page.Total != len(keys) || page.Limit != pageSize || page.Offset != offset || len(page.Items) != len(wantKeys) {
+				t.Fatalf("%s returned page %+v, want %d of %d issues at limit %d offset %d",
+					target, page, len(wantKeys), len(keys), pageSize, offset)
+			}
+			for index, row := range page.Items {
+				if row.Key != wantKeys[index] || row.Steps == nil || row.StepCount == nil {
+					t.Fatalf("%s row %d did not return issue %s with steps and step_count: %+v", target, index, wantKeys[index], row)
+				}
+				listed := nativeParityStepPage{Items: *row.Steps, Total: *row.StepCount}
+				requireNativeParityStepIDs(t, target+" issue "+row.Key, listed, wantIDs[row.Key])
+				if own := dedicated[row.Key]; listed.Total != own.Total || !slices.Equal(rawTexts(listed.Items), rawTexts(own.Items)) {
+					t.Errorf("%s step records or total for %s differ from the dedicated route:\nlist: %s of %d\ndedicated: %s of %d",
+						target, row.Key, listed.Items, listed.Total, own.Items, own.Total)
+				}
+			}
+		}
+	}
 }
 
 func tracedStepParityRig(t *testing.T, trace pgx.QueryTracer) taskWorkflowRig {
@@ -191,29 +505,88 @@ func (h *nativeStepViewerRead) TraceQueryStart(ctx context.Context, conn *pgx.Co
 
 func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T) {
 	t.Parallel()
-	for _, route := range []struct{ name, pattern string }{
-		{"global", "/issues"},
-		{"project", "/projects/{key}/issues"},
-		{"dedicated", "/issues/{key}/steps"},
-	} {
+	checkNativeStepGrantRevocation(t, false)
+}
+
+func TestNativeStepsHideLaunchAfterSourceProjectGrantRevocation(t *testing.T) {
+	t.Parallel()
+	checkNativeStepGrantRevocation(t, true)
+}
+
+func checkNativeStepGrantRevocation(t *testing.T, sourceGrant bool) {
+	t.Helper()
+	const lateTitle = "title written after revocation"
+	type listCase struct {
+		name, pattern    string
+		filtered, routed bool
+	}
+	routes := []listCase{
+		{"global", "/issues", true, false},
+		{"project", "/projects/{key}/issues", true, false},
+		{"dedicated", "/issues/{key}/steps", false, false},
+	}
+	if sourceGrant {
+		routes = append(routes,
+			listCase{"global-plain", "/issues", false, false},
+			listCase{"project-plain", "/projects/{key}/issues", false, false},
+			listCase{"global-filtered-status", "/issues", true, true},
+			listCase{"project-filtered-status", "/projects/{key}/issues", true, true},
+			listCase{"global-plain-status", "/issues", false, true},
+			listCase{"project-plain-status", "/projects/{key}/issues", false, true},
+		)
+	}
+	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
 			hook := &nativeStepViewerRead{}
 			source := tracedStepParityRig(t, hook)
-			taker, team, attempt := takeNativeStepFromPrivateTeam(t, source)
+			executor := source
+			var team, attempt string
+			if sourceGrant {
+				source.setPlan(t, graphTask("work"))
+				team = uuid.NewString()
+				attempt = source.take(t, "work", team)
+				seedExec(t, source.database, "make the source project private",
+					`update projects set visibility = 'private' where key = $1`, legionProjectOf(source.issue.Key))
+			} else {
+				executor, team, attempt = takeNativeStepFromPrivateTeam(t, source)
+			}
 			seedSnapshotReader(t, source.database)
 			reader := tourPerson(snapshotReader)
-			grantPath := "/api/v2/projects/" + legionProjectOf(taker.issue.Key) + "/access/persons/" + url.PathEscape(reader.Login)
-			wantStatus(t, "read the executing team's issue before the grant", taker.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
-			wantStatus(t, "grant access to the executing project", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
-			wantStatus(t, "read the executing team's issue with the grant", taker.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusOK)
+			grantPath := "/api/v2/projects/" + legionProjectOf(executor.issue.Key) + "/access/persons/" + url.PathEscape(reader.Login)
+			wantStatus(t, "read the private project's issue before the grant", executor.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
+			wantStatus(t, "grant access to the private project", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
+			wantStatus(t, "read the private project's issue with the grant", executor.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusOK)
 
 			mounted := source.requireMounted(t, http.MethodGet, route.pattern)
-			key, query := source.issue.Key, url.Values{"key": {source.issue.Key}, "include": {"steps"}}
-			switch route.name {
-			case "project":
+			key, query := source.issue.Key, url.Values{"include": {"steps"}, "limit": {"20"}}
+			if route.filtered {
+				query.Set("key", source.issue.Key)
+			}
+			visible := ""
+			switch route.pattern {
+			case "/issues":
+				query.Set("project", legionProjectOf(key))
+				if sourceGrant {
+					project := source.project(t)
+					visible = createProjectIssue(t, source.handler, project, "Issue still visible after revocation", "")
+					query.Add("project", project)
+					if route.filtered {
+						query.Add("key", visible)
+					}
+				}
+			case "/projects/{key}/issues":
 				key = legionProjectOf(key)
-			case "dedicated":
+			case "/issues/{key}/steps":
 				query = url.Values{"limit": {"200"}}
+			}
+			if route.routed {
+				query.Set("route_status", "no_holder")
+				for _, issue := range []string{source.issue.Key, visible} {
+					if issue != "" {
+						wantStatus(t, "give the fixture issue a route", dispatchRequest(t, source.handler, http.MethodPatch,
+							"/api/v1/issues/"+issue, map[string]any{"route": "role:reviewer"}, "alice"), http.StatusOK)
+					}
+				}
 			}
 			request := func(caller tourCaller) *http.Request {
 				return source.request(t, mounted, tourRequest{As: caller, Path: map[string]string{"key": key}, Query: query}, "")
@@ -221,38 +594,59 @@ func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T)
 			readPage := func(what string, response *httptest.ResponseRecorder) nativeParityStepPage {
 				t.Helper()
 				wantStatus(t, what, response, http.StatusOK)
-				if route.name == "dedicated" {
+				if route.pattern == "/issues/{key}/steps" {
 					return decodeBody[nativeParityStepPage](t, response)
 				}
 				list := decodeBody[struct {
 					Items []includedStepsRow `json:"items"`
 				}](t, response)
-				if len(list.Items) != 1 || list.Items[0].Key != source.issue.Key || list.Items[0].Steps == nil || list.Items[0].StepCount == nil {
-					t.Fatalf("%s did not return the source issue with steps and step_count: %s", what, response.Body)
+				for _, row := range list.Items {
+					if row.Key == source.issue.Key && row.Steps != nil && row.StepCount != nil {
+						return nativeParityStepPage{Items: *row.Steps, Total: *row.StepCount}
+					}
 				}
-				row := list.Items[0]
-				return nativeParityStepPage{Items: *row.Steps, Total: *row.StepCount}
+				t.Fatalf("%s did not return the source issue with steps and step_count: %s", what, response.Body)
+				return nativeParityStepPage{}
 			}
 			if before := readPage("read source steps before confirmation", source.serve(request(reader))); before.Total != 0 || len(before.Items) != 0 {
 				t.Fatalf("before confirmation got %d of %d steps, want zero", len(before.Items), before.Total)
 			}
 
-			worker := taker.worker(t, "native-after-grant-revocation-worker")
-			launch := source.requestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, taker.daemon,
+			worker := executor.worker(t, "native-after-grant-revocation-worker")
+			launch := source.requestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, executor.daemon,
 				map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": source.launchRevision(t, attempt)})
 			confirmations := 0
+			revoke := func() {
+				wantStatus(t, "revoke access to the private project", dispatchRequest(t, source.handler, http.MethodDelete, grantPath, nil, "alice"), http.StatusOK)
+			}
 			hook.act = func() {
-				wantStatus(t, "revoke access to the executing project", dispatchRequest(t, source.handler, http.MethodDelete, grantPath, nil, "alice"), http.StatusOK)
+				revoke()
+				if sourceGrant {
+					seedExec(t, source.database, "change the source issue's title after revocation",
+						`update issues set title = $2 where key = $1`, source.issue.Key, lateTitle)
+				}
 				wantStatus(t, "confirm the launch after revocation", source.serve(launch), http.StatusOK)
 				confirmations++
 			}
-			racing := request(reader)
-			hook.armed.Store(true)
-			revoked := source.serve(racing.WithContext(context.WithValue(racing.Context(), nativeStepViewerReadKey{}, hook)))
-			retained := readPage("read source steps with retained access", source.serve(request(taker.daemon)))
-			if !hook.ran.Load() || confirmations != 1 {
+			race := func() *httptest.ResponseRecorder {
+				hook.ran.Store(false)
+				hook.armed.Store(true)
+				racing := request(reader)
+				response := source.serve(racing.WithContext(context.WithValue(racing.Context(), nativeStepViewerReadKey{}, hook)))
+				if !hook.ran.Load() {
+					t.Fatal("the viewer-read hook did not revoke the grant")
+				}
+				return response
+			}
+			revoked := race()
+			if confirmations != 1 {
 				t.Fatalf("the viewer-read hook completed %d launch confirmations, want one", confirmations)
 			}
+			retainedResponse := source.serve(request(executor.daemon))
+			if sourceGrant && route.pattern != "/issues/{key}/steps" && !strings.Contains(retainedResponse.Body.String(), lateTitle) {
+				t.Fatalf("retained reader did not see the title written after revocation: %s", retainedResponse.Body)
+			}
+			retained := readPage("read source steps with retained access", retainedResponse)
 			if retained.Total != 1 || len(retained.Items) != 1 {
 				t.Fatalf("retained reader got %d of %d steps, want one", len(retained.Items), retained.Total)
 			}
@@ -260,22 +654,82 @@ func TestNativeStepsHideLaunchAfterExecutingProjectGrantRevocation(t *testing.T)
 			if err := json.Unmarshal(retained.Items[0], &step); err != nil {
 				t.Fatal(err)
 			}
-			if step.ID != attempt || step.Session != worker.Token {
-				t.Fatalf("retained reader did not get attempt %s with worker %s: %s", attempt, worker.Token, retained.Items[0])
+			if step.Issue != source.issue.Key || step.ID != attempt || step.Session != worker.Token {
+				t.Fatalf("retained reader did not get issue %s, attempt %s, and worker %s: %s",
+					source.issue.Key, attempt, worker.Token, retained.Items[0])
 			}
 			if persisted := countRows(t, source.database, `
 				select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2 and session <> ''`,
 				source.issue.Key, attempt); persisted != 1 {
 				t.Fatalf("persisted %d launches with worker sessions for attempt %s, want one", persisted, attempt)
 			}
-			wantStatus(t, "read the executing team's issue after revocation", taker.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
-			hidden := readPage("read source steps with revoked executing-project access", revoked)
+			wantStatus(t, "read the private project's issue after revocation", executor.call(t, http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
 			body := revoked.Body.String()
-			if hidden.Total != 0 || len(hidden.Items) != 0 || strings.Contains(body, attempt) || strings.Contains(body, worker.Token) {
-				t.Errorf("revoked reader got %d of %d steps, want zero and no mention of attempt %s or worker %s: %s",
-					len(hidden.Items), hidden.Total, attempt, worker.Token, body)
+			if strings.Contains(body, attempt) || strings.Contains(body, worker.Token) {
+				t.Errorf("revoked reader saw attempt %s or worker %s: %s", attempt, worker.Token, body)
+			}
+			if sourceGrant {
+				requireNativeSourceStepsHidden(t, route.pattern, lateTitle, visible, 0, revoked)
+				if route.pattern != "/issues/{key}/steps" {
+					wantStatus(t, "restore access before the offset read", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
+					query.Set("offset", "20")
+					hook.act = revoke
+					requireNativeSourceStepsHidden(t, route.pattern, lateTitle, visible, 20, race())
+				}
+				if route.name == "project" {
+					wantStatus(t, "restore access before the blank-key read", dispatchRequest(t, source.handler, http.MethodPut, grantPath, nil, "alice"), http.StatusOK)
+					query.Del("offset")
+					query.Set("key", " ")
+					requireNativeSourceStepsHidden(t, route.pattern, lateTitle, visible, 0, race())
+				}
+				return
+			}
+			hidden := readPage("read source steps with revoked executing-project access", revoked)
+			if hidden.Total != 0 || len(hidden.Items) != 0 {
+				t.Errorf("revoked reader got %d of %d steps, want zero: %s", len(hidden.Items), hidden.Total, body)
 			}
 		})
+	}
+}
+
+func requireNativeSourceStepsHidden(t *testing.T, pattern, title, visible string, offset int, response *httptest.ResponseRecorder) {
+	t.Helper()
+	if strings.Contains(response.Body.String(), title) {
+		t.Errorf("revoked reader received the title written after revocation: %s", response.Body)
+	}
+	refusal := ""
+	switch pattern {
+	case "/issues/{key}/steps":
+		refusal = "ISSUE_NOT_FOUND"
+	case "/projects/{key}/issues":
+		refusal = "PROJECT_NOT_FOUND"
+	}
+	if refusal != "" {
+		requireRefused(t, response, http.StatusNotFound, refusal)
+		fields := decodeBody[map[string]json.RawMessage](t, response)
+		for _, field := range []string{"items", "total", "steps", "step_count"} {
+			if _, present := fields[field]; present {
+				t.Errorf("the revoked read's refusal contains %s: %s", field, response.Body)
+			}
+		}
+		return
+	}
+	page := decodeBody[logPage[includedStepsRow]](t, wantStatus(t, "read with revoked source access", response, http.StatusOK))
+	wantTotal := 0
+	if visible != "" {
+		wantTotal = 1
+	}
+	wantRows := wantTotal
+	if offset != 0 {
+		wantRows = 0
+	}
+	if page.Total == nil || *page.Total != wantTotal || page.Offset != offset || len(page.Items) != wantRows {
+		t.Fatalf("revoked reader got an unexpected issue page at offset %d: %s", offset, response.Body)
+	}
+	for _, row := range page.Items {
+		if row.Key != visible || row.Steps == nil || len(*row.Steps) != 0 || row.StepCount == nil || *row.StepCount != 0 {
+			t.Errorf("the page should retain only the visible issue and its empty steps: %s", response.Body)
+		}
 	}
 }
 
@@ -410,13 +864,13 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 	var later []string
 	err := rig.database.Pool.QueryRow(t.Context(), `
 		with copies as materialized (
-			select gen_random_uuid() as id, spread.n
-			from generate_series(1, 202) as spread(n)
+			select ('00000000-0000-0000-0000-' || lpad(spread.n::text, 12, '0'))::uuid as id, spread.n
+			from generate_series(202, 1, -1) as spread(n)
 		), attempts as (
 			insert into workflow_task_attempts
 				(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
 			select a.issue_key, c.id, a.task_key, a.task_id, a.team_run, a.team_project, a.plan_id,
-				a.plan_version, a.task, a.started_at + c.n * interval '1 second'
+				a.plan_version, a.task, a.started_at + least(c.n, 198) * interval '1 second'
 			from workflow_task_attempts a cross join copies c
 			where a.issue_key = $1 and a.id = $2::uuid
 			returning id
@@ -456,7 +910,16 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			t.Fatalf("dedicated native record %d has attempt %d, want %d after removing the first attempt: %v", index, record.Attempt, index+2, err)
 		}
 	}
-	checkNativeStepListParity(t, rig, reader, steps, checkHistoricalStepVisits(t, rig, trace, 0))
+	checkLists := func(steps nativeParityStepPage) {
+		t.Helper()
+		trace.take()
+		checkNativeStepListParity(t, rig, reader, steps, func(path string) {
+			statements := trace.take()
+			checkNativeStepPayloadReads(t, rig, path, statements)
+			checkHistoricalStepVisits(t, rig, path, statements, 0)
+		})
+	}
+	checkLists(steps)
 
 	seedExec(t, rig.database, "select a positional plan node while preserving its saved task versions", `
 		update workflow_nodes set attributes = jsonb_set(attributes, '{tasks}', '[{"id":"native","steps":["implementer"]}]')
@@ -473,5 +936,5 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			t.Fatalf("dedicated native record %d has attempt %d, want %d after excluding the historical twin before projection: %v", index, record.Attempt, index+1, err)
 		}
 	}
-	checkNativeStepListParity(t, rig, reader, steps, checkHistoricalStepVisits(t, rig, trace, 0))
+	checkLists(steps)
 }

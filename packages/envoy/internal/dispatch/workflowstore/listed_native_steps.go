@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -14,67 +15,85 @@ type nativeStepReceipt struct {
 	issue, run string
 }
 
-// IssuesNativeSteps reads the visible native records of the listed issues in attempt order.
-// The caller reads the plans and historical prefix in the same snapshot. A historical row
-// owns its ID even beyond the prefix. A twin in a task-form plan still takes its ordinal,
-// while a positional plan attaches the historical record before projecting new attempts.
-func IssuesNativeSteps(ctx context.Context, q store.Queryer, keys []string, plans map[string]IssuePlans, visible func(string) bool) (map[string][]model.StepRecord, error) {
+type listedNativeStepBudget struct {
+	listedNativeTask
+	Slots int `json:"slots"`
+}
+
+// Steps loads only the native payloads that fit in the listed issues' prefixes.
+// The ordered per-task index probes select keys before any wide lookup.
+func (read ListedNativeStepRead) Steps(ctx context.Context, q store.Queryer, budgets map[string]map[string]int) (map[string][]model.StepRecord, error) {
+	var selected []listedNativeStepBudget
+	for issue, tasks := range budgets {
+		for task, slots := range tasks {
+			selected = append(selected, listedNativeStepBudget{listedNativeTask{issue, task}, slots})
+		}
+	}
+	if len(selected) == 0 {
+		return nil, nil
+	}
 	rows, err := q.Query(ctx, `
-		select a.issue_key, i.project_key, a.id::text, a.task_id, a.task_key, a.team_project,
-		       a.plan_id, a.plan_version, a.task, a.started_at, coalesce(a.fix_check, ''),
-		       l.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
+		with picked as materialized (
+			select i.key as issue, chosen.id, chosen.started_at, chosen.launch
+			from jsonb_to_recordset($1::jsonb) b(issue text, task text, slots integer)
+			join issues i on i.key = b.issue
+			cross join lateral (
+				select k.id, k.started_at, bound.launch
+				from workflow_task_attempts k `+listedNativeStepMetadata+listedNativeStepLaunch+`
+				where k.issue_key = i.key and k.task_id = b.task
+					and `+listedNativeStepVisible+` and not `+listedNativeStepTwin+`
+				order by k.started_at, k.id
+				limit b.slots
+			) chosen
+		)
+		select p.issue, p.id::text, a.task_id, a.task_key,
+		       a.plan_id, a.plan_version, a.task, p.started_at, coalesce(a.fix_check, ''),
+		       p.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
 		       coalesce(r.id::text, ''), coalesce(r.summary, ''), coalesce(r.commit_id, ''),
-		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''),
-		       exists (select from workflow_step_order o where o.id = a.id::text collate "C" and o.issue = a.issue_key)
-		from workflow_task_attempts a
-		join issues i on i.key = a.issue_key
-		left join workflow_run_reports r on r.issue_key = a.issue_key and r.run_id = a.id
-		    and r.state in ('accepted', 'applied')
-		join workflow_run_launches l on l.issue_key = a.issue_key and l.run_id = a.id
-		    and l.launch = coalesce(r.launch, (
-		        select latest.launch from workflow_run_launches latest
-		        where latest.issue_key = a.issue_key and latest.run_id = a.id
-		        order by latest.launch desc limit 1
-		    ))
-		where a.issue_key = any($1) and a.plan_id <> '' and l.session <> ''
-		order by a.issue_key, a.started_at, a.id
-	`, keys)
+		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
+		from picked p
+		cross join lateral (
+			select a.task_id, a.task_key, a.plan_id, a.plan_version, a.task, a.fix_check
+			from workflow_task_attempts a where a.issue_key = p.issue and a.id = p.id
+			limit 1
+		) a
+		cross join lateral (
+			select l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at
+			from workflow_run_launches l where l.issue_key = p.issue and l.run_id = p.id and l.launch = p.launch
+			limit 1
+		) l
+		left join lateral (
+			select r.id, r.summary, r.commit_id, r.result_pull_request, r.rating, r.rating_reason, r.task_decision
+			from workflow_run_reports r where r.issue_key = p.issue and r.run_id = p.id and r.launch = p.launch
+				and r.state in ('accepted', 'applied')
+			limit 1
+		) r on true
+		order by p.issue, p.started_at, p.id
+	`, selected, read.generations, read.visibleProjects)
 	if err != nil {
-		return nil, fmt.Errorf("read native steps of %d issues: %w", len(keys), err)
+		return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
 	}
 	defer rows.Close()
 	workflows := map[string]*TaskWorkflow{}
-	historical := map[nativeStepReceipt]bool{}
 	receipts := map[string]nativeStepReceipt{}
+	cursors := map[listedNativeTask]listedNativeCursor{}
 	for rows.Next() {
-		var issue, project string
+		var issue string
 		var attempt TaskAttempt
 		var launch AttemptLaunch
 		var stored storedTaskDefinition
 		var receipt report.Receipt
 		var decision report.TaskDecision
-		var twin bool
-		if err := rows.Scan(&issue, &project, &attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject,
+		if err := rows.Scan(&issue, &attempt.ID, &attempt.Task, &attempt.TaskKey,
 			&attempt.PlanID, &attempt.PlanVersion, &stored, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
-			&receipt.ID, &receipt.Summary, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision, &twin); err != nil {
-			return nil, fmt.Errorf("read native steps of %d issues: %w", len(keys), err)
-		}
-		if attempt.TeamProject != "" && attempt.TeamProject != project && !visible(attempt.TeamProject) {
-			continue
-		}
-		run := nativeStepReceipt{issue, attempt.ID}
-		if twin {
-			newest := plans[issue].newest
-			if newest == nil || !newest.Plan.TaskForm() {
-				continue
-			}
-			historical[run] = true
+			&receipt.ID, &receipt.Summary, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &decision); err != nil {
+			return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
 		}
 		if receipt.ID != "" {
 			receipt.Session, receipt.Launch = launch.Session, uint64(launch.Number)
 			attempt.Report = &receipt
-			receipts[receipt.ID] = run
+			receipts[receipt.ID] = nativeStepReceipt{issue, attempt.ID}
 		}
 		attempt.Definition = report.AttemptPlanTask(stored.PlanTask)
 		launch.RoleType = stored.LaunchRoleTypes[launch.Number]
@@ -86,9 +105,17 @@ func IssuesNativeSteps(ctx context.Context, q store.Queryer, keys []string, plan
 		}
 		w.Attempts = append(w.Attempts, attempt)
 		w.byAttempt[attempt.ID] = taskAttemptState{decision: decision}
+		if newest := read.plans[issue].newest; newest != nil && newest.Plan.TaskForm() {
+			task := listedNativeTask{issue, attempt.Task}
+			cursors[task] = listedNativeCursor{task, *attempt.StartedAt, attempt.ID}
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read native steps of %d issues: %w", len(keys), err)
+		return nil, fmt.Errorf("read native steps of %d issues: %w", len(budgets), err)
+	}
+	twins, err := read.twins(ctx, q, cursors)
+	if err != nil {
+		return nil, err
 	}
 	accepted, err := readListedNativeStepReportTimes(ctx, q, receipts)
 	if err != nil {
@@ -96,14 +123,30 @@ func IssuesNativeSteps(ctx context.Context, q store.Queryer, keys []string, plan
 	}
 	steps := make(map[string][]model.StepRecord, len(workflows))
 	for issue, w := range workflows {
-		w.projectNativeSteps(plans[issue].Versions, accepted, func(*TaskAttempt) bool { return true })
-		for _, attempt := range w.Attempts {
-			if attempt.Step != nil && !historical[nativeStepReceipt{issue, attempt.ID}] {
-				steps[issue] = append(steps[issue], *attempt.Step)
-			}
-		}
+		w.projectNativeSteps(read.plans[issue].Versions, accepted, func(*TaskAttempt) bool { return true })
+		steps[issue] = listedNativeStepRecords(w.Attempts, twins[issue])
 	}
 	return steps, nil
+}
+
+func listedNativeStepRecords(attempts []TaskAttempt, twins []listedNativeTwin) []model.StepRecord {
+	records := make([]model.StepRecord, 0, len(attempts))
+	offsets := map[nativeStepOrdinal]int{}
+	for _, attempt := range attempts {
+		if attempt.Step == nil {
+			continue
+		}
+		for len(twins) > 0 && cmp.Or(twins[0].started.Compare(*attempt.StartedAt), cmp.Compare(twins[0].id, attempt.ID)) < 0 {
+			twin := twins[0]
+			kind, _ := nativeStepPlacement(twin.key)
+			offsets[nativeStepOrdinal{twin.generation, twin.task, kind}]++
+			twins = twins[1:]
+		}
+		step := *attempt.Step
+		step.Attempt += offsets[nativeStepOrdinal{step.Generation, step.Task, step.Kind}]
+		records = append(records, step)
+	}
+	return records
 }
 
 func readListedNativeStepReportTimes(ctx context.Context, q store.Queryer, receipts map[string]nativeStepReceipt) (map[string]time.Time, error) {
