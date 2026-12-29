@@ -128,6 +128,9 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+		if stoppedBeforeCommit(ctx, err) {
+			_ = store.AbortTransaction(ctx, tx)
+		}
 		s.writeHandlerError(w, r, err)
 		return
 	}

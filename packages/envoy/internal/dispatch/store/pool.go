@@ -2056,10 +2056,14 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 	return p.conn.BeginTx(ctx, options)
 }
 
-// AbortTransaction closes the PostgreSQL transport before rolling back. A timed-out transaction
-// must release its session without waiting for TLS shutdown. Rollback releases the pool checkout.
+// AbortTransaction retires a transaction whose caller still owns the checkout. It closes the
+// underlying transport first to skip TLS shutdown, then marks the pgx connection closed before
+// Rollback releases the pool checkout. Rolling back on a broken transport while pgx still
+// considers it open would start its asynchronous PostgreSQL cancel request.
 func AbortTransaction(ctx context.Context, tx pgx.Tx) error {
-	closePostgresTransport(tx.Conn().PgConn())
+	conn := tx.Conn().PgConn()
+	closePostgresTransport(conn)
+	_ = conn.Close(context.Background())
 	return tx.Rollback(ctx)
 }
 
