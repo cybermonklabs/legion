@@ -18,10 +18,12 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
@@ -585,7 +587,7 @@ func declaredMemoryTests(t *testing.T, binary string) map[string]bool {
 
 func testsDeclaredBy(binary string) (map[string]bool, error) {
 	memoryTestList.once.Do(func() {
-		unset := []string{"GO_TEST_WRAP", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "XML_OUTPUT_FILE", "LEGION_GO_CASE_RECORD"}
+		unset := []string{"GO_TEST_WRAP", "GO_TEST_CASE_FRAME", "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "XML_OUTPUT_FILE", "LEGION_GO_CASE_RECORD"}
 		command := exec.Command(binary, "-test.list", "^(Test|Fuzz|Example)")
 		command.Env = append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
 			name, _, _ := strings.Cut(entry, "=")
@@ -623,20 +625,21 @@ func init() {
 }
 
 func emptyMemorySelection() error {
-	if _, given := os.LookupEnv(memorySelectorsEnv); !given || flag.Lookup("test.list").Value.String() != "" {
+	if _, given := os.LookupEnv(memorySelectorsEnv); !given {
 		return nil
 	}
 	target := os.Getenv("TEST_TARGET")
+	if flag.Lookup("test.count").Value.String() == "0" {
+		return fmt.Errorf("%s runs with -test.count=0, so it would pass with no test run", target)
+	}
 	run, skip := flag.Lookup("test.run").Value.String(), flag.Lookup("test.skip").Value.String()
-	runs, err := regexp.Compile(topLevelPattern(run, false))
+	runs, err := topLevelMatchOf(run)
 	if err != nil {
 		return fmt.Errorf("%s: -test.run %q: %w", target, run, err)
 	}
-	var skips *regexp.Regexp
-	if pattern := topLevelPattern(skip, true); pattern != "" {
-		if skips, err = regexp.Compile(pattern); err != nil {
-			return fmt.Errorf("%s: -test.skip %q: %w", target, skip, err)
-		}
+	skips, err := topLevelMatchOf(skip)
+	if err != nil {
+		return fmt.Errorf("%s: -test.skip %q: %w", target, skip, err)
 	}
 	binary := os.Args[0]
 	declared, err := testsDeclaredBy(binary)
@@ -644,7 +647,7 @@ func emptyMemorySelection() error {
 		return err
 	}
 	for test := range declared {
-		if runs.MatchString(test) && (skips == nil || !skips.MatchString(test)) {
+		if runsAtTopLevel(runs, skips, test) {
 			return nil
 		}
 	}
@@ -652,19 +655,27 @@ func emptyMemorySelection() error {
 		target, run, skip, len(declared), binary)
 }
 
-func topLevelPattern(pattern string, skip bool) string {
+type topLevelAlternative struct {
+	first    *regexp.Regexp
+	elements int
+}
+
+func topLevelMatchOf(pattern string) ([]topLevelAlternative, error) {
 	if pattern == "" {
-		return ""
+		return nil, nil
 	}
-	var tops []string
+	var alternatives []topLevelAlternative
 	start, firstEnd, elements, brackets, parens := 0, -1, 1, 0, 0
-	end := func(at int) {
+	end := func(at int) error {
 		if firstEnd < 0 {
 			firstEnd = at
 		}
-		if !skip || elements == 1 {
-			tops = append(tops, "(?:"+pattern[start:firstEnd]+")")
+		first, err := regexp.Compile(rewriteAsTesting(pattern[start:firstEnd]))
+		if err != nil {
+			return err
 		}
+		alternatives = append(alternatives, topLevelAlternative{first, elements})
+		return nil
 	}
 	for i := 0; i < len(pattern); i++ {
 		switch c := pattern[i]; {
@@ -684,32 +695,77 @@ func topLevelPattern(pattern string, skip bool) string {
 			}
 			elements++
 		case c == '|' && brackets == 0 && parens == 0:
-			end(i)
+			if err := end(i); err != nil {
+				return nil, err
+			}
 			start, firstEnd, elements = i+1, -1, 1
 		}
 	}
-	end(len(pattern))
-	return strings.Join(tops, "|")
+	if err := end(len(pattern)); err != nil {
+		return nil, err
+	}
+	return alternatives, nil
 }
 
-func TestAnEmptyMemorySelectionReadsPatternsAsTheTestingPackageSplitsThem(t *testing.T) {
+func rewriteAsTesting(element string) string {
+	var rewritten strings.Builder
+	for _, r := range element {
+		switch {
+		case unicode.IsSpace(r):
+			rewritten.WriteByte('_')
+		case !strconv.IsPrint(r):
+			quoted := strconv.QuoteRune(r)
+			rewritten.WriteString(quoted[1 : len(quoted)-1])
+		default:
+			rewritten.WriteRune(r)
+		}
+	}
+	return rewritten.String()
+}
+
+func runsAtTopLevel(run, skip []topLevelAlternative, test string) bool {
+	matches := func(alternative topLevelAlternative) bool { return alternative.first.MatchString(test) }
+	if run != nil && !slices.ContainsFunc(run, matches) {
+		return false
+	}
+	if first := slices.IndexFunc(skip, matches); first >= 0 {
+		return skip[first].elements > 1
+	}
+	return true
+}
+
+func TestAnEmptyMemorySelectionReadsPatternsAsTheTestingPackageDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		pattern string
-		skip    bool
-		want    string
+		run, skip, test string
+		runs            bool
 	}{
-		{"", false, ""},
-		{"", true, ""},
-		{"^(?:TestA|TestB)$", false, "(?:^(?:TestA|TestB)$)"},
-		{"TestA/sub", false, "(?:TestA)"},
-		{"TestA/sub|TestB", false, "(?:TestA)|(?:TestB)"},
-		{`Test[/|]A|Test\/B`, false, `(?:Test[/|]A)|(?:Test\/B)`},
-		{"TestA/sub", true, ""},
-		{"TestA|TestB/sub", true, "(?:TestA)"},
+		{"", "", "TestA", true},
+		{"^(?:TestA|TestB)$", "", "TestB", true},
+		{"^(?:TestA|TestB)$", "", "TestC", false},
+		{"TestA/sub", "", "TestA", true},
+		{"TestX/sub|TestA", "", "TestA", true},
+		{"TestA[/|]?", "", "TestA", true},
+		{`TestA\/x`, "", "TestA", false},
+		{"^Test[ -z]$", "", "TestA", false},
+		{"^Test[ -z]$", "", "Testa", true},
+		{`\QTestA`, "", "TestA", true},
+		{"", "TestA", "TestA", false},
+		{"", "TestA/sub", "TestA", true},
+		{"", "TestA/sub|TestA", "TestA", true},
+		{"", "TestA|TestA/sub", "TestA", false},
+		{"", "TestB|TestA", "TestA", false},
 	} {
-		if got := topLevelPattern(row.pattern, row.skip); got != row.want {
-			t.Errorf("topLevelPattern(%q, skip %v) = %q, want %q", row.pattern, row.skip, got, row.want)
+		runs, err := topLevelMatchOf(row.run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		skips, err := topLevelMatchOf(row.skip)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := runsAtTopLevel(runs, skips, row.test); got != row.runs {
+			t.Errorf("-test.run %q -test.skip %q runs %s: %v, want %v", row.run, row.skip, row.test, got, row.runs)
 		}
 	}
 }

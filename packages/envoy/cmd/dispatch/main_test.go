@@ -1782,6 +1782,9 @@ func TestMain(m *testing.M) {
 		}
 	}
 	flag.Parse()
+	if flag.Lookup("test.list").Value.String() != "" {
+		os.Exit(m.Run())
+	}
 	for _, refuse := range testMainRefusals {
 		if err := refuse(); err != nil {
 			fmt.Fprintf(os.Stderr, "%v\n", err)
