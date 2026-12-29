@@ -244,6 +244,25 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 		}
 	})
 
+	t.Run("its cut reaches no start that began again at the same generation", func(t *testing.T) {
+		t.Parallel()
+		h := newHarnessOf(t, queuedClaim())
+		done, _ := heldTaskStart(t, h, cutBeforeAnyProcess)
+		if !h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut at generation 1 did not reach the start in flight at generation 1")
+		}
+		testwait.Receive(t, "the cut start", done)
+		again, ends := h.m.startable(h.ctx)
+		defer ends()
+		h.m.markStartGeneration()
+		if h.m.CutStartShort(1, why) {
+			t.Fatal("the release's cut of the start it read reached a second start at the same generation")
+		}
+		if err := context.Cause(again); err != nil {
+			t.Fatalf("the second start at generation 1 was cut by %v, want it in flight, since the release read the start before it", err)
+		}
+	})
+
 	t.Run("its evidence clears no successor", func(t *testing.T) {
 		t.Parallel()
 		h := newHarnessOf(t, queuedClaim())
