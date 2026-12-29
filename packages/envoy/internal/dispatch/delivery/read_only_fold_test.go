@@ -34,6 +34,7 @@ var resultsHeadsReads = []resultsHeadsRead{
 
 var answeredReads = []string{
 	"readMerged",
+	"NewestPullRequestHead",
 	"ReadPullRequestItemUsesWithAnswers",
 	"readItemUsesWithAnswers",
 	"Attributor.ReadPullRequestHead",
