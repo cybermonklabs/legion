@@ -57,6 +57,32 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 	return plan
 }
 
+// A text of another project would change no answer, since each text's own item is tested after the
+// comparison, but the comparison would read every project's vectors for a search of one.
+func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	for _, project := range []*string{nil, &built.project} {
+		var answered, wanted, others int
+		if err := built.database.Pool.QueryRow(t.Context(), `
+			with compared as (
+				select s.id from (values ('issue'), ('ask_part'), ('message_block')) kinds(kind),
+					public.search_texts_nearest(kinds.kind, $1, $2, $3, $4::vector) s
+			), held as (
+				select id, project_key from public.embeddings
+				where kind in ('issue', 'ask_part', 'message_block') and embedding is not null and model = $1 and embedded_at <= $2
+			)
+			select (select count(*) from compared), (select count(*) from held where $3::text is null or project_key = $3),
+				(select count(*) from held where project_key <> $5)`,
+			(&fakeEmbedder{}).Identity(), built.cut.Time(), project, embed.Literal(queryVector()), built.project).Scan(&answered, &wanted, &others); err != nil {
+			t.Fatal(err)
+		}
+		if answered != wanted || wanted == 0 || others == 0 {
+			t.Errorf("the comparison of the texts of %s answers %d, want the %d it holds, beside %d of other projects", deref(project), answered, wanted, others)
+		}
+	}
+}
+
 func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutReadsCounts, false)
