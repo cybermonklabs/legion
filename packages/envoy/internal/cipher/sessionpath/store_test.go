@@ -396,8 +396,12 @@ func TestAPathThatCannotBeToldRefusesUntilItCanBeRead(t *testing.T) {
 			} else if err == nil {
 				t.Fatalf("Read = %+v, want an error", state)
 			}
-			if changed, refused, err := s.Change(t.Context(), offered, change("example-program", 1, Legacy, Native)); err == nil {
-				t.Fatalf("Change = %+v, refused %+v; want an error", changed, refused)
+			there := change("example-program", 1, Legacy, Native)
+			there.After = newLink()
+			for _, r := range []ChangeRequest{there, forANewLink("example-program", Legacy, there.After)} {
+				if changed, refused, err := s.Change(t.Context(), offered, r); err == nil {
+					t.Fatalf("Change(%+v) = %+v, refused %+v; want an error", r, changed, refused)
+				}
 			}
 			exec(t, s, row.mend)
 			told := tell(t, s, rules, request)
