@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -65,6 +66,7 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 		{Name: name(consumernames.DaemonProjectAccess), Filter: bus.DispatchTopicPrefix + "project.*.project.access_changed", Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch, MoveFailures: true},
 		{Name: name(consumernames.DaemonGitHub), Filter: contracts.GithubTopicPrefix + ">", Intake: true, Probe: true},
 		{Name: wake, Filter: bus.LegionWakeTopic, Intake: true, Probe: true},
+		{Name: name(consumernames.DaemonKept), Filter: bus.KeptDaemonPrefix + project + ".>", Intake: true},
 		{Name: name(consumernames.DaemonPrivateDispatch), Filter: privatePrefix + issues, Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateProject), Filter: privatePrefix + updated(project), Intake: true, Dispatch: true, Probe: true, StartsAfter: dispatch},
 		{Name: name(consumernames.DaemonPrivateWake), Filter: privatePrefix + bus.LegionWakeTopic, Intake: true, Probe: true, StartsAfter: wake},
@@ -139,7 +141,9 @@ func InboxPrefix(account string) string {
 	return out.String()
 }
 
-// WithinProjects narrows the daemon grant using the account's exchange projects.
+// WithinProjects narrows the daemon grant using the account's exchange projects. For each project it adds
+// the daemon's own rights at the role service, which a daemon with an entry for every project does not get:
+// the publish of its role send and of its question who holds a role, and the subscribe of its replies.
 // Recognize every input entry so a wider grant cannot silently enter this path.
 // A source deny that a narrowed row still reaches must stay a deny of the result, or the
 // narrowing would allow what the source refuses. built() adds its own denies wherever a row
@@ -222,6 +226,14 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		for _, name := range DaemonEarlierConsumers(project) {
 			pub(calls("DELETE", name))
 		}
+		role, err := roleDaemon(project)
+		if err != nil {
+			return Permissions{}, err
+		}
+		for _, subject := range role.Publish {
+			pub(subject)
+		}
+		out.Subscribe = append(out.Subscribe, role.Subscribe...)
 	}
 	pub(daemonFanoutReadiness)
 	out = built(out)
@@ -229,6 +241,26 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		return Permissions{}, err
 	}
 	return out, nil
+}
+
+func roleDaemon(project string) (Permissions, error) {
+	token, err := listenerwire.LegionProjectToken(project)
+	if err != nil {
+		return Permissions{}, err
+	}
+	send, err := native.RoleSendSubject(native.RoleCallerDaemon, token, "")
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the role send of project %q: %w", project, err)
+	}
+	question, err := native.RoleServiceSubject(native.RoleCallVerbRead, native.RoleCallerDaemon, token, "")
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the question of project %q who holds a role: %w", project, err)
+	}
+	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerDaemon, token, "")
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: the role service's replies to project %q: %w", project, err)
+	}
+	return Permissions{Publish: []string{send, question}, Subscribe: []string{replies + ".>"}}, nil
 }
 
 func keepsSourceDenies(source, scoped Permissions) error {
