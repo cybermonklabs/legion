@@ -450,7 +450,7 @@ func (r *fullRun) judgeSearches(phase string, from time.Time) {
 // a second. A copy in the mailbox that its session never got has no end. Where so few sessions share the
 // copies, copies a second, that those lost on purpose alone reach the p99, the bound says nothing.
 func (r *fullRun) judgeWays(phase string, seen *fullSeen, ledger *fullLedger, connected map[int]*fullSession, copies float64, from, until time.Time) {
-	got, held := map[uint64]bool{}, r.heldUp(seen)
+	got, held, receipts := map[uint64]bool{}, r.heldUp(seen), fullReceiptOf(seen.received)
 	var times []plainTime
 	var free []float64
 	for _, each := range seen.received {
@@ -458,9 +458,10 @@ func (r *fullRun) judgeWays(phase string, seen *fullSeen, ledger *fullLedger, co
 		if each.session == fullBusySession {
 			continue
 		}
-		took := between(each.logged, each.confirmed)
+		receipt := receipts[each.number]
+		took := between(each.logged, receipt.confirmed)
 		times = append(times, plainTime{each.logged, took})
-		if !held[each.number] && !each.logged.Before(from) && each.logged.Before(until) {
+		if !held[each.number] && !held[receipt.number] && !each.logged.Before(from) && each.logged.Before(until) {
 			free = append(free, took)
 		}
 	}
@@ -491,6 +492,21 @@ func (r *fullRun) judgeWays(phase string, seen *fullSeen, ledger *fullLedger, co
 		r.report(r.question("1"), fmt.Sprintf("%s: the same way without the copies held up by what is lost on purpose: p99 of %d", phase, len(free)), measure(free, 0, nil).P99Seconds, "s")
 	}
 	r.atMost(r.question("1"), phase+": copies that a session that was present never got", float64(never), 0, "copies")
+}
+
+// fullReceiptOf is the copy whose receipt confirmed each of received, by its number: itself, or the next one of its
+// session that has a receipt, since that moves the place past every copy before it.
+func fullReceiptOf(received []fullReceived) map[uint64]fullReceived {
+	newestFirst := slices.Clone(received)
+	sort.SliceStable(newestFirst, func(i, j int) bool { return newestFirst[i].number > newestFirst[j].number })
+	of, next := make(map[uint64]fullReceived, len(received)), map[int]fullReceived{}
+	for _, each := range newestFirst {
+		if !each.confirmed.IsZero() {
+			next[each.session] = each
+		}
+		of[each.number] = next[each.session]
+	}
+	return of
 }
 
 // heldUp is the copies whose way is longer because the test loses something on purpose: those whose live text or whose

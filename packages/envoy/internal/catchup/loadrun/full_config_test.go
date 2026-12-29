@@ -112,7 +112,7 @@ var (
 	fullBreakOff = flag.Bool("full.break-off", false, "ends the parts in the middle of the kill, as an error of the program does, so that a small run shows that the controls still run")
 	fullSlices   = flag.Int("full.slices", 64, "slices of fan-out, each of which stores its place once a second")
 	fullReplicas = flag.Int("full.replicas", 12, "replicas of the read service")
-	fullReceipts = flag.String("full.receipts", "copy", "what a session confirms of a page that it read: copy, each of its copies one after the other, or page, its last one alone")
+	fullReceipts = flag.String("full.receipts", "collect", "what a session confirms: collect, as the libraries do, the newest copy that it got while its last receipt was open; copy, each copy one after the other; or page, the last one of each page")
 	fullLose     = flag.Int("full.lose", 1000, "one live text in so many is lost on purpose, and one answer to a receipt")
 	fullSeed     = flag.Uint64("full.seed", 1, "the seed of who gets a copy")
 	fullSlowed   = flag.String("full.slow", "", "the servers, separated by commas, that run as -full.slow-server in the part slow")
@@ -247,8 +247,8 @@ func (c fullConfig) validate() error {
 		return fmt.Errorf("-full.server-procs %d and -full.writer-procs %d are at least 1, and -full.state-every %s is not below 0", c.ServerProcs, c.WriterProcs, c.StateEvery)
 	case c.Slices < 1 || c.Replicas < 1 || c.Lose < 1 || c.Stops < 1:
 		return errors.New("-full.slices, -full.replicas, -full.lose and -full.stops are at least 1")
-	case c.Receipts != "copy" && c.Receipts != "page":
-		return fmt.Errorf("-full.receipts is copy or page, not %q", c.Receipts)
+	case c.Receipts != "collect" && c.Receipts != "copy" && c.Receipts != "page":
+		return fmt.Errorf("-full.receipts is collect, copy or page, not %q", c.Receipts)
 	case c.Return <= 0 || c.Halted < 0:
 		return fmt.Errorf("-full.return %s lies above 0, and -full.halted %s not below it", c.Return, c.Halted)
 	}

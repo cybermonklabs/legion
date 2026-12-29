@@ -272,9 +272,8 @@ func (s *fullSession) hand(handed fullHanded) {
 	}
 }
 
-// confirming confirms what is handed on, in its order: each receipt is answered before the next one goes out, and
-// where a page is confirmed as a whole only its last copy has one. finish waits until nothing is left; what is left
-// when the time of ctx is over stays unconfirmed.
+// confirming confirms what is handed on, in its order: each receipt is answered before the next one goes out. finish
+// waits until nothing is left; what is left when the time of ctx is over stays unconfirmed.
 func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 	s.owes = make(chan struct{}, 1)
 	over := make(chan struct{})
@@ -285,6 +284,10 @@ func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 			all := s.handed
 			s.handed = nil
 			s.handedMu.Unlock()
+			if s.run.c.Receipts == "collect" {
+				s.confirmNewest(ctx, all)
+				continue
+			}
 			for _, handed := range all {
 				s.confirmEach(ctx, handed)
 			}
@@ -296,6 +299,33 @@ func (s *fullSession) confirming(ctx context.Context) (finish func()) {
 	}
 }
 
+// confirmNewest confirms all that was handed on with one receipt, for the newest copy of it.
+func (s *fullSession) confirmNewest(ctx context.Context, all []fullHanded) {
+	last, through := uint64(0), false
+	for _, handed := range all {
+		through = through || len(handed.texts) == 0
+		for _, text := range handed.texts {
+			last = max(last, text.Number)
+		}
+	}
+	var at time.Time
+	if last != 0 {
+		at = s.confirm(ctx, last)
+	}
+	for _, handed := range all {
+		for _, text := range handed.texts {
+			var confirmed time.Time
+			if text.Number == last {
+				confirmed = at
+			}
+			s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, handed.got, handed.how, confirmed)
+		}
+	}
+	if through {
+		s.isThrough(ctx)
+	}
+}
+
 func (s *fullSession) confirmEach(ctx context.Context, handed fullHanded) {
 	for i, text := range handed.texts {
 		var confirmed time.Time
@@ -304,11 +334,18 @@ func (s *fullSession) confirmEach(ctx context.Context, handed fullHanded) {
 		}
 		s.run.currentRows().row("received", s.name, text.Number, text.Before, text.Message, text.Logged, text.Stored, handed.got, handed.how, confirmed)
 	}
-	if len(handed.texts) == 0 && ctx.Err() == nil {
-		select {
-		case s.caught <- time.Now():
-		default:
-		}
+	if len(handed.texts) == 0 {
+		s.isThrough(ctx)
+	}
+}
+
+func (s *fullSession) isThrough(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	select {
+	case s.caught <- time.Now():
+	default:
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -1089,7 +1090,7 @@ func TestFullReadsOn(t *testing.T) {
 	nc := fullRulesConn(t, fullRulesServer(t, false))
 	r := fullRulesRun(t)
 	// Far longer than an answer takes, or a slow machine has the session send a receipt again.
-	r.askWait, r.c.Lose = 5*time.Second, math.MaxInt
+	r.askWait, r.c.Lose, r.c.Receipts = 5*time.Second, math.MaxInt, "copy"
 	const pages = 3
 	var read, confirmed, underWay atomic.Int64
 	last := make(chan struct{})
@@ -1131,6 +1132,68 @@ func TestFullReadsOn(t *testing.T) {
 	// The first receipt can have been answered as soon as the last page was asked for.
 	if had, caught := <-s.had, <-s.caught; caught.Sub(had) < (2*pages-1)*20*time.Millisecond || s.confirmed != 2*pages {
 		t.Errorf("the session is through %s after it had all, with copy %d confirmed", caught.Sub(had), s.confirmed)
+	}
+}
+
+// TestFullCollects keeps the answer to a session's first receipt back until the session has all of its copies. What came
+// meanwhile then has one receipt, and the session is through only after that.
+func TestFullCollects(t *testing.T) {
+	nc := fullRulesConn(t, fullRulesServer(t, false))
+	r := fullRulesRun(t)
+	r.askWait, r.c.Lose, r.c.Receipts = 5*time.Second, math.MaxInt, "collect"
+	s := &fullSession{run: r, name: r.c.name(7), nc: nc, had: make(chan time.Time, 1), caught: make(chan time.Time, 1)}
+	ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+	defer stop()
+	first := make(chan struct{})
+	pages := uint64(0)
+	must(nc.Subscribe(fullReadSubject, func(msg *natsgo.Msg) {
+		pages++
+		n := pages
+		go func() {
+			if n != 1 {
+				select {
+				case <-first:
+				case <-ctx.Done():
+				}
+			}
+			_ = msg.Respond(encodePlain(fullReadAnswer{Texts: []fullText{{Number: 2*n - 1, Before: 2*n - 2}, {Number: 2 * n, Before: 2*n - 1}}, More: n < 3}))
+		}()
+	}))
+	var mu sync.Mutex
+	var receipts []uint64
+	var answered time.Time
+	must(nc.Subscribe(fullReceiptSubject, func(msg *natsgo.Msg) {
+		var request fullReceiptRequest
+		if err := json.Unmarshal(msg.Data, &request); err != nil {
+			t.Error(err)
+		}
+		mu.Lock()
+		receipts = append(receipts, request.Number)
+		n := len(receipts)
+		mu.Unlock()
+		if n == 1 {
+			close(first)
+		}
+		go func() {
+			for n == 1 && len(s.had) == 0 && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+			mu.Lock()
+			answered = time.Now()
+			mu.Unlock()
+			_ = msg.Respond(encodePlain(plainReceiptAnswer{After: plainMark{Seq: request.Number}}))
+		}()
+	}))
+	finish := s.confirming(ctx)
+	s.read(ctx, "connect")
+	finish()
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(receipts, []uint64{2, 6}) || s.confirmed != 6 {
+		t.Fatalf("the receipts name the copies %d, and copy %d is confirmed", receipts, s.confirmed)
+	}
+	if len(s.caught) != 1 || (<-s.caught).Before(answered) {
+		t.Error("the session is not through after the answer to its last receipt")
 	}
 }
 

@@ -5,6 +5,7 @@ package loadrun
 import (
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -69,6 +70,39 @@ func TestFullHeldUp(t *testing.T) {
 	want := map[uint64]bool{dropped: true, sound[1]: true, sound[2]: true, sound[4]: true, sound[7]: true}
 	if held := r.heldUp(seen); !maps.Equal(held, want) {
 		t.Errorf("held up are %v, want %v", held, want)
+	}
+}
+
+// TestFullJudgeWays gives a session a hundred copies in each second, of which only the last one has a receipt.
+func TestFullJudgeWays(t *testing.T) {
+	who, err := newFullRecipients(fullConfigOf(1, 1, 1), 38_700_000, 387_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := time.Now()
+	for _, row := range []struct {
+		name string
+		// open is the seconds at whose end no receipt is answered.
+		open, broken int
+	}{
+		{"each copy has its end with the receipt of a later one", 0, 0},
+		{"copies behind the last receipt have none", 1, 2},
+	} {
+		r := fullRulesRun(t)
+		r.who, r.c.Lose = who, math.MaxInt
+		seen := &fullSeen{}
+		for n := range 1000 {
+			at := fullSeconds(from, float64(n)/100)
+			each := fullReceived{session: 1, message: uint64(n + 1), number: uint64(n + 1), logged: at, stored: at, got: at}
+			if n%100 == 99 && n/100 < 10-row.open {
+				each.confirmed = at.Add(10 * time.Millisecond)
+			}
+			seen.received = append(seen.received, each)
+		}
+		r.judgeWays("rules", seen, nil, nil, 240, from, from.Add(time.Minute))
+		if broken := r.brokenBounds(); len(broken) != row.broken {
+			t.Errorf("%s: broken bounds %q, want %d", row.name, broken, row.broken)
+		}
 	}
 }
 
