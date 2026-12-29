@@ -9,11 +9,12 @@ go_library(
         "diff.go",
         "main.go",
         "manifest.go",
+        "names.go",
         "read.go",
         "report.go",
+        "schema.go",
         "stops.go",
         "unread.go",
-        "words.go",
     ],
     embedsrcs = [
         "obsolete_holds_precheck.sql",
@@ -45,18 +46,22 @@ go_test(
     srcs = [
         "base_reads_test.go",
         "check_test.go",
+        "decisions_test.go",
+        "foreign_test.go",
         "harness_test.go",
+        "infra_base_obligation_test.go",
         "kinds_test.go",
         "manifest_test.go",
+        "names_test.go",
         "read_test.go",
+        "reasons_test.go",
+        "rehearse_test.go",
         "report_test.go",
         "scratch_test.go",
         "servers_test.go",
-        "words_test.go",
+        "transitions_test.go",
     ],
-    data = glob(["testdata/**"]) + [
-        "//packages/daemon/internal/store:obsolete_holds_precheck.sql",  # keep
-    ],
+    data = glob(["testdata/**"]),
     deadline = 55,
     embed = [":legion-store-check_lib"],
     embedsrcs = [
@@ -64,7 +69,7 @@ go_test(
         "testdata/old-store.sql",
         "testdata/seed.sql",
     ],
-    shards = 8,  # keep
+    shards = 28,  # keep
     tags = ["cpu:4"],
     tools = ["postgresql_server"],  # keep
     deps = [

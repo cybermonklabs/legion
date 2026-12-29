@@ -13,54 +13,76 @@ import (
 )
 
 type comparison struct {
-	stage    string
+	stage    word
 	manifest *manifest
 	mapped   bool
-	words    *wordList
+	names    *names
+	causes   func(string) bool
 	from, to func(context.Context) (*pgx.Conn, error)
-	groups   map[string]*group
+
+	groups    map[string]*group
+	was, is   *pgx.Conn
+	wasRow    *pgx.Conn
+	isRow     *pgx.Conn
+	everyLoss func(*judgedTable, []loss) error
+}
+
+type loss struct {
+	difference    difference
+	columns       []string
+	old, now      string
+	values, moved []string
+	issue         string
+}
+
+type judgedTable struct {
+	label string
+	name  word
+	names []discriminator
+	known []bool
 }
 
 type side struct {
 	table  *table
 	exprs  []string
+	row    string
 	key    string
 	groups []string
 	issue  string
 }
 
 type comparedTable struct {
-	label         string
+	judgedTable
 	columns       []column
 	before, after side
-	names         []discriminator
-	known         []bool
 }
 
 var issueColumns = []string{"issue", "issue_key", "dependent"}
 
 func (c *comparison) run(ctx context.Context) ([]*group, error) {
 	c.groups = map[string]*group{}
-	before, err := c.from(ctx)
-	if err != nil {
-		return nil, err
+	if c.everyLoss == nil {
+		c.everyLoss = func(t *judgedTable, losses []loss) error { return c.judge(ctx, t, losses) }
 	}
-	defer hangUp(ctx, before)
-	after, err := c.to(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer hangUp(ctx, after)
-	for _, conn := range []*pgx.Conn{before, after} {
+	for _, open := range []struct {
+		into **pgx.Conn
+		from func(context.Context) (*pgx.Conn, error)
+	}{{&c.was, c.from}, {&c.is, c.to}, {&c.wasRow, c.from}, {&c.isRow, c.to}} {
+		conn, err := open.from(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer hangUp(ctx, conn)
 		if _, err := conn.Exec(ctx, "set work_mem = '64MB'; set jit = off; set default_transaction_read_only = on"); err != nil {
 			return nil, err
 		}
+		*open.into = conn
 	}
-	old, err := tablesOf(ctx, before)
+	old, err := tablesOf(ctx, c.was)
 	if err != nil {
 		return nil, err
 	}
-	current, err := tablesOf(ctx, after)
+	current, err := tablesOf(ctx, c.is)
 	if err != nil {
 		return nil, err
 	}
@@ -75,14 +97,14 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 			into = now[c.manifest.Maps.Tables[t.label()]]
 		}
 		if into == nil {
-			if err := c.countLost(ctx, before, t, tableDropped, "", "true"); err != nil {
-				return nil, fmt.Errorf("%s: %w", t.label(), err)
+			if err := c.dropped(ctx, t, tableDropped, ""); err != nil {
+				return nil, err
 			}
 			continue
 		}
 		taken[into.label()] = true
-		if err := c.table(ctx, before, after, t, into); err != nil {
-			return nil, fmt.Errorf("%s: %w", t.label(), err)
+		if err := c.table(ctx, t, into); err != nil {
+			return nil, err
 		}
 	}
 	for _, t := range current {
@@ -90,11 +112,11 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 			continue
 		}
 		var count int64
-		if err := after.QueryRow(ctx, "select count(*) from "+t.from()).Scan(&count); err != nil {
+		if err := c.is.QueryRow(ctx, "select count(*) from "+t.from()).Scan(&count); err != nil {
 			return nil, err
 		}
 		if count > 0 {
-			c.add(t.label(), rowsAdded, nil, nil, nil, nil, nil, count)
+			c.add(&judgedTable{label: t.label(), name: c.names.relation(t.schema, t.name)}, loss{difference: rowsAdded}, nil, nil, count)
 		}
 	}
 	groups := slices.Collect(maps.Values(c.groups))
@@ -102,9 +124,17 @@ func (c *comparison) run(ctx context.Context) ([]*group, error) {
 		g.Issues = g.seen.sorted()
 	}
 	slices.SortFunc(groups, func(a, b *group) int {
-		return cmp.Or(cmp.Compare(a.Table, b.Table), cmp.Compare(a.Difference, b.Difference), cmp.Compare(a.String(), b.String()))
+		return cmp.Or(cmp.Compare(a.Table, b.Table), cmp.Compare(a.Difference, b.Difference), cmp.Compare(a.text(), b.text()), cmp.Compare(a.said(), b.said()))
 	})
 	return groups, nil
+}
+
+func (g *group) said() string {
+	said := ""
+	for _, review := range g.Reviews {
+		said += " " + string(review.ID)
+	}
+	return said + "|" + string(joined(g.Unreviewed, " "))
 }
 
 func (c *comparison) issueOf(t *table) string {
@@ -126,8 +156,8 @@ func (d discriminator) sql() string {
 	return quote(d.Column) + "::text"
 }
 
-func (d discriminator) place(table string) place {
-	return place{table, d.Column, cmp.Or(d.Expr, d.Column)}
+func (d discriminator) place(table word) place {
+	return valuesOf(table, word(d.Column), word(cmp.Or(d.Expr, d.Column)))
 }
 
 func (c *comparison) groupsOf(t *table) (names []discriminator, exprs []string) {
@@ -139,66 +169,58 @@ func (c *comparison) groupsOf(t *table) (names []discriminator, exprs []string) 
 	return names, exprs
 }
 
-func (c *comparison) countLost(ctx context.Context, conn *pgx.Conn, t *table, d difference, dropped, holds string) error {
+const batchRows = 2000
+
+func (c *comparison) dropped(ctx context.Context, t *table, d difference, column string) error {
 	names, exprs := c.groupsOf(t)
-	rows, err := conn.Query(ctx, fmt.Sprintf(`select array[%s]::text[], coalesce(%s, ''), count(*) from %s where %s group by 1, 2`,
-		strings.Join(exprs, ", "), c.issueOf(t), t.from(), holds))
+	judged := &judgedTable{label: t.label(), name: c.names.relation(t.schema, t.name), names: names, known: make([]bool, len(names))}
+	one := loss{difference: d}
+	holds, row := "true", "''"
+	if column != "" {
+		one.columns, holds = []string{column}, quote(column)+" is not null"
+	}
+	if slices.ContainsFunc(c.manifest.Changes, func(e change) bool {
+		return e.Table == t.label() && e.Difference == d && e.Before+e.After != "" && e.covers(column)
+	}) {
+		row = "to_jsonb(" + quote(t.name) + ".*)::text"
+	}
+	rows, err := c.was.Query(ctx, fmt.Sprintf(`select array[%s]::text[], coalesce(%s, ''), %s from %s where %s`, strings.Join(exprs, ", "), c.issueOf(t), row, t.from(), holds))
 	if err != nil {
 		return err
 	}
-	var values []string
-	var issue string
-	var count int64
-	_, err = pgx.ForEachRow(rows, []any{&values, &issue, &count}, func() error {
-		var columns []string
-		if dropped != "" {
-			columns = []string{dropped}
+	var batch []loss
+	_, err = pgx.ForEachRow(rows, []any{&one.values, &one.issue, &one.old}, func() error {
+		each := one
+		each.values = slices.Clone(one.values)
+		if batch = append(batch, each); len(batch) < batchRows {
+			return nil
 		}
-		c.add(t.label(), d, columns, names, values, nil, []string{issue}, count)
-		return nil
+		full := batch
+		batch = nil
+		return c.everyLoss(judged, full)
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	return c.everyLoss(judged, batch)
 }
 
-func (c *comparison) add(table string, d difference, columns []string, names []discriminator, values []string, now map[string]string, keys []string, count int64) {
-	g := &group{Stage: c.stage, Table: table, Difference: d, Columns: columns, Now: now, seen: issues{}}
-	if len(names) > 0 {
-		g.Values = map[string]string{}
-	}
-	for i, name := range names {
-		g.order = append(g.order, name.Name)
-		g.Values[name.Name] = c.words.name(name.place(table), c.stage, values[i], count)
-	}
-	stands, ok := c.groups[g.String()]
-	if !ok {
-		stands = g
-		c.groups[g.String()] = g
-	}
-	stands.Count += count
-	for _, key := range keys {
-		stands.seen.add(key)
-	}
-}
-
-func (c *comparison) table(ctx context.Context, before, after *pgx.Conn, old, now *table) error {
-	compared := &comparedTable{label: old.label(), before: side{table: old, issue: c.issueOf(old)}, after: side{table: now}}
+func (c *comparison) table(ctx context.Context, old, now *table) error {
+	compared := &comparedTable{judgedTable: judgedTable{label: old.label(), name: c.names.relation(old.schema, old.name)},
+		before: side{table: old, issue: c.issueOf(old), row: "to_jsonb(" + quote(old.name) + ".*)"}, after: side{table: now, issue: c.issueOf(now)}}
 	afterExpr := map[string]string{}
+	var carried []string
 	for _, col := range old.columns {
-		if col.Generated {
-			continue
-		}
 		expr := ""
 		if now.column(col.Name) != nil {
 			expr = quote(col.Name)
 		} else if c.mapped {
-			expr = c.manifest.Maps.Columns[old.label()+"."+col.Name]
+			if expr = c.manifest.Maps.Columns[old.label()+"."+col.Name]; expr != "" {
+				carried = append(carried, "'"+col.Name+"', "+expr)
+			}
 		}
 		if expr == "" {
-			holds := quote(col.Name) + " is not null"
-			if col.Default != nil && constantDefault(*col.Default) {
-				holds += " and " + quote(col.Name) + " is distinct from (" + *col.Default + ")"
-			}
-			if err := c.countLost(ctx, before, old, columnDropped, col.Name, holds); err != nil {
+			if err := c.dropped(ctx, old, columnDropped, col.Name); err != nil {
 				return err
 			}
 			continue
@@ -208,6 +230,7 @@ func (c *comparison) table(ctx context.Context, before, after *pgx.Conn, old, no
 		compared.before.exprs = append(compared.before.exprs, quote(col.Name))
 		compared.after.exprs = append(compared.after.exprs, expr)
 	}
+	compared.after.row = "to_jsonb(" + quote(now.name) + ".*) || jsonb_build_object(" + strings.Join(carried, ", ") + ")"
 	compared.before.key, compared.after.key = rowText(compared.before.exprs), rowText(compared.after.exprs)
 	if len(old.key) > 0 && !slices.ContainsFunc(old.key, func(name string) bool { return afterExpr[name] == "" }) {
 		var beforeKey, afterKey []string
@@ -217,7 +240,6 @@ func (c *comparison) table(ctx context.Context, before, after *pgx.Conn, old, no
 		compared.before.key = "array[" + strings.Join(beforeKey, ", ") + "]::text"
 		compared.after.key = "array[" + strings.Join(afterKey, ", ") + "]::text"
 	}
-	compared.after.issue = c.issueOf(now)
 	compared.names, compared.before.groups = c.groupsOf(old)
 	for _, d := range compared.names {
 		known := now.column(d.Column) != nil
@@ -228,7 +250,7 @@ func (c *comparison) table(ctx context.Context, before, after *pgx.Conn, old, no
 		}
 		compared.after.groups = append(compared.after.groups, expr)
 	}
-	return c.rows(ctx, before, after, compared)
+	return c.rows(ctx, compared)
 }
 
 func rowText(exprs []string) string { return "row(" + strings.Join(exprs, ", ") + ")::text" }
@@ -257,21 +279,22 @@ func (k *keyed) next() error {
 	return k.rows.Scan(&k.key, &k.hash)
 }
 
-const detailBatch = 20000
+type differing struct{ deleted, changed, added []string }
 
-func (c *comparison) rows(ctx context.Context, before, after *pgx.Conn, t *comparedTable) error {
-	was, err := t.before.stream(ctx, before)
+func (d *differing) count() int { return len(d.deleted) + len(d.changed) + len(d.added) }
+
+func (c *comparison) rows(ctx context.Context, t *comparedTable) error {
+	was, err := t.before.stream(ctx, c.was)
 	if err != nil {
 		return err
 	}
 	defer was.rows.Close()
-	is, err := t.after.stream(ctx, after)
+	is, err := t.after.stream(ctx, c.is)
 	if err != nil {
 		return err
 	}
 	defer is.rows.Close()
-	batch := &differingRows{comparison: c, table: t}
-	defer batch.close(ctx)
+	batch := &differing{}
 	for was.more || is.more {
 		var err error
 		switch {
@@ -292,80 +315,48 @@ func (c *comparison) rows(ctx context.Context, before, after *pgx.Conn, t *compa
 		if err != nil {
 			return err
 		}
-		if len(batch.deleted)+len(batch.changed)+len(batch.added) >= detailBatch {
-			if err := batch.settle(ctx); err != nil {
+		if batch.count() >= batchRows {
+			if err := c.settle(ctx, t, batch); err != nil {
 				return err
 			}
+			batch = &differing{}
 		}
 	}
-	return batch.settle(ctx)
-}
-
-type differingRows struct {
-	comparison              *comparison
-	table                   *comparedTable
-	before, after           *pgx.Conn
-	deleted, changed, added []string
+	return c.settle(ctx, t, batch)
 }
 
 type detail struct {
-	issue  string
-	groups []string
-	hashes []int64
-	fields []string
+	issue, row string
+	groups     []string
+	hashes     []int64
+	fields     []string
 }
 
-func (b *differingRows) close(ctx context.Context) {
-	for _, conn := range []*pgx.Conn{b.before, b.after} {
-		if conn != nil {
-			hangUp(ctx, conn)
-		}
-	}
-}
-
-func (b *differingRows) settle(ctx context.Context) error {
-	if len(b.deleted)+len(b.changed)+len(b.added) == 0 {
+func (c *comparison) settle(ctx context.Context, t *comparedTable, batch *differing) error {
+	if batch.count() == 0 {
 		return nil
 	}
-	if b.before == nil {
-		var err error
-		if b.before, err = b.comparison.from(ctx); err != nil {
-			return err
-		}
-		if b.after, err = b.comparison.to(ctx); err != nil {
-			return err
-		}
-	}
-	was, err := b.table.details(ctx, b.before, b.table.before, slices.Concat(b.deleted, b.changed))
+	was, err := t.details(ctx, c.wasRow, t.before, slices.Concat(batch.deleted, batch.changed))
 	if err != nil {
 		return err
 	}
-	is, err := b.table.details(ctx, b.after, b.table.after, slices.Concat(b.added, b.changed))
+	is, err := t.details(ctx, c.isRow, t.after, slices.Concat(batch.added, batch.changed))
 	if err != nil {
 		return err
 	}
-	c, t := b.comparison, b.table
-	for _, key := range b.deleted {
-		c.add(t.label, rowsDeleted, nil, t.names, was[key].groups, nil, []string{was[key].issue}, 1)
+	losses := make([]loss, 0, len(batch.deleted)+len(batch.changed))
+	for _, key := range batch.deleted {
+		losses = append(losses, loss{difference: rowsDeleted, old: was[key].row, values: was[key].groups, issue: was[key].issue})
 	}
-	for _, key := range b.added {
-		c.add(t.label, rowsAdded, nil, t.names, is[key].groups, nil, []string{is[key].issue}, 1)
-	}
-	for _, key := range b.changed {
+	for _, key := range batch.changed {
 		before, after := was[key], is[key]
-		var now map[string]string
-		for i, d := range t.names {
-			if t.known[i] && before.groups[i] != after.groups[i] {
-				if now == nil {
-					now = map[string]string{}
-				}
-				now[d.Name] = c.words.name(d.place(t.label), c.stage, after.groups[i], 1)
-			}
-		}
-		c.add(t.label, rowsChanged, t.changedColumns(before, after), t.names, before.groups, now, []string{before.issue}, 1)
+		losses = append(losses, loss{difference: rowsChanged, columns: t.changedColumns(before, after), old: before.row, now: after.row,
+			values: before.groups, moved: after.groups, issue: before.issue})
 	}
-	b.deleted, b.changed, b.added = b.deleted[:0], b.changed[:0], b.added[:0]
-	return nil
+	for _, key := range batch.added {
+		c.add(&t.judgedTable, loss{difference: rowsAdded, values: is[key].groups, issue: is[key].issue}, nil, nil, 1)
+	}
+	return c.everyLoss(&t.judgedTable, losses)
 }
 
 func (t *comparedTable) details(ctx context.Context, conn *pgx.Conn, s side, keys []string) (map[string]detail, error) {
@@ -378,17 +369,17 @@ func (t *comparedTable) details(ctx context.Context, conn *pgx.Conn, s side, key
 				from jsonb_each(case when jsonb_typeof(%s) = 'object' then %s end) e)`, s.exprs[i], s.exprs[i])
 		}
 	}
-	rows, err := conn.Query(ctx, fmt.Sprintf(`select wanted.legion_wanted, coalesce(%s, ''), array[%s]::text[], array[%s]::bigint[], array[%s]::text[]
+	rows, err := conn.Query(ctx, fmt.Sprintf(`select wanted.legion_wanted, coalesce(%s, ''), array[%s]::text[], array[%s]::bigint[], array[%s]::text[], (%s)::text
 		from %s join unnest($1::text[]) as wanted(legion_wanted) on wanted.legion_wanted = %s`,
-		s.issue, strings.Join(s.groups, ", "), strings.Join(hashes, ", "), strings.Join(fields, ", "), s.table.from(), s.key), keys)
+		s.issue, strings.Join(s.groups, ", "), strings.Join(hashes, ", "), strings.Join(fields, ", "), s.row, s.table.from(), s.key), keys)
 	if err != nil {
 		return nil, err
 	}
 	details := make(map[string]detail, len(keys))
 	var key string
 	var d detail
-	_, err = pgx.ForEachRow(rows, []any{&key, &d.issue, &d.groups, &d.hashes, &d.fields}, func() error {
-		details[key] = detail{issue: d.issue, groups: slices.Clone(d.groups), hashes: slices.Clone(d.hashes), fields: slices.Clone(d.fields)}
+	_, err = pgx.ForEachRow(rows, []any{&key, &d.issue, &d.groups, &d.hashes, &d.fields, &d.row}, func() error {
+		details[key] = detail{issue: d.issue, row: d.row, groups: slices.Clone(d.groups), hashes: slices.Clone(d.hashes), fields: slices.Clone(d.fields)}
 		return nil
 	})
 	return details, err
@@ -405,7 +396,12 @@ func (t *comparedTable) changedColumns(before, after detail) []string {
 			changed = append(changed, col.Name)
 		}
 		for _, key := range keys {
-			changed = append(changed, col.Name+"."+field(key))
+			changed = append(changed, col.Name+"."+key)
+		}
+	}
+	if len(changed) == 0 {
+		for _, col := range t.columns {
+			changed = append(changed, col.Name)
 		}
 	}
 	slices.Sort(changed)
@@ -432,4 +428,114 @@ func changedFields(before, after string) []string {
 		}
 	}
 	return changed
+}
+
+func (c *comparison) judge(ctx context.Context, t *judgedTable, losses []loss) error {
+	explained := make([][]*change, len(losses))
+	for i := range c.manifest.Changes {
+		entry := &c.manifest.Changes[i]
+		if entry.Table != t.label || !c.causes(entry.Cause) {
+			continue
+		}
+		var at []int
+		for n := range losses {
+			if entry.matches(t.names, &losses[n]) {
+				at = append(at, n)
+			}
+		}
+		at, err := c.hold(ctx, entry, losses, at)
+		if err != nil {
+			return err
+		}
+		for _, n := range at {
+			explained[n] = append(explained[n], entry)
+		}
+	}
+	for n, one := range losses {
+		columns := one.columns
+		if len(columns) == 0 {
+			columns = []string{""}
+		}
+		var entries []*change
+		var unreviewed []string
+		for _, column := range columns {
+			covering := slices.DeleteFunc(slices.Clone(explained[n]), func(e *change) bool { return !e.covers(column) })
+			if holds := slices.DeleteFunc(slices.Clone(covering), func(e *change) bool { return e.Verdict != verdictHold }); len(holds) > 0 {
+				covering = holds
+			}
+			if len(covering) == 0 {
+				unreviewed = append(unreviewed, column)
+			} else if !slices.Contains(entries, covering[0]) {
+				entries = append(entries, covering[0])
+			}
+		}
+		c.add(t, one, entries, unreviewed, 1)
+	}
+	return nil
+}
+
+func (c *comparison) hold(ctx context.Context, entry *change, losses []loss, at []int) ([]int, error) {
+	for _, read := range []struct {
+		conn      *pgx.Conn
+		condition string
+	}{{c.wasRow, entry.Before}, {c.isRow, entry.After}} {
+		if read.condition == "" || len(at) == 0 {
+			continue
+		}
+		old, now := make([]string, len(at)), make([]string, len(at))
+		for i, n := range at {
+			old[i], now[i] = losses[n].old, losses[n].now
+		}
+		rows, err := read.conn.Query(ctx, `select given.place::int from unnest($1::text[], $2::text[]) with ordinality as given(o, n, place),
+			lateral (select given.o::jsonb as old, nullif(given.n, '')::jsonb as new) as pair where (`+read.condition+`) order by 1`, old, now)
+		if err != nil {
+			return nil, err
+		}
+		places, err := pgx.CollectRows(rows, pgx.RowTo[int])
+		if err != nil {
+			return nil, err
+		}
+		held := make([]int, len(places))
+		for i, place := range places {
+			held[i] = at[place-1]
+		}
+		at = held
+	}
+	return at, nil
+}
+
+func (c *comparison) add(t *judgedTable, one loss, entries []*change, unreviewed []string, count int64) {
+	g := &group{Stage: c.stage, Table: t.name, Difference: one.difference, Columns: c.names.columns(one.columns), seen: issues{}}
+	if len(one.values) > 0 {
+		g.Values = map[word]word{}
+	}
+	for i, value := range one.values {
+		d := t.names[i]
+		g.order = append(g.order, d.Name)
+		g.Values[d.Name] = c.names.value(d.place(t.name), c.stage, value, count)
+		if one.moved != nil && t.known[i] && one.moved[i] != value {
+			if g.Now == nil {
+				g.Now = map[word]word{}
+			}
+			g.Now[d.Name] = c.names.value(d.place(t.name), c.stage, one.moved[i], count)
+		}
+	}
+	for _, entry := range entries {
+		g.Reviews = append(g.Reviews, groupReview{entry.ID, word(entry.Cause), entry.Verdict, entry.Reason, entry.Evidence})
+	}
+	for _, column := range unreviewed {
+		if column == "" {
+			g.Unreviewed = append(g.Unreviewed, "it")
+		} else {
+			g.Unreviewed = append(g.Unreviewed, c.names.column(column))
+		}
+	}
+	at := string(g.text()) + "|" + g.said()
+	stands, ok := c.groups[at]
+	if !ok {
+		stands = g
+		c.groups[at] = g
+	}
+	stands.Count += count
+	stands.seen.add(one.issue)
 }

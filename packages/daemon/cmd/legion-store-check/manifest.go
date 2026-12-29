@@ -18,8 +18,10 @@ type verdict string
 const (
 	verdictKept     verdict = "kept elsewhere"
 	verdictUnneeded verdict = "no longer needed"
-	verdictUnsure   verdict = "UNSURE"
+	verdictHold     verdict = "hold"
 )
+
+const neededBeforeTheMove word = "Needed before the move: "
 
 type difference string
 
@@ -54,7 +56,7 @@ type tableRules struct {
 }
 
 type discriminator struct {
-	Name   string `json:"name"`
+	Name   word   `json:"name"`
 	Column string `json:"column"`
 	Expr   string `json:"expr,omitempty"`
 }
@@ -65,21 +67,24 @@ type renames struct {
 }
 
 type change struct {
-	ID         string           `json:"id"`
-	Table      string           `json:"table"`
-	Difference difference       `json:"difference"`
-	Columns    []string         `json:"columns,omitempty"`
-	Match      map[string]words `json:"match,omitempty"`
-	To         map[string]words `json:"to,omitempty"`
-	Cause      string           `json:"migration"`
-	Reason     string           `json:"reason"`
-	Verdict    verdict          `json:"verdict"`
+	ID         word           `json:"id"`
+	Table      string         `json:"table"`
+	Difference difference     `json:"difference"`
+	Columns    []string       `json:"columns,omitempty"`
+	Match      map[word]words `json:"match,omitempty"`
+	Before     string         `json:"before,omitempty"`
+	After      string         `json:"after,omitempty"`
+	Cause      string         `json:"migration"`
+	Reason     word           `json:"reason"`
+	Verdict    verdict        `json:"verdict"`
+	Evidence   word           `json:"evidence,omitempty"`
 }
 
 type unreadRule struct {
-	Name    string  `json:"name"`
-	Reason  string  `json:"reason"`
-	Verdict verdict `json:"verdict"`
+	Name     word    `json:"name"`
+	Reason   word    `json:"reason"`
+	Verdict  verdict `json:"verdict"`
+	Evidence word    `json:"evidence,omitempty"`
 }
 
 type words []string
@@ -116,29 +121,41 @@ func loadManifest(data []byte) (*manifest, error) {
 	return &m, m.validate()
 }
 
+func judged(name word, v verdict, reason, evidence word) error {
+	switch {
+	case !slices.Contains([]verdict{verdictKept, verdictUnneeded, verdictHold}, v) || strings.TrimSpace(string(reason)) == "":
+		return fmt.Errorf("entry %s has no reason or an unknown verdict", name)
+	case (v == verdictHold) != (evidence != ""):
+		return fmt.Errorf("entry %s must name the evidence that it needs, and only a hold needs any", name)
+	}
+	return nil
+}
+
 func (m *manifest) validate() error {
 	var faults []error
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Errorf(format, args...)) }
 	byID := map[string]change{}
 	for _, entry := range m.Changes {
-		if _, repeated := byID[entry.ID]; repeated || entry.ID == "" {
+		if _, repeated := byID[string(entry.ID)]; repeated || entry.ID == "" {
 			fault("change id %q is empty or used twice", entry.ID)
 		}
-		byID[entry.ID] = entry
-		if !slices.Contains([]verdict{verdictKept, verdictUnneeded, verdictUnsure}, entry.Verdict) || strings.TrimSpace(entry.Reason) == "" {
-			fault("change %s has no reason or an unknown verdict", entry.ID)
-		}
+		byID[string(entry.ID)] = entry
+		faults = append(faults, judged(entry.ID, entry.Verdict, entry.Reason, entry.Evidence))
 		if !slices.Contains([]difference{rowsDeleted, rowsChanged, columnDropped, tableDropped}, entry.Difference) || entry.Table == "" {
 			fault("change %s names no table or an unknown difference", entry.ID)
 		}
 		if (entry.Difference == rowsChanged || entry.Difference == columnDropped) != (len(entry.Columns) > 0) {
 			fault("change %s must name its columns, and only a changed row or a dropped column has them", entry.ID)
 		}
-		for _, sides := range []map[string]words{entry.Match, entry.To} {
-			for name := range sides {
-				if !slices.ContainsFunc(m.Tables[entry.Table].Groups, func(d discriminator) bool { return d.Name == name }) {
-					fault("change %s matches %s, which is no group of %s", entry.ID, name, entry.Table)
-				}
+		if entry.Difference == rowsChanged && entry.Before+entry.After == "" {
+			fault("change %s does not say from which value to which value its row changes", entry.ID)
+		}
+		if entry.Verdict == verdictKept && entry.After == "" {
+			fault("change %s says that its row is kept elsewhere, and not where the store then holds it", entry.ID)
+		}
+		for name := range entry.Match {
+			if !slices.ContainsFunc(m.Tables[entry.Table].Groups, func(d discriminator) bool { return d.Name == name }) {
+				fault("change %s matches %s, which is no group of %s", entry.ID, name, entry.Table)
 			}
 		}
 	}
@@ -156,14 +173,15 @@ func (m *manifest) validate() error {
 		}
 	}
 	for _, entry := range m.Changes {
-		if !caused[entry.ID] && listed[entry.Cause] {
+		if !caused[string(entry.ID)] && listed[entry.Cause] {
 			fault("the migration %s does not name its change %s", entry.Cause, entry.ID)
 		}
 	}
 	for _, rule := range m.Unread {
-		if rule.Name == "" || rule.Reason == "" || !slices.Contains([]verdict{verdictKept, verdictUnneeded, verdictUnsure}, rule.Verdict) {
-			fault("unread entry %q has no name, no reason or an unknown verdict", rule.Name)
+		if rule.Name == "" {
+			fault("an unread entry has no name")
 		}
+		faults = append(faults, judged(rule.Name, rule.Verdict, rule.Reason, rule.Evidence))
 	}
 	return errors.Join(faults...)
 }
@@ -197,55 +215,23 @@ func (m *manifest) reviewed(name, digest string) (known, same bool) {
 	return known, same
 }
 
-func (e change) covers(g *group, column string) bool {
+func (e *change) covers(column string) bool {
 	whole, _, _ := strings.Cut(column, ".")
-	if e.Table != g.Table || e.Difference != g.Difference || column != "" && !slices.Contains(e.Columns, column) && !slices.Contains(e.Columns, whole) {
+	return column == "" || slices.Contains(e.Columns, column) || slices.Contains(e.Columns, whole)
+}
+
+func (e *change) matches(names []discriminator, l *loss) bool {
+	if e.Difference != l.difference || !slices.ContainsFunc(l.columns, e.covers) && len(l.columns) > 0 {
 		return false
 	}
 	for name, allowed := range e.Match {
-		if !slices.Contains(allowed, g.Values[name]) {
+		at := slices.IndexFunc(names, func(d discriminator) bool { return d.Name == name })
+		if at < 0 {
 			return false
 		}
-	}
-	for name, allowed := range e.To {
-		now, moved := g.Now[name]
-		if !moved {
-			now = g.Values[name]
-		}
-		if !slices.Contains(allowed, now) {
+		if value := l.values[at]; value == "" && !slices.Contains(allowed, string(noWord)) || value != "" && !slices.Contains(allowed, value) {
 			return false
 		}
 	}
 	return true
-}
-
-func (m *manifest) best(g *group, column string, causes func(string) bool) *change {
-	var best *change
-	for i := range m.Changes {
-		entry := &m.Changes[i]
-		if !causes(entry.Cause) || !entry.covers(g, column) {
-			continue
-		}
-		if best == nil || len(entry.Match)+len(entry.To) > len(best.Match)+len(best.To) {
-			best = entry
-		}
-	}
-	return best
-}
-
-func (m *manifest) review(g *group, causes func(string) bool) {
-	columns := g.Columns
-	if len(columns) == 0 {
-		columns = []string{""}
-	}
-	for _, column := range columns {
-		entry := m.best(g, column, causes)
-		if entry == nil {
-			g.Unreviewed = append(g.Unreviewed, column)
-			continue
-		}
-		if !slices.Contains(g.entries, entry) {
-			g.entries = append(g.entries, entry)
-		}
-	}
 }

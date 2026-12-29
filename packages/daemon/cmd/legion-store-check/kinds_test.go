@@ -39,6 +39,7 @@ var rowsOfOldBuilds = []queuedRow{
 	{"dispatch_status", "FIX-2", `{"kind":"close","status":"done","observedStatus":"verifying"}`},
 	{"dispatch_status", "FIX-2", `{"kind":"reassert","status":"in_progress","observedStatus":"done","observedSeq":5}`},
 	{"dispatch_status", "FIX-2", `{"kind":"next-change-todo","status":"todo","observedStatus":"done"}`},
+	{"forward_merge_read", "FIX-1", `{"id":"` + uuidA + `","generation":1,"task":"default","repo":"acme/widgets","number":101,"baseBranch":"main","from":"a","head":"` + head + `"}`},
 	{"forward_merge_read", "FIX-1", `{"id":"` + uuidA + `","generation":1,"task":"default","repo":"acme/widgets","number":101,"baseBranch":"main","from":"a","head":"b"}`},
 	{"gate_seed", "FIX-1", `{"artifactId":"a-FIX-1","step":"spec","version":1,"generation":1}`},
 	{"gated_steps_publish", "FIX", `{"project":"FIX","steps":["spec"]}`},
@@ -50,7 +51,8 @@ var rowsOfOldBuilds = []queuedRow{
 	{"issue_release", "FIX-1", `{"tree":"FIX-1","generation":1,"treeGeneration":1}`},
 	{"issue_suspend", "FIX-2", `{"tree":"FIX-2","generation":1,"treeGeneration":1}`},
 	{"linger_close", "FIX-2", `{"generation":1}`},
-	{"merge_forward", "FIX-1", `{"head":"` + head + `","base":"main"}`},
+	{"merge_forward", "FIX-1", `{"role":"implementer","step":"ask","head":"` + head + `","base":"main","phase":"implementing","pullRequest":101}`},
+	{"merge_forward", "FIX-1", `{"role":"implementer","step":"ask","head":"` + head + `","base":"main","phase":"implementing","pullRequest":109}`},
 	{"merge_queue_read", "FIX-1", `{"number":101,"head":"` + head + `"}`},
 	{"merge_queue_removal", "FIX-1", `{"number":101,"head":"` + head + `"}`},
 	{"merge_read", "FIX-2", `{"issue":"FIX-2","generation":1,"requester":"person","request":"again","progress":{}}`},
@@ -98,10 +100,10 @@ var oldBuildKinds = strings.Fields(`agent_message attestation_record cap_prompt 
 	role_message state_admission state_boot state_change step_record supervise task_branch task_copy_remove task_pull_requests_close
 	update_ask wait_due worker_event workspace_remove`)
 
-var unsureOfOldBuilds = strings.Fields(`boot.outbox.merge_forward boot.outbox.workspace-notices outbox.base-merged outbox.check_look-open
-	outbox.close_read outbox.closed-check-failed outbox.conflict_confirm outbox.merge_queue_read outbox.merge_queue_removal outbox.merge_read
-	outbox.provider-errors-architect outbox.pull_request_branch_read outbox.pull_request_link_read outbox.resting-root outbox.retro_bound-open
-	outbox.status-next-change-todo outbox.task_branch-attests outbox.task_pull_requests_close`)
+var holdsOfOldBuilds = strings.Fields(`boot.outbox.merge_forward boot.outbox.merge_forward-astray boot.pull_requests.merge_forward-current outbox.base-merged
+	outbox.check_look-open outbox.close_read outbox.closed-check-failed outbox.conflict_confirm outbox.forward_merge_read-outstanding outbox.merge_queue_read
+	outbox.merge_queue_removal outbox.merge_read outbox.provider-errors-architect outbox.pull_request_branch_read outbox.pull_request_link_read
+	outbox.retro_bound-open outbox.status-next-change-todo outbox.task_branch-attests outbox.task_pull_requests_close`)
 
 func TestEveryKindThatTheOldBuildsQueueIsReviewedOrDecoded(t *testing.T) {
 	t.Parallel()
@@ -110,7 +112,8 @@ func TestEveryKindThatTheOldBuildsQueueIsReviewedOrDecoded(t *testing.T) {
 insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, looks, look_open, role)
 	values ('FIX-2', 'FIX', 'FIX-2', 'acme/widgets', 102, repeat('1', 40), '2026-12-20 00:00:00+00', '2026-12-30 00:00:00+00', 1, true, 'tester');
 insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry)
-	values ('FIX-2', 1, 'FIX-2', '2026-12-18 00:00:00+00', '2026-12-19 00:00:00+00', '2026-12-19 00:00:00+00', '2026-12-20 00:00:00+00', 'legion-fix-fix-2-implementer', 0)`)
+	values ('FIX-2', 1, 'FIX-2', '2026-12-18 00:00:00+00', '2026-12-19 00:00:00+00', '2026-12-19 00:00:00+00', '2026-12-20 00:00:00+00', 'legion-fix-fix-2-implementer', 0);
+update pull_requests set merge_forward = jsonb_build_object('head', head_sha, 'base', 'main', 'phase', 'implementing', 'why', 'merge-next', 'askedAt', '2026-12-20T00:00:00Z') where number = 101`)
 	seeded := map[string]bool{}
 	for _, row := range rowsOfOldBuilds {
 		seeded[row.kind] = true
@@ -128,8 +131,9 @@ insert into run_retros (issue, generation, tree, started_at, retro_started_at, o
 	if !strings.HasPrefix(o.step("read"), "step read: ok") {
 		t.Errorf("step line %q; want the new build to decode each row that stays", o.step("read"))
 	}
-	if want := fmt.Sprintf("legion-store-check: REFUSED: %d finding(s)", len(unsureOfOldBuilds)); o.last() != want {
-		t.Errorf("last line %q, want %q: one finding for each entry that is UNSURE", o.last(), want)
+	requireRefused(t, o, "base reads", "forward_merge_read: 1 stored (FIX-1), hold")
+	if want := fmt.Sprintf("legion-store-check: REFUSED: %d finding(s)", len(holdsOfOldBuilds)+1); o.last() != want {
+		t.Errorf("last line %q, want %q: one finding for each hold, and one for the base reads", o.last(), want)
 	}
 	var report struct {
 		Groups []struct {
@@ -139,28 +143,32 @@ insert into run_retros (issue, generation, tree, started_at, retro_started_at, o
 	if err := json.Unmarshal([]byte(o.json), &report); err != nil {
 		t.Fatal(err)
 	}
-	var unsure []string
+	var holds []string
 	for _, g := range report.Groups {
 		for _, review := range g.Reviews {
-			if review.Verdict == string(verdictUnsure) {
-				unsure = append(unsure, review.ID)
+			if review.Verdict == string(verdictHold) {
+				holds = append(holds, review.ID)
 			}
 		}
 	}
-	slices.Sort(unsure)
-	if !slices.Equal(unsure, unsureOfOldBuilds) {
-		t.Errorf("UNSURE entries met:\n%s\nwant:\n%s", strings.Join(unsure, "\n"), strings.Join(unsureOfOldBuilds, "\n"))
+	slices.Sort(holds)
+	if !slices.Equal(holds, holdsOfOldBuilds) {
+		t.Errorf("holds met:\n%s\nwant:\n%s", strings.Join(holds, "\n"), strings.Join(holdsOfOldBuilds, "\n"))
 	}
 }
 
 func TestTheTimerOfAnEndedLookOrRetroIsNoFinding(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
-	alter(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+	alter(t, store, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, looks, look_open, role, closed_at)
+	values ('FIX-2', 'FIX', 'FIX-2', 'acme/widgets', 102, repeat('1', 40), '2026-12-20 00:00:00+00', '2026-12-30 00:00:00+00', 1, false, 'tester', now());
+insert into run_retros (issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, entry, ended_at, outcome, ended_by)
+	values ('FIX-2', 1, 'FIX-2', now(), now(), now(), now(), 'legion-fix-fix-2-implementer', 0, now(), 'passed', 'report');
+insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('check_look', 'FIX-2', '{"look":1,"openedAt":"2026-12-20T00:00:00Z"}', 0, now(), ''), ('retro_bound', 'FIX-2', '{"generation":1}', 0, now(), '')`)
-	o := checkStore(t, store, options{})
+	o := rehearse(t, store, options{}, "diff")
 	requireOK(t, o)
-	for _, want := range []string{"outbox deleted kind=check_look open=false", "outbox deleted kind=retro_bound open=false"} {
+	for _, want := range []string{"outbox deleted kind=check_look | 1 | FIX-2 | no longer needed |", "outbox deleted kind=retro_bound | 1 | FIX-2 | no longer needed |"} {
 		if !strings.Contains(o.markdown, want) {
 			t.Errorf("report.md does not list %q", want)
 		}
@@ -170,14 +178,13 @@ func TestTheTimerOfAnEndedLookOrRetroIsNoFinding(t *testing.T) {
 func TestWorkThatTheBootDropsWithoutAReviewIsRefused(t *testing.T) {
 	t.Parallel()
 	store := seededStore(t)
-	alter(t, store, `insert into pod_holds (project, issue, reason, first_at, at) values ('fix', 'FIX-1', 'unpushed_work', now(), now());
-create function planted_boot_loss() returns trigger language plpgsql as $$
+	alter(t, store, `insert into pod_holds (project, issue, reason, first_at, at) values ('fix', 'FIX-1', 'unpushed_work', now(), now())`)
+	o := checkStore(t, store, losing(`create function planted_boot_loss() returns trigger language plpgsql as $$
 begin
   delete from outbox where kind = 'dispatch_message';
   return null;
 end $$;
-create trigger planted_boot_loss after update on pod_holds for each statement execute function planted_boot_loss();`)
-	o := checkStore(t, store, options{})
+create trigger planted_boot_loss after update on pod_holds for each statement execute function planted_boot_loss();`))
 	requireRefused(t, o, "boot", "outbox", "deleted", "kind=dispatch_message", "FIX-1", "no reviewed change")
 	if !strings.HasPrefix(o.step("diff"), "step diff: ok") {
 		t.Errorf("step line %q; want the migration itself to lose nothing", o.step("diff"))

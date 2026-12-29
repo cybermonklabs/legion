@@ -19,7 +19,7 @@ func TestAReadThatCannotBeginStopsTheReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.Close()
-	r := &reader{ctx: ctx, st: st, found: &readFindings{refused: map[string]issues{}}}
+	r := &reader{ctx: ctx, st: st, found: &readFindings{refused: map[word]*refusedRead{}}, names: &names{}}
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
@@ -30,7 +30,7 @@ func TestAReadThatCannotBeginStopsTheReads(t *testing.T) {
 	case <-time.After(20 * time.Second):
 		t.Fatal("the reads never end")
 	}
-	if stopped := r.found.stopped(); stopped == nil || !serverFault(stopped) || cause(stopped) != "a read could not begin" {
+	if stopped := r.found.stopped(); stopped == nil || !serverFault(stopped) || r.names.cause(stopped) != "a read could not begin" {
 		t.Errorf("the reads stopped with %v; want a fault of the server that says that a read could not begin", stopped)
 	}
 }

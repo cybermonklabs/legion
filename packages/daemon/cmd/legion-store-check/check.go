@@ -6,9 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -34,34 +34,39 @@ const (
 
 type snapshotRecord struct {
 	Project  string           `json:"project"`
-	Name     string           `json:"name"`
 	SHA256   string           `json:"sha256"`
 	Versions []int64          `json:"versions"`
 	Rows     map[string]int64 `json:"rows"`
 }
 
-var tableName = regexp.MustCompile(`^[a-z_]{1,63}\.[a-z0-9_]{1,63}$`)
-
-var plainName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-
 type check struct {
 	in       inputs
+	dumpFile *os.File
+	dumpHash string
 	manifest *manifest
 	report   *report
 	copies   *copies
 
 	record   *snapshotRecord
-	projects []string
+	project  word
+	build    []migrations.Migration
+	dumped   []int64
+	should   []object
 	pending  []migrations.Migration
+	projects []word
 	prints   map[string]fingerprint
+
 	migrated bool
+	stopped  map[string]string
 
 	baseReads *baseReads
 }
 
-func summarize(format string, args ...any) string { return fmt.Sprintf(format, args...) }
-
 func (c *check) run(ctx context.Context) error {
+	if err := c.openDump(); err != nil {
+		return err
+	}
+	defer func() { _ = c.dumpFile.Close() }()
 	if err := c.readRecord(); err != nil {
 		return err
 	}
@@ -70,11 +75,16 @@ func (c *check) run(ctx context.Context) error {
 		return err
 	}
 	defer c.copies.dropAll(ctx)
+	if c.build, err = buildMigrations(); err != nil {
+		return unknown("the build's migrations do not load")
+	}
 	steps := []struct {
-		name string
-		run  func(context.Context) (string, error)
+		name word
+		run  func(context.Context) (word, error)
 	}{
+		{"dump", c.dump},
 		{"versions", c.versions},
+		{"schema", c.schema},
 		{"reviewed", c.reviewed},
 		{"stops", c.stops},
 		{"migrate", c.migrate},
@@ -86,13 +96,29 @@ func (c *check) run(ctx context.Context) error {
 		{"way back", c.wayBack},
 	}
 	for _, step := range steps {
-		if err := c.report.run(step.name, func() (string, error) { return step.run(ctx) }); err != nil {
+		if err := c.report.run(step.name, func() (word, error) { return step.run(ctx) }); err != nil {
 			return err
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if !c.copies.sameServer(ctx) {
+			c.report.broken = true
+			c.report.note("after the step %s the scratch server no longer answers as the one on which the check began", step.name)
+			return nil
+		}
 	}
+	return nil
+}
+
+func (c *check) openDump() (err error) {
+	if c.dumpFile, err = os.Open(c.in.dump); err != nil {
+		return unknown("SNAPSHOT_DUMP cannot be read")
+	}
+	if c.dumpHash, err = hashOf(c.dumpFile); err != nil {
+		return unknown("SNAPSHOT_DUMP cannot be read")
+	}
+	c.report.Dump = word(c.dumpHash)
 	return nil
 }
 
@@ -109,27 +135,27 @@ func (c *check) readRecord() error {
 	if err := json.Unmarshal(content, &record); err != nil {
 		return unknown("SNAPSHOT_RECORD does not decode")
 	}
-	if !plainName.MatchString(record.Project) || !plainName.MatchString(record.Name) {
-		return unknown("SNAPSHOT_RECORD has no plain project and name")
+	project, is := projectKey(strings.ToUpper(record.Project))
+	if !is {
+		return unknown("SNAPSHOT_RECORD names a project that is no project key")
 	}
-	c.record, c.report.Project, c.report.Name = &record, record.Project, record.Name
-	dump, err := os.Open(c.in.dump)
-	if err != nil {
-		return unknown("SNAPSHOT_DUMP cannot be read")
-	}
-	defer func() { _ = dump.Close() }()
-	digest := sha256.New()
-	if _, err := io.Copy(digest, dump); err != nil {
-		return unknown("SNAPSHOT_DUMP cannot be read")
-	}
-	if got := hex.EncodeToString(digest.Sum(nil)); got != record.SHA256 {
+	c.record, c.project, c.report.Project = &record, project, project
+	if c.dumpHash != record.SHA256 {
 		return unknown("the dump is not the one that SNAPSHOT_RECORD describes: its sha256 is another")
 	}
 	return nil
 }
 
-func (c *check) versions(ctx context.Context) (string, error) {
-	if err := c.copies.restore(ctx, untouched, c.in.dump); err != nil {
+func hashOf(file *os.File) (string, error) {
+	digest := sha256.New()
+	if _, err := io.Copy(digest, io.NewSectionReader(file, 0, math.MaxInt64)); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func (c *check) versions(ctx context.Context) (word, error) {
+	if err := c.copies.restore(ctx, untouched, c.dumpFile); err != nil {
 		return "", err
 	}
 	if err := c.copies.noteSize(ctx, untouched); err != nil {
@@ -143,20 +169,19 @@ func (c *check) versions(ctx context.Context) (string, error) {
 	if c.prints, err = fingerprints(ctx, conn); err != nil {
 		return "", err
 	}
-	all, err := migrations.All()
-	if err != nil {
-		return "", unknown("the build's migrations do not load")
-	}
 	rows, err := conn.Query(ctx, "select version::bigint from schema_version order by version")
 	if err != nil {
-		return "", unknown("the restored database is no Legion store: %s", cause(err))
+		return "", unknown("the restored database is no Legion store: %s", c.report.names.cause(err))
 	}
 	stored, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return "", unknown("the restored database is no Legion store: %s", cause(err))
+		return "", unknown("the restored database is no Legion store: %s", c.report.names.cause(err))
+	}
+	if !slices.Equal(stored, slices.Sorted(slices.Values(c.dumped))) {
+		return "", unknown("the restored store holds other schema versions than its dump says")
 	}
 	known := map[int64]bool{}
-	for _, migration := range all {
+	for _, migration := range c.build {
 		known[int64(migration.Version)] = true
 		if !slices.Contains(stored, int64(migration.Version)) {
 			c.pending = append(c.pending, migration)
@@ -174,31 +199,31 @@ func (c *check) versions(ctx context.Context) (string, error) {
 		return "", err
 	}
 	c.compareRecord(stored)
-	return summarize("%d versions in the store, %d migrations will be applied, %d tables", len(stored), len(c.pending), len(c.prints)), nil
+	return say("%d versions in the store, %d migrations will be applied, %d tables", len(stored), len(c.pending), len(c.prints)), nil
 }
 
 func (c *check) readProjects(ctx context.Context, conn *pgx.Conn) error {
-	rows, err := conn.Query(ctx, "select distinct project from issues order by project")
+	rows, err := conn.Query(ctx, "select distinct coalesce(project, '') from issues order by 1")
 	if err != nil {
-		return err
+		return unknown("the store does not say which project it is: %s", c.report.names.cause(err))
 	}
 	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return err
+		return unknown("the store does not say which project it is: %s", c.report.names.cause(err))
 	}
-	for _, project := range held {
-		if !claim.IsProjectKey(project) {
+	for _, text := range held {
+		project, is := projectKey(text)
+		if !is {
 			c.report.find(nil, "an issue row names a project that is no project key")
 			continue
 		}
 		c.projects = append(c.projects, project)
 	}
 	if c.record != nil {
-		named := strings.ToUpper(c.record.Project)
-		if len(held) > 0 && !slices.Contains(c.projects, named) {
-			c.report.find(nil, "the store holds issues of %s, and the record names the project %s", strings.Join(c.projects, " "), named)
+		if len(held) > 0 && !slices.Contains(c.projects, c.project) {
+			c.report.find(nil, "the store holds issues of %s, and the record names the project %s", joined(c.projects, " "), c.project)
 		} else {
-			c.projects = []string{named}
+			c.projects = []word{c.project}
 		}
 	}
 	if len(c.projects) == 0 {
@@ -219,41 +244,39 @@ func (c *check) compareRecord(stored []int64) {
 		was := c.record.Rows[name]
 		is, stands := c.prints[name]
 		if !stands {
-			if !tableName.MatchString(name) {
-				name = "a table"
-			}
-			c.report.find(nil, "the record names %s, which the restored store does not hold", name)
+			c.report.find(nil, "the record names %s, which the restored store does not hold", c.report.names.recorded(name))
 		} else if is.rows != was {
-			c.report.find(nil, "%s holds %d rows, and the record says %d", name, is.rows, was)
+			c.report.find(nil, "%s holds %d rows, and the record says %d", c.report.names.recorded(name), is.rows, was)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.prints)) {
 		if _, recorded := c.record.Rows[name]; !recorded {
-			c.report.find(nil, "%s stands in the restored store, and the record does not name it", name)
+			c.report.find(nil, "%s stands in the restored store, and the record does not name it", c.report.names.recorded(name))
 		}
 	}
 }
 
-func (c *check) reviewed(context.Context) (string, error) {
+func (c *check) reviewed(context.Context) (word, error) {
 	for _, migration := range c.pending {
 		name, digest := migrationName(migration), migrationDigest(migration)
 		known, same := c.manifest.reviewed(name, digest)
 		switch {
 		case !known:
-			c.report.find(nil, "the migration %s (version %d, sha256 %s) is not in the reviewed manifest", name, migration.Version, digest)
+			c.report.find(nil, "the migration %s (version %d, sha256 %s) is not in the reviewed manifest", word(name), migration.Version, word(digest))
 		case !same:
-			c.report.find(nil, "the migration %s (version %d) changed since its review: its sha256 is now %s", name, migration.Version, digest)
+			c.report.find(nil, "the migration %s (version %d) changed since its review: its sha256 is now %s", word(name), migration.Version, word(digest))
 		}
 	}
-	return summarize("%d migrations compared with the manifest", len(c.pending)), nil
+	return say("%d migrations compared with the manifest", len(c.pending)), nil
 }
 
 func (c *check) pendingNamed(name string) bool {
 	return slices.ContainsFunc(c.pending, func(m migrations.Migration) bool { return migrationName(m) == name })
 }
 
-func (c *check) open(ctx context.Context, role, project string) (*store.Store, func(), error) {
-	st, err := store.OpenGated(ctx, c.copies.dsn(role), pg.Gate{Project: project, Deposed: func(*pg.DeposedError) {}}, nil)
+func (c *check) open(ctx context.Context, role string, key word) (*store.Store, func(), error) {
+	project := string(key)
+	st, err := store.OpenGated(ctx, c.copies.dsn(role), pg.Gate{Project: project, Deposed: func(*pg.DeposedError) {}}, fixedAddress(c.copies.address))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -268,7 +291,11 @@ func (c *check) open(ctx context.Context, role, project string) (*store.Store, f
 	}, nil
 }
 
-func (c *check) migrate(ctx context.Context) (string, error) {
+func (c *check) openCopy(ctx context.Context, role string) (*store.Store, error) {
+	return store.OpenGated(ctx, c.copies.dsn(role), pg.Gate{}, fixedAddress(c.copies.address))
+}
+
+func (c *check) migrate(ctx context.Context) (word, error) {
 	if err := c.copies.create(ctx, migrated, untouched); err != nil {
 		return "", err
 	}
@@ -280,7 +307,7 @@ func (c *check) migrate(ctx context.Context) (string, error) {
 	}
 	defer release()
 	for _, project := range c.projects {
-		token, err := claim.ProjectToken(project)
+		token, err := claim.ProjectToken(string(project))
 		if err != nil {
 			return "", err
 		}
@@ -293,19 +320,19 @@ func (c *check) migrate(ctx context.Context) (string, error) {
 		}
 	}
 	started := time.Now()
-	applied, err := st.Migrate(booting)
+	applied, err := st.PG().Migrate(booting, c.build)
 	if err != nil {
 		if serverFault(err) {
 			return "", err
 		}
 		c.migrationStopped(ctx, applied, err)
-		return summarize("%d of %d migrations applied", applied, len(c.pending)), nil
+		return say("%d of %d migrations applied", applied, len(c.pending)), nil
 	}
 	took := time.Since(started)
 	if applied != len(c.pending) {
 		c.report.find(nil, "the migration applied %d migrations, not the %d that the store lacks", applied, len(c.pending))
 	}
-	second, err := st.Migrate(booting)
+	second, err := st.PG().Migrate(booting, c.build)
 	if err != nil {
 		return "", err
 	}
@@ -313,22 +340,22 @@ func (c *check) migrate(ctx context.Context) (string, error) {
 		c.report.find(nil, "a second migration applied %d migrations, not 0", second)
 	}
 	c.migrated = true
-	return summarize("%d migrations applied in %.1f s, a second run applied %d", applied, took.Seconds(), second), nil
+	return say("%d migrations applied in %.1f s, a second run applied %d", applied, took.Seconds(), second), nil
 }
 
 var issueNamed = regexp.MustCompile(`\bissue ([A-Z][A-Z0-9]{0,15}-[0-9]{1,9})\b`)
 
 func (c *check) migrationStopped(ctx context.Context, applied int, err error) {
-	name, sql := "an unknown one", ""
+	name, sql := word("an unknown one"), ""
 	if applied < len(c.pending) {
-		name, sql = migrationName(c.pending[applied]), c.pending[applied].SQL
+		name, sql = word(migrationName(c.pending[applied])), c.pending[applied].SQL
 	}
-	text := cause(err)
+	text := c.report.names.cause(err)
 	keys := issues{}
 	var refused *pgconn.PgError
 	if errors.As(err, &refused) {
 		if condition, _, cut := strings.Cut(refused.Message, ":"); cut && strings.Contains(sql, "raise exception '"+condition+":") {
-			text = condition
+			text = word(condition)
 		}
 		for _, match := range issueNamed.FindAllStringSubmatch(refused.Message, -1) {
 			keys.add(match[1])
@@ -337,16 +364,16 @@ func (c *check) migrationStopped(ctx context.Context, applied int, err error) {
 	c.report.find(keys.sorted(), "the new daemon does not migrate this store: the migration %s stops with %q", name, text)
 }
 
-func (c *check) notRun() (string, error) {
-	c.report.findUnmeasured("not run, because the store was not migrated")
+func (c *check) notRun() (word, error) {
+	c.report.findUnmeasured(nil, "not run, because the store was not migrated")
 	return "not run", nil
 }
 
-func (c *check) compare(ctx context.Context, stage, from, to string, mapped bool, causes func(string) bool) (string, error) {
+func (c *check) compare(ctx context.Context, stage word, from, to string, mapped bool, causes func(string) bool) (word, error) {
 	if err := c.copies.noteSize(ctx, to); err != nil {
 		return "", err
 	}
-	comparison := &comparison{stage: stage, manifest: c.manifest, mapped: mapped, words: &c.report.words,
+	comparison := &comparison{stage: stage, manifest: c.manifest, mapped: mapped, causes: causes, names: &c.report.names,
 		from: func(ctx context.Context) (*pgx.Conn, error) { return c.copies.connect(ctx, from) },
 		to:   func(ctx context.Context) (*pgx.Conn, error) { return c.copies.connect(ctx, to) }}
 	groups, err := comparison.run(ctx)
@@ -361,28 +388,27 @@ func (c *check) compare(ctx context.Context, stage, from, to string, mapped bool
 			continue
 		}
 		lost++
-		c.manifest.review(g, causes)
-		for _, entry := range g.entries {
-			g.Reviews = append(g.Reviews, groupReview{entry.ID, entry.Cause, entry.Verdict, entry.Reason})
-			if entry.Verdict == verdictUnsure {
-				c.report.findNamed(g.Issues, summarize("%s: %d row(s)%s, UNSURE (%s): %s", g, g.Count, bracketed(g.seen), entry.ID, entry.Reason))
+		for _, review := range g.Reviews {
+			if review.Verdict == verdictHold {
+				c.report.findNamed(g.Issues, say("%s: %d row(s)%s, %s (%s): %s %s%s", g.text(), g.Count, bracketed(g.seen), review.Verdict, review.ID,
+					review.Reason, neededBeforeTheMove, review.Evidence))
 			}
 		}
 		if len(g.Unreviewed) > 0 {
-			c.report.findNamed(g.Issues, summarize("%s: %d row(s)%s, and no reviewed change explains %s", g, g.Count, bracketed(g.seen), unexplained(g)))
+			c.report.findNamed(g.Issues, say("%s: %d row(s)%s, and no reviewed change explains %s", g.text(), g.Count, bracketed(g.seen), unexplained(g)))
 		}
 	}
-	return summarize("%d groups of rows deleted, changed or dropped, %d rows added", lost, added), nil
+	return say("%d groups of rows deleted, changed or dropped, %d rows added", lost, added), nil
 }
 
-func unexplained(g *group) string {
+func unexplained(g *group) word {
 	if len(g.Columns) == 0 {
 		return "it"
 	}
-	return "the column(s) " + strings.Join(g.Unreviewed, " ")
+	return "the column(s) " + joined(g.Unreviewed, " ")
 }
 
-func (c *check) migrationDiff(ctx context.Context) (string, error) {
+func (c *check) migrationDiff(ctx context.Context) (word, error) {
 	if !c.migrated {
 		return c.notRun()
 	}
@@ -393,7 +419,7 @@ func (c *check) migrationDiff(ctx context.Context) (string, error) {
 	return c.compare(ctx, "migration", untouched, migrated, true, func(cause string) bool { return applied[cause] })
 }
 
-func (c *check) wayBack(ctx context.Context) (string, error) {
+func (c *check) wayBack(ctx context.Context) (word, error) {
 	for _, role := range []string{migrated, booted, rebooted} {
 		if err := c.copies.drop(ctx, role); err != nil {
 			return "", err
@@ -402,7 +428,10 @@ func (c *check) wayBack(ctx context.Context) (string, error) {
 	if err := c.releaseUntouched(ctx); err != nil {
 		return "", err
 	}
-	if err := c.copies.restore(ctx, again, c.in.dump); err != nil {
+	if now, err := hashOf(c.dumpFile); err != nil || now != c.dumpHash {
+		return "", unknown("SNAPSHOT_DUMP is no longer the file that the check first read")
+	}
+	if err := c.copies.restore(ctx, again, c.dumpFile); err != nil {
 		return "", err
 	}
 	if err := c.copies.noteSize(ctx, again); err != nil {
@@ -411,10 +440,10 @@ func (c *check) wayBack(ctx context.Context) (string, error) {
 	if err := c.sameAsRestored(ctx, again, "a second restore of the dump gives another store"); err != nil {
 		return "", err
 	}
-	return summarize("the dump restores again to the same %d tables, row for row", len(c.prints)), nil
+	return say("the dump restores again to the same %d tables, row for row", len(c.prints)), nil
 }
 
-func (c *check) sameAsRestored(ctx context.Context, role, otherwise string) error {
+func (c *check) sameAsRestored(ctx context.Context, role string, otherwise word) error {
 	conn, err := c.copies.connect(ctx, role)
 	if err != nil {
 		return err
@@ -424,7 +453,7 @@ func (c *check) sameAsRestored(ctx context.Context, role, otherwise string) erro
 	if err != nil {
 		return err
 	}
-	for _, differs := range differingTables(c.prints, prints) {
+	for _, differs := range c.report.names.differingTables(c.prints, prints) {
 		c.report.find(nil, "%s: %s", otherwise, differs)
 	}
 	return nil

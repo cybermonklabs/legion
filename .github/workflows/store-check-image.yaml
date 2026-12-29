@@ -21,19 +21,19 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: store-check-image-run-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.run_id }}
-  cancel-in-progress: false
+  group: store-check-image-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
+  # An expression compares strings ignoring case, so github.ref == 'refs/heads/main' also holds
+  # on a branch named Main.
   ref:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      actions: write
-      pull-requests: read
+    permissions: {}
     outputs:
       main: ${{ steps.ref.outputs.main }}
     steps:
@@ -41,48 +41,54 @@ jobs:
         run: |
           if [ "$GITHUB_REF" = refs/heads/main ]; then main=true; else main=false; fi
           echo "main=$main" >> "$GITHUB_OUTPUT"
-      - id: cancel-older
-        name: Cancel older builds after checking the current pull request head
-        if: >-
-          github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
-          github.run_attempt == '1' && github.event.pull_request.head.repo.full_name == github.repository
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
-        shell: bash
-        run: |
-          repo="repos/$GITHUB_REPOSITORY"
-          if ! candidates=$(gh api "$repo/actions/workflows/store-check-image.yaml/runs" \
-            --method GET --paginate -f event=pull_request -f branch="$PR_BRANCH" -F per_page=100 |
-            jq -r --arg sha "$PR_HEAD" --argjson pr "$PR_NUMBER" --argjson run "$GITHUB_RUN_ID" '
-              .workflow_runs[] | select(.event == "pull_request" and .status != "completed" and
-                .id < $run and .head_sha != $sha and [.pull_requests[].number] == [$pr]) | .id'); then
-            echo "::warning::Could not list older store check runs; none were cancelled."
-            exit 0
-          fi
-          while IFS= read -r id; do
-            [[ $id =~ ^[0-9]+$ ]] || continue
-            if ! head=$(gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
-              break
-            fi
-            gh api -X POST "$repo/actions/runs/$id/cancel" ||
-              echo "::warning::Could not cancel store check run $id."
-          done <<< "$candidates"
 
   build:
     needs: ref
+    if: needs.ref.outputs.main == 'false'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    concurrency:
-      group: store-check-image-${{ github.event.pull_request.head.sha || github.sha }}
-      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BUILT_SHA }}
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          cleanup: false
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+      - name: Build without pushing
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/daemon/docker/store-check.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: false
+          tags: store-check:sha-${{ env.BUILT_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.BUILT_SHA }}
+
+  publish:
+    needs: ref
+    if: needs.ref.outputs.main == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     env:
-      BUILT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      BUILT_SHA: ${{ github.sha }}
     outputs:
       image: ${{ steps.image.outputs.image }}
       digest: ${{ steps.build.outputs.digest }}
@@ -107,7 +113,6 @@ jobs:
             image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: needs.ref.outputs.main == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -124,14 +129,13 @@ jobs:
           file: packages/daemon/docker/store-check.Dockerfile
           platforms: linux/amd64
           provenance: false
-          push: ${{ needs.ref.outputs.main == 'true' }}
+          push: true
           tags: ${{ env.IMAGE }}:sha-${{ env.BUILT_SHA }}
           labels: |
             org.opencontainers.image.revision=${{ env.BUILT_SHA }}
 
   attest:
-    needs: [ref, build]
-    if: needs.ref.outputs.main == 'true'
+    needs: publish
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -140,12 +144,12 @@ jobs:
     steps:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ${{ needs.build.outputs.image }}
-          subject-digest: ${{ needs.build.outputs.digest }}
+          subject-name: ${{ needs.publish.outputs.image }}
+          subject-digest: ${{ needs.publish.outputs.digest }}
 
       - name: Record the pin
         env:
-          REF: ${{ needs.build.outputs.image }}@${{ needs.build.outputs.digest }}
+          REF: ${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}
         run: |
           {
             echo "### Store check image"

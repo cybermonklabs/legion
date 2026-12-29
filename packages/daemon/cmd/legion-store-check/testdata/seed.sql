@@ -2,7 +2,7 @@ begin;
 insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, issue_state, hold_reason, held_from, repo, default_branch, github_repo, dispatch_status) values
   ('FIX-1', 'FIX-1', 'FIX', 'runs', 'implementing', 1, 'in_progress', 'a', 11, 'admitted', null, null, 'acme/widgets', 'main', 'acme/widgets', 'in_progress'),
   ('FIX-2', 'FIX-2', 'FIX', 'done', 'done', 1, 'done', 'b', 12, 'done', null, null, 'acme/widgets', 'main', 'acme/widgets', 'done'),
-  ('FIX-3', 'FIX-3', 'FIX', 'parked', 'admitted', 1, 'backlog', 'c', 13, 'admitted', null, null, 'acme/widgets', 'main', 'acme/widgets', 'backlog'),
+  ('FIX-3', 'FIX-3', 'FIX', 'parked', 'admitted', 1, 'icebox', 'c', 13, 'admitted', null, null, 'acme/widgets', 'main', 'acme/widgets', 'icebox'),
   ('FIX-4', 'FIX-4', 'FIX', 'held for its children', 'implementing', 1, 'in_progress', 'd', 14, 'admitted', null, null, 'acme/widgets', 'main', 'acme/widgets', 'in_progress'),
   ('FIX-5', 'FIX-5', 'FIX', 'paused', 'reviewing', 1, 'in_progress', 'e', 15, 'admitted', null, null, 'acme/widgets', 'main', 'acme/widgets', 'in_progress');
 insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent, labels, rank)

@@ -158,8 +158,3 @@ exports_files(
         "//packages/daemon/internal/record:__pkg__",
     ],
 )
-
-exports_files(
-    ["obsolete_holds_precheck.sql"],
-    visibility = ["//packages/daemon/cmd/legion-store-check:__pkg__"],
-)

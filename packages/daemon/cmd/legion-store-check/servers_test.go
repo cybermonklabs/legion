@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -25,9 +24,9 @@ import (
 const debianPrograms = "/usr/lib/postgresql/18/bin"
 
 type server struct {
-	dir, dsn string
-	program  *exec.Cmd
-	ended    chan struct{}
+	dir, dsn, log string
+	program       *exec.Cmd
+	ended         chan struct{}
 }
 
 var servers struct {
@@ -65,8 +64,11 @@ func startServer(t *testing.T) *server {
 			t.Fatalf("initdb: %v\n%s", err, output)
 		}
 	}
-	dir := filepath.Join(servers.dir, strconv.Itoa(len(servers.started)))
-	if err := errors.Join(os.CopyFS(dir, os.DirFS(filepath.Join(servers.dir, "base"))), os.Chmod(dir, 0o700)); err != nil {
+	dir, err := os.MkdirTemp(servers.dir, "server-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(dir, os.DirFS(filepath.Join(servers.dir, "base"))); err != nil {
 		t.Fatal(err)
 	}
 	for range 5 {
@@ -75,7 +77,8 @@ func startServer(t *testing.T) *server {
 			return s
 		}
 	}
-	t.Fatal("PostgreSQL did not start on any of five ports")
+	said, _ := os.ReadFile(filepath.Join(dir, "server.log"))
+	t.Fatalf("PostgreSQL did not start on any of five ports:\n%s", said)
 	return nil
 }
 
@@ -91,10 +94,17 @@ func freePort(t *testing.T) int {
 
 func serverOn(t *testing.T, postgres, dir string, port int) *server {
 	t.Helper()
-	s := &server{dir: dir, dsn: fmt.Sprintf("postgres://postgres@127.0.0.1:%d/postgres?sslmode=disable", port), ended: make(chan struct{})}
+	s := &server{dir: dir, log: filepath.Join(dir, "server.log"), dsn: fmt.Sprintf("postgres://postgres@127.0.0.1:%d/postgres?sslmode=disable", port), ended: make(chan struct{})}
 	s.program = exec.Command(postgres, "-D", dir, "-c", "listen_addresses=127.0.0.1", "-c", "port="+strconv.Itoa(port), "-c", "unix_socket_directories=",
-		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "shared_buffers=32MB", "-c", "max_connections=50")
-	if err := s.program.Start(); err != nil {
+		"-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "shared_buffers=32MB", "-c", "max_connections=200")
+	log, err := os.OpenFile(s.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.program.Stderr = log
+	err = s.program.Start()
+	_ = log.Close()
+	if err != nil {
 		t.Fatal(err)
 	}
 	go func() {
@@ -126,9 +136,20 @@ func storesServer(t *testing.T) *server {
 	servers.Lock()
 	defer servers.Unlock()
 	if servers.stores == nil {
-		servers.stores = startServer(t)
+		stores := startServer(t)
+		if err := stores.execute("postgres", "create role "+storeOwner+" login nosuperuser"); err != nil {
+			t.Fatal(err)
+		}
+		servers.stores = stores
 	}
 	return servers.stores
+}
+
+func serverOfItsOwn(t *testing.T) *server {
+	t.Helper()
+	servers.Lock()
+	defer servers.Unlock()
+	return startServer(t)
 }
 
 func scratchServer(t *testing.T) *server {
@@ -151,6 +172,21 @@ func scratchServer(t *testing.T) *server {
 		servers.idle = append(servers.idle, s)
 	})
 	return s
+}
+
+func (s *server) restart(t *testing.T) {
+	t.Helper()
+	port, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(s.dsn, "postgres://postgres@127.0.0.1:"), "/postgres?sslmode=disable"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.program.Process.Signal(syscall.SIGINT)
+	<-s.ended
+	next := serverOn(t, postgresProgram(t, "postgres"), s.dir, port)
+	if next == nil {
+		t.Fatal("PostgreSQL did not start again on its port")
+	}
+	s.program, s.ended = next.program, next.ended
 }
 
 func (s *server) on(database string, use func(context.Context, *pgx.Conn) error) error {
@@ -183,6 +219,21 @@ func (s *server) databases(t *testing.T) (names []string) {
 	t.Helper()
 	if err := s.on("postgres", func(ctx context.Context, conn *pgx.Conn) error {
 		rows, err := conn.Query(ctx, `select datname::text from pg_database order by datname collate "C"`)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func (s *server) roles(t *testing.T) (names []string) {
+	t.Helper()
+	if err := s.on("postgres", func(ctx context.Context, conn *pgx.Conn) error {
+		rows, err := conn.Query(ctx, `select rolname::text from pg_roles where rolname <> 'postgres' and rolname not like 'pg\_%'`)
 		if err != nil {
 			return err
 		}

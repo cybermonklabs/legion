@@ -14,9 +14,9 @@ import (
 var obsoleteHoldsPrecheck string
 
 type stopClass struct {
-	name      string
+	name      word
 	migration string
-	means     string
+	means     word
 	issues    string
 }
 
@@ -50,7 +50,7 @@ var stopClasses = []stopClass{
 			and t.state = 'held' and t.hold_reason in ('', 'escalated')`},
 }
 
-func (c *check) stops(ctx context.Context) (string, error) {
+func (c *check) stops(ctx context.Context) (word, error) {
 	conn, err := c.copies.connect(ctx, untouched)
 	if err != nil {
 		return "", err
@@ -76,7 +76,7 @@ func (c *check) stops(ctx context.Context) (string, error) {
 	for _, class := range stopClasses {
 		if class.migration != "" && !c.pendingNamed(class.migration) {
 			skipped++
-			c.report.note("%s: skipped, the store already has the migration %s", class.name, class.migration)
+			c.report.note("%s: skipped, the store already has the migration %s", class.name, word(class.migration))
 			continue
 		}
 		judged++
@@ -90,10 +90,13 @@ func (c *check) stops(ctx context.Context) (string, error) {
 		}
 		c.stopCount(class.name, class.means, keys, parked)
 	}
+	if err := c.rememberStopped(ctx, conn); err != nil {
+		return "", err
+	}
 	if !c.pendingNamed(obsoleteHolds) {
 		skipped++
-		c.report.note("obsolete_holds_precheck: skipped, the store already has the migration %s", obsoleteHolds)
-		return summarize("%d classes judged, %d skipped", judged, skipped), nil
+		c.report.note("obsolete_holds_precheck: skipped, the store already has the migration %s", word(obsoleteHolds))
+		return say("%d classes judged, %d skipped", judged, skipped), nil
 	}
 	conditions, err := conn.Query(ctx, obsoleteHoldsPrecheck)
 	if err != nil {
@@ -104,13 +107,37 @@ func (c *check) stops(ctx context.Context) (string, error) {
 	var keys []string
 	_, err = pgx.ForEachRow(conditions, []any{&condition, &count, &keys}, func() error {
 		judged++
-		c.stopCount("obsolete_holds_precheck", condition, slices.Clone(keys), parked)
+		c.stopCount("obsolete_holds_precheck", c.report.names.condition(condition), slices.Clone(keys), parked)
 		return nil
 	})
-	return summarize("%d classes judged, %d skipped", judged, skipped), err
+	return say("%d classes judged, %d skipped", judged, skipped), err
 }
 
-func (c *check) stopCount(name, means string, keys []string, parked map[string]bool) {
+func (c *check) rememberStopped(ctx context.Context, conn *pgx.Conn) error {
+	c.stopped = map[string]string{}
+	for _, stop := range []struct{ migration, claims string }{
+		{"claim_suspension_removed", "select token, issue from claims where state = 'suspended' and suspended_by in ('operator', 'controller')"},
+		{"stop_rule_marks_removed", "select token, issue from claims where state = 'retired' and retired_at_write_mark > 0"},
+	} {
+		if !c.pendingNamed(stop.migration) {
+			continue
+		}
+		rows, err := conn.Query(ctx, stop.claims)
+		if err != nil {
+			return err
+		}
+		var token, issue string
+		if _, err := pgx.ForEachRow(rows, []any{&token, &issue}, func() error {
+			c.stopped[token] = issue
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *check) stopCount(name, means word, keys []string, parked map[string]bool) {
 	if len(keys) == 0 {
 		return
 	}
@@ -125,17 +152,10 @@ func (c *check) stopCount(name, means string, keys []string, parked map[string]b
 			in.add(key)
 		}
 	}
-	line := summarize("%s: %d in the workflow%s, %d out of it%s", name, inside, bracketed(in), outside, bracketed(out))
+	line := say("%s: %d in the workflow%s, %d out of it%s", name, inside, bracketed(in), outside, bracketed(out))
 	if inside == 0 {
 		c.report.note("%s: %s", line, means)
 		return
 	}
-	c.report.findNamed(in.sorted(), summarize("%s: %s, so settle it before the stop", line, means))
-}
-
-func bracketed(keys issues) string {
-	if len(keys) == 0 {
-		return ""
-	}
-	return " (" + shown(keys.sorted()) + ")"
+	c.report.findNamed(in.sorted(), say("%s: %s, so settle it before the stop", line, means))
 }

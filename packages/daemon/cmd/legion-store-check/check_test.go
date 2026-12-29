@@ -23,15 +23,18 @@ func TestASeededStoreIsTakenOver(t *testing.T) {
 	t.Parallel()
 	o := checkStore(t, seededStore(t), options{})
 	requireOK(t, o)
-	for _, step := range []string{"versions", "reviewed", "stops", "migrate", "diff", "boot", "boot again", "read", "way back"} {
+	for _, step := range []string{"dump", "versions", "schema", "reviewed", "stops", "migrate", "diff", "boot", "boot again", "read", "way back"} {
 		if !strings.HasPrefix(o.step(step), "step "+step+": ok") {
 			t.Errorf("step line %q; want step %s ok", o.step(step), step)
 		}
 	}
-	for _, want := range []string{"67 migrations will be applied", "copy untouched ", "copy migrated ", "copy booted "} {
+	for _, want := range []string{fmt.Sprintf("%d migrations will be applied", newMigrations(t)), "copy untouched ", "copy migrated ", "copy booted "} {
 		if !strings.Contains(o.stdout, want) {
 			t.Errorf("the output does not say %q", want)
 		}
+	}
+	if strings.Contains(o.stdout, "unlisted word") {
+		t.Error("a word that the build itself writes is not printed")
 	}
 	if want := "step base reads: ok the store holds no base read"; !strings.HasPrefix(o.step("base reads"), want) {
 		t.Errorf("step line %q, want %q: the reads of another project's build hold this store up", o.step("base reads"), want)
@@ -72,6 +75,59 @@ func TestADumpWithAnotherDigestThanItsRecordIsUnknown(t *testing.T) {
 	t.Parallel()
 	o := checkStore(t, emptyStore(t), options{record: func(record map[string]any) { record["sha256"] = strings.Repeat("0", 64) }})
 	requireUnknown(t, o)
+}
+
+func TestTheRecordsOwnTextsAreNotPrinted(t *testing.T) {
+	t.Parallel()
+	o := checkStore(t, seededStore(t), options{record: func(record map[string]any) { record["name"] = planted }})
+	requireOK(t, o)
+	requireNothingPlanted(t, o)
+	o = checkStore(t, emptyStore(t), options{record: func(record map[string]any) { record["project"] = planted }})
+	requireUnknown(t, o)
+	requireNothingPlanted(t, o)
+}
+
+func TestALockThatIsNotGivenInTimeIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	requireUnknown(t, rehearse(t, seededStore(t), losing(`do $$ begin raise exception 'x' using errcode = 'lock_not_available'; end $$;`), "migrate"))
+}
+
+func TestTheDumpThatIsReadStaysTheDumpThatWasHashed(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		change func(t *testing.T, dump, other string) error
+		code   int
+	}{
+		"another file takes its name": {func(_ *testing.T, dump, other string) error { return os.Rename(other, dump) }, exitOK},
+		"its bytes change": {func(t *testing.T, dump, other string) error {
+			content, err := os.ReadFile(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return os.WriteFile(dump, content, 0o600)
+		}, exitUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			another := seededStore(t)
+			alter(t, another, "delete from outbox where id = 1001")
+			dump, other := dumpOf(t, seededStore(t)), dumpOf(t, another)
+			out := &killer{after: "step read: ", kill: func() {
+				if err := c.change(t, dump, other); err != nil {
+					t.Error(err)
+				}
+			}}
+			if code := run(t.Context(), inputs{dump: dump, dsn: scratchServer(t).dsn, artifacts: t.TempDir()}, reviewedNow(t), out); code != c.code {
+				t.Errorf("exit %d, want %d:\n%s", code, c.code, out.text.String())
+			}
+		})
+	}
+}
+
+func reviewedNow(t *testing.T) []byte {
+	t.Helper()
+	encoded, _ := reviewedFor(t, options{})
+	return encoded
 }
 
 func requireUnknown(t *testing.T, o outcome) {
@@ -142,17 +198,17 @@ func TestAMigrationChangedSinceItsReviewIsRefused(t *testing.T) {
 func TestAStopWhilePgRestoreRunsSaysThatTheCheckWasStopped(t *testing.T) {
 	t.Parallel()
 	real, dir := postgresProgram(t, "pg_restore"), t.TempDir()
-	dump, arguments := filepath.Join(dir, "store.dump"), filepath.Join(dir, "arguments")
-	if err := syscall.Mkfifo(dump, 0o600); err != nil {
+	dump, held, arguments := dumpOf(t, seededStore(t)), filepath.Join(dir, "held.dump"), filepath.Join(dir, "arguments")
+	if err := syscall.Mkfifo(held, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wrapper := fmt.Sprintf("#!/bin/sh\necho \"$@\" > '%s'\nexec '%s' \"$@\"\n", arguments, real)
+	wrapper := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *--dbname=*) echo \"$@\" > '%s'; set -- \"$1\" \"$2\" \"$3\" \"$4\" '%s';; esac\nexec '%s' \"$@\"\n", arguments, held, real)
 	if err := testexec.WriteFile(filepath.Join(dir, "pg_restore"), []byte(wrapper), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	o := checkDump(t, dump, nil, options{noRecord: true, path: dir + ":" + os.Getenv("PATH"), during: func(check *os.Process, scratch *server) {
-		held := heldOpen(t, dump)
-		t.Cleanup(func() { _ = held.Close() })
+		writer := heldOpen(t, held)
+		t.Cleanup(func() { _ = writer.Close() })
 		said, err := os.ReadFile(arguments)
 		if err != nil {
 			t.Fatal(err)
@@ -180,48 +236,21 @@ func heldOpen(t *testing.T, fifo string) *os.File {
 	})
 }
 
-const plantedDelete = `create function planted_loss() returns trigger language plpgsql as $$
-begin
-  if pg_trigger_depth() = 1 then
-    delete from %TABLE% where %WHERE%;
-  end if;
-  return null;
-end $$;
-create trigger planted_loss after update on %ON% for each statement execute function planted_loss();`
-
-func plantDelete(t *testing.T, seeded, on, table, where string) {
-	t.Helper()
-	alter(t, seeded, strings.NewReplacer("%ON%", on, "%TABLE%", table, "%WHERE%", where).Replace(plantedDelete))
-}
-
 func TestAClaimLostDuringTheMigrationIsRefused(t *testing.T) {
 	t.Parallel()
-	seeded := seededStore(t)
-	plantDelete(t, seeded, "outbox", "claims", "token = 'legion-fix-fix-1-implementer'")
-	o := checkStore(t, seeded, options{})
+	o := checkStore(t, seededStore(t), losing("delete from claims where token = 'legion-fix-fix-1-implementer';"))
 	requireRefused(t, o, "diff", "claims", "deleted", "state=idle", "FIX-1", "no reviewed change")
 }
 
 func TestAQueuedMessageLostDuringTheMigrationIsRefused(t *testing.T) {
 	t.Parallel()
-	seeded := seededStore(t)
-	plantDelete(t, seeded, "claims", "outbox", "kind = 'dispatch_message'")
-	o := checkStore(t, seeded, options{})
+	o := checkStore(t, seededStore(t), losing("delete from outbox where kind = 'dispatch_message';"))
 	requireRefused(t, o, "diff", "outbox", "deleted", "kind=dispatch_message", "FIX-1", "no reviewed change")
 }
 
 func TestAClaimMovedToAnotherStateThanTheReviewedOneIsRefused(t *testing.T) {
 	t.Parallel()
-	seeded := seededStore(t)
-	alter(t, seeded, `create function planted_change() returns trigger language plpgsql as $$
-begin
-  if pg_trigger_depth() = 1 then
-    update claims set state = 'failed' where token = 'legion-fix-fix-1-implementer';
-  end if;
-  return null;
-end $$;
-create trigger planted_change after update on outbox for each statement execute function planted_change();`)
-	o := checkStore(t, seeded, options{})
+	o := rehearse(t, seededStore(t), losing("update claims set state = 'failed' where token = 'legion-fix-fix-1-implementer';"), "diff")
 	requireRefused(t, o, "diff", "claims", "changed", "state=idle->failed", "FIX-1", "no reviewed change")
 }
 
@@ -252,32 +281,21 @@ func TestAnOutboxRowTheBuildCannotDecodeIsRefused(t *testing.T) {
 func TestAColumnDroppedWithValuesIsRefused(t *testing.T) {
 	t.Parallel()
 	seeded := seededStore(t)
-	alter(t, seeded, `update pull_requests set merge_sha = '3333333333333333333333333333333333333333' where number = 102;
-create function planted_drop() returns trigger language plpgsql as $$
-begin
-  if exists (select from pg_attribute where attrelid = 'pull_requests'::regclass and attname = 'review_seen_at' and not attisdropped)
-      and pg_trigger_depth() = 1 then
-    alter table pull_requests drop column review_seen_at;
-  end if;
-  return null;
-end $$;
-update pull_requests set review_seen_at = '2026-12-20 00:00:00+00' where number = 101;
-create trigger planted_drop after insert on schema_version for each statement
-  execute function planted_drop();`)
-	o := checkStore(t, seeded, options{})
+	alter(t, seeded, `update pull_requests set review_seen_at = '2026-12-20 00:00:00+00' where number = 101`)
+	o := checkStore(t, seeded, losing("alter table pull_requests drop column review_seen_at;"))
 	requireRefused(t, o, "diff", "pull_requests", "column dropped", "review_seen_at", "FIX-1", "no reviewed change")
 }
 
-func TestAnUnsureEntryTheStoreMeetsIsRefused(t *testing.T) {
+func TestAHoldThatTheStoreMeetsIsRefusedWithTheEvidenceItNeeds(t *testing.T) {
 	t.Parallel()
-	o := checkStore(t, seededStore(t), options{manifest: func(manifest map[string]any) {
+	o := rehearse(t, seededStore(t), options{manifest: func(manifest map[string]any) {
 		for _, entry := range manifest["changes"].([]any) {
 			if entry := entry.(map[string]any); entry["id"] == "claims.retired" {
-				entry["verdict"], entry["reason"] = "UNSURE", "nobody has shown what becomes of it"
+				entry["verdict"], entry["reason"], entry["evidence"] = "hold", "It retires an agent.", "proof that the agent ended."
 			}
 		}
-	}})
-	requireRefused(t, o, "diff", "claims", "UNSURE", "nobody has shown what becomes of it")
+	}}, "diff")
+	requireRefused(t, o, "diff", "claims", "hold (claims.retired): It retires an agent. Needed before the move: proof that the agent ended.")
 }
 
 func TestAMigrationThatStopsIsNamedAndTheOtherStepsStillRun(t *testing.T) {
@@ -361,8 +379,7 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
   ('notice', '`+planted+`', jsonb_build_object('kind', '`+planted+`'), 0, now(), '`+planted+`'),
   ('`+planted+`', 'FIX-1', jsonb_build_object('kind', 'x'), 0, now(), ''),
   ('controller_notice', 'FIX-1', jsonb_build_object('kind', 'provider-errors', 'reason', '`+planted+`'), 0, now(), '');`)
-	plantDelete(t, seeded, "claims", "outbox", "kind in ('dispatch_message', 'role_message', 'notice')")
-	o := checkStore(t, seeded, options{record: func(record map[string]any) { record["name"] = "seeded" }})
+	o := checkStore(t, seeded, losing("delete from outbox where kind in ('dispatch_message', 'role_message', 'notice');"))
 	if o.code != 3 {
 		t.Errorf("exit %d, want 3: the control loses rows whose payload holds the secret", o.code)
 	}
@@ -371,16 +388,7 @@ insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 
 func TestAStoredKeyOfPlainLettersReachesNoOutput(t *testing.T) {
 	t.Parallel()
-	seeded := seededStore(t)
-	alter(t, seeded, `create function planted_key() returns trigger language plpgsql as $$
-begin
-  if pg_trigger_depth() = 1 then
-    update outbox set payload = payload || jsonb_build_object('`+plantedKey+`', 1) where kind = 'claim_release';
-  end if;
-  return null;
-end $$;
-create trigger planted_key after update on claims for each statement execute function planted_key();`)
-	o := checkStore(t, seeded, options{})
+	o := checkStore(t, seededStore(t), losing("update outbox set payload = payload || jsonb_build_object('"+plantedKey+"', 1) where kind = 'claim_release';"))
 	requireRefused(t, o, "diff", "outbox", "changed", "kind=claim_release", "payload.(no field name)", "FIX-1", "no reviewed change")
 	requireRefused(t, o, "read", "claim_release", "a field that the build does not know: (no field name)", "FIX-1")
 	requireNothingPlanted(t, o)

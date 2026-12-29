@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -35,9 +36,11 @@ var seedSQL string
 const (
 	runAsProgram     = "LEGION_STORE_CHECK_TEST_RUN"
 	manifestOverride = "LEGION_STORE_CHECK_TEST_MANIFEST"
+	buildOverride    = "LEGION_STORE_CHECK_TEST_BUILD"
 	planted          = "sk-PLANTED-7f3a91-do-not-print"
 	plantedKey       = "plantedletters"
 	oldStoreVersion  = 20261223125516
+	storeOwner       = "store_owner"
 )
 
 var templates struct {
@@ -54,12 +57,33 @@ func TestMain(m *testing.M) {
 			}
 			reviewedJSON = changed
 		}
+		if added := os.Getenv(buildOverride); added != "" {
+			var sql map[string]string
+			if err := json.Unmarshal([]byte(added), &sql); err != nil {
+				panic(err)
+			}
+			buildMigrations = func() ([]migrations.Migration, error) { return faultyBuild(sql) }
+		}
 		main()
 		return
 	}
 	code := testwait.Run(m)
 	stopServers()
 	os.Exit(code)
+}
+
+func faultyBuild(added map[string]string) ([]migrations.Migration, error) {
+	all, err := migrations.All()
+	for i := range all {
+		all[i].SQL += added[migrationName(all[i])]
+	}
+	return all, err
+}
+
+const faultyMigration = "open_check_claims_over"
+
+func losing(sql string) options {
+	return options{build: map[string]string{faultyMigration: "\n" + sql}}
 }
 
 func programCopyRefusal() error {
@@ -87,7 +111,7 @@ func template(t *testing.T, what string, sql ...string) string {
 		return name
 	}
 	name := databaseName(t, what)
-	if err := stores.execute("postgres", "create database "+name+" template template0"); err != nil {
+	if err := stores.execute("postgres", "create database "+name+" owner "+storeOwner+" template template0"); err != nil {
 		t.Fatalf("create the %s template: %v", what, err)
 	}
 	if templates.made == nil {
@@ -95,7 +119,7 @@ func template(t *testing.T, what string, sql ...string) string {
 	}
 	templates.made[what] = name
 	for i, statements := range sql {
-		if err := stores.execute(name, statements); err != nil {
+		if err := stores.execute(name, "set role "+storeOwner+";\n"+statements); err != nil {
 			t.Fatalf("fill the %s template, part %d: %v", what, i+1, err)
 		}
 	}
@@ -110,10 +134,10 @@ func seededStore(t *testing.T) string {
 
 func copyOf(t *testing.T, from string) string {
 	t.Helper()
-	name := databaseName(t, "store")
+	name := databaseName(t, "store") + "_" + untouched
 	templates.Lock()
 	defer templates.Unlock()
-	if err := storesServer(t).execute("postgres", "create database "+name+" template "+from+" strategy file_copy"); err != nil {
+	if err := storesServer(t).execute("postgres", "create database "+name+" owner "+storeOwner+" template "+from+" strategy file_copy"); err != nil {
 		t.Fatalf("copy the template: %v", err)
 	}
 	return name
@@ -154,6 +178,7 @@ type options struct {
 	record      func(map[string]any)
 	noRecord    bool
 	manifest    func(map[string]any)
+	build       map[string]string
 	dsn         string
 	path        string
 	environment []string
@@ -237,19 +262,14 @@ func checkDump(t *testing.T, dump string, record map[string]any, o options) outc
 		}
 		environment = append(environment, "SNAPSHOT_RECORD="+path)
 	}
-	if added := unreviewedMigrations(t); o.manifest != nil || len(added) > 0 {
-		var changed map[string]any
-		if err := json.Unmarshal(reviewedJSON, &changed); err != nil {
-			t.Fatal(err)
-		}
-		changed["migrations"] = append(changed["migrations"].([]any), added...)
-		if o.manifest != nil {
-			o.manifest(changed)
-		}
-		encoded, err := json.Marshal(changed)
+	if o.build != nil {
+		encoded, err := json.Marshal(o.build)
 		if err != nil {
 			t.Fatal(err)
 		}
+		environment = append(environment, buildOverride+"="+string(encoded))
+	}
+	if encoded, changed := reviewedFor(t, o); changed {
 		path := filepath.Join(t.TempDir(), "reviewed.json")
 		if err := os.WriteFile(path, encoded, 0o600); err != nil {
 			t.Fatal(err)
@@ -278,20 +298,70 @@ func checkDump(t *testing.T, dump string, record map[string]any, o options) outc
 		t.Fatalf("run the check: %v", runErr)
 	}
 	result := outcome{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
-	for name, into := range map[string]*string{"report.md": &result.markdown, "report.json": &result.json} {
+	result.readReports(t, dir)
+	t.Logf("exit %d\n%s%s", result.code, result.stdout, result.stderr)
+	if scratch != nil {
+		if left := scratch.databases(t); len(left) != 3 {
+			t.Errorf("the check left databases behind: %q", left)
+		}
+		if left := scratch.roles(t); len(left) != 0 {
+			t.Errorf("the check left users behind: %q", left)
+		}
+	}
+	return result
+}
+
+func (o *outcome) readReports(t *testing.T, dir string) {
+	t.Helper()
+	for name, into := range map[string]*string{"report.md": &o.markdown, "report.json": &o.json} {
 		content, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Errorf("the check wrote no %s: %v", name, err)
 		}
 		*into = string(content)
 	}
-	t.Logf("exit %d\n%s%s", result.code, result.stdout, result.stderr)
-	if scratch != nil {
-		if left := scratch.databases(t); len(left) != 3 {
-			t.Errorf("the check left databases behind: %q", left)
+}
+
+func reviewedFor(t *testing.T, o options) (encoded []byte, changed bool) {
+	t.Helper()
+	added := unreviewedMigrations(t)
+	if o.manifest == nil && o.build == nil && len(added) == 0 {
+		return reviewedJSON, false
+	}
+	var reviewed map[string]any
+	if err := json.Unmarshal(reviewedJSON, &reviewed); err != nil {
+		t.Fatal(err)
+	}
+	reviewed["migrations"] = append(reviewed["migrations"].([]any), added...)
+	if o.build != nil {
+		reviewBuild(t, reviewed["migrations"].([]any), o.build)
+	}
+	if o.manifest != nil {
+		o.manifest(reviewed)
+	}
+	encoded, err := json.Marshal(reviewed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded, true
+}
+
+func reviewBuild(t *testing.T, reviewed []any, added map[string]string) {
+	t.Helper()
+	all, err := faultyBuild(added)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range all {
+		if added[migrationName(migration)] == "" {
+			continue
+		}
+		for _, entry := range reviewed {
+			if entry := entry.(map[string]any); entry["name"] == migrationName(migration) {
+				entry["sha256"] = migrationDigest(migration)
+			}
 		}
 	}
-	return result
 }
 
 func (o outcome) step(name string) string {
@@ -314,7 +384,7 @@ func (o outcome) everything() string {
 
 func requireOK(t *testing.T, o outcome) {
 	t.Helper()
-	if o.code != 0 || !strings.HasPrefix(o.last(), "legion-store-check: OK: FIX seeded") {
+	if o.code != 0 || !strings.HasPrefix(o.last(), "legion-store-check: OK: FIX loses no stored work") {
 		t.Errorf("exit %d, last line %q; want exit 0 and OK", o.code, o.last())
 	}
 }

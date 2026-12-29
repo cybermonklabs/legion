@@ -1,7 +1,7 @@
 package main
 
 import (
-	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -9,14 +9,33 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-func TestThePrecheckIsTheBuildsOwn(t *testing.T) {
+func TestThePrecheckNamesEachStopOfItsMigrationAndNoOther(t *testing.T) {
 	t.Parallel()
-	own, err := os.ReadFile("../../internal/store/obsolete_holds_precheck.sql")
+	all, err := migrations.All()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(own) != obsoleteHoldsPrecheck {
-		t.Error("obsolete_holds_precheck.sql differs from the build's own: copy packages/daemon/internal/store/obsolete_holds_precheck.sql here")
+	stops := map[string]bool{}
+	for _, migration := range all {
+		if migrationName(migration) == obsoleteHolds {
+			for _, stop := range regexp.MustCompile(`raise exception '([^':]+):`).FindAllStringSubmatch(migration.SQL, -1) {
+				stops[stop[1]] = false
+			}
+		}
+	}
+	if len(stops) == 0 {
+		t.Fatal("the migration obsolete_holds stops at nothing")
+	}
+	for _, named := range regexp.MustCompile(`'((?:obsolete hold|inconsistent obsolete hold|plan of)[^']*)'`).FindAllStringSubmatch(obsoleteHoldsPrecheck, -1) {
+		if _, stop := stops[named[1]]; !stop {
+			t.Errorf("the precheck names %q, at which the migration does not stop", named[1])
+		}
+		stops[named[1]] = true
+	}
+	for stop, named := range stops {
+		if !named {
+			t.Errorf("the migration stops at %q, which the precheck does not name", stop)
+		}
 	}
 }
 
@@ -39,6 +58,20 @@ func TestTheManifestHoldsTheMigrationsThatItReviewed(t *testing.T) {
 			t.Errorf("reviewed.json reviews %s with the sha256 %s, and the build has it with %q", reviewed.Name, reviewed.SHA256, digests[reviewed.Name])
 		}
 	}
+}
+
+func newMigrations(t *testing.T) (count int) {
+	t.Helper()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range all {
+		if migration.Version > oldStoreVersion {
+			count++
+		}
+	}
+	return count
 }
 
 func unreviewedMigrations(t *testing.T) (added []any) {
@@ -77,14 +110,20 @@ func TestAnIncompleteManifestDoesNotLoad(t *testing.T) {
 	t.Parallel()
 	const digest = `"0000000000000000000000000000000000000000000000000000000000000000"`
 	for name, c := range map[string]struct{ manifest, says string }{
-		"no reason": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","verdict":"UNSURE"}]}`,
+		"no reason": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","verdict":"no longer needed"}]}`,
 			"no reason"},
 		"an unknown verdict": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"fine"}]}`,
 			"unknown verdict"},
-		"a change that its migration does not name": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":"adds"}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"UNSURE"}]}`,
+		"a change that its migration does not name": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":"adds"}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"no longer needed"}]}`,
 			"the migration m does not name its change a"},
-		"an unknown group": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","match":{"kind":"x"},"migration":"m","reason":"r","verdict":"UNSURE"}]}`,
+		"an unknown group": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","match":{"kind":"x"},"migration":"m","reason":"r","verdict":"no longer needed"}]}`,
 			"which is no group of t"},
+		"a hold without the evidence that it needs": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"hold"}]}`,
+			"must name the evidence that it needs"},
+		"a change without its two values": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"changed","columns":["c"],"migration":"m","reason":"r","verdict":"no longer needed"}]}`,
+			"from which value to which value"},
+		"a row kept nowhere": {`{"migrations":[{"name":"m","sha256":` + digest + `,"effect":["a"]}],"changes":[{"id":"a","table":"t","difference":"deleted","migration":"m","reason":"r","verdict":"kept elsewhere"}]}`,
+			"not where the store then holds it"},
 		"an unknown field": {`{"migration":[]}`, "unknown field"},
 	} {
 		t.Run(name, func(t *testing.T) {

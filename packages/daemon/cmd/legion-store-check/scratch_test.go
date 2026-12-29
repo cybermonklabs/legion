@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
@@ -77,15 +78,19 @@ func TestAScratchAddressThatLeavesItsServerOpenIsRefused(t *testing.T) {
 	const names = "SCRATCH_DSN is no postgres:// URL that names one host and its port"
 	const sets = "SCRATCH_DSN sets a parameter other than sslmode and connect_timeout"
 	for name, c := range map[string]struct{ dsn, says string }{
-		"no host":                {"postgres:///postgres?sslmode=disable", names},
-		"no port":                {"postgres://postgres@127.0.0.1/postgres?sslmode=disable", names},
-		"a user and no host":     {"postgres://postgres@/postgres?sslmode=disable", names},
-		"two hosts":              {"postgres://postgres@127.0.0.1:1,127.0.0.1:%PORT%/postgres?sslmode=disable", names},
-		"keywords":               {"host=127.0.0.1 port=%PORT% user=postgres dbname=postgres sslmode=disable", names},
-		"a service":              {"service=elsewhere", names},
-		"a host as a parameter":  {"postgres://postgres@127.0.0.1:1/postgres?host=127.0.0.1&port=%PORT%&sslmode=disable", sets},
-		"a service as parameter": {"postgres://postgres@127.0.0.1:1/postgres?service=elsewhere", sets},
-		"server options":         {"postgres://postgres@127.0.0.1:1/postgres?options=-csearch_path%3Dx", sets},
+		"no host":                                {"postgres:///postgres?sslmode=disable", names},
+		"no port":                                {"postgres://postgres@127.0.0.1/postgres?sslmode=disable", names},
+		"a user and no host":                     {"postgres://postgres@/postgres?sslmode=disable", names},
+		"two hosts":                              {"postgres://postgres@127.0.0.1:1,127.0.0.1:%PORT%/postgres?sslmode=disable", names},
+		"keywords":                               {"host=127.0.0.1 port=%PORT% user=postgres dbname=postgres sslmode=disable", names},
+		"a service":                              {"service=elsewhere", names},
+		"a host as a parameter":                  {"postgres://postgres@127.0.0.1:1/postgres?host=127.0.0.1&port=%PORT%&sslmode=disable", sets},
+		"a service as parameter":                 {"postgres://postgres@127.0.0.1:1/postgres?service=elsewhere", sets},
+		"server options":                         {"postgres://postgres@127.0.0.1:1/postgres?options=-csearch_path%3Dx", sets},
+		"keywords behind an address in capitals": {"POSTGRES://127.0.0.1:1/postgres?sslmode=disable host=127.0.0.1 port=%PORT%", names},
+		"an address in capitals":                 {"POSTGRES://postgres@127.0.0.1:%PORT%/postgres?sslmode=disable", names},
+		"keywords behind an address":             {"postgres://127.0.0.1:1/postgres?sslmode=disable host=127.0.0.1 port=%PORT%", names},
+		"another check of the server's name":     {"postgres://postgres@127.0.0.1:%PORT%/postgres?sslmode=verify-ca", "SCRATCH_DSN sets another sslmode than disable, prefer, require or verify-full"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -129,4 +134,134 @@ func TestAServerThatHoldsAnotherDatabaseIsLeftAlone(t *testing.T) {
 	if err := s.execute("postgres", "drop database "+firstName); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestTheCheckOfTheServersNameReachesEveryConnection(t *testing.T) {
+	t.Parallel()
+	config, tls, err := scratchConfig("postgres://postgres:secret@db.example:5433/postgres?sslmode=verify-full")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &copies{admin: config, worker: config.Copy(), tls: tls, prefix: "p_"}
+	c.worker.User, c.worker.Password = "worker", "other"
+	if want := "postgres://worker:other@db.example:5433/p_untouched?sslmode=verify-full"; c.dsn(untouched) != want {
+		t.Errorf("the store is opened at %q, want %q", c.dsn(untouched), want)
+	}
+	for _, want := range []string{"PGSSLMODE=verify-full", "PGSSLROOTCERT=system", "PGHOST=db.example", "PGPORT=5433", "PGUSER=worker"} {
+		if !slices.Contains(c.environment(), want) {
+			t.Errorf("pg_restore runs without %s", want)
+		}
+	}
+	if config.TLSConfig == nil || config.TLSConfig.InsecureSkipVerify || config.TLSConfig.ServerName != "db.example" || len(config.Fallbacks) != 0 {
+		t.Error("the check's own connection does not verify the server's name, or falls back to one that does not")
+	}
+}
+
+func TestAUserWithoutTheRightsOfASuperuserIsRefused(t *testing.T) {
+	t.Parallel()
+	s := scratchServer(t)
+	if err := s.execute("postgres", "create role plain login"); err != nil {
+		t.Fatal(err)
+	}
+	dump := filepath.Join(t.TempDir(), "store.dump")
+	if err := os.WriteFile(dump, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	code := run(t.Context(), inputs{dump: dump, dsn: strings.Replace(s.dsn, "postgres@", "plain@", 1), artifacts: t.TempDir()}, reviewedJSON, &out)
+	if err := s.execute("postgres", "drop role plain"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "the user of SCRATCH_DSN is no superuser of the scratch server"; code != exitUnknown || !strings.Contains(out.String(), want) {
+		t.Errorf("exit %d, output %q; want exit 2 and %q", code, out.String(), want)
+	}
+}
+
+func TestAServerThatDiesInTheMiddleIsUnknownAtEveryStep(t *testing.T) {
+	t.Parallel()
+	dump := dumpOf(t, seededStore(t))
+	for _, step := range []string{"dump", "versions", "schema", "stops", "migrate", "diff", "boot", "read"} {
+		t.Run("after "+step, func(t *testing.T) {
+			t.Parallel()
+			dying := serverOfItsOwn(t)
+			out := &killer{after: "step " + step + ": ", kill: func() { _ = dying.program.Process.Signal(syscall.SIGQUIT) }}
+			dir := t.TempDir()
+			code := run(t.Context(), inputs{dump: dump, dsn: dying.dsn, artifacts: dir}, reviewedJSON, out)
+			if code != exitUnknown || !strings.Contains(out.text.String(), "legion-store-check: UNKNOWN: ") {
+				t.Errorf("exit %d; want exit 2 and UNKNOWN:\n%s", code, out.text.String())
+			}
+			if _, err := os.Stat(filepath.Join(dir, "report.md")); err != nil {
+				t.Errorf("no report: %v", err)
+			}
+		})
+	}
+}
+
+func TestAServerThatIsAnotherAfterAStepIsUnknown(t *testing.T) {
+	t.Parallel()
+	dump, s := dumpOf(t, seededStore(t)), serverOfItsOwn(t)
+	out := &killer{after: "step stops: ", kill: func() { s.restart(t) }}
+	code := run(t.Context(), inputs{dump: dump, dsn: s.dsn, artifacts: t.TempDir()}, reviewedNow(t), out)
+	if code != exitUnknown || strings.Contains(out.text.String(), "step migrate: ") {
+		t.Errorf("exit %d; want exit 2 and no step after the restart:\n%s", code, out.text.String())
+	}
+}
+
+func TestTheMadeUsersPasswordReachesNoLog(t *testing.T) {
+	t.Parallel()
+	s := serverOfItsOwn(t)
+	for _, statement := range []string{"alter system set log_statement = 'ddl'", "select pg_reload_conf()", "create role seen_in_the_log"} {
+		if err := s.execute("postgres", statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := openCopies(t.Context(), s.dsn, &report{out: &strings.Builder{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.dropAll(t.Context())
+	log, err := os.ReadFile(s.log)
+	if err != nil || !strings.Contains(string(log), "seen_in_the_log") {
+		t.Fatalf("the server logs no statement (error %v), so this test sees nothing", err)
+	}
+	if strings.Contains(string(log), c.worker.Password) || strings.Contains(string(log), "_worker") {
+		t.Error("the server logged how the user of the dump was made")
+	}
+}
+
+func TestEveryConnectionKeepsToTheAddressOfTheFirst(t *testing.T) {
+	t.Parallel()
+	dump, s := dumpOf(t, seededStore(t)), scratchServer(t)
+	c, err := openCopies(t.Context(), s.dsn, &report{out: &strings.Builder{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.dropAll(t.Context())
+	c.admin.Host, c.worker.Host = "scratch.invalid", "scratch.invalid"
+	check := &check{in: inputs{dump: dump}, report: c.report, copies: c}
+	if err := check.openDump(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = check.dumpFile.Close() }()
+	if err := c.restore(t.Context(), untouched, check.dumpFile); err != nil {
+		t.Fatalf("pg_restore asks again where the server is: %v", err)
+	}
+	st, err := check.openCopy(t.Context(), untouched)
+	if err != nil {
+		t.Fatalf("the store asks again where the server is: %v", err)
+	}
+	st.Close()
+}
+
+type killer struct {
+	after string
+	kill  func()
+	text  strings.Builder
+}
+
+func (k *killer) Write(line []byte) (int, error) {
+	if strings.HasPrefix(string(line), k.after) {
+		k.kill()
+	}
+	return k.text.Write(line)
 }

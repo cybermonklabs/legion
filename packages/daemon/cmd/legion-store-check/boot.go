@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -17,7 +18,7 @@ import (
 
 func isBoot(cause string) bool { return strings.HasPrefix(cause, bootCause) }
 
-func (c *check) boot(ctx context.Context) (string, error) {
+func (c *check) boot(ctx context.Context) (word, error) {
 	if !c.migrated {
 		return c.notRun()
 	}
@@ -32,7 +33,7 @@ func (c *check) boot(ctx context.Context) (string, error) {
 	return c.bootOn(ctx, "boot", migrated, booted)
 }
 
-func (c *check) bootAgain(ctx context.Context) (string, error) {
+func (c *check) bootAgain(ctx context.Context) (word, error) {
 	if !c.migrated || !c.copies.made[booted] {
 		return c.notRun()
 	}
@@ -46,16 +47,17 @@ func (c *check) bootAgain(ctx context.Context) (string, error) {
 	return summary, c.copies.drop(ctx, rebooted)
 }
 
-func (c *check) bootOn(ctx context.Context, stage, from, to string) (string, error) {
+func (c *check) bootOn(ctx context.Context, stage word, from, to string) (word, error) {
 	if err := c.copies.create(ctx, to, from); err != nil {
 		return "", err
 	}
 	for _, project := range c.projects {
 		if err := c.bootProject(pg.Track(ctx, pg.ClassBoot), to, project); err != nil {
-			if serverFault(err) {
+			var refused bootCallError
+			if serverFault(err) || !errors.As(err, &refused) {
 				return "", err
 			}
-			c.report.find(nil, "the new daemon of %s does not boot on this store: %v", project, err)
+			c.report.find(nil, "the new daemon of %s does not boot on this store: %s refuses it with %s", project, refused.call, c.report.names.cause(refused.err))
 			return "the boot stopped", nil
 		}
 	}
@@ -63,24 +65,25 @@ func (c *check) bootOn(ctx context.Context, stage, from, to string) (string, err
 }
 
 type bootCallError struct {
-	call string
+	call word
 	err  error
 }
 
-func (e bootCallError) Error() string { return e.call + " refuses it with " + cause(e.err) }
+func (e bootCallError) Error() string { return string(e.call) + ": " + e.err.Error() }
 func (e bootCallError) Unwrap() error { return e.err }
 
-func (c *check) bootProject(ctx context.Context, role, project string) error {
+func (c *check) bootProject(ctx context.Context, role string, key word) error {
+	project := string(key)
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return bootCallError{"claim.ProjectToken", err}
 	}
-	st, release, err := c.open(ctx, role, project)
+	st, release, err := c.open(ctx, role, key)
 	if err != nil {
 		return bootCallError{"TakeProject", err}
 	}
 	defer release()
-	applied, err := st.Migrate(ctx)
+	applied, err := st.PG().Migrate(ctx, c.build)
 	if err == nil && applied != 0 {
 		err = fmt.Errorf("%d migrations applied", applied)
 	}
@@ -90,7 +93,7 @@ func (c *check) bootProject(ctx context.Context, role, project string) error {
 	records := record.NewStore()
 	now := time.Now().UTC()
 	for _, call := range []struct {
-		name string
+		name word
 		run  func() error
 	}{
 		{"TakeEpoch", func() error { _, err := st.PG().TakeEpoch(ctx); return err }},

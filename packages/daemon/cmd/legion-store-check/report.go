@@ -5,196 +5,133 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-var (
-	issueKey    = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,15}-[0-9]{1,9}$`)
-	unknownName = regexp.MustCompile(`unknown field "([^"]*)"`)
-)
-
-type issues map[string]bool
-
-func (s issues) add(key string) {
-	switch {
-	case key == "":
-	case issueKey.MatchString(key):
-		s[key] = true
-	default:
-		s["(no issue key)"] = true
-	}
-}
-
-func (s issues) sorted() []string {
-	keys := make([]string, 0, len(s))
-	for key := range s {
-		keys = append(keys, key)
-	}
-	slices.SortFunc(keys, func(a, b string) int { return cmp.Or(cmp.Compare(len(a), len(b)), cmp.Compare(a, b)) })
-	return keys
-}
-
-const issuesShown = 20
-
-func shown(keys []string) string {
-	if len(keys) <= issuesShown {
-		return strings.Join(keys, " ")
-	}
-	return fmt.Sprintf("%s and %d more", strings.Join(keys[:issuesShown], " "), len(keys)-issuesShown)
-}
-
-func cause(err error) string {
-	var refused *pgconn.PgError
-	if errors.As(err, &refused) {
-		text := "SQLSTATE " + refused.Code
-		if refused.ConstraintName != "" {
-			text += ", constraint " + refused.ConstraintName
-		}
-		return text
-	}
-	var connection *pgconn.ConnectError
-	var network net.Error
-	switch {
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "the check was stopped"
-	case errors.As(err, &connection), errors.As(err, &network):
-		return "no connection to the scratch server"
-	case errors.Is(err, store.ErrRetainedTaskInput):
-		return store.ErrRetainedTaskInput.Error()
-	case errors.Is(err, errNotBegun):
-		return errNotBegun.Error()
-	}
-	if match := unknownName.FindStringSubmatch(err.Error()); match != nil {
-		return "a field that the build does not know: " + field(match[1])
-	}
-	if strings.Contains(err.Error(), "unknown kind") || strings.Contains(err.Error(), "notice kind") {
-		return "a kind that the build does not know"
-	}
-	return "a value that the build refuses"
-}
+const lockNotAvailable = "55P03"
 
 func serverFault(err error) bool {
 	var refused *pgconn.PgError
 	if errors.As(err, &refused) {
-		return slices.Contains([]string{"08", "53", "57", "58", "XX"}, refused.Code[:min(2, len(refused.Code))])
+		return refused.Code == lockNotAvailable || refused.Code == objectInUse ||
+			slices.Contains([]string{"08", "40", "53", "57", "58", "XX"}, refused.Code[:min(2, len(refused.Code))])
 	}
 	var connection *pgconn.ConnectError
-	return errors.As(err, &connection) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(err, errNotBegun)
+	var network net.Error
+	return errors.As(err, &connection) || errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) || errors.Is(err, context.Canceled) || errors.Is(err, net.ErrClosed) || errors.Is(err, errNotBegun) ||
+		strings.Contains(err.Error(), "conn closed")
 }
 
 type group struct {
-	Stage      string            `json:"stage"`
-	Table      string            `json:"table"`
-	Difference difference        `json:"difference"`
-	Columns    []string          `json:"columns,omitempty"`
-	Values     map[string]string `json:"values,omitempty"`
-	Now        map[string]string `json:"now,omitempty"`
-	Count      int64             `json:"rows"`
-	Issues     []string          `json:"issues,omitempty"`
-	Unreviewed []string          `json:"unreviewed,omitempty"`
-	Reviews    []groupReview     `json:"reviews,omitempty"`
+	Stage      word          `json:"stage"`
+	Table      word          `json:"table"`
+	Difference difference    `json:"difference"`
+	Columns    []word        `json:"columns,omitempty"`
+	Values     map[word]word `json:"values,omitempty"`
+	Now        map[word]word `json:"now,omitempty"`
+	Count      int64         `json:"rows"`
+	Issues     []word        `json:"issues,omitempty"`
+	Unreviewed []word        `json:"unreviewed,omitempty"`
+	Reviews    []groupReview `json:"reviews,omitempty"`
 
-	seen    issues
-	entries []*change
-	order   []string
+	seen  issues
+	order []word
 }
 
 type groupReview struct {
-	ID      string  `json:"id"`
-	Cause   string  `json:"migration"`
-	Verdict verdict `json:"verdict"`
-	Reason  string  `json:"reason"`
+	ID       word    `json:"id"`
+	Cause    word    `json:"migration"`
+	Verdict  verdict `json:"verdict"`
+	Reason   word    `json:"reason"`
+	Evidence word    `json:"evidence,omitempty"`
 }
 
-func (g *group) String() string {
-	var b strings.Builder
-	b.WriteString(g.Table + " " + strings.ReplaceAll(string(g.Difference), "_", " "))
+func (g *group) text() word {
+	text := g.Table + " " + word(strings.ReplaceAll(string(g.Difference), "_", " "))
 	if len(g.Columns) > 0 {
-		b.WriteString(" [" + strings.Join(g.Columns, " ") + "]")
+		text += " [" + joined(g.Columns, " ") + "]"
 	}
 	for _, name := range g.order {
 		now, moved := g.Now[name]
 		if g.Values[name] == noWord && !moved {
 			continue
 		}
-		b.WriteString(" " + name + "=" + g.Values[name])
+		text += " " + name + "=" + g.Values[name]
 		if moved {
-			b.WriteString("->" + now)
+			text += "->" + now
 		}
 	}
-	return b.String()
+	return text
 }
 
 type finding struct {
-	Step   string   `json:"step"`
-	Text   string   `json:"text"`
-	Issues []string `json:"issues,omitempty"`
+	Step   word   `json:"step"`
+	Text   word   `json:"text"`
+	Issues []word `json:"issues,omitempty"`
 }
 
 type stepResult struct {
-	Name    string  `json:"name"`
+	Name    word    `json:"name"`
 	OK      bool    `json:"ok"`
-	Summary string  `json:"summary"`
+	Summary word    `json:"summary"`
 	Seconds float64 `json:"seconds"`
 }
 
 type report struct {
 	out io.Writer
 
-	Verdict  string       `json:"verdict"`
-	Line     string       `json:"line"`
-	Project  string       `json:"project,omitempty"`
-	Name     string       `json:"name,omitempty"`
+	Verdict  word         `json:"verdict"`
+	Line     word         `json:"line"`
+	Project  word         `json:"project,omitempty"`
+	Dump     word         `json:"dump_sha256,omitempty"`
 	Steps    []stepResult `json:"steps"`
 	Findings []finding    `json:"findings"`
 	Groups   []*group     `json:"groups"`
-	Notes    []string     `json:"notes"`
+	Notes    []word       `json:"notes"`
 
-	step       string
+	step       word
 	broken     bool
 	unmeasured int
-	words      wordList
+	names      names
 }
 
-func (r *report) print(format string, args ...any) { _, _ = fmt.Fprintf(r.out, format, args...) }
+func (r *report) print(line word) { _, _ = io.WriteString(r.out, string(line)+"\n") }
 
 func (r *report) note(format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
+	line := say(format, args...)
 	r.Notes = append(r.Notes, line)
-	r.print("  %s\n", line)
+	r.print("  " + line)
 }
 
-func (r *report) find(keys []string, format string, args ...any) {
-	text := fmt.Sprintf(format, args...)
+func (r *report) find(keys []word, format string, args ...any) {
+	text := say(format, args...)
 	if len(keys) > 0 {
 		text += ": " + shown(keys)
 	}
 	r.findNamed(keys, text)
 }
 
-func (r *report) findNamed(keys []string, text string) {
+func (r *report) findNamed(keys []word, text word) {
 	r.Findings = append(r.Findings, finding{Step: r.step, Text: text, Issues: keys})
-	r.print("  finding: %s\n", text)
+	r.print("  finding: " + text)
 }
 
-func (r *report) findUnmeasured(format string, args ...any) {
+func (r *report) findUnmeasured(keys []word, format string, args ...any) {
 	r.unmeasured++
-	r.find(nil, format, args...)
+	r.find(keys, format, args...)
 }
 
-func (r *report) run(name string, step func() (string, error)) error {
+func (r *report) run(name word, step func() (word, error)) error {
 	r.step = name
 	before, started := len(r.Findings), time.Now()
 	summary, err := step()
@@ -202,60 +139,52 @@ func (r *report) run(name string, step func() (string, error)) error {
 	if errors.As(err, &stop) {
 		return err
 	}
-	switch {
-	case err == nil:
-	case serverFault(err):
+	if err != nil {
 		r.broken = true
-		r.findUnmeasured("the step could not finish: %s", cause(err))
-	default:
-		r.find(nil, "the step could not finish: %s", cause(err))
+		r.findUnmeasured(nil, "the step could not finish: %s", r.names.cause(err))
 	}
 	result := stepResult{Name: name, OK: len(r.Findings) == before, Summary: summary, Seconds: time.Since(started).Seconds()}
 	r.Steps = append(r.Steps, result)
-	state := "ok"
+	state := word("ok")
 	if !result.OK {
-		state = fmt.Sprintf("FAIL %d finding(s);", len(r.Findings)-before)
+		state = say("FAIL %d finding(s);", len(r.Findings)-before)
 	}
-	r.print("step %s: %s %s (%.1f s)\n", name, state, summary, result.Seconds)
+	r.print(say("step %s: %s %s (%.1f s)", name, state, summary, result.Seconds))
 	return nil
 }
 
 func (r *report) end(artifacts string, err error) int {
 	code := exitOK
-	subject := strings.TrimSpace(r.Project + " " + r.Name)
 	switch {
 	case err != nil:
 		var stop unknownError
-		text := cause(err)
+		text := r.names.cause(err)
 		if errors.As(err, &stop) {
 			text = stop.text
 		}
 		code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", text
-	case len(r.Findings) > r.unmeasured:
-		code, r.Verdict, r.Line = exitRefused, "REFUSED", fmt.Sprintf("%d finding(s)", len(r.Findings))
-		if r.broken {
-			r.Line += "; a step could not finish, so there can be more"
+	case r.broken || len(r.Findings) == r.unmeasured && r.unmeasured > 0:
+		code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", "a step could not finish"
+		if found := len(r.Findings) - r.unmeasured; found > 0 {
+			r.Line += say("; %d finding(s) stand in the report, which is incomplete", found)
 		}
-	case r.unmeasured > 0:
-		code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", "a step could not finish, and no other step found a loss"
+	case len(r.Findings) > 0:
+		code, r.Verdict, r.Line = exitRefused, "REFUSED", say("%d finding(s)", len(r.Findings))
 	default:
-		if subject == "" {
-			subject = "the store"
-		}
-		r.Verdict, r.Line = "OK", subject+" loses no stored work"
+		r.Verdict, r.Line = "OK", cmp.Or(r.Project, "the store")+" loses no stored work"
 	}
-	for _, line := range r.words.explained() {
+	for _, line := range r.names.explained() {
 		r.note("%s", line)
 	}
 	if artifacts != "" {
 		if written := r.write(artifacts); written != nil {
-			r.print("  the reports could not be written into CHECK_ARTIFACTS\n")
+			r.print("  the reports could not be written into CHECK_ARTIFACTS")
 			if code == exitOK {
 				code, r.Verdict, r.Line = exitUnknown, "UNKNOWN", "the reports could not be written"
 			}
 		}
 	}
-	r.print("legion-store-check: %s: %s\n", r.Verdict, r.Line)
+	r.print("legion-store-check: " + r.Verdict + ": " + r.Line)
 	return code
 }
 
@@ -275,43 +204,60 @@ func (r *report) write(dir string) error {
 
 func (r *report) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# legion-store-check\n\n%s: %s\n", r.Verdict, r.Line)
-	if r.Project+r.Name != "" {
-		fmt.Fprintf(&b, "\nSnapshot: %s %s\n", r.Project, r.Name)
+	line := func(format string, args ...any) { b.WriteString(string(say(format, args...)) + "\n") }
+	line("# legion-store-check\n\n%s: %s", r.Verdict, r.Line)
+	if r.Project != "" {
+		line("\nProject: %s", r.Project)
 	}
-	b.WriteString("\n## Findings\n\n")
+	if r.Dump != "" {
+		line("\nDump: sha256 %s", r.Dump)
+	}
+	line("\n## Findings\n")
 	if len(r.Findings) == 0 {
-		b.WriteString("None.\n")
+		line("None.")
 	}
 	for _, found := range r.Findings {
-		fmt.Fprintf(&b, "- **%s**: %s\n", found.Step, found.Text)
+		line("- **%s**: %s", found.Step, found.Text)
 	}
-	b.WriteString("\n## Steps\n\n| step | result | summary | seconds |\n|---|---|---|---|\n")
+	line("\n## Steps\n\n| step | result | summary | seconds |\n|---|---|---|---|")
 	for _, step := range r.Steps {
-		state := "ok"
+		state := word("ok")
 		if !step.OK {
 			state = "FAIL"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %.1f |\n", step.Name, state, cell(step.Summary), step.Seconds)
+		line("| %s | %s | %s | %.1f |", step.Name, state, cell(step.Summary), step.Seconds)
 	}
-	b.WriteString("\n## Notes\n\n")
+	line("\n## Notes\n")
 	for _, note := range r.Notes {
-		fmt.Fprintf(&b, "- %s\n", note)
+		line("- %s", note)
 	}
-	b.WriteString("\n## Every difference, with its reason\n\n| when | difference | rows | issues | verdict | cause | reason |\n|---|---|---|---|---|---|---|\n")
+	line("\n## Every difference, with its reason\n\n| when | difference | rows | issues | verdict | cause | reason |\n|---|---|---|---|---|---|---|")
 	for _, g := range r.Groups {
+		row := func(verdict, cause, reason word) {
+			line("| %s | %s | %d | %s | %s | %s | %s |", g.Stage, cell(g.text()), g.Count, shown(g.Issues), verdict, cell(cause), cell(reason))
+		}
 		if g.Difference == rowsAdded {
-			fmt.Fprintf(&b, "| %s | %s | %d | %s | added | | |\n", g.Stage, cell(g.String()), g.Count, shown(g.Issues))
+			row("added", "", "")
 			continue
 		}
 		for _, review := range g.Reviews {
-			fmt.Fprintf(&b, "| %s | %s | %d | %s | %s | %s | %s |\n", g.Stage, cell(g.String()), g.Count, shown(g.Issues), review.Verdict, cell(review.Cause), cell(review.Reason))
+			reason := review.Reason
+			if review.Evidence != "" {
+				reason += " " + neededBeforeTheMove + review.Evidence
+			}
+			row(word(review.Verdict), review.Cause, reason)
 		}
 		if len(g.Unreviewed) > 0 {
-			fmt.Fprintf(&b, "| %s | %s | %d | %s | NOT REVIEWED | | |\n", g.Stage, cell(g.String()), g.Count, shown(g.Issues))
+			row("NOT REVIEWED", "", "")
 		}
 	}
 	return b.String()
 }
 
-func cell(text string) string { return strings.ReplaceAll(text, "|", "\\|") }
+func cell(text word) word { return word(strings.ReplaceAll(string(text), "|", "\\|")) }
+
+type unknownError struct{ text word }
+
+func (e unknownError) Error() string { return string(e.text) }
+
+func unknown(format string, args ...any) error { return unknownError{say(format, args...)} }
