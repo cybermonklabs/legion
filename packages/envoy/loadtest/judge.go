@@ -113,6 +113,7 @@ type judgeInput struct {
 	QueueCountStatements    []rankedStatement
 	Writes                  *pgWritesWindow
 	StatementsWindowS       float64
+	LiveDeliveries          *liveDeliveries
 }
 
 type replayEntryCounts struct {
@@ -214,13 +215,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	}
 
 	for _, path := range events.DeliveryPaths {
-		id := fmt.Sprintf(measureLiveP99Format, path)
-		if in.Window.Unmeasured {
-			measures = append(measures, unmeasured(id, unitSeconds, liveDeliveryLimit, in.Window.Reason))
-			continue
-		}
-		h := aggregateHistogram(in.Window.Delta, liveDeliveryMetric, keepDeliveryPath(path))
-		measures = append(measures, percentileMeasure(id, h, 0.99, liveDeliveryLimit))
+		measures = append(measures, in.liveDeliveryMeasure(path))
 	}
 	unstamped := float64(in.Window.Unstamped)
 	measures = append(measures, measure{ID: measureLiveUnstamped, Value: &unstamped, Unit: unitCount, State: measurePass})
@@ -2033,6 +2028,7 @@ type judgeInputJSON struct {
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
 	Writes                  *pgWritesWindow          `json:"writes"`
 	StatementsWindowS       float64                  `json:"statements_window_s"`
+	LiveDeliveries          *liveDeliveries          `json:"live_deliveries,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -2107,6 +2103,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		QueueCountStatements:    j.QueueCountStatements,
 		Writes:                  j.Writes,
 		StatementsWindowS:       j.StatementsWindowS,
+		LiveDeliveries:          j.LiveDeliveries,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)

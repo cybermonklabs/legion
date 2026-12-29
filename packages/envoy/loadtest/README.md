@@ -453,9 +453,12 @@ The JSON array entries hold `kind`, `query_sha256`, optional `variables` (an obj
 The first fingerprint and named-variable match wins; unnamed variables do not restrict it, and explicit null is not absent.
 Unreadable/malformed tables, missing required fields, invalid costs/fingerprints and exact duplicate entries refuse startup.
 The price sets `rateLimit.cost`, rate-limit headers and GraphQL budget points; request/App counts stay requests, REST stays 1 and 304 stays free.
-Unmatched queries answer at 1 but are unpriced, not measured. *github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind and `unpriced` counts by fingerprint.
+A query that no entry matches is charged what GitHub's published formula gives its text: one request for each connection under each parent node asked for, over 100, to the nearest whole point, at least 1.
+It gave the cost GitHub itself answered for each of the 21 queries of the server measured on 26 December 2026.
+*github-fake.json* records `graphql_pricing.table_sha256` over unchanged file bytes, `priced` request counts by kind, `unpriced` counts by fingerprint of the requests no entry matches, and `formula`, where GitHub publishes it.
 Reports retain window deltas.
-Missing/changed tables or unpriced window requests leave GraphQL budgets unmeasured, naming fingerprints/counts; REST/App judgments stay unchanged.
+Missing/changed tables leave GraphQL budgets unmeasured; REST/App judgments stay unchanged.
+The GraphQL line says how many of the window's requests the formula priced, and the report names their fingerprints.
 Without a file the hash is empty; `[]` has a hash but prices nothing.
 Cluster inputs must be readable, nonempty regular files ≤ 1 MiB; `run-job` also caps all carried inputs together at 1 MiB.
 The wrapper preserves bytes in a read-only ConfigMap, mounts `/etc/github-fake/graphql-costs.json` and records `github_fake.graphql_costs.sha256` in *state.json*.
