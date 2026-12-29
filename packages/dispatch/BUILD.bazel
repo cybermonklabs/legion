@@ -79,6 +79,7 @@ filegroup(
         "//packages/contracts:srcs",
         "//packages/design:srcs",
         "//packages/envoy-client:srcs",
+        "//packages/envoy/going:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/internal/dispatch/text:reads_dispatch",
@@ -261,6 +262,15 @@ bun_test(
     srcs = ["e2e/heavy-bodies-digests.test.ts"],
     bun_args = ["e2e/heavy-bodies-digests.test.ts"],
     data = _LANE_DATA + ["//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch"],
+    script = "test:harness",
+)
+
+bun_test(
+    name = "local_instance_support_test",
+    size = "small",
+    srcs = ["e2e/local-instance-support.test.ts"],
+    bun_args = ["e2e/local-instance-support.test.ts"],
+    data = _LANE_DATA,
     script = "test:harness",
 )
 
@@ -676,7 +686,7 @@ filegroup(
 )
 
 filegroup(
-    name = "e2e_group_inputs",
+    name = "e2e_group_configs",
     srcs = [
         "bunfig.toml",
         "e2e/package.json",
@@ -687,6 +697,13 @@ filegroup(
         "web/tsconfig.app.json",
         "web/tsconfig.scripts.json",
         "web/tsconfig.test.json",
+    ],
+)
+
+filegroup(
+    name = "e2e_group_inputs",
+    srcs = [
+        ":e2e_group_configs",
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/design:srcs",
@@ -916,16 +933,19 @@ filegroup(
     ],
 )
 
-_REAL_BROWSER_DATA = [
-    "e2e/dispatch-browser-ports.py",
+_REAL_SERVER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
     "e2e/run-server.sh",
-    "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
-    "//packages/envoy/internal/tests3:one-collection.sh",
     "//scripts/e2e/lib:held-port.py",
+]
+
+_REAL_BROWSER_DATA = _REAL_SERVER_DATA + [
+    "e2e/dispatch-browser-ports.py",
+    "//packages/dispatch:e2e/tools/dispatch-browser-wait-for-store.sh",
+    "//packages/envoy/internal/tests3:one-collection.sh",
 ]
 
 _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
@@ -1735,6 +1755,39 @@ _CROSS_BUILD_PHASES = [
 ]
 
 bun_script_test(
+    name = "e2e_cross_build_roster",
+    size = "small",
+    command = [
+        "bun",
+        "e2e/cross-build-roster.ts",
+    ],
+    data = _MULTIPROCESS_DASHBOARD_SPECS + [
+        "e2e/cross-build-roster.ts",
+        "e2e/multiprocess-shard-weights.json",
+        ":e2e_harness_data",
+        "//packages/contracts:dist",
+    ],
+    directory = "packages/dispatch",
+    env = {
+        "DISPATCH_E2E_CROSS_BUILD_PHASES": json.encode([
+            (
+                "e2e_cross_build_previous" + suffix,
+                flag,
+                pattern,
+            )
+            for suffix, flag, pattern in _CROSS_BUILD_PHASES
+        ]),
+        "DISPATCH_E2E_DASHBOARD_SHARDS": str(_MULTIPROCESS_DASHBOARD_SHARDS),
+    },
+    overlay = API_GENERATED,
+    tags = [
+        "cpu:2",
+        "x86_64",
+    ],
+    tools = ["node"],
+)
+
+bun_script_test(
     name = "e2e_github_bodies",
     size = "medium",
     before = _HOST_BROWSER_BEFORE,
@@ -1837,12 +1890,29 @@ genrule(
     ],
 )
 
-_LAYOUT_DATA = _BUILT_DATA + [
+e2e_import_closure(
+    name = "e2e_layout_closure",
+    testonly = True,
+    srcs = [":e2e_closure_srcs"],
+    reads = _E2E_READERS,
+    specs = E2E_LAYOUT_SPECS,
+    stack = "real",
+)
+
+_LAYOUT_DATA = _BUILT_DATA + _REAL_SERVER_DATA + [
     "e2e/layout-shard-run.sh",
-    ":e2e_harness_data",
+    "e2e/shard-weights.json",
+    ":e2e_group_configs",
     ":layout_postgres_template",
+    "//:package.json",
     "//packages/contracts:dist",
-] + E2E_LAYOUT_SPECS
+    "//packages/contracts:srcs",
+    "//packages/design:srcs",
+    "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+    "//packages/envoy/internal/dispatch/pmdoc:testdata/fixtures.json",
+    "//packages/proof-editor:srcs",
+    "//packages/test-fixtures:srcs",
+]
 
 _LAYOUT_SHARDS = 24
 
@@ -1859,7 +1929,7 @@ _LAYOUT_SHARDS = 24
         deadline = 59,
         directory = "packages/dispatch",
         env = _UTF8_LOCALE | _BUILT_RUNFILES | _PG_TEMPLATE_RUNFILE,
-        overlay = API_GENERATED,
+        overlay = ":e2e_layout_closure",
         tags = [
             "browser",
             "cpu:8",

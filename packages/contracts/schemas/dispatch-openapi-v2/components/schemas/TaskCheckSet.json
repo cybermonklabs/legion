@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TaskCheck"
+      },
+      "type": "array"
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "head": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "serial": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "repository",
+    "head",
+    "serial",
+    "current",
+    "checks"
+  ],
+  "type": "object"
+}
