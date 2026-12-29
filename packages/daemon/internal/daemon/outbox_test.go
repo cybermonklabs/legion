@@ -253,6 +253,11 @@ func (noArtifacts) ForwardMerges(_ context.Context, repo, _, _, _ string) (dispa
 func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
+
+func (r noArtifacts) ApprovedIssueResults(ctx context.Context, key string) (dispatch.IssueResults, error) {
+	return r.IssueResults(ctx, key)
+}
+
 func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }

@@ -39,6 +39,7 @@ func (p *roundPods) PodWorkspaceWork(ctx context.Context, issue string, mergedHe
 }
 
 func (r *podUpdateRig) roundReleaser(ctx context.Context, mark *projectRelease) *projectReleaser {
+	r.rt.ScriptWorkspaceWork(podUpdateIssue, roundUnpushed)
 	listed := &releasePods{sandboxes: []runtime.ProjectSandbox{{Name: roundReleasePod, Kind: runtime.ProjectSandboxIssue,
 		Issue: podUpdateIssue, Tree: podUpdateIssue, PodUID: podUpdatePod, ConfiguredImage: true}}}
 	release := testReleaser(ctx, mark, releasingStore{r.st}, r.sup, listed)

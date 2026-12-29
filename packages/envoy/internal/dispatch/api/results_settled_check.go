@@ -422,6 +422,28 @@ func readVerificationChecks(ctx context.Context, q queryer, documents docs.API, 
 	return checks, version, nil
 }
 
+var standingVerificationVersionSQL = docs.StandingDesignVersionSQL("$1")
+
+func readApprovedVerificationChecks(ctx context.Context, q queryer, artifact model.Artifact, trees *displayTreeReader) ([]displaymodel.CheckBlock, int, int, error) {
+	var approved, live int
+	err := q.QueryRow(ctx, `
+		select coalesce((`+standingVerificationVersionSQL+`), 0), `+resultLatestStoredSQL+`
+		from artifacts a where a.id = $1
+	`, artifact.ID).Scan(&approved, &live)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("read the standing and live Verification versions of %s: %w", artifact.ID, err)
+	}
+	if approved == 0 {
+		return nil, 0, live, nil
+	}
+	checks, err := approvedCheckBlocks(ctx, q, artifact.ID, approved, "", trees)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	addressChecks(checks, artifact)
+	return checks, approved, live, nil
+}
+
 func liveCheckBlocks(ctx context.Context, q queryer, documents docs.API, artifactID string, trees *displayTreeReader) ([]displaymodel.CheckBlock, error) {
 	markdown, texts, err := typedBlockMarkdown(ctx, documents, artifactID, "check", trees != nil)
 	if err != nil {

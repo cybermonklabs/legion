@@ -29,21 +29,36 @@ import (
 func TestAnOverdueApprovedCheckReachesOnlyItsArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		gate bool
+		name     string
+		gate     bool
+		approved bool
+		want     int
 	}{
-		{"design awaits approval", true},
-		{"no design step", false},
+		{name: "design awaits approval", gate: true, approved: true, want: 1},
+		{name: "design awaits approval without Verification approval", gate: true},
+		{name: "no design step", approved: true, want: 1},
+		{name: "no design step without Verification approval"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			board := startScratchDispatchOn(t, scratchDispatchOptions{})
+			board := startRoutedCheckDispatch(t)
 			issue := createScratchDispatchIssue(t, board.base, "legion")
 			dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": "acme/widgets"}, nil)
 			setDispatchStatus(t, board.base, issue, "in_progress")
 			rig := &personHandoverRig{t: t, baseURL: board.base}
-			verification := rig.writeDocument(issue, "verification.md", ":::check{#after-merge when=\"after_merge\"}\nVerify the protected merge.\n:::\n")
-			rig.approve(verification)
+			const approvedCheck = ":::check{#after-merge when=\"after_merge\"}\nVerify the protected merge.\n:::\n"
+			verification := rig.writeDocument(issue, "verification.md", approvedCheck)
+			if tc.approved {
+				rig.approve(verification)
+			}
+			liveVersion := 1
+			if !tc.gate && tc.approved {
+				liveVersion = 2
+				if version := rig.editDocument(verification, insertAtEnd(
+					":::check{#later-edit when=\"after_merge\"}\nVerify the later edit.\n:::\n")); version != liveVersion {
+					t.Fatalf("the unapproved draft is version %d, want %d", version, liveVersion)
+				}
+			}
 			client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 			var steps []string
 			if tc.gate {
@@ -109,9 +124,23 @@ func TestAnOverdueApprovedCheckReachesOnlyItsArchitect(t *testing.T) {
 				routedCheckControllerPending(t, runner, 0)
 			}
 			results, err := client.IssueResults(ctx, issue)
-			if err != nil || results.VerificationArtifactID != verification || len(results.Checks) != 1 ||
+			if err != nil || results.VerificationArtifactID != verification || len(results.Checks) == 0 ||
 				results.Checks[0].BlockID != "after-merge" || results.Checks[0].PassStands.Reason != dispatch.PassStandsReasonNoResult {
-				t.Fatalf("Dispatch must read the approved after-merge check and report no result: %+v (%v)", results, err)
+				t.Fatalf("Dispatch must read the after-merge check and report no result: %+v (%v)", results, err)
+			}
+			if !tc.gate && tc.approved && (len(results.Checks) != 2 || results.Checks[1].BlockID != "later-edit" ||
+				results.ApprovedVerificationVersion != 0) {
+				t.Fatalf("the ordinary ungated results read must include the unapproved edit: %+v", results)
+			}
+			approved, err := client.ApprovedIssueResults(ctx, issue)
+			if err != nil || approved.VerificationArtifactID != verification || approved.LiveVerificationVersion != liveVersion ||
+				approved.ApprovedVerificationVersion != tc.want || len(approved.Checks) != tc.want {
+				t.Fatalf("the approved read must contain live version %d, approved version %d, and %d checks: %+v (%v)",
+					liveVersion, tc.want, tc.want, approved, err)
+			}
+			if tc.approved && (approved.Checks[0].BlockID != "after-merge" ||
+				approved.Checks[0].PassStands.Reason != dispatch.PassStandsReasonNoResult) {
+				t.Fatalf("the approved checks must contain the agreed check at the merge: %+v", approved.Checks)
 			}
 			wantOverdue := func(want int) {
 				t.Helper()
@@ -123,6 +152,9 @@ func TestAnOverdueApprovedCheckReachesOnlyItsArchitect(t *testing.T) {
 					count++
 					if !strings.Contains(sent.Payload, "after-merge") || !strings.Contains(sent.Payload, merge) || sent.DedupeKey == "" {
 						t.Errorf("the overdue notice lacks its check, merge, or delivery key: %+v", sent)
+					}
+					if strings.Contains(sent.Payload, "later-edit") {
+						t.Errorf("the overdue notice used the unapproved check from the later edit: %+v", sent)
 					}
 				}
 				if count != want {
@@ -136,10 +168,10 @@ func TestAnOverdueApprovedCheckReachesOnlyItsArchitect(t *testing.T) {
 			wantOverdue(0)
 			now = mergedAt.Add(24 * time.Hour)
 			read()
-			wantOverdue(1)
+			wantOverdue(tc.want)
 			now = now.Add(time.Hour)
 			read()
-			wantOverdue(1)
+			wantOverdue(tc.want)
 		})
 	}
 }
@@ -176,6 +208,25 @@ func routedCheckControllerPending(t *testing.T, runner *outbox, want int) {
 	}
 }
 
+func startRoutedCheckDispatch(t *testing.T) *scratchDispatch {
+	t.Helper()
+	const repo = "/repos/acme/widgets"
+	// The results reader verifies the default branch through GitHub even when
+	// recordScratchProtectedMerge has already stored the pull and its merge.
+	github := newRigGitHubCore(t, strings.Repeat("b", 40))
+	routes := http.NewServeMux()
+	github.registerRoutes(routes, repo)
+	routes.HandleFunc("GET "+repo, func(w http.ResponseWriter, _ *http.Request) {
+		github.write(w, http.StatusOK, map[string]any{
+			"id": 42, "full_name": "acme/widgets", "name": "widgets",
+			"owner": map[string]string{"login": "acme"}, "default_branch": "main",
+		})
+	})
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+	return startScratchDispatchOn(t, scratchDispatchOptions{github: server.URL})
+}
+
 func readRoutedCheckMerge(t *testing.T, board *scratchDispatch, issue string) (string, time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -195,7 +246,7 @@ func readRoutedCheckMerge(t *testing.T, board *scratchDispatch, issue string) (s
 func TestAClosedChildCheckGetsOneQuestionFromItsOpenParent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{})
+	board := startRoutedCheckDispatch(t)
 	parent := createScratchDispatchIssue(t, board.base, "legion")
 	setDispatchStatus(t, board.base, parent, "in_progress")
 	var child scratchIssue

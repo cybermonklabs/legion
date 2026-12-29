@@ -28,14 +28,15 @@ import (
 )
 
 const (
-	lateFailProject   = "LEGION"
-	lateFailReceipt   = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
-	lateFailHead      = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
-	lateFailCheck     = "verify-doc"
-	lateFailCloseID   = 40
-	lateFailCloseSeq  = 7
-	lateFailResultID  = 41
-	lateFailResultSeq = 8
+	lateFailProject      = "LEGION"
+	lateFailReceipt      = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
+	lateFailHead         = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
+	lateFailCheck        = "verify-doc"
+	lateFailCloseID      = 40
+	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
+	lateFailCloseSeq     = 7
+	lateFailResultID     = 41
+	lateFailResultSeq    = 8
 )
 
 type lateFailEvent struct {
@@ -53,7 +54,7 @@ func lateFailVerifiedClose(key, parent string, at time.Time) lateFailEvent {
 	return lateFailEvent{ID: lateFailCloseID, IssueKey: key, Seq: lateFailCloseSeq, Type: "issue.closed", Notify: true, CreatedAt: at,
 		Actor: dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)},
 		Payload: map[string]any{"key": key, "status": "done", "title": key, "parent": parent, "labels": []string{"legion"}, "closed_at": at,
-			"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}
+			"close": map[string]string{"disposition": "verified", "request_id": lateFailCloseRequest}}}
 }
 
 func lateFailRecorded(key string, at time.Time) lateFailEvent {
@@ -88,6 +89,21 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 						}
 					}
 				}
+				if issue, closeRead := strings.CutSuffix(key, "/close"); closeRead && req.URL.RawQuery == "" {
+					for _, snapshot := range snapshots {
+						if snapshot.Issue == issue && snapshot.Status == "done" &&
+							slices.ContainsFunc(events, func(event lateFailEvent) bool {
+								return event.IssueKey == issue && event.Type == "issue.closed"
+							}) {
+							_ = json.NewEncoder(w).Encode(dispatch.CloseState{
+								Issue: issue, Revision: snapshot.Revision, State: "closed", Disposition: "verified",
+								Request: &dispatch.CloseRecord{Issue: issue, RequestID: lateFailCloseRequest,
+									ExpectedRevision: lateFailCloseSeq - 1, Outcome: "closed", Revision: lateFailCloseSeq},
+							})
+							return
+						}
+					}
+				}
 				if req.URL.Query().Get("exclude") == "artifacts" {
 					for _, snapshot := range snapshots {
 						if snapshot.Issue == key {
@@ -113,6 +129,21 @@ func newLateFailRig(t *testing.T, issues []record.Issue, snapshots []dispatch.Wo
 							_ = json.NewEncoder(w).Encode([]lateFailEvent{event})
 							return
 						}
+					}
+				}
+			}
+			if key, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok &&
+				req.URL.RawQuery == fmt.Sprintf("after=%d&limit=200", lateFailCloseSeq) {
+				if issue, eventsRead := strings.CutSuffix(key, "/events"); eventsRead {
+					page := make([]lateFailEvent, 0, 1)
+					for _, event := range events {
+						if event.IssueKey == issue && event.Seq > lateFailCloseSeq {
+							page = append(page, event)
+						}
+					}
+					if len(page) != 0 {
+						_ = json.NewEncoder(w).Encode(page)
+						return
 					}
 				}
 			}

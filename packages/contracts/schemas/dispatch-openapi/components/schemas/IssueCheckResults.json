@@ -15,6 +15,9 @@
     "issue": {
       "type": "string"
     },
+    "live_verification_version": {
+      "type": "integer"
+    },
     "verification_artifact_id": {
       "type": "string"
     }

@@ -31,7 +31,9 @@ func (w *workflowRuntime) tellOverduePostMergeChecks(ctx context.Context, snapsh
 	if len(due) == 0 {
 		return nil
 	}
-	results, err := w.dispatch.IssueResults(ctx, snapshot.Issue)
+	// INFRA-9487 spec v20 (dispatch://INFRA-9487/artifact/spec@v20) calls for a notice
+	// about an agreed check. The ordinary results of an ungated root can include a draft.
+	results, err := w.dispatch.ApprovedIssueResults(ctx, snapshot.Issue)
 	if err != nil {
 		return fmt.Errorf("read the post-merge checks of %s: %w", snapshot.Issue, err)
 	}
