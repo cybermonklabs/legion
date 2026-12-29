@@ -1186,6 +1186,22 @@ mod tests {
     }
 
     #[test]
+    fn a_use_by_nobody_knows_which_program_is_never_one_of_these() {
+        let mut spans = Spans::new(None, true, "process".to_owned());
+        let me = std::process::id().cast_signed();
+        let (own, gone) = (spans.program(me), spans.program(i32::MAX));
+        assert_eq!((own == UNKNOWN, gone), (false, UNKNOWN));
+        assert_eq!(spans.known_program(std::env::current_exe().unwrap().as_os_str().as_encoded_bytes()), Some(own));
+        let one = Item::Path(0, FILE);
+        spans.note(SHARED, one.clone(), own);
+        let these = HashSet::from([own]);
+        let by = |spans: &Spans| spans.users_of(SHARED).next().unwrap().2;
+        assert!(spans.are_among(by(&spans), &these));
+        assert!(spans.has_with(SHARED, &one, gone));
+        assert!(!spans.are_among(by(&spans), &these));
+    }
+
+    #[test]
     fn few_lists_hold_all_that_is_shared() {
         let mut spans = Spans::new(None, false, "process".to_owned());
         let mut given: HashMap<String, Vec<Item>> = HashMap::new();
