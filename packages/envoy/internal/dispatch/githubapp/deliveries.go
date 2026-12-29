@@ -265,7 +265,7 @@ func limitText(body []byte) []byte {
 }
 
 func unfinishedString(rest []byte) []byte {
-	rest = bytes.TrimLeft(rest, " \t\r\n:,")
+	rest = bytes.TrimLeft(rest, "")
 	if len(rest) == 0 || rest[0] != '"' {
 		return nil
 	}
