@@ -199,6 +199,20 @@ test("computes admission from a page manifest separate from Dispatch B's server 
   expect(wrongServer.reason).toContain("earlier server");
 });
 
+test("returns UNKNOWN for a selected page path without a pinned manifest digest", async () => {
+  const result = await schemaPairVerdict(sqlFor(tag, v44), {
+    ...pair,
+    pageManifestPath: join(v37Dir, manifestPath),
+    pageManifestSha256: undefined,
+  });
+  expect(result).toMatchObject({
+    verdict: "UNKNOWN",
+    reason: "the selected page needs the SHA-256 of its pinned source manifest",
+    page: null,
+    live: [tag, v44],
+  });
+});
+
 test("returns UNKNOWN for the tag's stamped instance and commit with v37 schema numbers", async () => {
   const wrongTag = { ...v37, instance: tag.instance, commit: tag.commit };
   const result = await schemaPairVerdict(sqlFor(wrongTag, v37), oldPair);
