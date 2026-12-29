@@ -679,6 +679,7 @@ func TestCallsThatOnlyTheConversationShowsAreAllNamed(t *testing.T) {
 	for name, tc := range map[string]struct {
 		play func(*rig, *agentruntest.Turn)
 		own  bool
+		late bool
 		want []string
 	}{
 		"beside the prompt of a subagent": {
@@ -691,6 +692,12 @@ func TestCallsThatOnlyTheConversationShowsAreAllNamed(t *testing.T) {
 		"after a turn of the program": {
 			play: func(_ *rig, turn *agentruntest.Turn) { turn.Call("send the report") },
 			own:  true,
+			want: []string{"send the report"},
+		},
+		"after a turn of the program that ends when the conversation is open": {
+			play: func(_ *rig, turn *agentruntest.Turn) { turn.Call("send the report") },
+			own:  true,
+			late: true,
 			want: []string{"send the report"},
 		},
 		"without an ID": {
@@ -716,12 +723,18 @@ func TestCallsThatOnlyTheConversationShowsAreAllNamed(t *testing.T) {
 				r.launch()
 				r.turn("m1", "Do it.").next()
 				synctest.Wait()
+				finish := make(chan struct{})
 				if tc.own {
-					finish := make(chan struct{})
-					close(finish)
 					r.worksFirst(finish)
 				}
+				if !tc.late {
+					close(finish)
+				}
 				r.dies()
+				if tc.late {
+					pass(time.Second)
+					close(finish)
+				}
 				pass(time.Hour)
 				wantPrompts(t, r, "Do it.", "was interrupted")
 				for _, title := range tc.want {
