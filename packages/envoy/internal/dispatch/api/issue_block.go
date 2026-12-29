@@ -98,7 +98,7 @@ var issueFactsQuery = func() string {
 		select r.issue_key as key, k.place::integer as place, r.priority, r.priority_source, r.repo, r.repo_too_deep, r.component_owner
 		from unnest($1::text[]) with ordinality as k(key, place)
 		join issue_resolved r on r.issue_key = k.key
-	), ` + pageBlockerTerms(`l.issue_key = any($1::text[])`)
+	), ` + pageBlockerTerms(`l.issue_key = any($1::text[])`, "")
 	for fact, read := range issueFactReads {
 		if fact > 0 {
 			query += `
