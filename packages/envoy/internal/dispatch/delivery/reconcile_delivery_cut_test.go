@@ -1019,7 +1019,8 @@ func newWindowCapMerge(t *testing.T) *windowCapMerge {
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	seedWindowRepository(t, ctx, pool)
-	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: deployMergePayload(42), guid: testID(t)}
+	m := &windowCapMerge{ctx: ctx, pool: pool, fake: newFakeGitHub(t), payload: withTestIDs(deployMergePayload(42), deliveryRepo, 42), guid: testID(t)}
+	m.payload["merge_commit_sha"] = sha("e")
 	m.head = m.payload["head_sha"]
 	answerGitHub(t, m.fake, nil)
 	var pulls atomic.Int32

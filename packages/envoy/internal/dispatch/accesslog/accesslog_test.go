@@ -1811,7 +1811,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"ci_heads_whole", number}, member{"ci_heads_not_whole", number},
 		member{"ci_heads_unknown", number}, member{"ci_heads_failed", number},
 		member{"cut", text}, member{"web_build", text}, member{"log_id", text},
-		member{"aborted", truth}, member{"request_started_at", text},
+		member{"code", text}, member{"aborted", truth}, member{"request_started_at", text},
 	)
 	answered := append(slices.Clip(every),
 		member{"request_id", text}, member{"upload_source", text}, member{"artifact_id", text},
@@ -1888,6 +1888,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				LogID(r.Context())
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
+				NoteRefusal(w, "NOT_FOUND")
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)
 			}), nil)).ServeHTTP(httptest.NewRecorder(), request)

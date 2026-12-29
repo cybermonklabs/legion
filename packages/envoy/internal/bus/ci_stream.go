@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -27,6 +26,42 @@ type NotificationStreamState struct {
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
+
+// StreamEpochFromLeader asks the leader of stream for its epoch, StreamEpoch of its creation
+// time, or 0 where the stream does not exist. A replica that is behind can still hold a stream
+// that was deleted and created again, and nats-server lets it answer STREAM.INFO while its group
+// has no leader, with the old creation time. So only the leader's answer gives an epoch.
+func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) (int64, error) {
+	reply, err := conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+	if err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	return streamEpochAnswer(stream, reply.Data)
+}
+
+func streamEpochAnswer(stream string, data []byte) (int64, error) {
+	var answer struct {
+		Created time.Time              `json:"created"`
+		Cluster *jetstream.ClusterInfo `json:"cluster"`
+		Error   *jetstream.APIError    `json:"error"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	if answer.Error != nil {
+		if answer.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
+	}
+	if err := answeredByLeader(answer.Cluster); err != nil {
+		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
+	}
+	if epoch := StreamEpoch(answer.Created); epoch > 0 {
+		return epoch, nil
+	}
+	return 0, fmt.Errorf("bus: the info of %s has no valid creation time", stream)
+}
 
 func (c *Client) NotificationStreamProgress(ctx context.Context) (id string, lastSeq uint64, maxAge time.Duration, err error) {
 	info, err := c.JS().StreamInfo(Stream, nats.Context(ctx))
@@ -125,39 +160,4 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 	}
 	return published, found, nil
-}
-
-// NotificationSequenceMissing asks the stream leader for exactly seq. Only
-// JetStream's MessageNotFound response is evidence of absence, not an
-// independent check of the broker's storage health.
-func (c *Client) NotificationSequenceMissing(ctx context.Context, seq uint64) (bool, error) {
-	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
-	request = append(request, `,"no_hdr":true}`...)
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+Stream, request)
-	if err != nil {
-		return false, fmt.Errorf("bus: read notification sequence %d: %w", seq, err)
-	}
-	var response struct {
-		Type    string `json:"type"`
-		Message *struct {
-			Sequence uint64 `json:"seq"`
-		} `json:"message"`
-		Error *jetstream.APIError `json:"error"`
-	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
-		return false, fmt.Errorf("bus: decode notification sequence %d: %w", seq, err)
-	}
-	if response.Type != "io.nats.jetstream.api.v1.stream_msg_get_response" {
-		return false, fmt.Errorf("bus: unexpected response type %q for notification sequence %d", response.Type, seq)
-	}
-	if response.Error != nil {
-		if response.Message == nil && response.Error.Code == 404 && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound {
-			return true, nil
-		}
-		return false, fmt.Errorf("bus: read notification sequence %d: %w", seq, response.Error)
-	}
-	if response.Message == nil || response.Message.Sequence != seq {
-		return false, fmt.Errorf("bus: response did not name requested notification sequence %d", seq)
-	}
-	return false, nil
 }
