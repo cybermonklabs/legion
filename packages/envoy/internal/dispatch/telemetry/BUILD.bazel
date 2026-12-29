@@ -2,12 +2,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 exports_files(
-    ["reader/redpanda-connect.yaml"],
-    visibility = ["//packages/envoy:__pkg__"],
-)
-
-# keep
-exports_files(
     ["testdata/ci-wait-volume/fill.sql"],
     visibility = ["//bazel/clickhouse:__pkg__"],
 )
@@ -34,12 +28,13 @@ go_library(
         "reads.go",
         "run.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]) + ["reader/redpanda-connect.yaml"],  # keep
+    embedsrcs = glob(["schema/*.up.sql"]),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/telemetry/reader",
         "//packages/envoy/internal/pgmigrate",
     ],
 )
@@ -574,6 +569,7 @@ _CLICKHOUSE_SERVICE = {
     "telemetry_containers_claim_visits_mix_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_tl_test": ("clickhouse_migrated", 1500),
     "telemetry_containers_claim_visits_wide_test": ("clickhouse_migrated", 1500),
+    "telemetry_containers_deliveries_body_copy_test": _MIGRATED_CLICKHOUSE,
     "telemetry_containers_deliveries_parsed_test": ("clickhouse_before_unknown_intervals", 1500),
     "telemetry_containers_deliveries_projection_test": _TIMELINE_CLICKHOUSE,
     "telemetry_containers_design_gate_test": _MIGRATED_CLICKHOUSE,
