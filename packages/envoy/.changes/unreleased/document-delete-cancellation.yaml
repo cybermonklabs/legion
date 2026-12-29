@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch closes the PostgreSQL connection when it cancels a document delete before
+  commit, including while the request waits for the document's room lock.
+time: 2026-12-29T16:21:44Z
+custom:
+  Issue: document-delete-cancellation

@@ -73,6 +73,8 @@ const expectedTransactionBound = 5 * time.Second
 // Commit: the proxy passes the call's COMMIT to Postgres and drops Postgres's answer to it. The
 // call answers 503 TRANSACTION_OUTCOME_UNKNOWN, the removal stands, and the call sent again makes
 // no second change: one change and one event of the two calls.
+//
+//nolint:paralleltest // The lock and commit cases measure the real request bound.
 func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 	// Not parallel: each answer has a wall-clock bound.
 	limit := expectedTransactionBound + 500*time.Millisecond
@@ -99,6 +101,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				return write.send(t, callHandler, document.ID)
 			})
 			backendGone := observeBackendRetirement(t, database, callPID, started.Add(limit))
+			defer backendGone()
 			if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answered); early {
 				t.Fatalf("%s answered before it queued behind the issue's owner lock: status=%d body=%s",
 					write.name, response.Code, response.Body.String())
@@ -148,6 +151,8 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
 				return write.send(t, callHandler, document.ID)
 			})
+			backendGone := observeBackendRetirement(t, database, callPID, started.Add(limit))
+			defer backendGone()
 			if response, early := storetest.WaitForQueuedBehind(t, owner, callPID, answered); early {
 				t.Fatalf("%s answered before it queued behind the issue's owner lock: status=%d body=%s",
 					write.name, response.Code, response.Body.String())
@@ -167,7 +172,6 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("%s answered before it queued behind the document's room lock: status=%d body=%s",
 					write.name, response.Code, response.Body.String())
 			}
-			backendGone := observeBackendRetirement(t, database, callPID, started.Add(limit))
 			response := answerWithin(t, write.name+" whose wait for the room lock began late", started, expectedTransactionBound, limit, answered)
 			if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
 				t.Fatalf("%s behind the held room lock: status=%d body=%s, want 503 TRANSACTION_TIMEOUT",
@@ -229,14 +233,25 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // Canceling the queued statement and judging its retirement require the real request bound.
 func TestOwnerLockCancellationRetiresTheBoundedBackend(t *testing.T) {
-	// Not parallel: the answer and database cleanup have wall-clock bounds.
 	testLockCancellationRetiresTheBoundedBackend(t, "owner")
 }
 
+//nolint:paralleltest // Canceling the queued statement and judging its retirement require the real request bound.
 func TestRoomLockCancellationRetiresTheBoundedBackend(t *testing.T) {
-	// Not parallel: the answer and database cleanup have wall-clock bounds.
 	testLockCancellationRetiresTheBoundedBackend(t, "room")
+}
+
+//nolint:paralleltest // Canceling the queued statement and judging its retirement require the real request bound.
+func TestDeleteStatementCancellationRetiresTheBoundedBackend(t *testing.T) {
+	testLockCancellationRetiresTheBoundedBackend(t, "stored updates")
+}
+
+type transactionRulePgError struct {
+	pid  uint32
+	code string
+	at   time.Time
 }
 
 func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
@@ -252,9 +267,12 @@ func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
-	if lock == "room" {
+	switch lock {
+	case "room":
 		err = docs.LockDocumentRoom(ctx, holder, document.ID)
-	} else {
+	case "stored updates":
+		_, err = holder.Exec(ctx, `lock table doc_updates in share mode`)
+	default:
 		err = store.LockOwner(ctx, holder, store.IssueOwner(issue.Key))
 	}
 	if err != nil {
@@ -262,7 +280,13 @@ func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
 	}
 
 	proxy := newPostgresProxy(t, deps)
-	server, callHandler, callPID := proxiedConnectionServer(t, deps, proxy)
+	databaseErrors := make(chan transactionRulePgError, 1)
+	server, callHandler, callPID := proxiedConnectionServer(t, deps, proxy, func(conn *pgconn.PgConn, err *pgconn.PgError) {
+		select {
+		case databaseErrors <- transactionRulePgError{conn.PID(), err.Code, time.Now()}:
+		default:
+		}
+	})
 	conn, err := server.deps.Store.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -277,11 +301,13 @@ func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
 	started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
 		return removeDocument(t, callHandler, document.ID)
 	})
+	const limit = expectedTransactionBound + 500*time.Millisecond
+	backendGone := observeBackendRetirement(t, database, callPID, started.Add(limit))
+	defer backendGone()
 	if response, early := storetest.WaitForQueuedBehind(t, holder, callPID, answered); early {
 		t.Fatalf("delete answered before it queued: %d %s", response.Code, response.Body.String())
 	}
-	const limit = expectedTransactionBound + 500*time.Millisecond
-	backendGone := observeBackendRetirement(t, database, callPID, started.Add(limit))
+	t.Logf("backend %d queued behind the %s lock", callPID, lock)
 	var canceled bool
 	if err := holder.QueryRow(ctx, `select pg_cancel_backend($1)`, callPID).Scan(&canceled); err != nil || !canceled {
 		t.Fatalf("control did not cancel the exact waiting backend %d: canceled=%v err=%v", callPID, canceled, err)
@@ -290,9 +316,21 @@ func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
 	if code, _ := refusalOf(t, response); response.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
 		t.Fatalf("canceled delete: status=%d body=%s, want 503 TRANSACTION_TIMEOUT", response.Code, response.Body.String())
 	}
+	select {
+	case got := <-databaseErrors:
+		if got.pid != callPID || got.code != "57014" || !got.at.Before(started.Add(expectedTransactionBound)) {
+			t.Fatalf("backend %d returned SQLSTATE %s after %s, want backend %d to return 57014 before the %s transaction bound",
+				got.pid, got.code, got.at.Sub(started), callPID, expectedTransactionBound)
+		}
+		t.Logf("backend %d returned SQLSTATE %s after %s", got.pid, got.code, got.at.Sub(started))
+	default:
+		t.Fatalf("backend %d did not report the injected PostgreSQL cancellation", callPID)
+	}
 	backendGone()
 	testwait.Receive(t, "the canceled transaction's PostgreSQL connection cleanup", cleanupDone)
-	if count := proxy.cancelDials.Load(); count != 0 {
+	count := proxy.cancelDials.Load()
+	t.Logf("backend %d opened %d additional PostgreSQL cancel connections after driver cleanup", callPID, count)
+	if count != 0 {
 		t.Fatalf("closing backend %d after its %s-lock cancellation dialed %d additional PostgreSQL cancel connections", callPID, lock, count)
 	}
 	if after := readTransactionRuleRows(t, database, issue.Key, document.ID); after != before {
@@ -307,8 +345,9 @@ func testLockCancellationRetiresTheBoundedBackend(t *testing.T, lock string) {
 // sent. The call answers 503 TRANSACTION_TIMEOUT, since nothing was written, not
 // TRANSACTION_OUTCOME_UNKNOWN; once Postgres has ended the call's backend the document's rows are
 // as they were, and the delete sent again under the same key removes the document.
+//
+//nolint:paralleltest // The commit step and the database retirement must meet the real request bound.
 func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.T) {
-	// Not parallel: the answer and database cleanup have wall-clock bounds.
 	const limit = expectedTransactionBound + 500*time.Millisecond
 	const key = "keyed-delete"
 	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun})
@@ -323,6 +362,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 		return keyedRequest(t, callHandler, http.MethodDelete, "/api/v2/artifacts/"+document.ID, nil, "alice", key)
 	})
 	backendGone := observeBackendRetirement(t, database, callPID, started.Add(limit))
+	defer backendGone()
 	response := answerWithin(t, "a keyed delete whose commit step's answer the proxy drops", started, expectedTransactionBound, limit, answered)
 	select {
 	case <-proxy.statementAnswerDropped:
@@ -356,60 +396,105 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 
 const lateLockWaitStart = 3 * time.Second
 
-// The observation runs alongside the request. Its own timestamps bound the proof even if
-// the test goroutine receives the HTTP answer or the observation result late.
-func observeBackendRetirement(t *testing.T, database *store.Store, pid uint32, by time.Time) func() {
-	t.Helper()
-	ctx := t.Context()
-	started := make(chan struct{})
-	observed := make(chan error, 1)
-	go func() {
-		observed <- waitForBackendRetirement(ctx, database, pid, by, started)
-	}()
-	testwait.Receive(t, "the first PostgreSQL backend sample", started)
-	return func() {
-		t.Helper()
-		if err := testwait.Receive(t, "the PostgreSQL backend observation", observed); err != nil {
-			t.Fatal(err)
-		}
-	}
+type backendSample struct {
+	session, locks    bool
+	started, received time.Time
 }
 
-func waitForBackendRetirement(ctx context.Context, database *store.Store, pid uint32, by time.Time, started chan<- struct{}) error {
+var (
+	errBackendRetained = errors.New("PostgreSQL backend survived the cutoff")
+	errBackendReadLate = errors.New("timely PostgreSQL backend retirement unproved")
+)
+
+func observeBackendRetirement(t *testing.T, database *store.Store, pid uint32, by time.Time) func() {
+	t.Helper()
+	const lastSampleGrace = 100 * time.Millisecond
+	type result struct {
+		sample backendSample
+		err    error
+	}
+	observed := make(chan result, 1)
+	go func() {
+		ctx, cancel := context.WithDeadline(t.Context(), by.Add(lastSampleGrace))
+		defer cancel()
+		sample, err := waitForBackendRetirement(ctx, database, pid, by)
+		observed <- result{sample, err}
+	}()
+	return sync.OnceFunc(func() {
+		t.Helper()
+		report := testwait.Receive(t, "the PostgreSQL backend observation", observed)
+		if report.err != nil {
+			t.Error(report.err)
+			return
+		}
+		t.Logf("backend %d sample started %s and arrived %s relative to cutoff: session=%v locks=%v",
+			pid, report.sample.started.Sub(by), report.sample.received.Sub(by), report.sample.session, report.sample.locks)
+	})
+}
+
+func waitForBackendRetirement(ctx context.Context, database *store.Store, pid uint32, by time.Time) (backendSample, error) {
 	const pace = 10 * time.Millisecond
 	ticker := time.NewTicker(pace)
 	defer ticker.Stop()
-	for first := true; ; first = false {
-		read := time.Now()
-		var open, locks bool
+	for {
+		sample := backendSample{started: time.Now()}
 		err := database.Pool.QueryRow(ctx, `
-			select exists (select from pg_stat_activity where pid = $1),
-				exists (select from pg_locks where pid = $1)`, pid,
-		).Scan(&open, &locks)
-		if first {
-			close(started)
-		}
+			select exists (select from pg_stat_activity where datname = current_database() and pid = $1),
+				exists (select from pg_locks where pid = $1 and (database is null or database = 0
+					or database = (select oid from pg_database where datname = current_database())))`, pid,
+		).Scan(&sample.session, &sample.locks)
+		sample.received = time.Now()
 		if err != nil {
-			return fmt.Errorf("read whether the call's backend %d is open: %w", pid, err)
+			return sample, fmt.Errorf("read whether PostgreSQL backend %d is open: %w", pid, err)
 		}
-		received := time.Now()
-		if !open && !locks {
-			if received.After(by) {
-				return fmt.Errorf("the call's session is gone by the bound plus 0.5 s: unproved for backend %d. The first clean read started %s relative to the deadline and arrived %s after it",
-					pid, read.Sub(by).Round(time.Millisecond), received.Sub(by).Round(time.Millisecond))
+		if !sample.session && !sample.locks {
+			if sample.received.After(by) {
+				return sample, fmt.Errorf("%w for backend %d: the first clean read started %s relative to the deadline and arrived %s after it",
+					errBackendReadLate, pid, sample.started.Sub(by), sample.received.Sub(by))
 			}
-			return nil
+			return sample, nil
 		}
-		if !read.Before(by) {
-			return fmt.Errorf("the call's session is gone by the bound plus 0.5 s: backend %d still had session=%v locks=%v in a read started %s past the deadline and took %s",
-				pid, open, locks, read.Sub(by).Round(time.Millisecond), received.Sub(read).Round(time.Millisecond))
+		if !sample.started.Before(by) {
+			return sample, fmt.Errorf("%w: backend %d still had session=%v locks=%v in a read started %s past the deadline and took %s",
+				errBackendRetained, pid, sample.session, sample.locks, sample.started.Sub(by), sample.received.Sub(sample.started))
 		}
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			return ctx.Err()
+			return sample, fmt.Errorf("read whether PostgreSQL backend %d is open: %w", pid, ctx.Err())
 		}
 	}
+}
+
+func TestBackendRetirementDistinguishesRetainedFromLateSamples(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	holder, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(ctx, holder, store.IssueOwner("BOUND-1")); err != nil {
+		t.Fatal(err)
+	}
+	pid := holder.Conn().PgConn().PID()
+	cutoff := time.Now()
+	sample, err := waitForBackendRetirement(ctx, database, pid, cutoff)
+	if !errors.Is(err, errBackendRetained) || !sample.session || !sample.locks {
+		t.Fatalf("backend %d held a session and lock past cutoff: sample=%+v err=%v", pid, sample, err)
+	}
+	t.Log(err)
+
+	var ended bool
+	if err := database.Pool.QueryRow(ctx, `select pg_terminate_backend($1, 2000)`, pid).Scan(&ended); err != nil || !ended {
+		t.Fatalf("terminate backend %d: ended=%v err=%v", pid, ended, err)
+	}
+	sample, err = waitForBackendRetirement(ctx, database, pid, cutoff)
+	if !errors.Is(err, errBackendReadLate) || sample.session || sample.locks {
+		t.Fatalf("backend %d was first observed clean after cutoff: sample=%+v err=%v", pid, sample, err)
+	}
+	t.Log(err)
 }
 
 func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) {
@@ -429,6 +514,7 @@ func requireOwnerLockFree(t *testing.T, database *store.Store, issueKey string) 
 }
 
 func TestTransactionRuleAnswerUsesProducerTimeWhenTimerAndAnswerAreReady(t *testing.T) {
+	t.Parallel()
 	const limit = 5500 * time.Millisecond
 	started := time.Now().Add(-time.Minute)
 	for _, row := range []struct {
@@ -443,6 +529,7 @@ func TestTransactionRuleAnswerUsesProducerTimeWhenTimerAndAnswerAreReady(t *test
 		{"answer after the cutoff", 5501 * time.Millisecond, 5 * time.Second, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			response := httptest.NewRecorder()
 			answered := make(chan transactionRuleAnswer, 1)
 			answered <- transactionRuleAnswer{response, started.Add(row.elapsed)}
@@ -499,16 +586,23 @@ func awaitTransactionRuleAnswer(started time.Time, minimum, limit time.Duration,
 
 func proxiedConnectionHandler(t *testing.T, deps Deps, proxy *postgresProxy) (http.Handler, uint32) {
 	t.Helper()
-	_, handler, pid := proxiedConnectionServer(t, deps, proxy)
+	_, handler, pid := proxiedConnectionServer(t, deps, proxy, nil)
 	return handler, pid
 }
 
-func proxiedConnectionServer(t *testing.T, deps Deps, proxy *postgresProxy) (*server, http.Handler, uint32) {
+func proxiedConnectionServer(t *testing.T, deps Deps, proxy *postgresProxy, reportError func(*pgconn.PgConn, *pgconn.PgError)) (*server, http.Handler, uint32) {
 	t.Helper()
 	config := deps.Store.Pool.Config()
 	config.ConnConfig.TLSConfig = nil
 	config.ConnConfig.Fallbacks = nil
 	config.ConnConfig.DialFunc = proxy.dial
+	if reportError != nil {
+		onError := config.ConnConfig.OnPgError
+		config.ConnConfig.OnPgError = func(conn *pgconn.PgConn, err *pgconn.PgError) bool {
+			reportError(conn, err)
+			return onError == nil || onError(conn, err)
+		}
+	}
 	return oneConnectionServerOn(t, deps, config)
 }
 
@@ -554,8 +648,6 @@ func newPostgresProxy(t *testing.T, deps Deps) *postgresProxy {
 }
 
 func (p *postgresProxy) dial(ctx context.Context, _, address string) (net.Conn, error) {
-	// pgx dials the established socket's peer for a cancel request. Ordinary
-	// connections ask for PostgreSQL's configured address before this redirect.
 	if address == p.listener.Addr().String() {
 		p.cancelDials.Add(1)
 	}

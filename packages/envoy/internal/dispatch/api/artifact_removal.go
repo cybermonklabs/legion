@@ -127,15 +127,18 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, refusal)
 		return
 	}
-	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+	refuseBeforeCommit := func(err error) {
 		if stoppedBeforeCommit(ctx, err) {
 			_ = store.AbortTransaction(ctx, tx)
 		}
 		s.writeHandlerError(w, r, err)
+	}
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+		refuseBeforeCommit(err)
 		return
 	}
 	if refusal := artifactIsUntouched(ctx, tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
+		refuseBeforeCommit(refusal)
 		return
 	}
 	fits := graphstore.AddressFits(artifact.RefKey)
@@ -145,11 +148,11 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	if fits {
 		var err error
 		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
+			refuseBeforeCommit(err)
 			return
 		}
 		if removedAt, err = graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
+			refuseBeforeCommit(err)
 			return
 		}
 		if !held && !removedAt.After(artifact.CreatedAt) {
@@ -157,25 +160,25 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		}
 		if held {
 			if marks, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
-				s.writeHandlerError(w, r, err)
+				refuseBeforeCommit(err)
 				return
 			}
 		}
 		placed, err := graphstore.CurrentIn(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
 		if err != nil {
-			s.writeHandlerError(w, r, err)
+			refuseBeforeCommit(err)
 			return
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
 		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+			refuseBeforeCommit(fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
 			return
 		}
 	}
 	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
+		refuseBeforeCommit(err)
 		return
 	}
 	var goneNode graphstore.Uncaused
@@ -183,7 +186,7 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 		if !held {
 			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
 			if err := graphstore.Write(ctx, tx, []graphstore.Node{made}, nil); err != nil {
-				s.writeHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
+				refuseBeforeCommit(fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
 				return
 			}
 		}
@@ -201,12 +204,12 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			graphstore.QueueNodes(b, goneNode)
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
+			refuseBeforeCommit(fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
 	}
 	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
+		refuseBeforeCommit(fmt.Errorf("remove the document %s: %w", artifact.ID, err))
 		return
 	}
 	if lensed {
@@ -215,20 +218,20 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			_, err = graphstore.WriteState(ctx, tx, lenses, graphstore.StateGone, removedAt.UTC(), actor)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
+			refuseBeforeCommit(fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
 			return
 		}
 	}
 	sent, err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		refuseBeforeCommit(err)
 		return
 	}
 	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
 	), goneNode)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		refuseBeforeCommit(err)
 		return
 	}
 	if err := commitUnderBound(ctx, tx); err != nil {
