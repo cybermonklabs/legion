@@ -416,6 +416,16 @@ func commentDeletedSQL(param string) string {
 	return `coalesce((select deleted.deleted_at is not null from comments deleted where deleted.id = ` + param + `::uuid), true)`
 }
 
+// failedSessionSQL is the session_id of the comment_deliveries row named row once its attempt failed:
+// recorded, and on a direct post at least the session the post is for. `dispatch message
+// --in-reply-to` always answers a post's first attempt, so that attempt names the session also where
+// only a Retry reached it.
+func failedSessionSQL(row, recorded string) string {
+	return `(case when exists (
+			select from comments direct where direct.id = ` + row + `.comment_id and direct.direct_session_id is not null)
+		then coalesce(` + recorded + `, ` + model.MentionSessionSQL(row) + `) else ` + recorded + ` end)`
+}
+
 func (c *commentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in relaySettle) (model.CommentDelivery, error) {
 	intent := c.intent
 	if c.superseded {
@@ -439,10 +449,11 @@ func (c *commentRelay) settleAttemptRow(ctx context.Context, tx pgx.Tx, in relay
 	if answered {
 		sessionID, resolveError = in.answered.sessionID, in.answered.resolveError
 	}
+	const recordedSession = `(case when $10::boolean then $11::text else d.session_id end)`
 	row, err := scanCommentDelivery(tx.QueryRow(ctx, `
 		update comment_deliveries d
 		set envelope_id = $5, state = $6, error = $7, duplicate = $8,
-		    session_id = case when $10::boolean then $11::text else d.session_id end,
+		    session_id = case when $6 = 'failed' then `+failedSessionSQL("d", recordedSession)+` else `+recordedSession+` end,
 		    resolve_error = case when $10::boolean then $12::text else d.resolve_error end
 		from delivery_intents i
 		where i.id = $9 and i.state = 'pending'
@@ -488,7 +499,8 @@ func (c *commentRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure str
 	err = tx.QueryRow(ctx, `
 		with ended as (
 			update comment_deliveries
-			set state = 'failed', error = $2, claimed_at = null
+			set state = 'failed', error = $2, claimed_at = null,
+			    session_id = `+failedSessionSQL("comment_deliveries", "comment_deliveries.session_id")+`
 			where comment_id = $3 and target = $4 and attempt = $5 and state = 'pending' and `+intentClaimHeldHere("$1")+`
 			returning state, error
 		)

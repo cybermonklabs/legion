@@ -30,15 +30,25 @@ type directReplyRow struct {
 // ended, and answers its id: the id a Define side question's frame names in delivery.comment_id.
 func (rig *directPostRig) definitionFor(t *testing.T, session string, open bool) string {
 	t.Helper()
+	var document string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select id::text from artifacts order by created_at limit 1`).Scan(&document); err != nil {
+		t.Fatalf("read a document to define a word of: %v", err)
+	}
+	return rig.definitionAbout(t, "artifact_id", document, session, open)
+}
+
+// definitionAbout is definitionFor for the ask or the document that source is the id of, the value
+// of the definition's column ask_id or artifact_id.
+func (rig *directPostRig) definitionAbout(t *testing.T, column, source, session string, open bool) string {
+	t.Helper()
 	id := uuid.NewString()
 	created := "now()"
 	if !open {
 		created = "now() - interval '1 day'"
 	}
 	seedExec(t, rig.database, "write a definition whose side question went to "+session, `
-		insert into definitions (id, person, artifact_id, words, writer, agent_question, created_at)
-		select $1::uuid, 'alice', a.id, '{a word}', $2, 'What does the word mean here?', `+created+`
-		from artifacts a order by a.created_at limit 1`, id, session)
+		insert into definitions (id, person, `+column+`, words, writer, agent_question, created_at)
+		values ($1, 'alice', $2, '{a word}', $3, 'What does the word mean here?', `+created+`)`, id, source, session)
 	return id
 }
 

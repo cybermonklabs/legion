@@ -865,12 +865,16 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 
 const notTheSideQuestionsWriter = "only the session a definition's side question went to answers it"
 
-func (s *server) sideQuestionWriter(ctx context.Context, id string) (writer string, asked bool, err error) {
+// sideQuestionWriter is the session that Define asked about the definition id names. asked is false
+// where viewer does not see what that definition is about, as for an id nobody holds.
+func (s *server) sideQuestionWriter(ctx context.Context, id string, viewer model.Viewer) (writer string, asked bool, err error) {
 	whole, ok := postgresUUID(id)
 	if !ok {
 		return "", false, nil
 	}
-	err = s.deps.Store.Pool.QueryRow(ctx, `select coalesce(writer, '') from definitions where id = $1`, whole).Scan(&writer)
+	err = s.deps.Store.Pool.QueryRow(ctx, `
+		select coalesce(writer, '') from definitions where id = $1 and `+definitionSourceVisible("definitions", "$2"),
+		whole, access.VisibilityArgument(viewer)).Scan(&writer)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

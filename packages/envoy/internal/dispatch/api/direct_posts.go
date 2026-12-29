@@ -476,7 +476,11 @@ func (s *server) answeredBySession(r *http.Request, id string) (bool, error) {
 	if found {
 		return false, nil
 	}
-	_, asked, err := s.sideQuestionWriter(r.Context(), id)
+	_, viewer, _, err := s.requestViewerOf(r)
+	if err != nil {
+		return false, err
+	}
+	_, asked, err := s.sideQuestionWriter(r.Context(), id, viewer)
 	return asked, err
 }
 
@@ -518,7 +522,13 @@ func (s *server) gateDeliveryAnswer(route apiRoute, next http.HandlerFunc) http.
 		var writer string
 		var asked bool
 		if !found && answers {
-			if writer, asked, err = s.sideQuestionWriter(r.Context(), id); err != nil {
+			carried, viewer, _, err := s.requestViewerOf(r)
+			if err != nil {
+				s.writeAuthenticationError(w, r, err)
+				return
+			}
+			r = carried
+			if writer, asked, err = s.sideQuestionWriter(r.Context(), id, viewer); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}

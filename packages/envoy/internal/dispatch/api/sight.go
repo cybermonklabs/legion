@@ -500,7 +500,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found && answersSideQuestion(route) {
-				_, asked, err := s.sideQuestionWriter(r.Context(), r.PathValue("id"))
+				_, asked, err := s.sideQuestionWriter(r.Context(), r.PathValue("id"), viewer)
 				if err != nil {
 					s.writeHandlerError(w, r, err)
 					return

@@ -169,8 +169,10 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // S's request is taken. To W, the successor, T and the shared agent token naming S the post, answered
 // or not, reads as an id nobody holds: the same status and the same words, whatever they send.
 //
-// In both, a Define side question is answered by its writer alone, whom no sight rule holds, and in
-// (a) a post of an issue sent to a role is answered by the role's holder and refused to T.
+// In both, a Define side question is answered by its writer alone, and in (a) a post of an issue sent
+// to a role is answered by the role's holder and refused to T. In (b) a side question about an ask or
+// a document of the private project, deleted or not, reads as an id nobody holds to a caller that
+// does not see the project, its writer included.
 //
 // No refusal of the gate holds the post's or the answer's text, changes the post or claims a key.
 //
@@ -179,7 +181,8 @@ func withMember(body map[string]any, name string, value any) map[string]any {
 // check kept under its key (S after W, and S after its successor); a take's stored answer read by
 // whoever holds the person scope (W by the person's token); the project check leaving no post to the
 // gate (S's own requests at the comment routes), or one its caller does not see (the comment routes
-// of (b)); the sight gate not leaving a side question to it (the writer in (b)).
+// of (b)); the sight gate not leaving a side question to it (the writer in (b)); either gate leaving
+// to it a side question whose source the caller does not see, or none once the source is deleted.
 func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -344,7 +347,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 		})
 	}
 
-	rig.privateConversations(t)
+	private := rig.privateConversations(t)
 	for _, route := range routes {
 		t.Run("(b) with a private project/"+route.name(), func(t *testing.T) {
 			text, answer, key, refusedKey := directText("A direct post to S"), directText("S's answer"), uuid.NewString(), uuid.NewString()
@@ -417,6 +420,75 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			t.Run("(b) a side question/"+route.name(), func(t *testing.T) { sideQuestion(t, route) })
 		}
 	}
+
+	ask := postID(t, rig.answeredComment(t, "/api/v1/issues/"+rig.issueOf(t, private)+"/asks", map[string]any{
+		"question": directText("Which rule?"), "options": []map[string]string{{"label": "One"}, {"label": "Two"}},
+	}))
+	deleted := createProjectDocument(t, rig.handler, "PRSG", "Deleted notes", "# Deleted notes\n").ID
+	markDeleted(t, rig.database, deleted, 1)
+	for _, source := range []struct{ name, column, id string }{
+		{"an ask", "ask_id", ask},
+		{"a document", "artifact_id", createProjectDocument(t, rig.handler, "PRSG", "Private notes", "# Private notes\n").ID},
+		{"a deleted document", "artifact_id", deleted},
+	} {
+		for _, route := range routes {
+			if !route.answers {
+				continue
+			}
+			t.Run("(b) a side question about "+source.name+" of the private project/"+route.name(), func(t *testing.T) {
+				answer, body := directText("It means a rule"), func(session, text string) map[string]any {
+					return withMember(route.body("body", text, 1), "actor", sessionActorOf(session))
+				}
+				unseen := func(what string, want directAnswer, question string, send func(id string) *httptest.ResponseRecorder) {
+					t.Helper()
+					nobodys, keys := uuid.NewString(), rig.keyRows(t)
+					held := send(question)
+					requireDirectRefusal(t, what, held, want.status, want.code, answer)
+					if after := rig.keyRows(t); after != keys {
+						t.Errorf("%s left %d request keys, want the %d before it", what, after, keys)
+					}
+					if unheld := send(nobodys); held.Code != unheld.Code || strings.ReplaceAll(held.Body.String(), question, nobodys) != unheld.Body.String() {
+						t.Errorf("%s reads status=%d body=%s, and of an id nobody holds status=%d body=%s", what, held.Code, held.Body.String(), unheld.Code, unheld.Body.String())
+					}
+				}
+				byToken := func(question string) {
+					t.Helper()
+					unseen("the shared agent token naming the writer", directAnswer{http.StatusNotFound, route.notFound}, question, func(id string) *httptest.ResponseRecorder {
+						return bearerRequest(t, rig.handler, route.Method, route.path(id, 1), body(directSession, directText("Not the writer's")))
+					})
+				}
+
+				question, key := rig.definitionAbout(t, source.column, source.id, directSession, true), uuid.NewString()
+				byToken(question)
+				want := http.StatusAccepted
+				if route.Pattern == "/api/v2/messages/{id}/replies" {
+					want = http.StatusNotFound
+				}
+				for _, request := range []string{"answer", "repeat"} {
+					taken := rig.sendGated(t, route, s, question, 1, key, body(directSession, answer))
+					if taken.Code != want || want == http.StatusAccepted && !strings.Contains(taken.Body.String(), answer) {
+						t.Fatalf("the %s of the writer, who sees the source: status=%d body=%s, want %d with its answer", request, taken.Code, taken.Body.String(), want)
+					}
+				}
+				byToken(question)
+
+				outside := rig.definitionAbout(t, source.column, source.id, strangerSession, true)
+				unseen("a writer whose token lists another project and who does not see the source", route.unknown(), outside, func(id string) *httptest.ResponseRecorder {
+					return rig.sendGated(t, route, stranger, id, 1, uuid.NewString(), body(strangerSession, directText("The writer's")))
+				})
+			})
+		}
+	}
+}
+
+// issueOf is the issue that the comment post is on.
+func (rig *directPostRig) issueOf(t *testing.T, post string) string {
+	t.Helper()
+	var issue string
+	if err := rig.database.Pool.QueryRow(t.Context(), `select issue_key from comments where id = $1`, post).Scan(&issue); err != nil {
+		t.Fatalf("read the issue of comment %s: %v", post, err)
+	}
+	return issue
 }
 
 // TestAReplyToOutsideTheOwnerIsJudgedForEachCallerUnderOneKey: S, T and alice at a browser, who share

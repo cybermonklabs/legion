@@ -412,6 +412,94 @@ func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	}
 }
 
+// TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt: `dispatch message --in-reply-to`, which
+// answers attempt 1 of a post, stores the answer of the session the post is for also where attempt 1
+// failed before it reached a session and a Retry delivered the post; another session is 403. One row
+// for each way such an attempt ends: a session that must be running and that the listener does not
+// know, the end of the first day, a later attempt delivered in its place, and rows that the relay
+// cannot read.
+//
+// Production change that fails a row: that end leaving the attempt's session_id empty.
+func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
+	t.Parallel()
+	const unknown = "s-unknown"
+	rig := newDirectPostRig(t)
+	untried := func(t *testing.T) string {
+		post := rig.post(t, "v1", directSession, directText("A post whose first attempt waits"))
+		seedExec(t, rig.database, "leave attempt 1 waiting, resolved to no session", `
+			update comment_deliveries set state = 'pending', envelope_id = null, session_id = null, claimed_at = now() - interval '2 minutes'
+			where comment_id = $1 and attempt = 1`, post)
+		strandIntentsForARetry(t, rig.database, post)
+		return post
+	}
+	deliverSecond := func(t *testing.T, post, session string) {
+		seedExec(t, rig.database, "deliver the post by a Retry", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, 'session:' || $2::text, 2, 'steer', $2, 'sent')`, post, session)
+	}
+	for _, row := range []struct {
+		name, session string
+		end           func(t *testing.T) string
+	}{
+		{"a session that must be running is unknown", unknown, func(t *testing.T) string {
+			post := postID(t, rig.answeredComment(t, "/api/v1/agents/"+unknown+"/comments", map[string]any{
+				"body": directText("A post for a running session"), "delivery": "steer", "connected_only": true,
+			}))
+			awaitIntentsSettled(t, rig.database, post)
+			deliverSecond(t, post, unknown)
+			return post
+		}},
+		{"its first day passed", directSession, func(t *testing.T) string {
+			post := untried(t)
+			for _, table := range []string{"delivery_intents where post_id = $1", "comment_deliveries where comment_id = $1"} {
+				name, where, _ := strings.Cut(table, " ")
+				seedExec(t, rig.database, "let the first day pass in "+name, `
+					update `+name+` set created_at = created_at - make_interval(secs => $2) `+where,
+					post, (model.IntentMaxRetryAge + time.Minute).Seconds())
+			}
+			relaySeededIntents(t, rig.served, rig.database, post)
+			deliverSecond(t, post, directSession)
+			return post
+		}},
+		{"a later attempt was delivered", directSession, func(t *testing.T) string {
+			post := untried(t)
+			deliverSecond(t, post, directSession)
+			if err := rig.served.settleSupersededMentions(t.Context()); err != nil {
+				t.Fatalf("settle the attempts a later one delivered: %v", err)
+			}
+			return post
+		}},
+		{"the relay cannot read its rows", directSession, func(t *testing.T) string {
+			post := untried(t)
+			var author string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select author::text from comments where id = $1`, post).Scan(&author); err != nil {
+				t.Fatalf("read the author of %s: %v", post, err)
+			}
+			seedExec(t, rig.database, "write an author no build reads", `update comments set author = '{"kind": 7}' where id = $1`, post)
+			relaySeededIntents(t, rig.served, rig.database, post)
+			seedExec(t, rig.database, "write the author again", `update comments set author = $2::jsonb where id = $1`, post, author)
+			deliverSecond(t, post, directSession)
+			return post
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			post := row.end(t)
+			var state string
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select state from comment_deliveries where comment_id = $1 and attempt = 1`, post).Scan(&state); err != nil || state != model.DeliveryStateFailed {
+				t.Fatalf("attempt 1 is %q (%v), want it failed", state, err)
+			}
+			answer := func(session string) *httptest.ResponseRecorder {
+				return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post+"/reply", map[string]any{
+					"actor": sessionActorOf(session), "attempt": 1, "body": directText("The answer"),
+				})
+			}
+			requireDirectRefusal(t, "another session's answer", answer(strangerSession), http.StatusForbidden, "REPLY_FORBIDDEN", "")
+			requireGatePassed(t, "the answer of the session the post is for", answer(row.session))
+		})
+	}
+}
+
 // TestAConnectedOnlyDirectPostToAKeptRoleIsNotKept: the twin of
 // TestAConnectedOnlySendToAKeptRoleIsNotKept on the comment side: an attempt whose row asks for a
 // running session (connected_only, as a carried post's attempt holds it) and whose mention

@@ -50,15 +50,23 @@ func definitionDocumentLive(id string) string {
 }
 
 func definitionVisible(alias, viewer string) string {
+	return definitionSourceVisible(alias, viewer) + ` and
+		(case when ` + alias + `.ask_id is not null then exists (
+			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
+		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
+		else ` + definitionDocumentLive(alias+".artifact_id") + ` end)`
+}
+
+// definitionSourceVisible passes a definition whose project and whose ask or document viewer sees,
+// also once that ask or document is deleted: the session that Define asked still answers it then.
+func definitionSourceVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (
 			select 1 from asks a where a.id = ` + alias + `.ask_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + ` and ` +
-		definitionDocumentLive(reviewer.AskDocumentIDSQL+"::uuid") + `)
+		access.ItemOwnerClause("a.issue_key", "a.artifact_id", viewer) + `)
 		else exists (
 			select 1 from artifacts a where a.id = ` + alias + `.artifact_id and ` +
-		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + ` and ` +
-		definitionDocumentLive("a.id") + `) end)`
+		access.ItemOwnerClause("a.issue_key", "a.id", viewer) + `) end)`
 }
 
 var visibleDefinitionByID = `from definitions where id = $1 and person = $2 and ` + definitionVisible("definitions", "$3")

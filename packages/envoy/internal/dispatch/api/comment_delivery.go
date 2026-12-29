@@ -437,6 +437,7 @@ func (s *server) supersedeCommentDelivery(
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			return scanCommentDelivery(tx.QueryRow(ctx, `
 				update comment_deliveries set state = 'failed', claimed_at = null,
+				       session_id = `+failedSessionSQL("comment_deliveries", "comment_deliveries.session_id")+`,
 				       error = case when `+attemptUntriedSQL("comment_deliveries")+` then $5 else $6 end
 				where comment_id = $1 and target = $2 and attempt = $3 and state = 'pending'
 				  and (`+model.DeliveryClaimFreeSQL+` or `+model.DeliveryClaimSinceSQL("$4")+`)
