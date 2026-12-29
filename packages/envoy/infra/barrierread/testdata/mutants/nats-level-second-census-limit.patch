@@ -8,7 +8,7 @@
  		return refused(fmt.Errorf("%s: %w", reason.Message, cause))
  	}
  	request.HubNamespace, request.StatefulSetName, request.HoldID = in.Namespace, in.HubStatefulSet, holdID
-+	ctx, cancelCensus := context.WithTimeout(ctx, census.ReadTimeout)
++	ctx, cancelCensus := context.WithTimeout(ctx, 15*time.Minute)
 +	defer cancelCensus()
  	stack, err := open(request.Kubeconfig)
  	if err != nil {
