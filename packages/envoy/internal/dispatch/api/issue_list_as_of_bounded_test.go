@@ -355,7 +355,8 @@ func TestAListAtACutReadsNoAskOrDocumentOfAnotherIssue(t *testing.T) {
 	for key, name := range map[string]string{project: "A project with a long list", other: "The project of the other issues"} {
 		asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": name}, "alice")
 	}
-	createAtCutIssue(t, handler, project, "A listed issue", nil)
+	listed := createAtCutIssue(t, handler, project, "A listed issue", nil)
+	asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+listed, map[string]any{"status": "in_progress"}, "alice")
 	asked := createAtCutIssue(t, handler, other, "An issue with every other ask", nil)
 	cut := cutAfterSettling(t, database, func() {
 		t.Helper()
