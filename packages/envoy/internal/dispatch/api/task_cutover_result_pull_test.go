@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,17 +20,22 @@ import (
 
 func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T) {
 	const (
-		repo = "acme/widgets"
-		pull = 70
+		repo         = "acme/widgets"
+		pull         = 70
+		repositoryID = int64(31)
+		pullID       = int64(310070)
 	)
+	mergeCommit := strings.Repeat("c", 40)
 	for _, tc := range []struct {
 		name       string
 		pullHead   string
+		base       string
 		attributed bool
 		named      bool
 		delivered  bool
 	}{
 		{name: "exact attributed output", pullHead: taskWorkflowHead, attributed: true, named: true, delivered: true},
+		{name: "exact output against another base", pullHead: taskWorkflowHead, base: "integration", attributed: true, named: true},
 		{name: "different head", pullHead: strings.Repeat("e", 40), attributed: true, named: true},
 		{name: "linked pull request without attribution", pullHead: taskWorkflowHead, named: true},
 		{name: "report without a pull request", pullHead: taskWorkflowHead, attributed: true},
@@ -55,12 +61,16 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				wantStatus(t, "link a pull request without claiming its work", rig.call(t, http.MethodPatch, "", tourPerson("alice"),
 					map[string]any{"external_links": []map[string]string{{"url": url}}}), http.StatusOK)
 			}
+			base := tc.base
+			if base == "" {
+				base = "main"
+			}
 			read := func(state string) {
 				t.Helper()
 				now := time.Now().UTC()
 				head := delivery.PullRequestHead{
-					Repo: repo, Number: pull, HeadSHA: tc.pullHead, HeadRef: "legion/work", BaseRef: "main",
-					PullRepositoryID: 31, PullRequestID: pull,
+					Repo: repo, Number: pull, HeadSHA: tc.pullHead, HeadRef: "legion/work", BaseRef: base,
+					PullRepositoryID: repositoryID, PullRequestID: pullID,
 					State: state, AttributionComplete: true, AttributionSource: "none", URL: url,
 					EventAt: &now, CheckedAt: &now,
 				}
@@ -69,7 +79,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 					head.VerifiedHeadRepository = repo
 				}
 				if state == "merged" {
-					head.MergeCommitSHA, head.MergedAt = strings.Repeat("c", 40), &now
+					head.MergeCommitSHA, head.MergedAt = mergeCommit, &now
 				}
 				if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, head); err != nil {
 					t.Fatalf("record the stored pull request in state %s: %v", state, err)
@@ -81,42 +91,83 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 				"commit": taskWorkflowHead, "body": "{}",
 			}
 			if tc.named {
-				body["pull_request"] = map[string]any{"repository": repo, "number": pull, "repository_id": 31, "pull_id": pull}
+				body["pull_request"] = map[string]any{"repository": repo, "number": pull, "repository_id": repositoryID, "pull_id": pullID}
 			}
 			response := rig.serve(rig.reportRequest(t, attempt, worker, body, uuid.NewString()))
-			if tc.delivered || !tc.named {
+			var receipt report.Receipt
+			if tc.base != "" {
+				receipt = decodeBody[report.Receipt](t, wantStatus(t, "accept work on a pull request against another base", response, http.StatusOK))
+				if receipt.Status != report.Accepted || !receipt.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) ||
+					receipt.Commit != taskWorkflowHead || receipt.PullRequest == nil ||
+					receipt.PullRequest.Repository != repo || receipt.PullRequest.Number != pull ||
+					receipt.PullRequest.RepositoryID != repositoryID || receipt.PullRequest.PullID != pullID {
+					t.Fatalf("result receipt = %+v, want the accepted receipt for pull %s#%d (ID %d) at %s on attempt %s",
+						receipt, repo, pull, pullID, taskWorkflowHead, attempt)
+				}
+			} else if tc.delivered || !tc.named {
 				wantStatus(t, "record an exact authored result", response, http.StatusOK)
 			} else if response.Code != http.StatusOK && response.Code != http.StatusConflict {
 				t.Fatalf("report with unusable pull request evidence = %d %s", response.Code, response.Body.String())
 			}
-			assertDelivery := func(want bool) {
+			assertDelivery := func(want bool, state, merge string) {
 				t.Helper()
-				type attemptEvidence struct {
-					ID        string `json:"id"`
-					Delivered bool   `json:"delivered"`
-					Launches  []struct {
-						Placement struct {
-							Pull int `json:"pull_request"`
-						} `json:"placement"`
-					} `json:"launches"`
+				read := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "read task delivery evidence",
+					rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+				if read.TaskWorkflow == nil {
+					t.Fatal("the issue response has no task workflow")
 				}
-				read := decodeBody[struct {
-					Attempts []attemptEvidence `json:"attempts"`
-				}](t, wantStatus(t, "read task delivery evidence", rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+				if receipt.ID != "" {
+					index := slices.IndexFunc(read.PullRequests, func(observed report.TaskPull) bool {
+						return observed.Repository == repo && observed.Number == pull
+					})
+					if index < 0 {
+						t.Fatalf("workflow omitted the observed %s pull request %s#%d", state, repo, pull)
+					}
+					observed := read.PullRequests[index]
+					if observed.RepositoryID != repositoryID || observed.PullID != pullID ||
+						observed.Head != tc.pullHead || observed.Base != base || observed.State != state || observed.Merge != merge {
+						t.Fatalf("stored pull %s#%d = %+v, want %s at %s into %s with merge %q and IDs %d/%d",
+							repo, pull, observed, state, tc.pullHead, base, merge, repositoryID, pullID)
+					}
+				}
 				for _, got := range read.Attempts {
 					if got.ID != attempt {
 						continue
 					}
-					if got.Delivered != want || len(got.Launches) != 1 || got.Launches[0].Placement.Pull != 0 {
-						t.Fatalf("attempt %s has %+v, want delivered=%t and the original launch still unbound to a pull request", attempt, got, want)
+					if receipt.ID != "" {
+						saved := got.Report
+						if saved == nil || saved.ID != receipt.ID || saved.Status != receipt.Status ||
+							!saved.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) || saved.Commit != taskWorkflowHead ||
+							saved.PullRequest == nil || *saved.PullRequest != *receipt.PullRequest {
+							t.Fatalf("attempt %s at delivered=%t has report %+v, want the accepted receipt %+v", attempt, want, saved, receipt)
+						}
+					}
+					if got.Delivered != want {
+						t.Fatalf("attempt %s delivered = %t, want %t", attempt, got.Delivered, want)
+					}
+					launch := got.LatestLaunch()
+					if len(got.Launches) != 1 || launch.Number != 1 || launch.Session != worker.Token || launch.Placement == nil {
+						t.Fatalf("attempt %s has launches %+v, want the original launch for %s with a saved placement",
+							attempt, got.Launches, worker.Token)
+					}
+					place := *launch.Placement
+					if receipt.ID != "" && place.RepositoryID != receipt.PullRequest.RepositoryID {
+						t.Fatalf("the launch repository identity = %d, want %d from the accepted report",
+							place.RepositoryID, receipt.PullRequest.RepositoryID)
+					}
+					place.RepositoryID = 0
+					wantPlacement := report.Placement{Workspace: "issue", PlaceKey: rig.issue.Key, Repository: repo}
+					if place != wantPlacement {
+						t.Fatalf("attempt %s has placement %+v, want %+v apart from the learned repository ID",
+							attempt, launch.Placement, wantPlacement)
 					}
 					return
 				}
 				t.Fatalf("attempt %s absent from its issue workflow", attempt)
 			}
-			assertDelivery(false)
+			assertDelivery(false, "open", "")
 			read("merged")
-			assertDelivery(tc.delivered)
+			assertDelivery(tc.delivered, "merged", mergeCommit)
 		})
 	}
 }
