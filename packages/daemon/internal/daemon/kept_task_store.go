@@ -28,40 +28,45 @@ func owingWhatATaskLeaves(claims supervise.Store, st *store.Store, engine *workf
 }
 
 func (s keptTaskStore) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
+	return s.put(ctx, token, d,
+		func() error { return s.Store.PutDelivery(ctx, token, d) },
+		func(ctx context.Context, tx pgx.Tx) error { return s.st.PutDeliveryTx(ctx, tx, token, d) })
+}
+
+func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (over bool, err error) {
+	err = s.put(ctx, c.Token, d,
+		func() (err error) {
+			over, err = s.Store.PutClaimAndDelivery(ctx, c, d)
+			return err
+		},
+		func(ctx context.Context, tx pgx.Tx) (err error) {
+			over, err = s.st.PutClaimAndDeliveryTx(ctx, tx, c, d)
+			return err
+		})
+	return over, err
+}
+
+func (s keptTaskStore) put(ctx context.Context, token claim.Token, d supervise.Delivery, write func() error,
+	writeTx func(context.Context, pgx.Tx) error) error {
 	approval, err := unconfirmedApproval(token, d)
 	if err != nil {
 		return err
 	}
 	if approval.Approved == 0 {
-		return s.Store.PutDelivery(ctx, token, d)
+		return write()
 	}
 	return s.st.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.oweRetaken(ctx, tx, token, d, approval); err != nil {
+		tree, retaken, err := s.st.TreeOfRetaken(ctx, tx, token, d.ID)
+		if err != nil {
 			return err
 		}
-		return s.st.PutDeliveryTx(ctx, tx, token, d)
+		if retaken {
+			if err := s.engine.OweRetakenApproval(ctx, tx, tree, d.Generation, approval); err != nil {
+				return err
+			}
+		}
+		return writeTx(ctx, tx)
 	})
-}
-
-func (s keptTaskStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	approval, err := unconfirmedApproval(c.Token, d)
-	if err != nil {
-		return false, err
-	}
-	if approval.Approved == 0 {
-		return s.Store.PutClaimAndDelivery(ctx, c, d)
-	}
-	var over bool
-	if err := s.st.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.oweRetaken(ctx, tx, c.Token, d, approval); err != nil {
-			return err
-		}
-		over, err = s.st.PutClaimAndDeliveryTx(ctx, tx, c, d)
-		return err
-	}); err != nil {
-		return false, err
-	}
-	return over, nil
 }
 
 func (s keptTaskStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
@@ -80,14 +85,6 @@ func (s keptTaskStore) RetireDelivery(ctx context.Context, c supervise.Claim, de
 		return false, err
 	}
 	return over, nil
-}
-
-func (s keptTaskStore) oweRetaken(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, approval record.KeptApproval) error {
-	tree, retaken, err := s.st.TreeOfRetaken(ctx, tx, token, d.ID)
-	if err != nil || !retaken {
-		return err
-	}
-	return s.engine.OweRetakenApproval(ctx, tx, tree, d.Generation, approval)
 }
 
 func unconfirmedApproval(token claim.Token, d supervise.Delivery) (record.KeptApproval, error) {

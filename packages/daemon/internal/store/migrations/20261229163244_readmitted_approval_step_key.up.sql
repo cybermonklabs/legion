@@ -27,8 +27,9 @@
 --   have missed that catch-up, it can still be found so (its row is queued, or its key is kept, which is 7
 --   days for a key that names a creation time and has no end for one that names none), and no later admission
 --   has decided on the step.
--- - A queued or pending message names another step or another document than the root's row, at the same two
---   versions. The release before compares the versions alone, so it would settle the wrong approval.
+-- - A queued or pending message names another step or another document than an approval that is owed as the
+--   first case says, at the same two versions. The release before compares the versions alone, so it would
+--   settle the wrong approval, also where that one comes back only after the way back.
 -- A root that is done counts too, since it can be opened again.
 --
 -- Run it with every daemon of the database stopped.
@@ -39,7 +40,8 @@
 --   refused text;
 -- begin
 --   with told as (
---     select root.key as root, gone.part[4] as step, gone.part[1] as message
+--     select root.key as root, gone.part[4] as step, array_to_string(gone.part[9:], ' ') as artifact, gone.part[5] as versions,
+--       gone.part[1] as message
 --     from (select string_to_array(event_id, ' ') as part from processed_events where source = 'kept-forgotten') gone
 --     join issues root on root.key = gone.part[2]
 --     cross join lateral (select case when root.tree_generation > 0 then root.tree_generation else root.generation end as present,
@@ -57,20 +59,21 @@
 --           and case when decided.part[3] ~ '^[0-9]+$' then decided.part[3]::numeric > run.told
 --             and decided.part[3]::numeric <= run.present end)),
 --   owed as (
---     select issue as root, step, format('the approval of %s', step) as what from readmitted_approvals
---     union select root, step, format('the approval of %s that %s told', step, message) from told),
+--     select issue as root, step, artifact, format('%s/%s', approved_version, latest_version) as versions,
+--       format('the approval of %s', step) as what from readmitted_approvals
+--     union select root, step, artifact, versions, format('the approval of %s that %s told', step, message) from told),
 --   named as (
---     select holder.tree as root, format('the task %s', pending.delivery_id) as message, pending.kept_decisions as kept
---     from pending_task_deliveries pending join claims holder on holder.token = pending.claim_token
---     union all select issue, format('the outbox row %s', id), coalesce(payload->'kept', payload->'catch_up'->'kept') from outbox),
+--     select root, message, coalesce(nullif(kept->>'step', ''), 'spec') as step, coalesce(kept->>'artifact', '') as artifact,
+--       format('%s/%s', kept->>'approved', kept->>'latest') as versions
+--     from (select holder.tree as root, format('the task %s', pending.delivery_id) as message, pending.kept_decisions as kept
+--         from pending_task_deliveries pending join claims holder on holder.token = pending.claim_token
+--       union all select issue, format('the outbox row %s', id), coalesce(payload->'kept', payload->'catch_up'->'kept') from outbox) messages),
 --   lost as (
 --     select root, string_agg(what, ' and ' order by step, what) as what from owed group by root having count(distinct step) > 1
---     union all select kept.issue, format('the approval of %s of the document "%s", and %s names %s of the document "%s" at the same versions',
---       kept.step, kept.artifact, named.message, naming.step, naming.artifact)
---     from readmitted_approvals kept join named on named.root = kept.issue
---     cross join lateral (select coalesce(nullif(named.kept->>'step', ''), 'spec') as step, coalesce(named.kept->>'artifact', '') as artifact) naming
---     where named.kept->>'approved' = kept.approved_version::text and named.kept->>'latest' = kept.latest_version::text
---       and (naming.step, naming.artifact) <> (kept.step, kept.artifact))
+--     union all select owed.root, format('%s of the document "%s", and %s names %s of the document "%s" at the same versions',
+--       owed.what, owed.artifact, named.message, named.step, named.artifact)
+--     from owed join named on named.root = owed.root and named.versions = owed.versions
+--     where (named.step, named.artifact) <> (owed.step, owed.artifact))
 --   select string_agg(format('%s: %s', root, what), '; ' order by root, what) into refused from lost;
 --   if refused is not null then
 --     raise exception 'the release before keeps one approval for a root and tells two apart by their versions alone, so it could lose one of these: %. Keep this release running. The refusal ends once the messages are delivered and one step at most is owed to each root. A told step stays owed for 7 days after its message was sent. Where the key of that message names no creation time, it stays owed until a later admission of the root decides on the step', refused;
