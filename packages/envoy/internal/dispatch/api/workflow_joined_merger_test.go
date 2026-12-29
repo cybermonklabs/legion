@@ -1202,9 +1202,13 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				ci.webhook(repo, runnerHead, runnerCIJob, runnerCIRun+1, "completed", "failure", ciRunCompletedAt)
 				settle("publish the runner's required CI failure")
 				requireRunnerCI("no", "failure")
-				failures := f.workflow(t).CIFailures
+				failed := f.workflow(t)
+				failures := failed.CIFailures
 				if len(failures) != 1 || failures[0].Source != runnerWork.Run || failures[0].Head != runnerHead {
 					t.Fatalf("runner CI did not reopen the original component work: %+v", failures)
+				}
+				if slot := taskSlotIn(t, failed, "join"); slot.Ready {
+					t.Fatalf("join is ready before the failed runner has replacement work: %+v", slot)
 				}
 				fix := failures[0].Fix
 				worker := f.worker(t, "session-joined-runner-fix")
@@ -1254,6 +1258,24 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				if err != nil || !result.Read || result.AcceptancePassed || !slices.Equal(result.Failing, []string{"task_pull_request_binding"}) {
 					t.Fatalf("gate at the same forward merge with the newer runner omitted: %+v, err=%v, want task_pull_request_binding", result, err)
 				}
+
+				retrySlot := taskSlotIn(t, f.workflow(t), "join")
+				if !retrySlot.Ready || retrySlot.Key != source.TaskKey {
+					t.Fatalf("join %s did not become ready after runner replacement %s at %s: %+v", source.TaskKey, fixed.ID, replacement, retrySlot)
+				}
+				retryID := takeGeneratedRolesTask(t, f, retrySlot)
+				retry := taskAttemptIn(t, f.workflow(t), retryID)
+				if !retry.Current || retry.TaskKey != source.TaskKey || retry.Previous != join.Run || retry.Report != nil {
+					t.Fatalf("retaking join %s must issue a fresh current attempt after %s: %+v", source.TaskKey, join.Run, retry)
+				}
+				apiInput := workflowstore.AttemptInput{Attempt: apiWork.Run}
+				runnerInput := workflowstore.AttemptInput{Attempt: fixReceipt.Run}
+				if len(retry.Inputs) != 2 || !slices.Contains(retry.Inputs, apiInput) || !slices.Contains(retry.Inputs, runnerInput) {
+					t.Fatalf("join retry %s inputs = %+v, want only API attempt %s and replacement runner attempt %s at %s",
+						retry.ID, retry.Inputs, apiWork.Run, fixReceipt.Run, replacement)
+				}
+				t.Logf("join retry %s replaced %s and uses API attempt %s and replacement runner attempt %s at %s",
+					retry.ID, join.Run, apiWork.Run, fixReceipt.Run, replacement)
 				return
 			}
 
