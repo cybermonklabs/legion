@@ -1248,6 +1248,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   It proves something only to the relay that ran when the listener asked, on the same consumer (`session.ExpiryAnswer`).
   A relay that has started since does not know what the one before it was handed, and a consumer that was made again counts its deliveries from 1 again.
   There the answer proves nothing, the set stays open, and the next judgement asks anew.
+  At a stop no later judgement can ask, since the consumer goes with the session: where the relay ended or started again before the answer was read, that judgement is written and then made again (`sessionDelivery.keepSettledPosition`).
   A session can also answer a message while a judgement that counts it as waiting is being written: the listener looks once more after the write and takes such a message off the record (`sessionRelays.expiryJudged`).
 
 - **Why the position alone is no proof:** a consumer passes a message that expired unread without a trace.

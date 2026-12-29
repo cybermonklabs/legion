@@ -229,7 +229,7 @@ func (m *sessionRelays) expiryReadOf(sessionID string, look expiryLook) session.
 		break
 	}
 	if look.answer != nil {
-		read.Proof = look.answer.Prove(relay, young, old)
+		read.Proof, read.Relay = look.answer.Prove(relay, young, old), relay
 	}
 	return read
 }
