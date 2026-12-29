@@ -9,6 +9,7 @@ POOL_WSS_TESTS = [
 go_library(
     name = "launcher",
     srcs = [
+        "agentlogin.go",
         "agentrun.go",
         "claude.go",
         "gitlocks.go",
@@ -59,6 +60,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/volumestat",
@@ -124,6 +126,7 @@ go_test(
     name = "launcher_test",
     size = "medium",  # keep
     srcs = [
+        "agentlogin_test.go",
         "agentrun_test.go",
         "claude_opening_test.go",
         "claude_test.go",
@@ -246,6 +249,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/sessionproxy",
+        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stream/transport",
         "//packages/daemon/internal/testlog",
@@ -267,14 +271,12 @@ go_test(
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
-            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/daemon/internal/fault",
             "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
-            "//packages/daemon/internal/shim",
             "//packages/daemon/internal/vwsclient",
         ],
         "//conditions:default": [],

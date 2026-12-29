@@ -1,73 +1,491 @@
 package launcher
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
 
-func TestALauncherWithNoRunRefusesTheTwoRequestsOfTheDaemon(t *testing.T) {
-	t.Parallel()
-	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
-	enrolled := m.agentSecretsEnrollment(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
-	if enrolled.ID != "enr-1" || enrolled.OK || !strings.Contains(enrolled.Error, "no login") {
-		t.Errorf("the enrolment of a launcher with no run = %+v, want a refusal that says the run has no login of its own", enrolled)
-	}
-	token := m.agentSecretsToken(shimwire.AgentSecretsToken{ID: "tok-1", Generation: 9})
-	if token.ID != "tok-1" || token.OK || token.PodToken != "" || !strings.Contains(token.Error, "no login") {
-		t.Errorf("the token request of a launcher with no run = %+v, want a refusal with no token", token)
-	}
-	if malformed := m.agentSecretsToken(shimwire.AgentSecretsToken{Generation: 9}); malformed.OK || !strings.Contains(malformed.Error, "id") {
-		t.Errorf("a token request without an id = %+v, want a refusal that names the id", malformed)
-	}
+const loginThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
+
+const loginPodToken = "eyJhbGciOiJSUzI1NiJ9.e30.sig"
+
+const fakeAgentSecrets = `#!/bin/sh
+case "$1" in
+  keygen)
+    [ "$2" = "--out" ] || exit 64
+    umask 077; printf 'fake key\n' >"$3/key.pem"
+    printf '%s\n' "` + loginThumbprint + `"
+    [ -z "$LOGIN_TEST_KEYGEN_SLEEP" ] || sleep "$LOGIN_TEST_KEYGEN_SLEEP"
+    exit 0 ;;
+  renew)
+    shift; { printf 'renew %s\n' "$$"; printf '%s\0' "$@"; } >>"$AGENT_SECRETS_KEY_DIR/renew.log"
+    if [ -n "$LOGIN_TEST_RENEW_HOLDS" ]; then sleep 120 & fi
+    if [ -n "$LOGIN_TEST_RENEW_EXIT" ]; then exit "$LOGIN_TEST_RENEW_EXIT"; fi
+    exec sleep 300 ;;
+esac
+exit 65
+`
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
 }
 
-func TestAStartOfTodaysWayGetsNoLoginOfTheLaunchersOwn(t *testing.T) {
-	t.Parallel()
-	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
-	if login := NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/opt/legion/bin/legion", "worker-shim"}}); login != nil {
-		t.Fatalf("a start with a shim of its own got the login %+v, want none", login)
-	}
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
 }
 
-func TestARunOfAnAgentRefusesARequestOfAnotherGeneration(t *testing.T) {
-	t.Parallel()
-	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
-	login := NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/bin/sh"},
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+type execRoleCommands struct {
+	mu     sync.Mutex
+	argv   [][]string
+	beside int
+}
+
+func (c *execRoleCommands) ran(call int) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if call >= len(c.argv) {
+		return nil
+	}
+	return c.argv[call]
+}
+
+func (c *execRoleCommands) runs() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.argv)
+}
+
+func (c *execRoleCommands) besides() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.beside
+}
+
+func (c *execRoleCommands) Run(ctx context.Context, command roleCommand) error {
+	c.mu.Lock()
+	c.argv = append(c.argv, command.Argv)
+	c.mu.Unlock()
+	cmd := exec.CommandContext(ctx, command.Argv[0], command.Argv[1:]...)
+	cmd.Env, cmd.Stdout, cmd.Stderr = command.Env, command.Stdout, command.Stderr
+	cmd.WaitDelay = time.Second
+	return cmd.Run()
+}
+
+func (c *execRoleCommands) Beside(ctx context.Context, command roleCommand) error {
+	c.mu.Lock()
+	c.beside++
+	c.mu.Unlock()
+	return c.Run(ctx, command)
+}
+
+type loginRig struct {
+	login     *AgentLogin
+	keyDir    string
+	tokenFile string
+	binary    string
+	commands  *execRoleCommands
+	said      *syncBuffer
+	delays    chan time.Time
+	env       []string
+}
+
+func newLoginRig(t *testing.T, env ...string) *loginRig {
+	t.Helper()
+	fixed := t.TempDir()
+	keyDir := filepath.Join(fixed, RoleAgentSecretsDir)
+	tokenFile := filepath.Join(fixed, agentSecretsTokenDirName, AgentSecretsTokenFile)
+	for _, dir := range []string{keyDir, filepath.Dir(tokenFile)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(tokenFile, []byte(loginPodToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(fixed, agentSecretsBinary)
+	if err := execfile.Write(binary, []byte(fakeAgentSecrets), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	said := &syncBuffer{}
+	m := &manager{cfg: Config{roleFixedRoot: fixed, Stderr: said}, role: "tester", private: t.TempDir(),
+		stderr: said, requests: map[string]request{}}
+	rig := &loginRig{keyDir: keyDir, tokenFile: tokenFile, binary: binary, commands: &execRoleCommands{}, said: said,
+		delays: make(chan time.Time),
+		env:    append([]string{"PATH=" + fixed, "AGENT_SECRETS_KEY_DIR=" + keyDir, "AGENT_SECRETS_URL=http://broker.test"}, env...)}
+	rig.login = NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/bin/sh"}, Env: rig.env,
 		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester", Directory: "/workspace"}})
-	if login == nil {
+	if rig.login == nil {
 		t.Fatal("a start of the new way got no login")
 	}
-	m.child = &child{generation: 9, login: login}
+	rig.login.commands = rig.commands
+	rig.login.after = func(time.Duration) <-chan time.Time { return rig.delays }
+	m.child = &child{generation: 9, login: rig.login}
+	t.Cleanup(rig.login.Close)
+	return rig
+}
+
+func (r *loginRig) open(t *testing.T) {
+	t.Helper()
+	if _, err := r.login.Open(t.Context(), r.env); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+}
+
+func TestTheLoginOfARunCarriesTheKeyOfTheRoleAndThePodsToken(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	if hello := r.login.Identity(); hello != nil {
+		t.Fatalf("the login before the key = %+v, want none", hello)
+	}
+	r.open(t)
+	if argv := r.commands.ran(0); !slices.Equal(argv, []string{r.binary, "keygen", "--out", r.keyDir}) {
+		t.Errorf("the launcher ran %q, want agent-secrets keygen --out of the role's key directory", argv)
+	}
+	if _, err := os.Stat(filepath.Join(r.keyDir, "key.pem")); err != nil {
+		t.Errorf("keygen wrote no key before the program: %v", err)
+	}
+	hello := r.login.Identity()
+	if hello == nil || hello.Thumbprint != loginThumbprint || hello.PodToken != loginPodToken {
+		t.Fatalf("the child's state carries %+v, want the key's thumbprint and the pod's token", hello)
+	}
+	if err := os.WriteFile(r.tokenFile, []byte("head.body.renewed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if again := r.login.Identity(); again == nil || again.PodToken != "head.body.renewed" {
+		t.Errorf("the state after the pod's token was renewed carries %+v, want the token read anew", again)
+	}
+	if err := os.Remove(r.tokenFile); err != nil {
+		t.Fatal(err)
+	}
+	if gone := r.login.Identity(); gone == nil || gone.PodToken != "head.body.renewed" {
+		t.Errorf("the state while the token file is unreadable carries %+v, want the token last read", gone)
+	}
+}
+
+func TestTheProgramOfARunWhoseKeygenIsCutShortNeverStarts(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, "LOGIN_TEST_KEYGEN_SLEEP=30")
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		_, err := r.login.Open(ctx, r.env)
+		ended <- err
+	}()
+	for r.commands.runs() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	stop()
+	select {
+	case err := <-ended:
+		if err == nil || !strings.Contains(err.Error(), "keygen") {
+			t.Fatalf("Open while its keygen was cut short = %v, want an error that names keygen, so that the start is refused", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("Open did not return when its keygen was cut short")
+	}
+	if hello := r.login.Identity(); hello != nil {
+		t.Errorf("a cut-short keygen left the login %+v, want none", hello)
+	}
+}
+
+func TestTheEnrolmentIsWrittenWholeAndKeepsTheRenewerRunning(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	answer := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	if !answer.OK || answer.ID != "enr-1" || answer.Error != "" {
+		t.Fatalf("the enrolment answered %+v, want it taken", answer)
+	}
+	written := filepath.Join(r.keyDir, agentSecretsEnrollmentFile)
+	body, err := os.ReadFile(written)
+	if err != nil || string(body) != "pod-7\n" {
+		t.Fatalf("the enrolment file holds %q, %v, want the id and a newline", body, err)
+	}
+	info, err := os.Stat(written)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("the enrolment file is %v, %v, want mode 600", info.Mode(), err)
+	}
+	waitFor(t, "the renewer runs", func() bool { return r.commands.besides() == 1 })
+	again := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-2", EnrollmentID: "pod-7", Generation: 9})
+	if !again.OK || again.ID != "enr-2" {
+		t.Fatalf("the same enrolment a second time answered %+v, want it taken again", again)
+	}
+	if body, err := os.ReadFile(written); err != nil || string(body) != "pod-7\n" {
+		t.Fatalf("the enrolment file after the second enrolment holds %q, %v", body, err)
+	}
+	entries, err := os.ReadDir(r.keyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Errorf("the key directory holds %s, want no half-written enrolment", entry.Name())
+		}
+	}
+	if runs := r.commands.besides(); runs != 1 {
+		t.Errorf("the enrolment that came twice started %d renewers, want one", runs)
+	}
+}
+
+func TestTheRenewerStartsAgainUntilItIsRefusedForGood(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name       string
-		generation uint64
-	}{{"an older generation", 8}, {"a later generation", 10}, {"the generation of a shim", 0}} {
-		enrolled := m.agentSecretsEnrollment(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: tc.generation})
-		token := m.agentSecretsToken(shimwire.AgentSecretsToken{ID: "tok-1", Generation: tc.generation})
-		if enrolled.OK || !strings.Contains(enrolled.Error, "generation 9") || token.OK || !strings.Contains(token.Error, "generation 9") {
-			t.Errorf("%s: enrolment %+v and token %+v, want both refused by a launcher that names its running generation", tc.name, enrolled, token)
+		name  string
+		exit  string
+		again bool
+	}{
+		{"a renewer that failed", "1", true},
+		{"a renewer that was refused for good", "76", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newLoginRig(t, "LOGIN_TEST_RENEW_EXIT="+tc.exit)
+			r.open(t)
+			r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+			waitFor(t, "the first renewer ran", func() bool { return r.commands.besides() == 1 })
+			if !tc.again {
+				if got := r.said.String(); !strings.Contains(got, "permanently refused") {
+					t.Errorf("the launcher said %q, want a line that the renewer was permanently refused", got)
+				}
+				select {
+				case r.delays <- time.Now():
+					t.Fatal("the renewer of an enrolment refused for good waits to be started again")
+				case <-time.After(250 * time.Millisecond):
+				}
+				return
+			}
+			select {
+			case r.delays <- time.Now():
+			case <-time.After(30 * time.Second):
+				t.Fatal("the renewer did not wait before starting again")
+			}
+			waitFor(t, "the renewer started again", func() bool { return r.commands.besides() == 2 })
+		})
+	}
+}
+
+func TestTheRenewerEndsWithTheRunAlsoWhenAChildOfItHoldsOn(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t, "LOGIN_TEST_RENEW_HOLDS=1")
+	r.open(t)
+	r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	waitFor(t, "the renewer runs", func() bool { return r.commands.besides() == 1 })
+	closed := make(chan struct{})
+	go func() {
+		r.login.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close did not return while a child of the renewer held on")
+	}
+}
+
+func TestARequestOfAnotherGenerationChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	for _, generation := range []uint64{0, 8, 10} {
+		answer := r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: generation})
+		token := r.login.Token(shimwire.AgentSecretsToken{ID: "tok-1", Generation: generation})
+		if answer.OK || !strings.Contains(answer.Error, "generation 9") || token.OK || token.PodToken != "" {
+			t.Errorf("generation %d: the enrolment %+v and the token %+v, want both refused", generation, answer, token)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(r.keyDir, agentSecretsEnrollmentFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a request of another generation wrote the enrolment file: %v", err)
+	}
+	if runs := r.commands.besides(); runs != 0 {
+		t.Errorf("a request of another generation started %d renewers, want none", runs)
+	}
+}
+
+func TestNoSecretOfTheLoginIsWrittenWhereItCanBeRead(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9})
+	waitFor(t, "the renewer runs", func() bool { return r.commands.besides() == 1 })
+	r.login.Token(shimwire.AgentSecretsToken{ID: "tok-1", Generation: 9})
+	if said := r.said.String(); strings.Contains(said, loginPodToken) {
+		t.Errorf("the launcher's lines hold the pod's token: %q", said)
+	}
+	for call := range r.commands.runs() {
+		if argv := strings.Join(r.commands.ran(call), " "); strings.Contains(argv, loginPodToken) {
+			t.Errorf("a command line holds the pod's token: %q", argv)
+		}
+	}
+	state, err := json.Marshal(shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 9, PID: 42, AgentSecrets: r.login.Identity()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(state), loginPodToken) {
+		t.Fatalf("the state the daemon gets carries no pod token: %s", state)
+	}
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		if done() {
+			return
+		}
+	}
+	t.Fatalf("waited in vain: %s", what)
+}
+
+func TestTheKeyDirectoryOfARoleIsTheOneItsOwnNamespaceBinds(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, rolesDir, role, want string
+	}{
+		{"a pod of one role", "", "controller", filepath.Join(FixedRoot, RoleAgentSecretsDir)},
+		{"the controller of a pod of roles", "/var/run/legion/roles", "controller", "/var/run/legion/roles/controller/agent-secrets"},
+		{"a role of an issue pod", "/var/run/legion/roles", "tester", "/var/run/legion/roles/.broker-keys/tester"},
+	} {
+		if got := roleKeyDirOf(Config{RolesDir: tc.rolesDir}, tc.role); got != tc.want {
+			t.Errorf("%s: the launcher writes the enrolment in %s, want %s", tc.name, got, tc.want)
+		}
+	}
+	if want := FixedRoot + "/" + agentSecretsTokenDirName + "/" + AgentSecretsTokenFile; podTokenFileOf(Config{}) != want {
+		t.Errorf("the pod's token file is %s, want %s, which the container mounts", podTokenFileOf(Config{}), want)
+	}
+	if AgentSecretsTokenDir != FixedRoot+"/"+agentSecretsTokenDirName {
+		t.Errorf("the token directory %s is no longer %s under the fixed root", AgentSecretsTokenDir, agentSecretsTokenDirName)
+	}
+}
+
+func TestTheDaemonGetsTheSameBytesFromAShimAndFromTheLauncher(t *testing.T) {
+	t.Parallel()
+	r := newLoginRig(t)
+	r.open(t)
+	mine := map[string][]byte{}
+	for name, frame := range map[string]any{
+		"hello":      r.login.Identity(),
+		"enrollment": r.login.Enroll(shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7", Generation: 9}),
+		"token":      r.login.Token(shimwire.AgentSecretsToken{ID: "tok-1", Generation: 9}),
+	} {
+		line, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine[name] = line
+	}
+	for name, line := range shimLoginBytes(t, r.binary) {
+		if !bytes.Equal(mine[name], line) {
+			t.Errorf("%s: the launcher sends %s, the shim sends %s", name, mine[name], line)
 		}
 	}
 }
 
-func TestTheEnvironmentOfAProgramWhosePodHoldsNoProviderKeys(t *testing.T) {
-	t.Parallel()
-	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}}
-	login := NewAgentLogin(m, shimwire.LauncherStart{ID: "start-9", Generation: 9, Argv: []string{"/bin/sh"},
-		Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramClaudeCode, Role: "tester", RoleType: "tester", Directory: "/workspace"}})
-	defer login.Close()
-	env, err := login.Open(context.Background(), []string{"PATH=/bin", "HOME=/home/legion"})
+func shimLoginBytes(t *testing.T, binary string) map[string][]byte {
+	t.Helper()
+	dir := t.TempDir()
+	keyDir := filepath.Join(dir, "keys")
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.Mkdir(keyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tokenFile, []byte(loginPodToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := testtmp.Socket(t, "shim")
+	listener, err := net.Listen("unix", socket)
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatal(err)
 	}
-	if !slices.Equal(env, []string{"PATH=/bin", "HOME=/home/legion"}) {
-		t.Errorf("the program's environment = %q, want the order's own", env)
+	defer func() { _ = listener.Close() }()
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_, _ = shim.Run(ctx, shim.Config{
+			Network: "unix", Address: socket, BootToken: "boot",
+			Argv: []string{"/bin/sh", "-c", "exec sleep 120"},
+			Env: []string{"PATH=" + filepath.Dir(binary), "AGENT_SECRETS_KEY_DIR=" + keyDir,
+				"AGENT_SECRETS_URL=http://broker.test", "LOGIN_TEST_RENEW_EXIT=76"},
+			AgentSecrets: &shim.AgentSecrets{KeyDir: keyDir, TokenFile: tokenFile, Binary: binary},
+		})
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if hello := login.Identity(); hello != nil {
-		t.Errorf("the login of an unenrolled pod = %+v, want none in the child's state", hello)
+	defer func() { _ = conn.Close() }()
+	reader, writer := shimwire.NewReader(conn), shimwire.NewWriter(conn)
+	next := func(want string) shimwire.Frame {
+		t.Helper()
+		for range 64 {
+			frame, err := readFrame(reader)
+			if err != nil {
+				t.Fatalf("read a %s from the shim: %v", want, err)
+			}
+			if frame.FrameType() == want {
+				return frame
+			}
+		}
+		t.Fatalf("the shim sent no %s", want)
+		return nil
 	}
+	hello, ok := next(shimwire.TypeHello2).(shimwire.Hello2)
+	if !ok || hello.AgentSecrets == nil {
+		t.Fatalf("the shim's hello carries no login: %#v", hello)
+	}
+	lines := map[string][]byte{}
+	for name, frame := range map[string]any{"hello": hello.AgentSecrets} {
+		line, err := json.Marshal(frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines[name] = line
+	}
+	if err := writer.WriteFrame(shimwire.HelloAck{}); err != nil {
+		t.Fatal(err)
+	}
+	for name, request := range map[string]shimwire.Frame{
+		"enrollment": shimwire.AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"},
+		"token":      shimwire.AgentSecretsToken{ID: "tok-1"},
+	} {
+		if err := writer.WriteFrame(request); err != nil {
+			t.Fatal(err)
+		}
+		answer := next(request.FrameType() + "-result")
+		line, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines[name] = line
+	}
+	return lines
 }
