@@ -290,7 +290,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	}
 }
 
-func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
+func TestAVersionCanMoveTheMergeAwayFromARunningOrHeldTask(t *testing.T) {
 	t.Parallel()
 	blocks := []plan.Task{keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "c", "", []string{"implementer:c"}, "a"),
 		keyed(t, "d", "", []string{"implementer:di", "tester:d"}, "c")}
@@ -308,19 +308,17 @@ func TestAVersionThatMovesTheMergeAwayFromARunningTaskIsRefused(t *testing.T) {
 					return recordtest.SeedHeldTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "c"), "")
 				})
 			}
-			before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 
 			result := applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, blocks...))
 
-			want := intake.PlanRefused([]plan.Refusal{{Task: "c", Reason: "task c is running and is the task that merges, and this version makes task d need it, " +
-				"which moves the merge away from it."}})
-			if !reflect.DeepEqual(result.Refusal, want) {
-				t.Fatalf("the version that adds d, needing the running c, = %+v, want refused with the one reason of c, %+v", result.Refusal, want)
+			mustTake(t, "version with a new successor", result)
+			after := planStandingOf(t, pool, engine, root.Key, root.Generation)
+			if after.plan.Version.Version != 2 || after.plan.TaskMerges("c") || !after.plan.TaskMerges("d") {
+				t.Fatalf("plan %d merges %v; want version 2 merging only d", after.plan.Version.Version, after.plan.MergingTasks())
 			}
-			if after := planStandingOf(t, pool, engine, root.Key, root.Generation); !reflect.DeepEqual(after.plan, before.plan) ||
-				!slices.Equal(after.versions, before.versions) || after.outbox != before.outbox {
-				t.Fatalf("the refused version left the plan %+v (versions %v, %d outbox rows), want it as it stood: %+v (versions %v, %d outbox rows)",
-					after.plan, after.versions, after.outbox, before.plan, before.versions, before.outbox)
+			task, _ := after.plan.TaskOf("c")
+			if task.Place != stepPlace(1) || !task.State.RunningOrHeld() {
+				t.Fatalf("amendment moved c away from its existing attempt: %+v", task)
 			}
 		})
 	}
@@ -383,7 +381,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	}
 }
 
-func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
+func TestAVersionThatAddsAnUnpreparedSuccessorLeavesTheExistingRetro(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
@@ -393,8 +391,8 @@ func TestAVersionThatNeedsTheMergingTaskAtItsRetroIsRefused(t *testing.T) {
 	result := applyFacts(t, pool, engine)("new-dependent", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "c", "Do c.", []string{"implementer:c"}),
 		keyed(t, "d", "", []string{"tester:d"}, "c")))
-	if result.Refusal == nil || !strings.Contains(result.Refusal.Message, "task c") || !strings.Contains(result.Refusal.Message, "task d") {
-		t.Fatalf("the version returned %+v, want a refusal naming c and d", result.Refusal)
+	if result.Refusal == nil || !slices.ContainsFunc(result.Refusal.Reasons, func(reason plan.Refusal) bool { return reason.Task == "d" }) {
+		t.Fatalf("the version returned %+v, want d refused because it cannot prepare its own pull request", result.Refusal)
 	}
 	if _, ok := tasksOf(t, pool, engine, root.Key)["d"]; ok {
 		t.Fatal("refused plan added task d")
