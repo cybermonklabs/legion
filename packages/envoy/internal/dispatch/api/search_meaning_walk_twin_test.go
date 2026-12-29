@@ -89,7 +89,7 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
 	options.embedder, options.tracer = walkTwinEmbedder{}, tracer
-	options.meaningVectors = NewMeaningVectorResidency()
+	options.meaningVectorArms = true
 	options.meaningVectorExactWindows = 1
 	return options
 }

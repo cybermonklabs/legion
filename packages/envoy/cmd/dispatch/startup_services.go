@@ -169,8 +169,8 @@ func (startup *startupState) configureRuntime() {
 		AnswersLatency: answersLatency,
 		GitHubFacts:    githubfacts.Store{DB: database.Pool},
 	}
-	built.MeaningVectors = api.NewMeaningVectorResidency()
-	api.RegisterMeaningGraphMisses(met, built.MeaningVectors)
+	startup.meaningVectorResidency = api.NewMeaningVectorResidency()
+	api.RegisterMeaningGraphMisses(met, startup.meaningVectorResidency)
 	if keepWarm != nil {
 		built.EmbedKeepWarmInterval, built.EmbedKeepWarmIdentity = boot.Embedder.KeepWarmInterval, keepWarm.Identity()
 	}
