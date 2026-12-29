@@ -715,13 +715,16 @@ describe("the merge facts step, through a recording store", () => {
       )
     );
     using db = model(scope);
-    const { pulls, commits } = await refreshed(db, store, { scope });
+    const delivered = await refreshed(db, store, { scope });
+    const { pulls, commits, reason } = delivered;
+    expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });
+    expect(reason).toEqual(expect.any(String));
     const expectedPaths = [
       { path: "refused/Proof.lean", reason: "Archive unavailable" },
       { path: "shared/Proof.lean", reason: null },
       { path: "src/Invariant.lean", reason: null },
-      { path: "src/OnlyDefinitions.lean", reason: "file listing refused" },
-      { path: "src/Unverified/Proof.lean", reason: "file evidence missing" },
+      { path: "src/OnlyDefinitions.lean", reason: null },
+      { path: "src/Unverified/Proof.lean", reason: null },
       { path: "unexplained/Proof.lean", reason: "the merge facts give no reason for this file" },
       { path: "with-reason/Proof.lean", reason: "permission denied" },
       { path: "\uFF21/Proof.lean", reason: null },
@@ -745,6 +748,150 @@ describe("the merge facts step, through a recording store", () => {
         },
       ],
     });
+  });
+
+  test.each([
+    { change: "registration", reverse: false },
+    { change: "registration", reverse: true },
+    { change: "repository", reverse: false },
+    { change: "repository", reverse: true },
+  ])(
+    "counts declared proofs across a $change change, reverse: $reverse",
+    async ({ change, reverse }) => {
+      const rowsOf = (repo: string, registrationVersion: string, path: string, name: string) => {
+        const segment = { repo, registrationVersion };
+        const evidence = {
+          ...segment,
+          evidence: "declarations_complete",
+          files: [
+            {
+              ...proofDrop[0],
+              old_path: path,
+              new_path: path,
+              declarations: [
+                { side: "before", kind: "theorem", name, count: 1 },
+                { side: "after", kind: "theorem", name, count: 0 },
+              ],
+            },
+          ],
+        };
+        return [
+          coverage(segment),
+          mergeRow("declared-merge", 31, "2026-12-25 10:00:00.000", evidence),
+          { ...commitRow("declared-push", "direct", "2026-12-25 12:00:00.000"), ...evidence },
+        ];
+      };
+      const changesRepository = change === "repository";
+      const selected = changesRepository ? "example/archive" : "example/current";
+      const rows = [
+        ...rowsOf("example/current", "3", "Sample/Read.lean", "Sample.read"),
+        ...rowsOf(selected, changesRepository ? "3" : "4", "Sample/Write.lean", "Sample.write"),
+      ];
+      const { store } = answering({ [experiment]: reverse ? rows.toReversed() : rows });
+      using db = model();
+      const { merges, proofs, proofChanges, unknown, pulls, commits } = await refreshed(db, store);
+      const changedPaths = [
+        { path: "Sample/Read.lean", reason: null },
+        { path: "Sample/Write.lean", reason: null },
+      ];
+      expect({ merges, proofs, proofChanges, unknown, pulls, commits }).toMatchObject({
+        merges: 1,
+        proofs: 1,
+        proofChanges: 0,
+        unknown: 0,
+        pulls: [{ sha: "declared-merge", repo: selected, kind: "proof", changedPaths }],
+        commits: [{ sha: "declared-push", repo: selected, kind: "proof", changedPaths }],
+      });
+    }
+  );
+
+  test.each([
+    { times: ["2026-12-25 12:00:00.000", null], at: "2026-12-25T12:00:00.000Z" },
+    { times: [null, "2026-12-25 12:00:00.000"], at: "2026-12-25T12:00:00.000Z" },
+    { times: [null, null], at: null },
+    { times: ["2026-12-25 12:00:00.000", "2026-12-25 13:00:00.000"], at: null },
+    {
+      times: ["2026-12-25 12:00:00.000", "2026-12-25 13:00:00.000", "2026-12-25 12:00:00.000"],
+      registrations: ["3", "3", "4"],
+      at: null,
+    },
+    {
+      times: ["2026-12-25 12:00:00.000", "2026-12-25 13:00:00.000", "2026-12-25 12:00:00.000"],
+      registrations: ["3", "3", "4"],
+      at: null,
+      saved: true,
+    },
+  ])(
+    "lists a declaration-era push at its single known time $times, saved: $saved",
+    async ({ times, registrations = times.map((_, index) => String(index + 3)), at, saved }) => {
+      const path = "Sample/Read.lean";
+      const rows = [
+        ...Array.from(new Set(registrations), (registrationVersion) =>
+          coverage({ registrationVersion })
+        ),
+        ...times.map((time, index) => ({
+          ...commitRow("declared-push", "direct", time),
+          registrationVersion: registrations[index],
+          evidence: "declarations_complete",
+          files: [
+            {
+              ...proofDrop[0],
+              old_path: path,
+              new_path: path,
+              declarations: [
+                { side: "before", kind: "theorem", name: "Sample.read", count: 1 },
+                { side: "after", kind: "theorem", name: "Sample.read", count: 0 },
+              ],
+            },
+          ],
+        })),
+      ];
+      using db = model();
+      await refreshed(db, answering({ [experiment]: rows }).store);
+      if (saved)
+        db.run(
+          "UPDATE experiment_merge_facts SET declaration_kind = NULL, declaration_gap = NULL, conflicting_commit_times = NULL"
+        );
+      const { delivered } = readMerges(db, [experiment], from, to, "g1", project);
+      expect(counts(delivered)).toEqual({ merges: 0, proofs: 0, unknown: 0 });
+      expect(delivered.commits).toMatchObject(
+        at === null
+          ? []
+          : [
+              {
+                sha: "declared-push",
+                kind: "proof",
+                committedAt: at,
+                changedPaths: [{ path, reason: null }],
+              },
+            ]
+      );
+    }
+  );
+
+  test("a declaration without a placeholder count leaves a merge unknown", async () => {
+    const { store } = answering({
+      [experiment]: [
+        coverage(),
+        mergeRow("missing-count", 31, "2026-12-25 10:00:00.000", {
+          evidence: "declarations_complete",
+          files: [
+            {
+              ...proofDrop[0],
+              declarations: [
+                { side: "before", kind: "theorem", name: "Sample.read", count: 1 },
+                { side: "after", kind: "theorem", name: "Sample.read" },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    using db = model();
+    await refreshed(db, store);
+    const { delivered, gaps } = readMerges(db, [experiment], from, to, "g1", project);
+    expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });
+    expect(gaps.count).toBe(1);
   });
 
   test("two experiments of one scope sharing a repository and a pull request count it once", async () => {
@@ -998,12 +1145,46 @@ describe("the merge facts step, through a recording store", () => {
     expect(delivered.pulls.map((pull) => pull.kind)).toEqual(["proof"]);
   });
 
-  test.each(["definitions first", "theorem first"] as const)(
-    "keeps proof paths from equivalent rows in one segment, %s",
-    async (order) => {
+  test.each([false, true])(
+    "contradictory declarations in one segment leave the revision unknown, reverse: %s",
+    async (reverse) => {
+      const evidence = (name: string) => ({
+        evidence: "declarations_complete",
+        files: [
+          {
+            ...proofDrop[0],
+            declarations: [
+              { side: "before", kind: "theorem", name, count: 1 },
+              { side: "after", kind: "theorem", name, count: 0 },
+            ],
+          },
+        ],
+      });
+      const first = evidence("Sample.read");
+      const second = evidence("Sample.write");
+      const { store } = answering({
+        [experiment]: [
+          coverage(),
+          ...(reverse ? [second, first] : [first, second]).flatMap((revision) => [
+            mergeRow("m1", 7, "2026-12-25 10:00:00.000", revision),
+            { ...commitRow("p1", "direct", "2026-12-25 12:00:00.000"), ...revision },
+          ]),
+        ],
+      });
+      using db = model();
+      const delivered = await refreshed(db, store);
+      expect(counts(delivered)).toEqual({ merges: 1, proofs: null, unknown: 1 });
+      expect(delivered.pulls).toMatchObject([{ kind: "unknown", changedPaths: null }]);
+      expect(delivered.commits).toMatchObject([{ kind: "unknown", changedPaths: null }]);
+    }
+  );
+
+  test.each([false, true])(
+    "keeps proof paths from equivalent rows in one segment, reverse: %s",
+    async (reverse) => {
       const path = "src/Repeated/Proof.lean";
       const unread = "src/Repeated/Unavailable.lean";
-      const evidence = (kind: string) => ({
+      const evidence = (reason: string) => ({
         evidence: "declarations_complete",
         files: [
           {
@@ -1012,7 +1193,7 @@ describe("the merge facts step, through a recording store", () => {
             new_path: path,
             before_count: 0,
             after_count: 0,
-            declarations: [{ side: "after", kind, name: "sampleDeclaration", count: 0 }],
+            declarations: [{ side: "after", kind: "theorem", name: "sampleDeclaration", count: 0 }],
           },
           {
             ...proofDrop[0],
@@ -1021,15 +1202,15 @@ describe("the merge facts step, through a recording store", () => {
             before_count: null,
             after_count: null,
             complete: 0,
-            reason: kind === "def" ? "working tree unavailable" : "file read refused",
+            reason,
           },
         ],
       });
-      const rows = [evidence("def"), evidence("theorem")];
+      const rows = [evidence("working tree unavailable"), evidence("file read refused")];
       const { store } = answering({
         [experiment]: [
           coverage(),
-          ...(order === "definitions first" ? rows : rows.toReversed()).flatMap((row) => [
+          ...(reverse ? rows.toReversed() : rows).flatMap((row) => [
             mergeRow("repeated-merge", 7, "2026-12-25 10:00:00.000", row),
             { ...commitRow("repeated-push", "direct", "2026-12-25 12:00:00.000"), ...row },
           ]),
@@ -1549,7 +1730,8 @@ describe("a read model at experiment.010", () => {
     const { db } = openModel(
       ":memory:",
       migrations.filter(
-        ({ id }) => !["experiment.008", "experiment.011", "experiment.015"].includes(id)
+        ({ id }) =>
+          !["experiment.008", "experiment.011", "experiment.015", "experiment.016"].includes(id)
       )
     );
     model([experiment], db);

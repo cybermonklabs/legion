@@ -283,7 +283,7 @@ export const experimentSchema = z.strictObject({
         kind: z.enum(mergeKinds),
         /**
          * Unread paths and paths with a complete read that found a proof declaration. Earlier
-         * facts identify proof files by path. A complete proof file read gives a null reason.
+         * facts identify proof files by path. Any complete read of a listed path gives a null reason.
          * Otherwise the path uses the smallest nonempty provider reason in UTF-8 byte order or
          * `the merge facts give no reason for this file`. The list is null without paths.
          */
@@ -291,10 +291,9 @@ export const experimentSchema = z.strictObject({
       })
     ),
     /**
-     * Changes outside a pull request: the commits of the window that the facts confirm as direct
-     * pushes and that touch a proof file, by commit time, each with its kind by the same rule. A
-     * confirmed direct push with no single commit time is listed too, with `committedAt` null. A
-     * direct push is not a merge: it is in no count, day or per-proof figure.
+     * Changes outside a pull request: confirmed direct pushes in the window that change or may
+     * change a proof, by commit time, each with its kind by the same rule. Earlier facts can list
+     * direct pushes with `committedAt` null. Direct pushes add nothing to the merge counts.
      */
     commits: z.array(
       z.strictObject({

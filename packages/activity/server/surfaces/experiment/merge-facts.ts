@@ -3,6 +3,12 @@ import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
 import { experimentIdOf, mergeFactsSurface } from "./merges";
+import {
+  classifyDeclarations,
+  type DeclarationVerdict,
+  isDeclarationEvidence,
+  isProofDeclaration,
+} from "./proof-declarations";
 import { scopedHourPieces } from "./scoped-hours";
 
 /**
@@ -134,6 +140,15 @@ export const mergeFactsMigrations: readonly Migration[] = [
         CHECK (has_proof_declaration IN (0, 1));
     `,
   },
+  {
+    id: "experiment.016",
+    sql: `
+      ALTER TABLE experiment_merge_facts ADD COLUMN declaration_kind TEXT;
+      ALTER TABLE experiment_merge_facts ADD COLUMN declaration_gap TEXT;
+      ALTER TABLE experiment_merge_facts ADD COLUMN conflicting_commit_times INTEGER
+        CHECK (conflicting_commit_times IN (0, 1));
+    `,
+  },
 ];
 
 /**
@@ -174,23 +189,18 @@ const instant = z.union([
     .pipe(z.int()),
 ]);
 const text = z.string().nullable().optional();
-const proofDeclarationKinds: Readonly<Record<string, true>> = {
-  theorem: true,
-  lemma: true,
-  Theorem: true,
-  Lemma: true,
-  Fact: true,
-  Remark: true,
-  Corollary: true,
-  Proposition: true,
-  Property: true,
-};
-const declarationKind = z
-  .union([
-    z.object({ kind: z.string() }),
-    z.tuple([z.string(), z.string(), z.string().nullable(), whole]),
-  ])
-  .transform((declaration) => (Array.isArray(declaration) ? declaration[1] : declaration.kind));
+const declarationCount = whole.pipe(z.int().nonnegative());
+const declaration = z.union([
+  z.object({
+    side: z.string().default(""),
+    kind: z.string(),
+    name: z.string().nullable().default(null),
+    count: declarationCount.nullable().default(null),
+  }),
+  z
+    .tuple([z.string(), z.string(), z.string().nullable(), declarationCount])
+    .transform(([side, kind, name, count]) => ({ side, kind, name, count })),
+]);
 
 const factRow = z.object({
   kind: z.enum(["coverage", "merge", "commit"]),
@@ -229,13 +239,12 @@ const factRow = z.object({
           before_count: whole.pipe(z.int().nonnegative()).nullable(),
           after_count: whole.pipe(z.int().nonnegative()).nullable(),
           complete: whole.pipe(z.union([z.literal(0), z.literal(1)])),
-          declarations: z.array(declarationKind).nullish(),
+          declarations: z.array(declaration).nullish(),
           reason: z.string().optional(),
         })
-        .transform(({ declarations, ...file }) => ({
+        .transform((file) => ({
           ...file,
-          hasProofDeclaration:
-            declarations?.some((kind) => Object.hasOwn(proofDeclarationKinds, kind)) ?? false,
+          hasProofDeclaration: file.declarations?.some(isProofDeclaration) ?? false,
         }))
     )
     .nullable()
@@ -267,7 +276,9 @@ interface Fact {
   attribution: Attribution | null;
   prState: string | null;
   committedAt: number | null;
+  conflictingCommitTimes: boolean;
   evidence: string;
+  declarationVerdict: DeclarationVerdict | null;
   files: NonNullable<FactRow["files"]>;
 }
 
@@ -292,19 +303,34 @@ const byCommit = (rows: readonly FactRow[]) => {
   return [...commits.values()] as [FactRow, ...FactRow[]][];
 };
 
-function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
-  const sorted = (row: FactRow) =>
-    JSON.stringify(
+function evidenceOf(
+  group: readonly [FactRow, ...FactRow[]]
+): Pick<Fact, "evidence" | "files" | "declarationVerdict"> {
+  const sorted = (row: FactRow) => {
+    const declared = isDeclarationEvidence(row.evidence ?? "");
+    return JSON.stringify(
       (row.files ?? [])
-        .map(({ reason: _reason, hasProofDeclaration: _hasProofDeclaration, ...file }) => file)
-        .sort((a, b) =>
-          `${a.old_path}\u0000${a.new_path}`.localeCompare(`${b.old_path}\u0000${b.new_path}`)
+        .map(({ reason: _reason, hasProofDeclaration: _hasProof, declarations, ...file }) =>
+          JSON.stringify(declared ? { ...file, declarations: declarations ?? null } : file)
         )
+        .sort()
     );
-  const [first] = group;
-  return group.every((row) => row.evidence === first.evidence && sorted(row) === sorted(first))
-    ? { evidence: first.evidence ?? "", files: group.flatMap((row) => row.files ?? []) }
-    : { evidence: "disagree", files: [] };
+  };
+  const [first, ...rest] = group;
+  const evidence = first.evidence ?? "";
+  const fileEvidence = sorted(first);
+  if (!rest.every((row) => row.evidence === first.evidence && sorted(row) === fileEvidence)) {
+    const declared = group.some((row) => isDeclarationEvidence(row.evidence ?? ""));
+    return {
+      evidence: "disagree",
+      files: [],
+      declarationVerdict: declared ? { kind: "unknown", gap: "fit" } : null,
+    };
+  }
+  const declarationVerdict = isDeclarationEvidence(evidence)
+    ? classifyDeclarations(evidence, first.files ?? [])
+    : null;
+  return { evidence, files: group.flatMap((row) => row.files ?? []), declarationVerdict };
 }
 
 function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
@@ -321,6 +347,7 @@ function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
       candidateNumbers: [...pulls].filter((pull) => pull !== null),
       prState: null,
       committedAt: null,
+      conflictingCommitTimes: false,
       ...evidenceOf(group),
     };
     if (number === null || (mergedAt === null && times.size === 0))
@@ -346,6 +373,7 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
       attribution: null,
       prState: group.find((fact) => fact.prState !== "direct")?.prState ?? "direct",
       committedAt: times.size === 1 ? ([...times][0] ?? null) : null,
+      conflictingCommitTimes: times.size > 1,
       ...evidenceOf(group),
     };
   });
@@ -429,8 +457,9 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
   const fact = db.query(
     `INSERT INTO experiment_merge_facts
        (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers,
+        declaration_kind, declaration_gap, conflicting_commit_times)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const file = db.query(
     `INSERT INTO experiment_merge_files
@@ -481,7 +510,10 @@ function writeAnswers(db: Database, project: string, answers: readonly Answer[])
         each.prState,
         each.committedAt,
         each.evidence,
-        each.candidateNumbers === null ? null : JSON.stringify(each.candidateNumbers)
+        each.candidateNumbers === null ? null : JSON.stringify(each.candidateNumbers),
+        each.declarationVerdict?.kind ?? null,
+        each.declarationVerdict?.gap ?? null,
+        each.conflictingCommitTimes ? 1 : 0
       );
       for (const entry of each.files)
         file.run(
