@@ -180,3 +180,33 @@ run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after replay-mix --rollout-at on an image-migrated copy exited $RC: $(cat "$tmp/out")"
 pass "on an image-migrated copy, whose mark before a server starts is a kubectl exec -i that reads its input to the end, replay-mix --rollout-at leaves the --kill-at after it to fire"
 }
+
+dump_events() {
+  awk -v b="$1" -v m="$serving_mark" 'NR <= b { next } /run -source mix/ { exit } index($0, m) { print "mark" }
+    /copy -check-visibility / { print "visibility" (/ -image-migrated / ? "(image)" : "(plain)") }
+    match($0, /scale deployment dispatch(-[0-9a-f]+)? --replicas [0-9]+/) { print substr($0, RSTART + 17, RLENGTH - 17) }' "$fake/kubectl.log" | paste -sd, -
+}
+
+part_fleet_dump_marked() {
+
+local sha_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sha_b=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb own first second record
+export FAKE_MIGRATE=carries
+replay_mix_setup "$tmp/root-fleet-dump-marked"
+jq '.restore.dump_prefix = "dumps/x" | .image_migrations = {dispatch: {host: (.cloudsql.host // "incluster"), port: (.cloudsql.port // "5432"),
+  image: .images.dispatch, job: {name: "migrate-dispatch", completed_at: "2026-12-29T00:00:00Z"}}}' "$run_dir/state.json" >"$run_dir/state.new" && mv -- "$run_dir/state.new" "$run_dir/state.json"
+own=$(jq -r .images.dispatch "$run_dir/state.json")
+run_cluster replay-mix --namespace "$ns" d1 --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$sha_a:1,$sha_b:2"
+((RC == 0)) || fail "replay-mix --fleet on a restored dump's copy exited $RC: $(cat "$tmp/out")"
+first=$(dump_events "$base")
+record=$(jq -r '.image_migrations.dispatch.image' "$run_dir/state.json")
+base=$(wc -l <"$fake/kubectl.log")
+run_cluster replay-mix --namespace "$ns" d2 --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --fleet "$sha_b:2,$sha_a:1"
+((RC == 0)) || fail "a second replay-mix --fleet on a restored dump's copy exited $RC: $(cat "$tmp/out")"
+second=$(dump_events "$base")
+: >"$tmp/out"
+[[ $first == *"--replicas 0,mark,dispatch-aaaaaaaaaaaa --replicas 1,mark,dispatch-bbbbbbbbbbbb --replicas 2" && $record = "$own" ]] ||
+  fail "a build starts with no check. first: $first; second: $second; the record names $([ "$record" = "$own" ] && echo "the run's own image" || echo "$record, not the run's $own")"
+pass "each build is checked"
+}
