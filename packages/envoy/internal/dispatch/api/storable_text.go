@@ -44,6 +44,9 @@ func unstorableTextReader(field string, value interface {
 		}
 		switch {
 		case char == 0:
+			if err := value.UnreadRune(); err == nil {
+				_, _ = value.ReadByte()
+			}
 			return errorf(apicode.NULCharacter,
 				"%s holds a NUL character (U+0000) at character %d, which Dispatch cannot store", field, units+1), nil
 		case char == utf8.RuneError && width == 1:
