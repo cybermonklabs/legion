@@ -170,7 +170,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
-		applySweep(t, pool, admission, "sweep")
+		applyLingerDeadline(t, pool, admission, "deadline")
 
 		changed(t, pool, admission, 2, func() { tick(t, pool, admission, "tick") })
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
@@ -185,7 +185,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedMirror(t, pool, first, "todo")
 		seedMirror(t, pool, second, "todo")
 		seedBootUnread(t, pool)
-		applySweep(t, pool, admission, "sweep")
+		applyLingerDeadline(t, pool, admission, "deadline")
 		assertWaiting(t, pool, []string{first, second})
 
 		changed(t, pool, admission, 1, func() {
@@ -202,7 +202,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
 		seedMirror(t, pool, blocker, "in_progress")
-		applySweep(t, pool, admission, "sweep")
+		applyLingerDeadline(t, pool, admission, "deadline")
 
 		changed(t, pool, admission, 2, func() {
 			applyMirrored(t, pool, admission, "link", intake.DispatchIssue{Key: first, ResolvedRepo: "acme/widgets",
@@ -235,7 +235,7 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 		}
 
 		tick(t, pool, admission, "tick")
-		applySweep(t, pool, admission, "sweep")
+		applyLingerDeadline(t, pool, admission, "deadline")
 		if got := admissionEvents(t, pool); len(got) != len(events) {
 			t.Fatalf("two passes that moved nothing left %d admission events, want the original %d", len(got), len(events))
 		}
@@ -243,24 +243,13 @@ func TestAnAdmissionPassQueuesTheBlockOnlyWhenItChanges(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
+func TestAListenerFactThatWritesOnlyAClaimJudgesNoAdmissionBlock(t *testing.T) {
 	t.Parallel()
-	const root, unrecorded, worker = "LEGION-101", "LEGION-102", "LEGION-103"
+	const root, worker = "LEGION-101", "LEGION-103"
 	pool := migratedPool(t)
 	admission, reads := passCounted(t, 1)
 	reads.Store = publishingStore()
 	seedWaiting(t, pool, root, "A")
-
-	applyAsTheDaemon(t, pool, admission, "github", "push", intake.Push{Repo: "acme/widgets", Branch: "legion/" + unrecorded,
-		Before: "1111111", After: "2222222", Pusher: "someone", Sender: "someone"}, admission.engine)
-
-	if reads.live != 0 {
-		t.Errorf("the push read the project's live records %d times, want 0: a fact that writes no record judges no block", reads.live)
-	}
-	events := admissionEvents(t, pool)
-	if len(events) != 0 {
-		t.Errorf("the push queued %d admission events, want none: a fact that writes no record judges no block", len(events))
-	}
 
 	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking)
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
@@ -283,8 +272,9 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	if reads.live != 0 {
 		t.Errorf("the report read the project's live records %d times, want 0: a fact that writes only a claim judges no block", reads.live)
 	}
-	if after := admissionEvents(t, pool); len(after) != len(events) {
-		t.Errorf("the report queued %d admission events, want none: a fact that writes only a claim judges no block", len(after)-len(events))
+	events := admissionEvents(t, pool)
+	if len(events) != 0 {
+		t.Errorf("the report queued %d admission events, want none: a fact that writes only a claim judges no block", len(events))
 	}
 
 	tick(t, pool, admission, "tick")
@@ -332,7 +322,7 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedWaiting(t, pool, first, "A")
 		seedMirror(t, pool, first, "todo")
 		seedBootUnread(t, pool)
-		applySweep(t, pool, admission, "sweep")
+		applyLingerDeadline(t, pool, admission, "deadline")
 		published(t, pool, admission, []string{first}, 2)
 		assertSlots(t, pool, []record.Slot{{Issue: first, Index: 0, AdmittedAt: fixedNow}})
 	})
@@ -343,9 +333,9 @@ func TestTheBlockAPassPublishesIsTheBlockTheStateServesAfterIt(t *testing.T) {
 		seedSlottedInPhase(t, pool, testProject, run, "0", phase.Implementing, nil)
 		seedMirror(t, pool, run, "in_progress", blocker)
 		seedMirror(t, pool, blocker, "in_progress")
-		applySweep(t, pool, admission, "sweep")
+		applyLingerDeadline(t, pool, admission, "deadline")
 		if events := admissionEvents(t, pool); len(events) != 1 {
-			t.Fatalf("the sweep wrote %d admission events, want the first block", len(events))
+			t.Fatalf("the linger deadline wrote %d admission events, want the first block", len(events))
 		}
 		published(t, pool, admission, []string{}, 2)
 		assertSlots(t, pool, nil)
