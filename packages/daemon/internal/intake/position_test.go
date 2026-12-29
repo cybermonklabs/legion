@@ -17,7 +17,6 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -253,15 +252,11 @@ func TestAMissingWakeConsumerStartsAtItsLastAppliedPosition(t *testing.T) {
 }
 
 func TestChangingRankProjectsDoesNotRecheckAnExistingConsumerForAStartupGap(t *testing.T) {
-	for _, name := range []string{"fixed", "generated"} {
+	for _, name := range []string{"fixed"} {
 		t.Run(name, func(t *testing.T) {
 			pool := migratedPool(t)
-			js, stream, _ := freshJetStream(t)
+			js, stream := testJetStream(t)
 			spec := consumerSpec(&lockedBuffer{})
-			if name == "generated" {
-				cutover(t, pool, consumernames.CutoverDone)
-				spec = freshSpec(t, &lockedBuffer{}, js)
-			}
 			ctx := testwait.Context(t)
 			var recoveries atomic.Int64
 			spec.DispatchGap = func() {
