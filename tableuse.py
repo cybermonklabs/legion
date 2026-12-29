@@ -16,6 +16,7 @@ for row in rows:
     get('/_explain'); status, _ = get(row['target']); state, text = get('/_explain')
     page = json.loads(text).get('page') if state == 200 else None
     if status != 200 or not page: unread.append((row['n'], status, state)); continue
+    if not count['rows'] and not unread: open(sys.argv[3] + '.plan', 'w').write(json.dumps(page))
     found = []; walk(page[0]['Plan'], found); table = sum(l > 0 for w, _, l, _ in found if w == 'table'); back = sum(l > 0 for w, _, l, _ in found if w == 'embeddings'); count['lists from the table'] += table - back; count['lists that fell back'] += back; count['rows'] += 1
     if not table: unread.append((row['n'], 'no read of the table', found[:3]))
     if back: fell.append(row['n'])
