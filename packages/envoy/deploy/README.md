@@ -137,6 +137,9 @@ a listener starts and serves without it, `/healthz` 200 `degraded` naming it, an
 WARN. `compose/single-node.compose.yml`
 runs that command itself, as its `buckets` one-shot, since its NATS is its own.
 
+Once the bucket exists, a rolling update of a listener reads it at once, and a release that changes what a producer writes into an envelope keeps one order: roll the listener Deployment, then the plugin pair, then the Dispatch Deployment, and expect the loss the middle step leaves.
+A plugin pair from before the change keeps every live delivery, because its card renderer drops a value it does not know, and loses from its 72-hour replay window every message the new value marks, so the window between the listener and the plugin pair is the window to keep short.
+
 ### Listener settings
 
 | Var | Required | Notes |
