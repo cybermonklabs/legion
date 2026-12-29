@@ -1185,7 +1185,7 @@ func TestGitHubCINoticesTrackTheVerdictAndTheFirstWholeRecord(t *testing.T) {
 	})
 	notices.flush(key)
 	testwait.Receive(t, "the linked pull notice", feed)
-	check := func(want bool) {
+	check := func(want, whole bool) {
 		t.Helper()
 		horizontest.PollInProcess(t, "the CI notice reaches the listener", db, func() bool {
 			notices.mu.Lock()
@@ -1196,7 +1196,7 @@ func TestGitHubCINoticesTrackTheVerdictAndTheFirstWholeRecord(t *testing.T) {
 		notices.flush(key)
 		select {
 		case frames := <-feed:
-			if !want || len(frames) != 1 || frames[0].frame.Head != head {
+			if !want || len(frames) != 1 || frames[0].frame.Head != head || frames[0].frame.Whole != whole {
 				t.Errorf("got frames %+v, wanted one: %t", frames, want)
 			}
 		default:
@@ -1208,19 +1208,19 @@ func TestGitHubCINoticesTrackTheVerdictAndTheFirstWholeRecord(t *testing.T) {
 	writer := cieventstest.New(t, db.Pool)
 	run := cieventstest.Run{Repo: repo, SHA: head, Name: "build", ID: 11, SuiteID: 12, Status: "in_progress"}
 	writer.Runs(run)
-	check(true)
+	check(true, false)
 	pending := run
 	pending.Name, pending.ID = "lint", 13
 	writer.Runs(pending)
-	check(false)
+	check(false, false)
 	run.Status, run.Conclusion = "completed", "failure"
 	writer.Runs(run)
-	check(true)
+	check(true, false)
 	pending.Status, pending.Conclusion = "completed", "success"
 	writer.Runs(pending)
-	check(false)
+	check(false, false)
 	writer.Suite(cieventstest.Suite{Repo: repo, SHA: head, ID: 12, Count: 2})
-	check(true)
+	check(true, true)
 }
 
 func TestGitHubHeadNoticesFindThePullAddressTheCardAccepts(t *testing.T) {
@@ -1298,5 +1298,34 @@ func TestAClosingPullStillReceivesAChangedCIVerdict(t *testing.T) {
 		}
 	default:
 		t.Error("the check finished after merge and Dispatch sent neither linked pull a CI notice")
+	}
+}
+
+func TestGitHubNoticeGapsEndTheLiveFeed(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"the listener reconnects", "access changes before delivery"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLiveSocketRig(t, testServerOptions{relay: true}, nil)
+			client := rig.dialBuild(t, "dev", asUser("alice")).servedBy(rig.database)
+			subscribeEvents(t, client, "feed", nil)
+			notices := rig.served.githubHeadNotices
+			if name == "the listener reconnects" {
+				notices.reset()
+			} else {
+				epoch := rig.served.socketAccess.Epoch()
+				rig.served.socketAccess.Invalidate()
+				notices.mu.Lock()
+				for feed := range notices.feeds {
+					feed <- []visibleGitHubHead{{epoch: epoch}}
+				}
+				notices.mu.Unlock()
+			}
+			frame := eventFeedFrame(t, client, "the feed to end after the notice gap")
+			if frame != (LiveEnded{Type: "ended", Sub: "feed", Reason: "behind"}) {
+				t.Fatalf("got %+v, want the feed to end behind", frame)
+			}
+			subscribeEvents(t, client, "feed", new(int64))
+		})
 	}
 }

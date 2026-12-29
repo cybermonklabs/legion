@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -321,47 +322,76 @@ func TestDatabaseGitHubHeadNoticeInvalidatesProxyAnswersAndAnOlderRead(t *testin
 	defer releaseOld()
 	_, key := githubtest.Key(t)
 	database := storetest.Open(t)
-	hub := &pglisten.Hub{
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
-		},
-		Owner: "the proxy notice regression",
+	type replica struct {
+		handler   http.Handler
+		connected chan struct{}
+		received  chan string
+		lost      chan struct{}
+		pid       atomic.Uint32
 	}
-	handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		options.Store = database
-		options.Notices = hub
-		options.App = &auth.AppConfig{ID: 4242, Slug: "test-app", ClientID: "Iv1.test", PEM: key}
-		options.GitHubAPIBase = server.URL
-	})
-	connected, received, stopped := make(chan struct{}, 1), make(chan string, 1), make(chan struct{})
-	hub.OnConnected(func() {
-		select {
-		case connected <- struct{}{}:
-		default:
+	start := func(block *atomic.Bool, redial <-chan struct{}) *replica {
+		copy := &replica{connected: make(chan struct{}, 1), received: make(chan string, 1), lost: make(chan struct{}, 1)}
+		hub := &pglisten.Hub{
+			Dial: func(ctx context.Context) (*pgx.Conn, error) {
+				if block != nil && block.Load() {
+					select {
+					case <-redial:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+				if err == nil {
+					copy.pid.Store(conn.PgConn().PID())
+				}
+				return conn, err
+			},
+			Owner: "the proxy notice regression",
 		}
-	})
-	hub.Handle("dispatch_github_head_changed", func(payload string) { received <- payload })
-	ctx, stop := context.WithCancel(t.Context())
-	go func() {
-		defer close(stopped)
-		hub.Run(ctx)
-	}()
-	defer func() {
-		stop()
-		testwait.Receive(t, "the notification listener to stop", stopped)
-	}()
-	testwait.Receive(t, "the proxy's database listener to connect", connected)
-
-	read := func(path string, force bool) *httptest.ResponseRecorder {
+		copy.handler, _ = newTestRouterWith(t, func(options *AppContextOptions) {
+			options.Store = database
+			options.Notices = hub
+			options.App = &auth.AppConfig{ID: 4242, Slug: "test-app", ClientID: "Iv1.test", PEM: key}
+			options.GitHubAPIBase = server.URL
+		})
+		hub.OnConnected(func() {
+			select {
+			case copy.connected <- struct{}{}:
+			default:
+			}
+		})
+		hub.OnDisconnected(func() {
+			select {
+			case copy.lost <- struct{}{}:
+			default:
+			}
+		})
+		hub.Handle("dispatch_github_head_changed", func(payload string) { copy.received <- payload })
+		ctx, stop := context.WithCancel(t.Context())
+		stopped := make(chan struct{})
+		go func() {
+			defer close(stopped)
+			hub.Run(ctx)
+		}()
+		t.Cleanup(func() {
+			stop()
+			testwait.Receive(t, "the notification listener to stop", stopped)
+		})
+		testwait.Receive(t, "the proxy's database listener to connect", copy.connected)
+		return copy
+	}
+	first := start(nil, nil)
+	readFrom := func(instance *replica, path string, force bool) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+githubapi.Prefix+strings.TrimPrefix(path, "/"), nil)
 		request.Header.Set("X-Dispatch-User", "alice@example.com")
 		if force {
 			request.Header.Set("Cache-Control", "no-cache")
 		}
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		instance.handler.ServeHTTP(response, request)
 		return response
 	}
+	read := func(path string, force bool) *httptest.ResponseRecorder { return readFrom(first, path, force) }
 	want := func(path string, answer *httptest.ResponseRecorder, body string) {
 		t.Helper()
 		if answer.Code != http.StatusOK || !strings.Contains(answer.Body.String(), body) {
@@ -375,20 +405,51 @@ func TestDatabaseGitHubHeadNoticeInvalidatesProxyAnswersAndAnOlderRead(t *testin
 	old := make(chan *httptest.ResponseRecorder, 1)
 	go func() { old <- read(pull, true) }()
 	testwait.Receive(t, "the older upstream pull read to start", started)
-	mu.Lock()
-	revision = 2
-	mu.Unlock()
-	if _, err := database.Pool.Exec(t.Context(), `select pg_notify('dispatch_github_head_changed',
-		json_build_object('repo', $1::text, 'head', $2::text, 'number', 7)::text)`, repo, head); err != nil {
-		t.Fatal(err)
+	advance := func(next int) {
+		t.Helper()
+		mu.Lock()
+		revision = next
+		mu.Unlock()
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify('dispatch_github_head_changed',
+			json_build_object('repo', $1::text, 'head', $2::text, 'number', 7)::text)`, repo, head); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if payload := testwait.Receive(t, "the head notice to finish its handlers", received); !strings.Contains(payload, head) {
-		t.Fatalf("received %q, want the named head", payload)
+	observed := func(instance *replica) {
+		t.Helper()
+		if payload := testwait.Receive(t, "the head notice to finish its handlers", instance.received); !strings.Contains(payload, head) {
+			t.Fatalf("received %q, want the named head", payload)
+		}
 	}
+	advance(2)
+	observed(first)
 	releaseOld()
 	want(pull+" (already in flight)", testwait.Receive(t, "the older read to finish", old), `"title":"revision 1"`)
 	want(pull+" (after that read finished)", read(pull, false), `"title":"revision 2"`)
 	want(otherPull, read(otherPull, false), `"title":"revision 1"`)
 	want(runs, read(runs, false), `"check_suite_id":2`)
 	want(checks, read(checks, false), `"id":2`)
+
+	var blockSecond atomic.Bool
+	redial := make(chan struct{})
+	second := start(&blockSecond, redial)
+	want("second replica before notification", readFrom(second, pull, false), `"title":"revision 2"`)
+	advance(3)
+	observed(first)
+	observed(second)
+	want("second replica after notification", readFrom(second, pull, false), `"title":"revision 3"`)
+
+	blockSecond.Store(true)
+	var terminated bool
+	if err := database.Pool.QueryRow(t.Context(), "select pg_terminate_backend($1::int)", int64(second.pid.Load())).Scan(&terminated); err != nil || !terminated {
+		t.Fatalf("disconnect only the second replica's listener: %t, %v", terminated, err)
+	}
+	testwait.Receive(t, "the second listener to detect the gap", second.lost)
+	advance(4)
+	observed(first)
+	want("first replica through the second replica's gap", read(pull, false), `"title":"revision 4"`)
+	want("second replica before its listener reconnects", readFrom(second, pull, false), `"title":"revision 3"`)
+	close(redial)
+	testwait.Receive(t, "the second listener to reconnect and drop cached responses", second.connected)
+	want("second replica after its listener reconnects", readFrom(second, pull, false), `"title":"revision 4"`)
 }

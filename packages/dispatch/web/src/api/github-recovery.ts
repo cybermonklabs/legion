@@ -52,8 +52,8 @@ function pullId(repo: string, number: number): string {
 function queryPullId([kind, path]: QueryKey): string | undefined {
   if (typeof path !== "string") return undefined;
   if (kind === "github") {
-    const match = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(path);
-    return match === null ? undefined : pullId(match[1]!, Number(match[2]));
+    const [, repo, number] = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(path) ?? [];
+    return repo === undefined ? undefined : pullId(repo, Number(number));
   }
   if (kind !== "github-link" && kind !== "github-link-checks") return undefined;
   const address = parseGitHubAddress(path);
@@ -88,6 +88,7 @@ export function recordPullNotice(
     if (at - notice.at >= NOTICE_LIFETIME_MS) notices.delete(key);
   }
   for (const { repo, number } of refs) {
+    if (typeof repo !== "string" || !Number.isSafeInteger(number) || number <= 0) continue;
     const key = pullId(repo, number);
     const prior = notices.get(key);
     notices.delete(key);
@@ -159,11 +160,11 @@ function recoveryReason(client: QueryClient, query: Query): "pending" | "unsettl
   const state = query.state;
   const data = state.data as GitHubAnswer | undefined;
   if (isFinalGitHubProxyError(state.error)) return undefined;
-  if (state.status === "error" || data?.kept === true) return "unsettled";
   const [kind, link, head] = query.queryKey;
+  if (kind === "github-link-checks" && data?.verdict === "pending") return "pending";
+  if (state.status === "error" || data?.kept === true) return "unsettled";
   const notice = pullNotice(client, query.queryKey);
   if (kind === "github-link-checks") {
-    if (data?.verdict === "pending") return "pending";
     const reference = client.getQueryData<GitHubAnswer>(["github-link", link]);
     const namedAt = notice?.expected.head === head ? notice?.expectedAt ?? 0 : 0;
     const observedAt = reference?.state === "open"
@@ -185,6 +186,14 @@ function recoveryReason(client: QueryClient, query: Query): "pending" | "unsettl
     return "unsettled";
   }
   return undefined;
+}
+
+function retryNotBefore(query: Query): number {
+  const error = query.state.error;
+  const errorRetry = error instanceof ApiError && error.retryAfterMs !== undefined
+    ? query.state.errorUpdatedAt + error.retryAfterMs : 0;
+  const keptRetry = (query.state.data as GitHubAnswer | undefined)?.retryAt ?? 0;
+  return Math.max(errorRetry, keptRetry);
 }
 
 interface RecoveryWatch {
@@ -211,11 +220,7 @@ function watchRecovery(client: QueryClient, query: Query): () => void {
       attempts = 0;
       return;
     }
-    const error = query.state.error;
-    const errorRetry = error instanceof ApiError && error.retryAfterMs !== undefined
-      ? query.state.errorUpdatedAt + error.retryAfterMs : 0;
-    const keptRetry = (query.state.data as GitHubAnswer | undefined)?.retryAt ?? 0;
-    const retryAt = Math.max(errorRetry, keptRetry);
+    const retryAt = retryNotBefore(query);
     if (reason !== "pending" && attempts >= MAX_REREADS && retryAt === 0) return;
     const wait = onShow ? 0 : Math.min(FIRST_WAIT_MS * 2 ** Math.min(attempts, MAX_REREADS), MAX_WAIT_MS);
     timer = window.setTimeout(() => {
@@ -245,7 +250,9 @@ function watchRecovery(client: QueryClient, query: Query): () => void {
   });
   const onFocus = () => {
     if (document.visibilityState === "hidden" || query.state.fetchStatus !== "idle") return;
-    const age = Date.now() - query.state.dataUpdatedAt;
+    const now = Date.now();
+    if (retryNotBefore(query) > now) return;
+    const age = now - query.state.dataUpdatedAt;
     if (pullAnswerNeedsRevalidation(client, query.queryKey) ||
       (query.queryKey[0] !== "github-link-checks" && query.state.dataUpdatedAt > 0 && age >= FIRST_WAIT_MS)) {
       void client.refetchQueries({ queryKey: query.queryKey, exact: true, type: "active" }, { cancelRefetch: false });

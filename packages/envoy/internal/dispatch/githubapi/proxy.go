@@ -210,12 +210,23 @@ func revalidateCache(header http.Header) bool {
 	return false
 }
 
+// Proxy owns the GitHub response cache of one Dispatch server.
+type Proxy struct{ cache *responseCache }
+
+// NewProxy creates an independent proxy cache for a Dispatch server.
+func NewProxy() *Proxy { return &Proxy{cache: newResponseCache()} }
+
+// REST serves a dashboard's GitHub read through this server's cache.
+func (p *Proxy) REST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
+	proxyREST(w, r, client, facts, p.cache)
+}
+
 // InvalidateHead expires a head's proxy lists and, for a numbered notice, its pull reads.
 // The cache keeps validators for the next conditional read. A read started before the notice
 // can still answer its original callers, but cannot put its answer back in the cache.
-func InvalidateHead(repository, head string, number int) {
+func (p *Proxy) InvalidateHead(repository, head string, number int) {
 	foldedHead := strings.ToLower(head)
-	proxyResponses.invalidate(func(target string) bool {
+	p.cache.invalidate(func(target string) bool {
 		path, rawQuery, _ := strings.Cut(strings.TrimPrefix(target, "/"), "?")
 		match := readable.FindStringSubmatch(path)
 		if match == nil || !strings.EqualFold(match[1]+"/"+match[2], repository) {
@@ -237,8 +248,8 @@ func InvalidateHead(repository, head string, number int) {
 }
 
 // InvalidateAll expires this process's proxy answers when a notice may have been missed.
-func InvalidateAll() {
-	proxyResponses.invalidate(func(string) bool { return true })
+func (p *Proxy) InvalidateAll() {
+	p.cache.invalidate(func(string) bool { return true })
 }
 
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil

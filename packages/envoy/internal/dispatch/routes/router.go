@@ -68,6 +68,7 @@ type AppContext struct {
 	SignInRule                     identity.SignInRule
 	GitHubLink                     GitHubLink
 	gitHubFacts                    githubapi.Facts
+	gitHubProxy                    *githubapi.Proxy
 	principals                     auth.PrincipalStore
 	InsecureCookie                 bool
 	apiDeps                        api.Deps
@@ -205,6 +206,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
+	proxy := githubapi.NewProxy()
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
@@ -255,8 +257,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		GitHubDepsInput: api.GitHubDepsInput{
 			App: opts.App, GitHubAPIBase: opts.GitHubAPIBase, ResultsGitHubTokenSource: opts.ResultsGitHubTokenSource,
 			GitHubTokenKeys: opts.SigningKey, GitHubOAuth: githubOAuth, GitHubRate: opts.GitHubRate,
-			GitHubConditional: opts.GitHubConditional, InvalidateGitHubHead: githubapi.InvalidateHead,
-			InvalidateGitHubAnswers: githubapi.InvalidateAll,
+			GitHubConditional: opts.GitHubConditional, InvalidateGitHubHead: proxy.InvalidateHead,
+			InvalidateGitHubAnswers: proxy.InvalidateAll,
 		},
 		DeliveryDepsInput: opts.DeliveryDepsInput,
 		IdentityDepsInput: opts.IdentityDepsInput,
@@ -299,6 +301,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SignInRule:        opts.SignInRule,
 		GitHubLink:        opts.GitHubLink,
 		gitHubFacts:       opts.GitHubFacts,
+		gitHubProxy:       proxy,
 		principals:        principals,
 		InsecureCookie:    opts.InsecureCookie,
 		devSignInHost:     devSignInHost,
@@ -683,7 +686,7 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 	}
-	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
+	r.ctx.gitHubProxy.REST(w, req, r.ctx.apiDeps.GitHub, r.ctx.gitHubFacts)
 }
 
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {

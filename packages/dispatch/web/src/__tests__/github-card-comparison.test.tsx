@@ -3,7 +3,7 @@ import { LIVE_SOCKET_MAX_AGE_CLOSE } from '@legion/contracts/dispatch-api-consta
 import { focusManager, QueryClientProvider } from '@tanstack/react-query';
 import { act, render } from '@testing-library/react';
 import type { ReactNode } from 'react';
-import { api } from '../api/client';
+import { ApiError, api } from '../api/client';
 import { useEventFeed } from '../api/event-feed';
 import { liveSocketFor } from '../api/live-socket';
 import type { LiveServerFrame } from '../api/types';
@@ -32,7 +32,7 @@ type ResidualMinutes = (typeof residualMinutes)[number];
 
 type Check = 'empty' | 'pending' | 'success' | 'failure';
 type PullState = 'open' | 'merged' | 'closed';
-type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | `residual-${ResidualMinutes}`;
+type Timing = 'control' | 'early-ci-fails' | 'ci-without-dispatch-event' | 'head-lag' | 'finalization-lag' | 'merge-without-finalized' | 'failed-pull-read' | 'failed-check-read' | 'age' | 'busy-ci' | 'settled-idle' | 'never-settles' | 'visible-focus' | 'warm-mount' | 'burst-ci' | 'whole-with-unrecorded-failure' | 'two-cards' | 'hidden' | 'rapid-ci' | 'old-head-event' | 'age-reopen' | 'rate-limit' | `residual-${ResidualMinutes}`;
 type CardObservation = { link: string | null; state: string; checks: string; observedHead: string; unfurl: string | null };
 type Entry = { body: string; validated: number; stale: boolean };
 type Hit = { path: string; proxy: 'stored' | 'cache' | 'upstream' | 'kept'; upstream?: 200 | 304 | 503; cacheControl: string | undefined; source: string | undefined; at: number };
@@ -44,7 +44,7 @@ class ProxyModel {
     [A, { state: 'pending', revision: 1, whole: false }],
     [B, { state: 'empty', revision: 1, whole: false }],
   ]);
-  readonly fail = new Map<string, 'error' | 'keep'>();
+  readonly fail = new Map<string, 'error' | 'keep' | 'rate'>();
   missingFailure = false;
   head = A;
   state: PullState = 'open';
@@ -121,6 +121,10 @@ class ProxyModel {
     const fail = this.fail.get(path);
     if (fail !== undefined) {
       this.fail.delete(path);
+      if (fail === 'rate') {
+        seen('upstream', 503);
+        return Promise.reject(new ApiError(503, { code: 'GITHUB_RATE_LIMITED' }, 12 * MINUTE));
+      }
       if (fail === 'keep' && held !== undefined && !held.stale && now - held.validated <= FALLBACK_WINDOW) {
         seen('kept', 503);
         return reply(held.body, { 'X-Dispatch-Source': 'github', Age: String(Math.max(1, Math.floor((now - held.validated) / 1_000))) });
@@ -167,7 +171,7 @@ const cases: readonly Timing[] = [
   'control', 'early-ci-fails', 'ci-without-dispatch-event', 'head-lag', 'finalization-lag',
   'merge-without-finalized', 'failed-pull-read', 'failed-check-read', 'age', 'busy-ci',
   'settled-idle', 'never-settles', 'visible-focus', 'warm-mount', 'burst-ci', 'whole-with-unrecorded-failure',
-  'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen',
+  'two-cards', 'hidden', 'rapid-ci', 'old-head-event', 'age-reopen', 'rate-limit',
   'residual-1', 'residual-3', 'residual-6', 'residual-10', 'residual-15', 'residual-30',
 ];
 
@@ -346,6 +350,21 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
         await at(5_000);
         intermediate = inspect();
         break;
+      case 'rate-limit': {
+        const path = `repos/${REPO}/commits/${A}/check-runs?per_page=100&page=1`;
+        await at(1_000);
+        fake.fail.set(path, 'rate');
+        await at(32_000);
+        const rate = fake.hits.find((hit) => hit.upstream === 503);
+        expect(rate).toBeDefined();
+        await at(11 * MINUTE);
+        if (filterNotices) {
+          expect(fake.hits.filter((hit) => hit.path === path && hit.at > (rate?.at ?? 0))).toHaveLength(0);
+        }
+        fake.result(A, 'failure');
+        await at(13 * MINUTE);
+        break;
+      }
       case 'hidden':
         await at(1_000);
         Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
@@ -427,6 +446,14 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
       expect(sockets.latest()).toBe(socket);
       expect(socket.readyState).toBe(1);
       hour = tally(fake.hits);
+      if (name === 'hidden' && filterNotices) {
+        fake.result(A, 'failure');
+        Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+        act(() => document.dispatchEvent(new Event('visibilitychange')));
+        await tick(1_000, 100);
+        expect(inspect().checks).toBe('failure');
+        expect(tally(fake.hits).lists - hour.lists).toBe(2);
+      }
     }
     if (name === 'age') expect(fake.hits.some((hit) => hit.proxy === 'kept')).toBe(true);
     if (name === 'failed-pull-read' || name === 'failed-check-read') {
@@ -441,6 +468,7 @@ test.each(cases)('GitHub card comparison %s', (name) => inABrowser(async () => {
     }
     if (name === 'warm-mount' || name === 'visible-focus') expect(end.state).toBe('merged');
     if (name === 'old-head-event') expect(end.observedHead).toBe('b');
+    if (name === 'rate-limit') expect(end.checks).toBe('failure');
     if (!baseline && name === 'whole-with-unrecorded-failure') expect(end.checks).toBe('failure');
     if (!baseline && name === 'age-reopen') expect(intermediate?.checks).toBe('failure');
     if (!baseline && name === 'two-cards') expect(hour?.lists).toBeLessThanOrEqual(32);
