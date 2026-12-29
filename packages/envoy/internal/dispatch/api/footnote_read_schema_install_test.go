@@ -18,7 +18,7 @@ import (
 //nolint:paralleltest // It installs block schemas for the whole process (pmdoctest.UseBlockSchema).
 func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	const paragraph = "A plain paragraph reads the note[^k1] too."
@@ -28,7 +28,8 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 		t.Fatal("the uploaded document lists no footnote-calling paragraph")
 	}
 	service := deps.Docs.(*docs.Service)
-	connectBrowserPeer(t, service, notes.ID)
+	peer := connectBrowserPeer(t, service, notes.ID)
+	testcleanup.Add(t, peer.close)
 	if _, err := database.Pool.Exec(t.Context(), `
 		update artifact_versions set renderer_version = null where artifact_id = $1
 	`, notes.ID); err != nil {
@@ -87,7 +88,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswers503InsteadOfAPartial200(
 //nolint:paralleltest // It installs the process-wide block schema during a document read.
 func TestAFootnoteDocumentReadRetriesOnceBeforePublishingItsTree(t *testing.T) {
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
 	createReferenceAPIProject(t, handler, "FNONE")
 	issue := createReferenceAPIIssue(t, handler, "FNONE")
 	const paragraph = "One complete read calls this note[^one]."
@@ -97,7 +98,8 @@ func TestAFootnoteDocumentReadRetriesOnceBeforePublishingItsTree(t *testing.T) {
 		t.Fatal("the document lists no footnote-calling paragraph")
 	}
 	service := deps.Docs.(*docs.Service)
-	connectBrowserPeer(t, service, notes.ID)
+	peer := connectBrowserPeer(t, service, notes.ID)
+	testcleanup.Add(t, peer.close)
 	if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set renderer_version = null where artifact_id = $1`, notes.ID); err != nil {
 		t.Fatal(err)
 	}
