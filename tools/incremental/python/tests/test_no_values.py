@@ -46,7 +46,7 @@ class Host:
         text = f"it is {VALUE}"
         return {"answer": "a", "text": text, "rests_on": [SECRET], "complete": True}
 
-    def answer(self, asked: list[Any], look: int | None) -> list[Any]:
+    def answer(self, asked: list[Any], look: int | None, put: list[str] | None = None) -> list[Any]:
         answers = [self._answer(question) for question in asked]
         self.answered += zip(asked, answers, strict=True)
         return answers
