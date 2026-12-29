@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The text Dispatch embeds for meaning search omits the `needs` and `issue` values of a document's plan tasks, which can name issues that a reader of the document may not see. The passage that Dispatch gives the model for an answer omits them too. An issue or a document with no plan task keeps its vectors.
+time: 2026-12-29T07:40:53Z
+custom:
+  Issue: INFRA-3570

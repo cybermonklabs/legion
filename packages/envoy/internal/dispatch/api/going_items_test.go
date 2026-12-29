@@ -305,3 +305,27 @@ func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}
 }
+
+func TestAPassageOmitsThePlanBindingValuesAroundIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const block = "The pelican marker sits in this block."
+	const task = ":::plan_task{#assemble role=\"implementer\" needs=\"dispatch://OTHER-1/artifact/plan-md#b-build\"" +
+		" issue=\"dispatch://OTHER-2\"}\nAssemble the parts.\n:::"
+	markdown := "# Plan\n\n" + task + "\n\n" + block
+	seeded := seedBlockDocument(t, database.Pool, markdown, len([]rune(markdown))-len([]rune(block)), len([]rune(block)))
+	hit := seeded.blockHit("The <mark>marker</mark> word")
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer, []going.Hit{hit}, 600)
+	if err != nil {
+		t.Fatalf("goingItemText: %v", err)
+	}
+	passage := texts[hit.Key()].Passage
+	if !strings.Contains(passage, "pelican marker") || !strings.Contains(passage, "Assemble the parts.") {
+		t.Fatalf("the passage is %q, want the block and the task above it: this test would prove nothing", passage)
+	}
+	for _, named := range []string{"OTHER-1", "OTHER-2"} {
+		if strings.Contains(passage, named) {
+			t.Errorf("the passage names %s, an issue its reader may not see, and it goes to the answering model:\n%s", named, passage)
+		}
+	}
+}

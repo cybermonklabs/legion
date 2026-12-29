@@ -1226,12 +1226,13 @@ func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]
 
 // EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
 // title and the head of its spec (issue_embedding_text), and the windows of blocks this file
-// writes (WriteDocumentWindows and the windows of comments, messages and asks). Today one text is
-// embedded, version 1. A search's record names it beside the embedder's identity as the vector set
-// that answered (api's search record), and it is an input of the search's pipeline version
+// writes (WriteDocumentWindows and the windows of comments, messages and asks). Version 2 leaves
+// out the `needs` and `issue` values of the plan tasks of an issue's spec and of a document,
+// which version 1 held. A search's record names it beside the embedder's identity as the vector
+// set that answered (api's search record), and it is an input of the search's pipeline version
 // (api's searchPipelineInputs), so a change of the embedded text changes the version a record
 // names.
-const EmbeddedTextVersion = 1
+const EmbeddedTextVersion = 2
 
 // WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
 // transaction, which holds the document's owner, and stamps the state those blocks are in
@@ -1254,15 +1255,18 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 	if err != nil {
 		return err
 	}
+	windows, err := embeddedDocumentWindows(ctx, tx, title, markdown, blocks)
+	if err != nil {
+		return err
+	}
 	// The state is read from document_block_versions inside the statement, which also clears the
 	// marker that listed the document, so the clear and the windows it stands for cannot come
 	// apart (DocumentsOwedWindows).
-	return writeWindows(ctx, tx, DocumentWindowKind, artifactID,
-		DocumentWindows(title, markdown, blocks), blockState{
-			query: `update document_block_versions v set windows_owed_at = null
-			          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
-			args: []any{artifactID},
-		})
+	return writeWindows(ctx, tx, DocumentWindowKind, artifactID, windows, blockState{
+		query: `update document_block_versions v set windows_owed_at = null
+		          where v.artifact_id = $5::uuid returning ` + documentBlockState + ` as block_state`,
+		args: []any{artifactID},
+	})
 }
 
 // SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) of document
@@ -1304,6 +1308,59 @@ func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []ite
 	nodes, _, _ := uniqueBlocks(blocks)
 	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
 }
+
+func embeddedDocumentWindows(ctx context.Context, q store.Queryer, title, markdown string, blocks []model.ArtifactBlock) ([]itemblocks.Window, error) {
+	nodes, _, _ := uniqueBlocks(blocks)
+	windowed := documentBlockTexts(markdown, nodes)
+	texts := make([]string, len(windowed))
+	for i, block := range windowed {
+		texts[i] = block.Text
+	}
+	cut, err := cutPlanBindings(ctx, q, texts)
+	if err != nil {
+		return nil, err
+	}
+	for i := range windowed {
+		windowed[i].Text = cut[i]
+	}
+	return itemblocks.DocumentWindows(title, windowed), nil
+}
+
+const planTaskOpener = ":::plan_task{"
+
+func cutPlanBindings(ctx context.Context, q store.Queryer, texts []string) ([]string, error) {
+	var at []int
+	var held []string
+	for i, text := range texts {
+		if strings.Contains(text, planTaskOpener) {
+			at, held = append(at, i), append(held, text)
+		}
+	}
+	if len(held) == 0 {
+		return texts, nil
+	}
+	rows, err := q.Query(ctx, cutPlanBindingsStatement, held)
+	if err != nil {
+		return nil, fmt.Errorf("cut the plan bindings out of %d block texts: %w", len(held), err)
+	}
+	cut, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("cut the plan bindings out of %d block texts: %w", len(held), err)
+	}
+	if len(cut) != len(held) {
+		return nil, fmt.Errorf("the cut of plan bindings answered %d texts for %d", len(cut), len(held))
+	}
+	out := slices.Clone(texts)
+	for i, position := range at {
+		out[position] = cut[i]
+	}
+	return out, nil
+}
+
+const cutPlanBindingsStatement = `
+	select public.search_without_plan_bindings(block.text)
+	from unnest($1::text[]) with ordinality as block(text, position)
+	order by block.position`
 
 // documentTitle is the name document artifactID's artifacts row holds, which the windows of its
 // blocks embed: the one reader of it is the window arm's write above, whose document is stored.
