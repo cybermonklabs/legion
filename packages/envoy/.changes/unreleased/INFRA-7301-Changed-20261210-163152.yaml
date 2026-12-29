@@ -2,8 +2,8 @@ kind: Changed
 body: |-
   A Dispatch server process that runs all roles now opens up to 144 Postgres connections, 4 more than before: two each for the search upkeep hold and the embedding queue hold.
   All four belong to the `worker` role, so a process that runs `api` or `rooms` alone opens as many as before.
-  The lease pool's default is 52 connections, and the Pulumi component's `dispatchConnectionsPerPod` is 144. If you set `connectionBudget`, raise it before you deploy this release: `roles.server` for a single app, or, with role entries, the budget of the entry that runs `worker`, whose processes open 138 each.
-  On the default database tier (500 connections, 497 usable) that still admits three app pods that run all roles holding connections at once (429), as 139 per pod did (417), and refuses four (572).
+  The lease pool's default is 52 connections, and the Pulumi component's `dispatchConnectionsPerPod` is 144. If you set `connectionBudget`, raise it before you deploy this release: `roles.server` for a single app, or, with role entries, the budget of the entry that runs `worker`, whose processes open 139 each.
+  On the default database tier (500 connections, 497 usable) that still admits three app pods that run all roles holding connections at once (432), as 140 per pod did (420), and refuses four (576).
 time: 2026-12-10T16:31:52Z
 custom:
     Issue: INFRA-7301
