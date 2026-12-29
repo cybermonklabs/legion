@@ -794,6 +794,25 @@ func TestTheNumberOfALostStoreHidesNoMissingMark(t *testing.T) {
 	})
 }
 
+func TestAnOlderEndThatTheServersBringBackIsReplacedInTheNextPass(t *testing.T) {
+	t.Parallel()
+	begins(t, nil, func(r *rig) {
+		r.freezes()
+		r.record.changes(func(a marks.Agent) marks.Agent { return a.Start().ReportBack() })
+		require.NoError(r, r.loop.Look(r.Context(), session))
+		require.Equal(r, native.MarkStateEnded, r.mark().State)
+		ended := r.values[keyOf(native.MarkKindMark, session)]
+		r.freezes()
+		r.hub.mu.Lock()
+		require.Less(r, ended.Revision, r.values[keyOf(native.MarkKindMark, session)].Revision)
+		r.values[keyOf(native.MarkKindMark, session)] = ended
+		r.hub.mu.Unlock()
+		r.after(markowner.PassEvery)
+		require.Equal(r, native.MarkStateStands, r.mark().State)
+		require.Equal(r, r.mark().ID, r.record.get().MarkID)
+	})
+}
+
 func TestAMarkThatIsLostAfterARefusalStandsAgainBeforeItsAgentStarts(t *testing.T) {
 	t.Parallel()
 	begins(t, nil, func(r *rig) {

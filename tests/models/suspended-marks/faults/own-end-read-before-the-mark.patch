@@ -18,8 +18,8 @@ Fan-out reads the end of a session first and the mark after it.
 -      val verdict = judgeMail(x, op)
 +      val verdict = if (op.verdict == "end" and op.mark.st == "stands") "ended" else judgeMail(x, op)
        if (verdict != "ended" and (x.passed < op.serial or x.newest.get(op.s) < 0)) x
--      else go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
-+      else go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s) })
+-      else sees(go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen }),
++      else sees(go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s) }),
+         "markEndsBeforeTheLogIsRead", verdict == "ended" and x.passed < op.serial)
      } else if (op.verdict == "ended") {
        if (op.mark.rev == x.marks.get(op.s).rev)
-         drop(breaks(putEnded(x, op.s, op.mark, "session"), "lateEndHarmless", op.gen != op.mark.gen), f)

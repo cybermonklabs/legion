@@ -1118,7 +1118,7 @@ func TestAMinuteReadsNothingWhereNothingHasChanged(t *testing.T) {
 	})
 }
 
-func TestACopyThatIsComparedAlreadyReadsNoRecord(t *testing.T) {
+func TestACopyThatIsComparedAlreadyReadsNothingButTheAnswer(t *testing.T) {
 	t.Parallel()
 	bubble(t, func(r *rig) {
 		r.frozen()
@@ -1126,6 +1126,7 @@ func TestACopyThatIsComparedAlreadyReadsNoRecord(t *testing.T) {
 		r.works()
 		require.Equal(r, 1, r.slice.count("read mail"))
 		require.Zero(r, r.slice.count("record"))
+		require.Zero(r, r.slice.count("read projects"))
 	})
 }
 

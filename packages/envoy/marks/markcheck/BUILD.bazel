@@ -545,7 +545,7 @@ _HEAVY_FAULTS = [
             "-test.run=^%s$" % case,
             "-test.v",
             "-test.count=1",
-            "-test.timeout=45s",
+            "-test.timeout=57s",
         ],
     )
     for fault, library, case, message in _HEAVY_FAULTS

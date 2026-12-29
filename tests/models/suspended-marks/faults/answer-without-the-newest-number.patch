@@ -7,6 +7,6 @@ Fan-out answers although it does not know the session's newest copy.
        val verdict = judgeMail(x, op)
 -      if (verdict != "ended" and (x.passed < op.serial or x.newest.get(op.s) < 0)) x
 +      if (verdict != "ended" and x.passed < op.serial) x
-       else go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
+       else sees(go(x, f, { ...op, verdict: verdict, newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen }),
+         "markEndsBeforeTheLogIsRead", verdict == "ended" and x.passed < op.serial)
      } else if (op.verdict == "ended") {
-       if (op.mark.rev == x.marks.get(op.s).rev)
