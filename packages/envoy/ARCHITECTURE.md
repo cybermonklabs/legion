@@ -656,6 +656,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.
 
 - A Legion daemon's write whose epoch is below its project's fence, or that names none once the fence is above 0, is refused before the write has any effect, the raise of the fence excepted.
+  A daemon write is a non-GET request whose verified credential proves the daemon's own session, or proves another session and names the daemon in `act`; both checks use the acting daemon's project.
+  The subject session remains the author.
+  A borrowed write's association of that session with its person follows the request check in its own fenced transaction, because it can change who reads the session.
+  The process remembers the association only after it commits, and the broker's answer is checked after any ownership-lock wait before content is admitted.
+  A refreshed answer must attest the same session authority that the earlier route gates admitted.
+  A raise after that association commits leaves it and refuses later writing transactions.
+  A spent broker-token proof and the association of the daemon's own session remain credential bookkeeping.
   A refusal of a layer outside that check comes first, the early part of the route's caller gate among them, and stores nothing of the write at any epoch.
   Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
   The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.

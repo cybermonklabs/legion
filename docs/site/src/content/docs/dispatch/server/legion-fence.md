@@ -29,11 +29,18 @@ Take the lock of the process's own `server_processes` row before both, so that a
 
 ## A daemon's write
 
-A write whose token proves the session `legion-daemon:<PROJECT>` is decided by that project's fence, also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
+A write whose token proves the session `legion-daemon:<PROJECT>`, or proves another session and names that daemon in `act`, is decided by the daemon's project's fence.
+The daemon's own token is judged also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
 Such a write can name its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and a new leader raises the fence with `PUT /api/v1/projects/{key}/legion/fence`.
 The Legion daemon does neither yet, so the fence of its project stays 0.
 While the fence is 0, a write with no header passes, so that a daemon from before the fence keeps working until a leader raises it.
-Dispatch ignores the header on a write of any other credential, and only counts it, because nothing but the daemon's own token proves whose epoch it is.
+Dispatch ignores the header on a write of any other credential, and only counts it, because that credential proves no Legion daemon made the write.
+
+When the daemon acts for another session, the record of that session's person is part of the write, because it can change who may read that session.
+Dispatch records it after the first fence check, in its own transaction that checks the fence before committing.
+The broker's answer is checked again after that record if it expired while waiting for the person's session-owner lock.
+If that answer no longer attests the same session authority, Dispatch refuses the content rather than using the permissions checked before the wait.
+The record of the daemon's own session, and records made by reads or ordinary session credentials, keep their order before the fence.
 
 Open each transaction of a daemon's write through the store's pool, at read committed.
 The check in front of the handler cannot see a raise that lands while the write runs, so only the check before each `COMMIT` refuses the rest of that write; what committed before the raise stays.
