@@ -1043,6 +1043,7 @@ The credential `natscred.ConnectionCut` presents the CONNECT user `connection-cu
 
 The auth service refuses it `connection_cut_held` while the writer hold's row reads `held`, since only the operator may be connected then.
 It lets it in while that row cannot be read: an ended session must not stay connected because a record is damaged.
+For the same reason it lets it in while it cannot read which pods and accounts the operator has ended, and refuses every other service but the operator then.
 The connection carries the label of its account and none of its pod, so a cut never ends the connection that makes it.
 
 List `connection-cut/-/*=system:serviceaccount:<namespace>:<name>` for each service account that a deployment of the broker runs under, and set `BROKER_NATS_SERVER_NAMES` with it: the broker refuses to start with one of the two alone.

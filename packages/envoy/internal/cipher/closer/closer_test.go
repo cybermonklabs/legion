@@ -58,7 +58,7 @@ func (c *cuts) of(t testing.TB, server string, connection uint64) Cut {
 func startCloser(t *testing.T, h *hub, d *door, on clock.Clock, servers []string, services ...string) (*Closer, *cuts) {
 	t.Helper()
 	seen := &cuts{}
-	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, Cut: seen.add})
+	c, err := New(Options{URL: d.url, Login: append(h.cutLogin(), nats.Timeout(testwait.Margin())), Servers: servers, Services: services, Clock: on, SignedIn: func(string) {}, Cut: seen.add})
 	require.NoError(t, err)
 	run(t, c)
 	return c, seen
@@ -172,6 +172,24 @@ func TestAServerThatTheSettingDoesNotNameHoldsARowOpen(t *testing.T) {
 		standing := d.standing()
 		return standing, len(standing) == 2 && standing["n1"] == 1 && standing["n2"] == 1
 	})
+}
+
+func TestAServerThatIsTakenOutOfTheSettingHoldsNoRowOpen(t *testing.T) {
+	t.Parallel()
+	const gone = "n4"
+	h := startHub(t)
+	d := startDoor(t, h, eachTwice(h))
+	row := Row{Label: endedPath, Age: time.Hour}
+	before, _ := startCloser(t, h, d, clock.Real(), append(slices.Clone(h.names), gone))
+	awaitHeld(t, before, gone)
+	testwait.Until(t, "a look that hears each server but the one that is gone", func() ([]string, bool) {
+		report := lookOver(t, before, row)
+		require.NotEqual(t, Finished, report.States[0])
+		return report.Silent, slices.Equal(report.Silent, []string{gone})
+	})
+	after, _ := startCloser(t, h, d, patient(t), h.names)
+	awaitHeld(t, after)
+	require.Equal(t, []State{Finished}, lookOver(t, after, row).States)
 }
 
 func TestASessionBehindABrokenLinkIsCutWithinTenSeconds(t *testing.T) {
@@ -422,7 +440,7 @@ func (s *stepped) lose(t *testing.T, server string) {
 
 func TestALookWithoutAConnectionOrARow(t *testing.T) {
 	t.Parallel()
-	c, err := New(Options{URL: "nats://127.0.0.1:1", Servers: []string{"n1", "n2"}, Clock: clock.Real(), Cut: func(Cut) {}})
+	c, err := New(Options{URL: "nats://127.0.0.1:1", Servers: []string{"n1", "n2"}, Clock: clock.Real(), SignedIn: func(string) {}, Cut: func(Cut) {}})
 	require.NoError(t, err)
 	report := lookOver(t, c, Row{Label: endedPath, Age: past})
 	require.Equal(t, []State{ServerSilent}, report.States)

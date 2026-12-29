@@ -512,6 +512,16 @@
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
+    "POST /v1/nats/ends": [
+      "400 bad_request",
+      "400 kubernetes_account",
+      "403 not_operator",
+      "409 cut_off",
+      "413 too_large",
+      "429 RATE_LIMITED",
+      "503 DATABASE_UNAVAILABLE",
+      "503 issuer_unavailable"
+    ],
     "POST /v1/oauth/device_authorization": [],
     "POST /v1/oauth/exchange/actor-bindings": [
       "400 ACTOR_BINDING_INVALID",
@@ -917,6 +927,13 @@
       "message",
       "restore_gen"
     ],
+    "cut_off": [
+      "current",
+      "error",
+      "hold_id",
+      "message",
+      "restore_gen"
+    ],
     "gen_mismatch": [
       "current",
       "error",
@@ -940,6 +957,13 @@
       "path"
     ],
     "issuer_unavailable": [
+      "current",
+      "error",
+      "hold_id",
+      "message",
+      "restore_gen"
+    ],
+    "kubernetes_account": [
       "current",
       "error",
       "hold_id",
