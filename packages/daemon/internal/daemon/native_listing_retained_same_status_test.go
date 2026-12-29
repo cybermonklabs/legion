@@ -114,3 +114,31 @@ func TestASameStatusListingThatMovesAChildWaitsForTheExclusiveTreePass(t *testin
 		}
 	})
 }
+
+func TestAParentOnlyListingOfAQueuedRootOwesAnAdmissionPass(t *testing.T) {
+	t.Parallel()
+	queued := record.Issue{Key: writeChild, Tree: writeChild, Project: "CAPTURE", Title: writeChild, Phase: phase.Admitted,
+		Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "B", HandedOver: true, LastDispatchSeq: 1,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+	log := []json.RawMessage{
+		issueEvent(writeChild, 1, "issue.created", listedProofPerson, map[string]any{"key": writeChild, "title": writeChild,
+			"status": "todo", "rank": "B", "labels": []string{dispatch.LegionLabel}, "resolved_repo": "acme/widgets"}),
+		listedProofMove(2, listedProofPerson, "todo", true, "parent"),
+	}
+	r := newListedProofRig(t, log, queued)
+
+	before, _, _ := r.w.admission.OwedPasses()
+	r.listOnly(2, true, writeChild)
+	owed, paid, _ := r.w.admission.OwedPasses()
+	if owed <= before || owed <= paid {
+		t.Fatalf("parent-only listing: owed %d -> %d, paid %d; want a new outstanding admission pass", before, owed, paid)
+	}
+	if got := r.child(); got.Tree != writeChild {
+		t.Fatalf("tree before the owed pass = %s, want %s", got.Tree, writeChild)
+	}
+
+	r.settle()
+	if got := r.child(); got.Tree != writeRoot || intake.ParentKey(got.Parent) != writeRoot {
+		t.Fatalf("after the owed pass: tree %s, parent %s; want both %s", got.Tree, intake.ParentKey(got.Parent), writeRoot)
+	}
+}
