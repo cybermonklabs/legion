@@ -314,6 +314,25 @@ filegroup(
     visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
+# keep
+exports_files(
+    [
+        "stall-notice-envoy/faults/no-copy-to-a-late-subscriber.patch",
+        "stall-notice-envoy/stall_notice_envoy.qnt",
+        "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["model-tla.sh"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+    ],
+)
+
 exports_files(
     ["matrix-leg.sh"],
     visibility = [

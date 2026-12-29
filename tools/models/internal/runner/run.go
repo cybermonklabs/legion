@@ -129,6 +129,7 @@ type session struct {
 
 	slots       *slots
 	tla         *tlaCache
+	tlaBuilt    *tlaPacks
 	server      *apalacheServer
 	isolateJava bool
 	clock       *clock

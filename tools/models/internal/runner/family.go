@@ -172,7 +172,7 @@ func (q *search) family(ctx context.Context, in manifest.Input, holds []manifest
 		return fail(err)
 	}
 	c := check{flags: groupedFlags([]string{"--invariants"}, holds), tlc: holdCheck(holds)}
-	out, _ := q.capture(ctx, tree, main, module, c, in.Timeout, limit)
+	out, _ := q.capture(ctx, tree, tree, main, module, c, in.Timeout, limit)
 	row.Verdict, row.Elapsed = verdict.FamilyHolds(out, holds), out.Elapsed
 	return row, nil
 }

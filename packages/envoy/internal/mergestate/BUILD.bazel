@@ -159,6 +159,62 @@ go_test(
 ]
 
 # keep
+_STALL_NOTICE_TLA = {
+    "fast": ("stall_notice_envoy_fast", "-"),
+    "fast_liveness": ("stall_notice_envoy_fast_liveness", "-"),
+    "fast_no_late_copy": ("stall_notice_envoy_fast", "//tests/models:stall-notice-envoy/faults/no-copy-to-a-late-subscriber.patch"),
+}
+
+# keep
+[
+    genrule(
+        name = "model_tla_stall_notice_envoy_" + name,
+        srcs = [
+            "//tests/models:stall-notice-envoy/stall_notice_envoy.qnt",
+            "//tests/models:stall-notice-envoy/stall_notice_envoy_checks.qnt",
+        ] + ([] if patch == "-" else [patch]),
+        outs = ["model-tla/stall_notice_envoy_%s.tar" % name],
+        cmd = " ".join([
+            "bash $(location //tests/models:model-tla.sh)",
+            "$(location //bazel/tools:quint)",
+            "$(location //bazel/tools:quint_row)",
+            "$(location //bazel/tools:apalache_dist_row)",
+            "$(location //bazel/tools:model_quint_home_root)",
+            "$(location //bazel/tools:temurin_jre)",
+            "$(location //bazel/tools:temurin_jre_row)",
+            "$(location @tar)",
+            "$(location //bazel/tools:git)",
+            "300",
+            "$(location model-tla/stall_notice_envoy_%s.tar)" % name,
+            "$(location //tests/models:stall-notice-envoy/stall_notice_envoy_checks.qnt)",
+            module,
+            "-" if patch == "-" else "$(location %s)" % patch,
+            "$(location //tests/models:stall-notice-envoy/stall_notice_envoy.qnt)",
+            "$(location //tests/models:stall-notice-envoy/stall_notice_envoy_checks.qnt)",
+        ]),
+        tags = [
+            "block-network",
+            "no-remote-exec",
+        ],
+        tools = [
+            "//bazel/tools:apalache_dist_row",
+            "//bazel/tools:git",
+            "//bazel/tools:model_quint_home",
+            "//bazel/tools:model_quint_home_root",
+            "//bazel/tools:quint",
+            "//bazel/tools:quint_row",
+            "//bazel/tools:temurin_jre",
+            "//bazel/tools:temurin_jre_files",
+            "//bazel/tools:temurin_jre_row",
+            "//tests/models:model-tla.sh",
+            "@tar",
+            "@tar//:files",
+        ],
+    )
+    for name, (module, patch) in _STALL_NOTICE_TLA.items()
+]
+
+# keep
 with_tools_test(
     name = "formal_model_stall_notice_envoy_quint",
     size = "medium",
@@ -170,7 +226,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/quint",
     ],
-    data = [
+    data = [":model_tla_stall_notice_envoy_" + name for name in _STALL_NOTICE_TLA] + [
         ":go_files",
         "//:go_work",
         "//packages/envoy/cmd/dispatch:merge_state.go",
@@ -184,7 +240,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 300,
-    env = {"MODELS_JOB_LIMIT": "6"},
+    env = {
+        "LEGION_TEST_MODEL_TLA": " ".join(["$(rlocationpaths :model_tla_stall_notice_envoy_%s)" % name for name in _STALL_NOTICE_TLA]),
+        "MODELS_JOB_LIMIT": "6",
+    },
     tags = [
         "block-network",
         "cpu:16",

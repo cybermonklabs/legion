@@ -98,12 +98,12 @@ func (q *search) row(prop, kind, own string, v verdict.Verdict) report.Row {
 	return report.Row{Model: q.model.ID, Property: prop, Stage: q.stage, Verdict: v, Backend: q.backend, Bounds: limits + " main=" + q.file + " module=" + q.module}
 }
 
-func (q *search) capture(ctx context.Context, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
+func (q *search) capture(ctx context.Context, tree, cwd, file, module string, c check, timeout string, shared time.Duration) (checker.Output, string) {
 	if ctx.Err() != nil {
 		return checker.Output{Code: -1, Problem: limitDetail(ctx, "interrupted")}, ""
 	}
 	if q.tlc() {
-		m, transpile, err := q.session.transpiled(ctx, q, cwd, file, module, shared)
+		m, transpile, err := q.session.transpiled(ctx, q, tree, cwd, file, module, shared)
 		addTranspile(ctx, transpile.Elapsed)
 		if err != nil {
 			return checker.Output{Code: -1, Problem: limitDetail(ctx, manifest.OneLine(err.Error())), Elapsed: transpile.Elapsed}, ""
@@ -127,7 +127,7 @@ func (q *search) capture(ctx context.Context, cwd, file, module string, c check,
 
 func (q *search) run(ctx context.Context, tree string, c check, kind, own string) (checker.Output, string) {
 	dir := filepath.Join(tree, q.model.Dir)
-	return q.capture(ctx, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.transpileBound())
+	return q.capture(ctx, tree, dir, filepath.Join(dir, q.file), q.module, c, q.timeout(kind, own), q.transpileBound())
 }
 
 func parseBound(timeout string) time.Duration {

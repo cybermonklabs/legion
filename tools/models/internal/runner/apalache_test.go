@@ -306,14 +306,14 @@ func TestTranspileStopsWaitingForTheServerAtItsDeadline(t *testing.T) {
 		dir := filepath.Join(s.work, "tree")
 		first := make(chan error, 1)
 		go func() {
-			_, _, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Minute)
+			_, _, err := s.transpiled(t.Context(), q, dir, dir, filepath.Join(dir, "model.qnt"), "main", time.Minute)
 			first <- err
 		}()
 		synctest.Wait()
 		file(t, s.work, "other/model.qnt", "other\n")
 		other := filepath.Join(s.work, "other")
 		began := time.Now()
-		_, ran, err := s.transpiled(t.Context(), q, other, filepath.Join(other, "model.qnt"), "main", time.Second)
+		_, ran, err := s.transpiled(t.Context(), q, other, other, filepath.Join(other, "model.qnt"), "main", time.Second)
 		waited := time.Since(began)
 		const want = "quint compile --target=tlaplus main: no Apalache server accepted a connection within the transpile bound of 1s; raise depths.ci.exhaustive.timeouts.transpile"
 		if err == nil || err.Error() != want || !ran.TimedOut() || waited != time.Second {
@@ -343,14 +343,14 @@ func TestFailedTranspileStopsWaitingForARestartAtItsDeadline(t *testing.T) {
 			}
 			servers.first(t).kill()
 			go func() {
-				_, _, err := s.transpiled(t.Context(), q, other, filepath.Join(other, "model.qnt"), "main", time.Minute)
+				_, _, err := s.transpiled(t.Context(), q, other, other, filepath.Join(other, "model.qnt"), "main", time.Minute)
 				restarted <- err
 			}()
 			synctest.Wait()
 			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
 		}
 		began := time.Now()
-		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		_, ran, err := s.transpiled(t.Context(), q, dir, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
 		waited := time.Since(began)
 		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", servers.first(t).port)
 		if err == nil || err.Error() != want || !ran.TimedOut() || waited != time.Second {
@@ -372,7 +372,7 @@ func TestFailedTranspileStopsProbingItsServerAtItsDeadline(t *testing.T) {
 		}
 		dir := filepath.Join(s.work, "tree")
 		began := time.Now()
-		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		_, ran, err := s.transpiled(t.Context(), q, dir, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
 		waited := time.Since(began)
 		f := servers.first(t)
 		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", f.port)
@@ -406,7 +406,7 @@ func TestFailedTranspileLooksAgainAtAServerItCouldNotRead(t *testing.T) {
 				}
 				dir := filepath.Join(s.work, "tree")
 				began := time.Now()
-				_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+				_, ran, err := s.transpiled(t.Context(), q, dir, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
 				waited := time.Since(began)
 				f := servers.first(t)
 				name := serverName(f)
@@ -436,7 +436,7 @@ func TestFailedTranspileTakesNoFreeLockAfterItsDeadline(t *testing.T) {
 			return checker.Output{Code: 1, Stderr: "error: Apalache server unavailable\n"}
 		}
 		dir := filepath.Join(s.work, "tree")
-		_, ran, err := s.transpiled(t.Context(), q, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
+		_, ran, err := s.transpiled(t.Context(), q, dir, dir, filepath.Join(dir, "model.qnt"), "main", time.Second)
 		want := fmt.Sprintf("quint compile --target=tlaplus main: timed out after 1s waiting to check the Apalache server on localhost:%d (pid 1000); quint: error: Apalache server unavailable; raise depths.ci.exhaustive.timeouts.transpile", servers.first(t).port)
 		if err == nil || err.Error() != want || !ran.TimedOut() {
 			t.Fatalf("failed transpile: %v (%+v); want %q", err, ran, want)

@@ -922,6 +922,36 @@ func QuintImportsOutside(root, dir string) ([]OutsideImport, error) {
 	return imports, nil
 }
 
+// QuintImportClosure returns main and every Quint file it imports, directly or through another
+// import, each relative to root. A path outside root, and a file that does not read, is an error:
+// the caller gets the whole set of files the transpile of main reads, or none.
+func QuintImportClosure(root, main string) ([]string, error) {
+	closure := []string{filepath.Clean(main)}
+	for i := 0; i < len(closure); i++ {
+		file := filepath.Join(root, closure[i])
+		source, err := ReadSource(file)
+		if err != nil {
+			return nil, err
+		}
+		for _, match := range quintImport.FindAllStringSubmatch(string(source), -1) {
+			if match[1] == "" {
+				continue
+			}
+			target := filepath.Join(filepath.Dir(closure[i]), match[1])
+			if !strings.HasSuffix(target, ".qnt") {
+				target += ".qnt"
+			}
+			if !filepath.IsLocal(target) {
+				return nil, fmt.Errorf("%s imports %s, which is outside %s", closure[i], match[1], root)
+			}
+			if !slices.Contains(closure, target) {
+				closure = append(closure, target)
+			}
+		}
+	}
+	return closure, nil
+}
+
 func (v validator) quintImports(m object, dir string) error {
 	declared := make(set)
 	inputs, _ := m.get("inputs").([]any)

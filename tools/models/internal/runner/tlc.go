@@ -83,7 +83,7 @@ func (q *search) jar() string {
 	return filepath.Join(q.env["QUINT_HOME"], "apalache-dist-"+q.apalache, "apalache", "lib", "apalache.jar")
 }
 
-func (s *session) transpiled(ctx context.Context, q *search, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, error) {
+func (s *session) transpiled(ctx context.Context, q *search, tree, dir, file, module string, limit time.Duration) (*tlaModule, checker.Output, error) {
 	key, cache := tlaKey{dir, file, module}, s.transpiles()
 	cache.mu.Lock()
 	m, ok := cache.modules[key]
@@ -98,6 +98,12 @@ func (s *session) transpiled(ctx context.Context, q *search, dir, file, module s
 	if ok {
 		<-m.ready
 		return m, checker.Output{}, m.err
+	}
+	if s.archived() {
+		target, err := q.fromArchive(tree, file, module)
+		m.dir, m.err = target, err
+		close(m.ready)
+		return m, checker.Output{}, err
 	}
 	target, ran, err := q.transpile(ctx, dir, file, module, limit)
 	if ran.TimedOut() {
