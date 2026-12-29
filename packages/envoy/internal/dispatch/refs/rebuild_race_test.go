@@ -129,6 +129,20 @@ func insertProjectDocument(t *testing.T, tx pgx.Tx, project, slug string) string
 	return id
 }
 
+func TestARebuildWaitsForABusyIssueWithNoConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	source := resolverSource(2)
+	rebuildFixture(t, database, source, "ACME-1 is the issue this comment names.")
+
+	storetest.RequireWaitWithoutConnection(t, database, store.IssueOwner("ACME-1"), "the rebuild", func(ctx context.Context) error {
+		_, err := RebuildAll(ctx, database.Pool, testOrigins)
+		return err
+	})
+
+	wantRefs(t, database.Pool, "comment", source, []Target{{"issue", "ACME-1"}})
+}
+
 const (
 	editedComment  = "ACME-2 is the issue this comment names now."
 	editedDocument = "ACME-2 is the issue this document names now."
@@ -150,13 +164,7 @@ func (g *readGate) releaseRebuild() { g.freed.Do(func() { close(g.release) }) }
 
 func (g *readGate) rebuild(t *testing.T, ctx context.Context, database *store.Store) chan error {
 	t.Helper()
-	gated := readGatePool{Pool: database.Pool, read: func(sql string) {
-		if !strings.Contains(sql, g.match) {
-			return
-		}
-		g.once.Do(func() { close(g.read) })
-		<-g.release
-	}}
+	gated := storetest.Traced(t, database.Pool, g, nil)
 	rebuilt := make(chan error, 1)
 	go func() {
 		_, err := RebuildAll(ctx, gated, testOrigins)
@@ -261,58 +269,31 @@ func wantRefs(t *testing.T, q store.Queryer, kind, id string, want []Target) {
 	}
 }
 
-type readGatePool struct {
-	Pool
-	read func(sql string)
+type readStatement struct{}
+
+func (g *readGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, readStatement{}, data.SQL)
 }
 
-func (p readGatePool) Begin(ctx context.Context) (pgx.Tx, error) {
-	tx, err := p.Pool.Begin(ctx)
-	if err != nil {
-		return tx, err
+func (g *readGate) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(readStatement{}).(string)
+	g.passed(conn, sql)
+}
+
+func (g *readGate) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (g *readGate) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	g.passed(conn, data.SQL)
+}
+
+func (g *readGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (g *readGate) passed(conn *pgx.Conn, sql string) {
+	if conn.PgConn().TxStatus() == 'I' || !strings.Contains(sql, g.match) {
+		return
 	}
-	return readGateTx{Tx: tx, read: p.read}, nil
-}
-
-type readGateTx struct {
-	pgx.Tx
-	read func(sql string)
-}
-
-func (t readGateTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return readGateRow{Row: t.Tx.QueryRow(ctx, sql, args...), sql: sql, read: t.read}
-}
-
-func (t readGateTx) SendBatch(ctx context.Context, b *pgx.Batch) pgx.BatchResults {
-	sqls := make([]string, len(b.QueuedQueries))
-	for index, queued := range b.QueuedQueries {
-		sqls[index] = queued.SQL
-	}
-	return readGateBatch{BatchResults: t.Tx.SendBatch(ctx, b), sqls: sqls, read: t.read}
-}
-
-type readGateBatch struct {
-	pgx.BatchResults
-	sqls []string
-	read func(sql string)
-}
-
-func (b readGateBatch) Close() error {
-	err := b.BatchResults.Close()
-	for _, sql := range b.sqls {
-		b.read(sql)
-	}
-	return err
-}
-
-type readGateRow struct {
-	pgx.Row
-	sql  string
-	read func(sql string)
-}
-
-func (r readGateRow) Scan(into ...any) error {
-	err := r.Row.Scan(into...)
-	r.read(r.sql)
-	return err
+	g.once.Do(func() { close(g.read) })
+	<-g.release
 }
