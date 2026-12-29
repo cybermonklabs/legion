@@ -987,9 +987,10 @@ test("a comment drawn under its block in a document quotes into its thread's rep
   expect(await barActions(page)).toEqual(["Quote replyq"]);
   await page.keyboard.press("q");
   await expectQuoted(
-    thread.getByRole("textbox", { name: "Reply" }),
+    pane.locator("[data-held-foot]").getByRole("textbox", { name: "Reply" }),
     "> One hour, then it **gives up**.\n\n"
   );
+  await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
 });
 
 // SLOW(>=2s): three pages - the Conversation tab, the Agents page and the Inbox - each quoted once.

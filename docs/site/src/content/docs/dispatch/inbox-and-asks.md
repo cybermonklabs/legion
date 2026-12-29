@@ -62,8 +62,9 @@ What the right column shows follows the row:
   stays at the bottom of the column.
 - A question anchored on a quote, and a question on no document, open as the card described in
   [Answering an ask](#answering-an-ask).
-- A thread opens whole — every message in it, and the box to reply at the end. A thread anchored
-  in a document opens inside that document, under the text it is anchored to.
+- A thread opens whole, every message in it, with the box to reply in the card's foot, which stays
+  at the bottom of the column. A thread anchored in a document opens inside that document, under
+  the text it is anchored to, and its reply box stands in that same foot.
 
 The Inbox selects its first row when it opens.
 Click a row to select it, or press `j` or `k`.
