@@ -33,7 +33,7 @@ package api
 // same items. As every member of `closeWait`, the words of `hold` are not enumerated: no plugin
 // code reads them.
 //
-// A caller below this entry, by the contract it states, else its pod's highest, is served each
+// A caller that states a contract below this entry is served each
 // issue without `pullRequests` and its `closeWait` without `pullRequests` (this entry's band,
 // withoutPullRequests): its strict reader refuses a key it does not name, and `pullRequest` is all
 // it reads of an issue's pull requests. The band takes no key another band takes, though the

@@ -7,8 +7,8 @@ import "context"
 type OwnCIState string
 
 const (
-	// OwnCIPassed is a job ci that passed in the newest attempt of the newest run of ci.yaml that a
-	// pull_request event started at the head, whichever pull request's event started that run.
+	// OwnCIPassed is a passing ci job in the selected pull_request run's latest attempt at the
+	// head. The reader passes over completed runs that skipped every job and have no ci job.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
 	// and test reached its limit, as the run's own records show, with the record of the event that

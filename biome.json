@@ -35,31 +35,28 @@
       "!!packages/envoy/internal/dispatch/docs/testdata",
       "!!packages/envoy/internal/dispatch/pmdoc/testdata",
       "!!packages/envoy/internal/dispatch/text/testdata",
-      "!!packages/envoy/cmd/dispatch-modules/testdata/golangci",
       "!!packages/contracts/src/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/text/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/api/testdata/deliveries-read-as-before.json",
       "!!packages/envoy/internal/dispatch/api/testdata/stored-formats",
       "!!packages/envoy/internal/dispatch/api/testdata/v1-ask-bytes",
+      "!!packages/envoy/internal/dispatch/api/testdata/v1-member-bytes",
       "!!packages/envoy/internal/dispatch/api/testdata/search_task_origins",
       "!!packages/envoy/internal/dispatch/api/testdata/caller_answers_base.json",
       "!!packages/envoy/internal/dispatch/legion/metrics/testdata",
       "!!packages/envoy/internal/dispatch/legionfacts/testdata",
       "!!packages/envoy/internal/dispatch/textversions/testdata",
-      "!!packages/envoy/internal/dispatch/mergebot/runner/testdata/native/**/bep.json",
       "!!packages/envoy/internal/testnats/testdata",
       "!!packages/envoy/loadtest/testdata",
       "!!packages/envoy/internal/bus/testdata/acks",
       "!!packages/envoy/internal/bus/testdata/room-replies",
       "!!packages/envoy/internal/bus/testdata/consumer-list",
       "!!packages/envoy/infra/scripts/testdata",
-      "!!packages/envoy/infra/host/testdata/healthz",
       "!!packages/envoy/cmd/cipher/testdata/broker-answers",
       "!!packages/envoy/cmd/merge-bot-check/testdata/required-set/today.json",
       "!!packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json",
       "!!packages/envoy/internal/cipher/api/testdata",
       "!!tools/moves/internal/transform/testdata/specifiers",
-      "!!tools/testkeys/testdata",
       "!!packages/envoy/internal/cipher/approval/templates",
       "!!packages/daemon/docker/language-servers/package-lock.json",
       "!!.legion",
@@ -114,7 +111,9 @@
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/infra/aws/testdata/legacy/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/loadtest/testdata/listener-*.json",
+      "!packages/envoy/loadtest/testdata/routes-v*.json"
     ]
   },
   "linter": {
@@ -143,6 +142,65 @@
     }
   },
   "overrides": [
+    {
+      "includes": [
+        "packages/envoy-client/src/native/hand-over.ts",
+        "packages/envoy-client/src/native/heartbeat.ts",
+        "packages/envoy-client/src/native/host.ts",
+        "packages/envoy-client/src/native/lease.ts",
+        "packages/envoy-client/src/native/read-copy.ts",
+        "packages/envoy-client/src/native/role.ts",
+        "packages/envoy-client/src/native/wait.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "Bun": "A role's decisions reach nothing outside: role-actor.ts carries them out.",
+                  "Date": "A role's decisions get the time as an argument.",
+                  "WebSocket": "A role's decisions reach nothing outside.",
+                  "console": "A role's decisions reach nothing outside.",
+                  "crypto": "A role's decisions get their random numbers as an argument.",
+                  "fetch": "A role's decisions reach nothing outside.",
+                  "global": "A role's decisions reach nothing outside.",
+                  "globalThis": "A role's decisions reach nothing outside.",
+                  "performance": "A role's decisions get the time as an argument.",
+                  "process": "A role's decisions reach nothing outside: role-actor.ts carries them out.",
+                  "queueMicrotask": "A role's decisions reach nothing outside.",
+                  "require": "A role's decisions reach nothing outside.",
+                  "self": "A role's decisions reach nothing outside.",
+                  "setImmediate": "A role's decisions name the time at which the next one is due.",
+                  "setInterval": "A role's decisions name the time at which the next one is due.",
+                  "setTimeout": "A role's decisions name the time at which the next one is due."
+                }
+              }
+            },
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "patterns": [
+                  {
+                    "group": [
+                      "**",
+                      "!@legion/contracts",
+                      "!@legion/contracts/envoy-native",
+                      "!./hand-over",
+                      "!./host",
+                      "!./lease",
+                      "!./wait"
+                    ],
+                    "message": "A role's decisions import the contracts and each other alone: no connection, clock or inbox. role-actor.ts carries them out."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     {
       "includes": ["packages/dispatch/web/src/**"],
       "linter": {

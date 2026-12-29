@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const transcriptIssuedAt = 1798070400000
@@ -303,7 +302,7 @@ func TestDeliveryTranscriptServerRedelivery(t *testing.T) {
 		}},
 		{"a stored message that claims to be a notice", func(t *testing.T, in *transcriptInput) {
 			transcriptSilentRedelivery(t, in, "ses_corpus_claimed", func(rig *relayRig, own string) uint64 {
-				data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 1, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, 1<<20, transcriptIssuedAt)
+				data, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: 1, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, transcriptIssuedAt).fitting(1 << 20)
 				if err != nil {
 					t.Fatalf("build the claimed notice: %v", err)
 				}
@@ -358,7 +357,7 @@ func newTranscriptSocket(t *testing.T, session string) *transcriptSocket {
 	if err != nil {
 		t.Fatalf("watch the owner's replies of %s: %v", session, err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reply watcher: %v", err)
 	}
 	return &transcriptSocket{rig: rig, client: client, words: words, session: session, answered: map[string]bool{}}
@@ -461,7 +460,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 		}},
 		{"a claimed notice of a message the stream does not hold", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
-			data, _, err := relayTooLargeNotice(bus.SessionMessage{StreamSeq: 999999, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, 1<<20, transcriptIssuedAt)
+			data, _, err := newTooLargeMessage(bus.SessionMessage{StreamSeq: 999999, Subject: own, Data: []byte("{}")}, "a-stream", 0, 0, transcriptIssuedAt).fitting(1 << 20)
 			if err != nil {
 				t.Fatalf("build the claimed notice: %v", err)
 			}
@@ -475,7 +474,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 			if err := conn.PublishMsg(msg); err != nil {
 				t.Fatalf("publish the claimed notice: %v", err)
 			}
-			if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the claimed notice: %v", err)
 			}
 			socket.outcome(t, in, false)

@@ -55,7 +55,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			case readWalkRuleRefusal:
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
-						token.name, name, why, route.Caller.refusalCode())
+						token.name, name, why, callerRuleRefusalCode(route.Caller))
 				}
 			case readWalkNoSession:
 				if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {

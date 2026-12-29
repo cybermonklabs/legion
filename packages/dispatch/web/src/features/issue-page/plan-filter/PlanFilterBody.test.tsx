@@ -997,7 +997,7 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
-    await waitFor(() => expect(rowWords()).toContain(words));
+    await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
@@ -2295,7 +2295,7 @@ test("the chart registers its one tab stop and the outline's nine keys under the
   setViewport(1440);
   const view = renderBody(issue([task("t1")]), { sizes: { t1: 30 } });
   try {
-    const enter = treeEnterKey({ moveTo: () => {}, rows: () => [] }).id;
+    const enter = treeEnterKey({ entry: { armed: true }, moveTo: () => {}, rows: () => [] }).id;
     const issueKeys = appKeymap.describe().filter((binding) => binding.scope === "issue");
     const keysOf = (id: string) =>
       issueKeys.filter((binding) => binding.id === id).map((binding) => [...binding.keys]);

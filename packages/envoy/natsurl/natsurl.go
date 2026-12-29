@@ -82,6 +82,25 @@ func poolScheme(first string) string {
 	return "nats"
 }
 
+// Named is dialled, the servers that Check returned, each with the scheme that nats.go reads it with in
+// the whole list: one written without a scheme takes the first one's kind. So each can be dialled alone.
+func Named(dialled []string) []string {
+	named := slices.Clone(dialled)
+	for at, server := range named {
+		if !strings.Contains(server, "://") {
+			named[at] = poolScheme(dialled[0]) + "://" + server
+		}
+	}
+	return named
+}
+
+// AsksForTLS reports whether server is written with the scheme that makes nats.go ask every server of
+// its list for TLS.
+func AsksForTLS(server string) bool {
+	parsed, err := url.Parse(server)
+	return err == nil && strings.Contains(server, "://") && (parsed.Scheme == "tls" || parsed.Scheme == "wss")
+}
+
 func UserinfoPastHost(parsed *url.URL) bool {
 	return strings.Contains(parsed.Path, "@") || strings.Contains(parsed.RawQuery, "@") || strings.Contains(parsed.Fragment, "@")
 }

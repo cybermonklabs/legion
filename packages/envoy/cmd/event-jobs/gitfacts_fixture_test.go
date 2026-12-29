@@ -170,23 +170,26 @@ func (g *factsGitHub) client() githubClient {
 }
 
 type storedItem struct {
-	kind        string
-	number      uint64
-	state       string
-	merged      bool
-	reviewID    uint64
-	action      string
-	reviewState string
-	commit      string
-	author      string
-	submitted   time.Time
-	received    time.Time
+	kind         string
+	number       uint64
+	state        string
+	merged       bool
+	reviewID     uint64
+	action       string
+	reviewState  string
+	commit       string
+	author       string
+	submitted    time.Time
+	received     time.Time
+	repositoryID uint64
+	mergeSHA     string
+	mergedAt     time.Time
 }
 
 func prItem(number uint64, state string, received time.Time) storedItem {
 	item := storedItem{kind: "pr", number: number, state: state, action: state, received: received}
 	if state == "merged" {
-		item.state, item.merged = "closed", true
+		item.state, item.action, item.merged = "closed", "closed", true
 	}
 	return item
 }
@@ -213,6 +216,7 @@ type fakeGitStore struct {
 	fixes      []gitReturnFixRow
 	approved   []gitApprovalRow
 	runs       []gitRunRow
+	proofs     []gitMergeProofRow
 }
 
 func newFakeGitStore(t *testing.T, repos ...string) *fakeGitStore {
@@ -377,6 +381,59 @@ func (f *fakeGitStore) approvals(_ context.Context, repository string) ([]stored
 	return rows, nil
 }
 
+func (f *fakeGitStore) repositoryID(context.Context, string) (uint64, error) {
+	var newest storedItem
+	for _, item := range f.items {
+		if item.repositoryID > 0 && !item.received.Before(newest.received) {
+			newest = item
+		}
+	}
+	return newest.repositoryID, nil
+}
+
+func (f *fakeGitStore) mergedCloses(context.Context, string) ([]mergedClose, error) {
+	var closes []mergedClose
+	for _, item := range f.items {
+		if item.kind != "pr" || item.action != "closed" || !item.merged {
+			continue
+		}
+		merged := mergedClose{Number: item.number, RepositoryID: item.repositoryID, SHA: item.mergeSHA}
+		if !item.mergedAt.IsZero() {
+			merged.MergedMillis = item.mergedAt.UnixMilli()
+		}
+		closes = append(closes, merged)
+	}
+	return closes, nil
+}
+
+func (f *fakeGitStore) proofsFinal(repository string) map[string]gitMergeProofRow {
+	final := map[string]gitMergeProofRow{}
+	for _, row := range f.proofs {
+		if kept, ok := final[row.SHA]; row.Repo == repository && (!ok || row.RunAt >= kept.RunAt) {
+			final[row.SHA] = row
+		}
+	}
+	return final
+}
+
+func (f *fakeGitStore) storedJoins(_ context.Context, repository string) ([]storedJoin, error) {
+	var stored []storedJoin
+	for sha, row := range f.proofsFinal(repository) {
+		proof := storedJoin{mergedClose: mergedClose{SHA: sha}, State: row.PRState}
+		if row.RepositoryID != nil {
+			proof.RepositoryID = *row.RepositoryID
+		}
+		if row.PR != nil {
+			proof.Number = *row.PR
+		}
+		if row.MergedAt != nil {
+			proof.MergedMillis = millisOf(f.t, *row.MergedAt)
+		}
+		stored = append(stored, proof)
+	}
+	return stored, nil
+}
+
 func (f *fakeGitStore) insert(_ context.Context, table string, body []byte) error {
 	f.sent = append(f.sent, table)
 	if table == f.refuse {
@@ -403,6 +460,8 @@ func (f *fakeGitStore) insert(_ context.Context, table string, body []byte) erro
 			err = decodeAppend(line, &f.fixes)
 		case "git_approvals":
 			err = decodeAppend(line, &f.approved)
+		case "git_merge_proofs":
+			err = decodeAppend(line, &f.proofs)
 		case "git_runs":
 			err = decodeAppend(line, &f.runs)
 		default:
@@ -491,17 +550,31 @@ type factsFixture struct {
 	store   *fakeGitStore
 	workDir string
 	git     string
+
+	leanAudit *leanAudit
+}
+
+func (x *factsFixture) audit() leanAudit {
+	if x.leanAudit != nil {
+		return *x.leanAudit
+	}
+	return linuxExperimentAudit()
 }
 
 func newFactsFixture(t *testing.T) *factsFixture {
 	t.Helper()
-	return &factsFixture{t: t, remote: newSurvivalRemote(t, survivalRepo), github: newFactsGitHub(t, survivalRepo),
-		store: newFakeGitStore(t, survivalRepo), workDir: t.TempDir()}
+	return newFactsFixtureOf(t, survivalRepo)
+}
+
+func newFactsFixtureOf(t *testing.T, repository string) *factsFixture {
+	t.Helper()
+	return &factsFixture{t: t, remote: newSurvivalRemote(t, repository), github: newFactsGitHub(t, repository),
+		store: newFakeGitStore(t, repository), workDir: t.TempDir()}
 }
 
 func (x *factsFixture) job(now time.Time) *gitFactsJob {
 	return &gitFactsJob{store: x.store, github: x.github.client(), gitBase: x.remote.base, git: cmp.Or(x.git, "git"),
-		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, now: func() time.Time { return now }}
+		gitEnv: gitTestEnvironment(x.t), workDir: x.workDir, backfillPRs: map[string][]uint64{}, leanAudit: x.audit(), now: func() time.Time { return now }}
 }
 
 func (x *factsFixture) run(days float64) string {
