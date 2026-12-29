@@ -2428,17 +2428,30 @@ later try.
 
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
-`roleKeepDrainWindow` ends a drain's search. Two seconds end each search of the outbox's
-(`probeTimeout`), and the search for an expiry notice goes on in its next pass. The handovers behind
-the keeps of one batch share those two seconds, from the start of the first one, and each reads its
-role's claim, the holder's session, the lane's cursor and the lane within them (`keptHandovers`). The
-time is short because a batch stays open for its handovers, and once an event of another batch is
-blocked, no owner's events are read until every open batch has ended. A lane whose last ended copy is
-days old can have thousands of other roles' messages before the copy just kept. So a handover can run
-out of time, and the listener's sweep then hands the copy over. A keep that comes after those two
-seconds reads nothing, and the first one of each role is logged at WARN: reads that took the time may
-all have succeeded. The expiry pass starts the keeps of one role side by side. So
-the record of what a batch handed to a holder never moves back to a copy before the one it names.
+`roleKeepDrainWindow` ends a drain's search, and two seconds end
+each slice of the outbox's. The handover behind a keep goes on, slice after slice, for as long as each
+crosses a message: a lane whose last ended copy is days old can have thousands of other roles'
+messages before the copy just kept. It reads the role's holder and the lane's cursor again before each
+slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
+at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
+expiry notice goes on in the outbox's next pass.
+
+All handovers of one role in a batch share those 5 seconds, and each role has them for itself, so one
+role's slow reads leave no other role's copy behind.
+Only reads count: the wait for a forward's acknowledgement does not.
+The first keep that finds its role's time used up is logged at WARN, once for each role of a batch,
+since the reads that took the time may all have succeeded.
+The expiry pass starts the keeps of one role side by side, so the record of what a batch handed to a
+holder never moves back to a copy before the one it names.
+
+An event counts as sent once its copy is on the kept lane.
+So a later event of the same issue, forwarded straight to the role's holder, can pass a copy that the
+batch left there:
+- where the role's own reads failed or used up their time, until the listener's sweep hands the copy over;
+- where a session claimed the role only after the batch had looked for a holder, until the drain that the
+  claim starts has reached the copy.
+
+A publisher that takes over between the two events holds the later one back no more than the one before it.
 
 A stored-message read whose request goes unanswered is sent again while its caller waits, since a
 server that lost its leader never answers. The first answer to any of its requests ends it, one that

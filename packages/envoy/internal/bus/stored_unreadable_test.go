@@ -865,6 +865,85 @@ func TestAMessageOneCopyCannotReadIsReadOnceAnotherCopyLeads(t *testing.T) {
 	}
 }
 
+func TestARepeatedPublishReadsItsHeldEnvelopeWithoutASearch(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		subject, key string
+		remove       bool
+		unreadable   bool
+		fails        bool
+		as           error
+	}{
+		{name: "the message stands"},
+		{name: "the message left", remove: true, fails: true, as: natsgo.ErrMsgNotFound},
+		{name: "the message cannot be read", unreadable: true, fails: true, as: bus.ErrUnreadableSubject},
+		{name: "the message has another key", key: "github.another-delivery", fails: true},
+		{name: "the message is on another subject", subject: "notifications.github.example.repo.pr.2", fails: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			registry := metrics.New()
+			s := newUnreadableStream(t, bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
+			ctx := testwait.Context(t)
+			delivery := uuid.NewString()
+			original := contracts.Envelope{
+				EventID: "first", TraceID: "trace-first", Source: "github", SourceEventID: delivery,
+				Topic: "notifications.github.example.repo.pr.1", DedupeKey: "github." + delivery,
+				IssuedAt: 1, PayloadSummary: "the first attempt", GithubBody: `{"body":"first"}`,
+			}
+			stored := original
+			stored.DedupeKey = cmp.Or(row.key, stored.DedupeKey)
+			data, err := json.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ack, err := s.js.PublishMsg(&natsgo.Msg{Subject: cmp.Or(row.subject, original.Topic), Data: data,
+				Header: natsgo.Header{natsgo.MsgIdHdr: []string{bus.StoredMsgID(original)}}}, natsgo.Context(ctx))
+			if err != nil {
+				t.Fatalf("store the first attempt: %v", err)
+			}
+			s.store(t, original.Topic, 1)
+			if row.remove {
+				if err := s.js.DeleteMsg(bus.Stream, ack.Sequence, natsgo.Context(ctx)); err != nil {
+					t.Fatalf("remove the first attempt: %v", err)
+				}
+			}
+			var unreadable int64
+			if row.unreadable {
+				s.reads.FailAt(ack.Sequence, -1)
+				unreadable = 1
+			}
+			repeated := original
+			repeated.EventID, repeated.TraceID, repeated.IssuedAt = "retry", "trace-retry", 2
+			repeated.PayloadSummary, repeated.GithubBody = "the later attempt", `{"body":"retry"}`
+			duplicates := 0
+			held, err := s.client.PublishHeldWithin(ctx, repeated, func(subject string, duplicate, _ bool) {
+				if subject != original.Topic || !duplicate {
+					t.Errorf("the repeated publish reported subject %q, duplicate %t; want %q, true", subject, duplicate, original.Topic)
+				}
+				duplicates++
+			})
+			if duplicates != 1 {
+				t.Fatalf("the repeated publish reported %d verdicts, want one", duplicates)
+			}
+			if row.fails {
+				if err == nil || row.as != nil && !errors.Is(err, row.as) || errors.Is(err, bus.ErrRefused) || held.EventID != "" {
+					t.Errorf("the repeated publish answered %+v, %v; want no envelope and an error that is %v and no refusal", held, err, row.as)
+				}
+			} else if err != nil || held.EventID != original.EventID || held.TraceID != original.TraceID ||
+				held.IssuedAt != original.IssuedAt || held.DedupeKey != original.DedupeKey ||
+				held.PayloadSummary != original.PayloadSummary || held.GithubBody != original.GithubBody {
+				t.Errorf("the repeated publish answered %+v, %v; want the first attempt %+v", held, err, original)
+			}
+			if counted, _ := unreadableReadsCounted(t, registry); counted != unreadable {
+				t.Errorf("the repeated publish counted %d unreadable messages, want %d", counted, unreadable)
+			}
+			s.reads.RequireNoSearch(t)
+		})
+	}
+}
+
 func TestAReadByItsSequenceRefusesAnotherSequencesMessage(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)

@@ -519,9 +519,8 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // The handover is made before the keep's answer rather than beside it, so that the holder's later
 // events - which the batch after this one forwards to its agent subject, once this owner is
 // settled and given back (publishBatch, lanes) - follow it, which a handover of its own would
-// race. What it costs an acknowledged keep is the role's claim read, while the batch has time left
-// for its handovers (keptHandovers); a session read, the lane's reads and a forward follow only for
-// a keep whose role a session claimed meanwhile.
+// race. What it costs every acknowledged keep is the role's claim read; a session read, the
+// lane's reads and a forward follow only for a keep whose role a session claimed meanwhile.
 // A keep is keyed on its role topic, no holder being known when the batch planned its chains
 // (destination.key), so an event of the same owner that this batch sends to that session on a key
 // of its own - an author or follower route among them - races the handover as any two keys of one
@@ -529,9 +528,12 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 //
 // A read that failed - the lane, its cursor, the claim or the holder's session - ends the
 // handover, and so does a forward that failed; a read this process's own stop cancelled is not one
-// of them (lostToContextEnd), the batch saying that itself. The reads of all of a batch's handovers
-// end at one deadline, probeTimeout after the first began, and the forward at its acknowledgement
-// window, roleForwardAckTimeout. Such a failure, while the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
+// of them (lostToContextEnd), the batch saying that itself, and neither is a slice of the walk to
+// the copy that crossed a message within keptHandoverBound. Each read is bounded at 2 s - the lane's
+// cursor and each slice at probeTimeout (boundedKeptLanes, which New puts in front of
+// Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - and the forward at
+// its acknowledgement window, roleForwardAckTimeout. Such a failure, while
+// the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
 // keep would answer reached, and the chain would send its next send - another keep of the role -
 // into the silence, waiting out that send's acknowledgement before the batch probes and gives the
@@ -582,11 +584,16 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, role string
 	return nil
 }
 
+// keptHandoverBound is short because a batch stays open for its handovers, and once an event of
+// another batch is blocked, no owner's events are read until every open batch has ended. A copy that
+// it leaves waits for the listener's walk of the lane.
+const keptHandoverBound = 5 * time.Second
+
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
 // one judgement for all of them, since what each costs the copy is the same and the batch's own
 // stop quiets them alike (lostToContextEnd). Nothing to hand over is no failure: a role no live
-// holder can take, a lane another copy leads, a Deps with no lane reader and a batch with no time
-// left for its handovers each come back nil with nothing sent. The last is logged at Warn, once for
+// holder can take, a lane another copy leads, a Deps with no lane reader and a role with no reading
+// time left in this batch each come back nil with nothing sent. The last is logged at Warn, once for
 // each role of the batch.
 //
 // The holder is resolved before the lane is read, because what this batch has already handed over
@@ -597,27 +604,20 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	if deps.KeptLanes == nil {
 		return nil
 	}
-	laneClock := deps.keptLaneClock()
-	left := handed.timeLeft(laneClock)
+	left, searched := handed.left(role)
 	if left <= 0 {
 		if handed.firstLate(role) {
-			slog.Warn("dispatch outbox: the batch's time to hand kept copies over is used up, so this role's copies are left to the listener's sweep",
-				"role", role, "event_id", item.EventID, "bound", probeTimeout)
+			slog.Warn("dispatch outbox: the batch's time to read this role's kept lane is used up, so its copies are left to the listener's sweep",
+				"role", role, "event_id", item.EventID, "bound", keptHandoverBound)
 		}
 		return nil
 	}
-	reads, cancel := clock.WithShownTimeout(laneClock, ctx, left)
+	reads, cancel := context.WithTimeout(ctx, left)
 	defer cancel()
-	resolution, err := resolveRole(reads, deps, role)
-	if err != nil {
-		return fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
-	}
-	handover := forwardOf(role, item, resolution, nil, time.Now())
-	if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
-		return nil
-	}
-	leads, seq, err := keptCopyLeadsTheLane(reads, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder))
-	if err != nil || !leads {
+	began := time.Now()
+	handover, seq, searched, err := leadingKeptCopy(reads, deps, role, item, handed, searched)
+	handed.read(role, time.Since(began), searched)
+	if err != nil || handover == nil {
 		return err
 	}
 	stamped := keptAt.UnixMilli()
@@ -627,6 +627,29 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 	}
 	handed.handed(role, handover.holder, seq)
 	return nil
+}
+
+func leadingKeptCopy(ctx context.Context, deps Deps, role string, item contracts.Envelope, handed *keptHandovers, searched bus.KeptSearch) (*roleForward, uint64, bus.KeptSearch, error) {
+	for {
+		resolution, err := resolveRole(ctx, deps, role)
+		if err != nil {
+			return nil, 0, searched, fmt.Errorf("resolve the holder of role %s, which a copy was just kept for: %w", role, err)
+		}
+		handover := forwardOf(role, item, resolution, nil, time.Now())
+		if handover.keptFor != "" || handover.skip != "" || handover.err != nil {
+			return nil, 0, searched, nil
+		}
+		leads, seq, crossed, err := keptCopyLeadsTheLane(ctx, deps.KeptLanes, role, item, handed.handedTo(role, handover.holder), searched)
+		further := crossed.Through != searched.Through
+		searched = crossed
+		switch {
+		case err != nil && further && ctx.Err() == nil:
+			continue
+		case err != nil || !leads:
+			return nil, 0, searched, err
+		}
+		return handover, seq, searched, nil
+	}
 }
 
 // keptHandovers is what one batch's own handovers have taken off the kept lanes it writes: per
@@ -652,44 +675,56 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 // agent subject with no keep at all, and a drain's cursor is the authority again for whatever is
 // left on the lane.
 //
-// All of its handovers read until one deadline, probeTimeout after the first of them began, since
-// the batch stays open for them. A keep after the deadline is left to the listener. The keeps before
-// it can have used the time up with no failure, so the first such keep of a role says so (firstLate).
+// It also holds how long this batch's reads of a role's lane took and how far they got: all of a
+// role's handovers in one batch share keptHandoverBound, and each goes on where the one before
+// stopped. Each role has that time for itself, so that one role's slow reads leave no other role's
+// copy behind, and only reads count, so that a forward that waits for its acknowledgement leaves the
+// role's next copy its time. A keep past that bound is left to the listener. The keeps before it can
+// have used the time up with no failure, so the first such keep of a role says so (firstLate).
 //
 // In a batch the keeps of one role sit on one chain and are sent in turn. The expiry pass starts its
 // own side by side. The handover behind each keep runs on a goroutine of its own (roleForward.keep),
 // so every read and write of the map takes the mutex.
 type keptHandovers struct {
 	mu    sync.Mutex
-	until time.Time
-	late  map[string]bool
 	after map[string]keptHandover
 }
 
 type keptHandover struct {
 	holder   string
 	sequence uint64
+	reading  time.Duration
+	searched bus.KeptSearch
+	late     bool
 }
 
 func newKeptHandovers() *keptHandovers {
-	return &keptHandovers{late: map[string]bool{}, after: map[string]keptHandover{}}
+	return &keptHandovers{after: map[string]keptHandover{}}
 }
 
-func (h *keptHandovers) timeLeft(laneClock timerClock) time.Duration {
+func (h *keptHandovers) left(role string) (time.Duration, bus.KeptSearch) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	now := laneClock.Now()
-	if h.until.IsZero() {
-		h.until = now.Add(probeTimeout)
-	}
-	return h.until.Sub(now)
+	record := h.after[role]
+	return keptHandoverBound - record.reading, record.searched
+}
+
+func (h *keptHandovers) read(role string, took time.Duration, searched bus.KeptSearch) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	record := h.after[role]
+	record.reading += took
+	record.searched = searched
+	h.after[role] = record
 }
 
 func (h *keptHandovers) firstLate(role string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	first := !h.late[role]
-	h.late[role] = true
+	record := h.after[role]
+	first := !record.late
+	record.late = true
+	h.after[role] = record
 	return first
 }
 
@@ -718,10 +753,12 @@ func (h *keptHandovers) handedTo(role, holder string) uint64 {
 func (h *keptHandovers) handed(role, holder string, seq uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if record := h.after[role]; record.holder == holder && record.sequence >= seq {
+	record := h.after[role]
+	if record.holder == holder && record.sequence >= seq {
 		return
 	}
-	h.after[role] = keptHandover{holder: holder, sequence: seq}
+	record.holder, record.sequence = holder, seq
+	h.after[role] = record
 }
 
 // KeptLaneReader reads a role's kept lane and its drain cursor, and the stream's identity: the one
@@ -820,25 +857,25 @@ func (b boundedKeptLanes) StoredMessageAt(ctx context.Context, subject string, s
 // after them, leaves the handover forwarding a copy that walk is forwarding too, which the
 // stream's duplicate window and the holder's dedupe key collapse as they collapse the two writers'
 // copies.
-func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role string, item contracts.Envelope, handed uint64) (bool, uint64, error) {
+func keptCopyLeadsTheLane(ctx context.Context, reader KeptLaneReader, role string, item contracts.Envelope, handed uint64, searched bus.KeptSearch) (leads bool, seq uint64, crossed bus.KeptSearch, err error) {
 	cursor, err := reader.ReadKeptRoleCursor(ctx, role)
 	if err != nil {
-		return false, 0, err
+		return false, 0, searched, err
 	}
 	if cursor.Cursor.ClaimOutstanding(cursor.Written, time.Now) {
-		return false, 0, nil
+		return false, 0, searched, nil
 	}
 	after := max(cursor.Cursor.Kept, handed)
-	next, _, err := reader.NextKeptMessage(ctx, bus.KeptRoleSubject(role), after, bus.KeptSearch{})
+	next, crossed, err := reader.NextKeptMessage(ctx, bus.KeptRoleSubject(role), after, searched)
 	if errors.Is(err, natsgo.ErrMsgNotFound) {
-		return false, 0, nil
+		return false, 0, crossed, nil
 	}
 	if err != nil {
-		return false, 0, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
+		return false, 0, crossed, fmt.Errorf("read role %s's kept lane after %d: %w", role, after, err)
 	}
 	var head contracts.Envelope
 	if err := json.Unmarshal(next.Data, &head); err != nil {
-		return false, 0, nil
+		return false, 0, crossed, nil
 	}
-	return bus.MsgIDKey(head) == bus.MsgIDKey(item), next.Sequence, nil
+	return bus.MsgIDKey(head) == bus.MsgIDKey(item), next.Sequence, crossed, nil
 }

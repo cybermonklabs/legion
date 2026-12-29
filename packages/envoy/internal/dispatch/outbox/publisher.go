@@ -159,10 +159,9 @@ type Deps struct {
 	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
 	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
 	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
-	// read through KeptLanes, the one of all of a batch's handovers (keptHandovers) and the expiry
-	// pass's wait for its probe (probeTimeout each). Nil is the real clock, as cmd/dispatch leaves
-	// it; a test outside this package sets a fake here and moves it. The ticker of the expiry pass
-	// that runs while nothing wakes the holder
+	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
+	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
+	// moves it. The ticker of the expiry pass that runs while nothing wakes the holder
 	// (keptExpiryReadEvery) and the bounds of the outbox's database statements (recordTimeout,
 	// claimTimeout, through context.WithTimeout) and the renewal of the intents' claims
 	// (intentClaimRenewEvery) run on the wall clock, and the publisher hold's
@@ -182,8 +181,7 @@ type Deps struct {
 	// stream's acknowledgement (roleForward.forward), and sets the timestamp
 	// on a kept copy (roleForward.keep). Nil uses time.Now. A test can move it
 	// past the forward's fence or acknowledgement window while the forward waits.
-	clock     func() time.Time
-	laneClock *timerClock
+	clock func() time.Time
 	// holdRead, when set, runs inside a holder transaction right after its first, unlocked read of
 	// the publisher hold found the hold this process's (inHolderTransaction), before the
 	// transaction writes anything. A test takes the hold over there, so the transaction's final
@@ -227,13 +225,6 @@ func (d Deps) intentStore() *store.Store {
 		return d.IntentStore
 	}
 	return d.Store
-}
-
-func (d Deps) keptLaneClock() timerClock {
-	if d.laneClock != nil {
-		return *d.laneClock
-	}
-	return clock.Real()
 }
 
 // now reads the role-forward clock, or time.Now unless a test set one.
