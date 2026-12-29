@@ -2122,7 +2122,7 @@ impl<'a> Engine<'a> {
             }
             Event::Ran(mut ran) => {
                 // Nobody saw how its program used these files.
-                ran.parts.iter_mut().filter(|part| part.start).for_each(|part| part.files.clear());
+                ran.parts.iter_mut().filter(|part| part.start).for_each(|part| part.is_at_start(Vec::new()));
                 return self.hear_end(ran, Vec::new());
             }
             Event::Watched(ran, used, moved) => {

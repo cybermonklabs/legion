@@ -13,7 +13,8 @@
 //! at `$INCREMENTAL_MARK/ready/<unit>` and then does what follows: `nothing`, `read:<path>`, `child` (it starts itself again,
 //! and the child marks nothing) or `again` (it becomes itself again in the same process). With `never` it does not look, and with
 //! `late` it reads its file before the look and again after it. With `looks` it asks before the look where its file is, and with
-//! `looks-late` it asks after it too what lies there. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
+//! `looks-late` it asks after it too what lies there. With `later:` before that word, the part has a question that stands for the
+//! file where it was used later. For a unit `warm:` this very process reads `prog`, looks, and does nothing more.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -127,6 +128,7 @@ fn first_line() -> String {
 /// The program of a unit `start:`.
 fn started(unit: &str, what: &str) {
     let itself = std::env::args().next().expect("its own name");
+    let what = what.strip_prefix("later:").unwrap_or(what);
     if what == "late" {
         drop(std::fs::read(&itself));
     }
@@ -250,6 +252,9 @@ fn main() {
             if ["start", "warm"].contains(&how) {
                 let asked = json!([[{"own": ["start", "prog"]}, "yes"]]);
                 ran["parts"] = json!([{"files": ["prog"], "asked": asked, "start": true}]);
+                if what.starts_with("later:") {
+                    ran["parts"][0]["later"] = json!([[{"own": ["later", "prog"]}, "yes"]]);
+                }
             }
             // One that knows of something that nobody can see.
             if name == "claims" {

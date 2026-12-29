@@ -148,15 +148,21 @@ impl Names {
     }
 
     pub(crate) fn ran(&self, ran: Ran<Named>) -> Result<Ran> {
-        let parts = ran.parts.into_iter();
-        let parts = parts.map(|part| Ok(Part { files: part.files, asked: self.asked(part.asked)?, start: part.start }));
+        let part = |part: Part<Named>| {
+            let (asked, later) = (self.asked(part.asked)?, self.asked(part.later)?);
+            if !part.start && !later.is_empty() {
+                return Err(Error::new(format!("of {}: only a part with start can have later", ran.unit)));
+            }
+            Ok(Part { files: part.files, asked, start: part.start, later })
+        };
+        let parts = ran.parts.into_iter().map(part).collect::<Result<_>>()?;
         Ok(Ran {
             unit: ran.unit,
             ended: ran.ended,
             word: ran.word,
             outputs: ran.outputs,
             asked: self.asked(ran.asked)?,
-            parts: parts.collect::<Result<_>>()?,
+            parts,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
             complete: ran.complete,
@@ -565,7 +571,7 @@ pub fn watched(
     // Of a part of the start only those files go out that its program used for nothing else.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
-        part.files = process.at_start(&ran.unit, &files);
+        part.is_at_start(process.at_start(&ran.unit, &files));
     }
     // A unit for which no process did anything, such as one that only says which units there are. Its record says that
     // the plug-in vouches. Where a process marked it, what was seen counts, whatever the plug-in says.

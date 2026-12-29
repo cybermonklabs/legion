@@ -487,6 +487,22 @@ pub struct Part<Q = Question> {
     /// link, goes out with it. The questions in `asked` count in each case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start: bool,
+    /// The questions that stand for the files of a part of the start where the program used one of them after its unit's own
+    /// code began, or where nobody saw that it did not. With them all of these files go out in each case. For a file that has
+    /// another path in each run, such as a program that was just built: nothing is at that path the next time.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub later: Vec<Asked<Q>>,
+}
+
+impl Part {
+    /// Of a part of the start only these files were used for nothing but the start.
+    pub fn is_at_start(&mut self, files: Vec<String>) {
+        if self.later.is_empty() {
+            self.files = files;
+        } else if files.len() < self.files.len() {
+            self.asked.append(&mut self.later);
+        }
+    }
 }
 
 /// How a unit ended.

@@ -350,6 +350,8 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If a process does several units one after another, only the first has a start.
   If it does several at once, it looks for each, and the start is over at the first look.
   What lies at the path of such a file goes out too.
+  A program that was just built can have another path in each run, and then a unit that uses it after that look could never be kept.
+  Give such a part `"later": [1]` besides: these questions stand for its files where one of them was used after the look, or where the look never comes, and the files go out in each case.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.

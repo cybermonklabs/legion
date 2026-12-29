@@ -567,6 +567,30 @@ fn a_program_that_uses_its_own_file_after_its_code_began_runs_when_that_changes_
     assert_eq!(project.ran(), ["again", "child", "exe", "late", "link", "named", "reads"]);
 }
 
+/// The file of a program that was just built has another path in each run, and nothing is at that path the next time. So with
+/// `later` other questions stand for it where the program used it again.
+#[test]
+fn what_stands_for_a_file_of_the_start_that_is_used_later_keeps_the_unit_where_the_file_is_gone() {
+    let units = [
+        "early=start:later:nothing",
+        "reads=start:later:read:prog",
+        "looks=start:later:looks-late",
+        "child=start:later:child",
+        "never=start:later:never",
+        "without=start:read:prog",
+    ];
+    let project = with_program(&units);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    for (unit, is_used) in [("early", false), ("reads", true), ("looks", true), ("child", true), ("never", true)] {
+        let record = project.records(unit)[0].to_string();
+        let has = [r#"{"own":["later","prog"]}"#, r#"{"file":"prog"}"#, r#"{"link":"prog"}"#].map(|one| record.contains(one));
+        assert_eq!(has, [is_used, false, false], "{unit}: {record}");
+    }
+    fs::remove_file(project.scratch.path("prog")).unwrap();
+    assert_eq!(project.ran(), ["without"]);
+}
+
 /// Test 13 of the contract: the same part, and the program never looks at its `ready` mark. Then the part hides nothing.
 #[test]
 fn a_part_of_the_start_hides_nothing_where_the_program_never_looks() {
