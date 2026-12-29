@@ -1927,7 +1927,7 @@ func (r *WindowReconcile) projectChecks(ctx context.Context, repo windowRepo, nu
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state, false), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
 			return false, err

@@ -177,7 +177,7 @@ func TestTheWindowViewMatchesTheListenersRecordWhereOneSuiteHoldsEachName(t *tes
 				}
 			}
 			view := WindowView(head, strconv.Itoa(verdictApp))
-			passed, failed, running := listenerSets(cistore.SummaryOf(record.state()))
+			passed, failed, running := listenerSets(cistore.SummaryOf(record.state(), false))
 			pending := map[string]bool{}
 			for context, status := range record.statuses {
 				if status.State == string(cievidence.StatePending) {

@@ -66,7 +66,7 @@ func RevisionKey(owner string, repo string, number string, sha string) string {
 }
 
 func SummaryOf(s State) Summary {
-	return cistore.SummaryOf(s)
+	return cistore.SummaryOf(s, false)
 }
 
 func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {

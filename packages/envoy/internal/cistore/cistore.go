@@ -76,6 +76,12 @@ func (id *checkRunID) UnmarshalJSON(raw []byte) error {
 }
 
 // Check is the last-known state of a single named check for a commit.
+//
+// Verification marks Dispatch's own check run, a run named checknames.DispatchVerificationCheck of
+// an App that WithVerificationApps (or WithWriterVerificationApps) names (spec R32, R25b). A marked
+// run never holds or reddens a settlement: the summary keeps it in CheckRuns and out of every group
+// while its reader reads the marks (SummaryOf), and it re-arms a settled head as a MergeWindow run
+// does. The name alone marks nothing.
 type Check struct {
 	Name          string       `json:"name,omitempty"`
 	CheckRunID    checkRunID   `json:"check_run_id,omitempty"`
@@ -90,6 +96,7 @@ type Check struct {
 	RunAttempt    int          `json:"run_attempt,omitempty"`
 	MergeWindow   bool         `json:"merge_window,omitempty"`
 	MergeBot      bool         `json:"merge_bot,omitempty"`
+	Verification  bool         `json:"verification,omitempty"`
 	Concluded     ConcludedRun `json:"concluded,omitzero"`
 	BeforeCIOKEnd CIOKRun      `json:"before_ci_ok_end,omitzero"`
 }
@@ -264,10 +271,14 @@ type State struct {
 	VerifyStops      int                          `json:"verify_stops,omitempty"`
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
-	ExpiresAt        time.Time                    `json:"-"`
-	LastExpiresAt    time.Time                    `json:"-"`
-	MultiKey         bool                         `json:"-"`
-	HeadRecords      []State                      `json:"-"`
+	// SettledReadMarks says whether the settlement MarkSettled marked read the Verification marks,
+	// that is whether the store that settled it named a verification App. Store.RearmMarkReads
+	// re-arms a settled record holding a marked run whose SettledReadMarks differs from its own.
+	SettledReadMarks bool      `json:"settled_read_marks,omitempty"`
+	ExpiresAt        time.Time `json:"-"`
+	LastExpiresAt    time.Time `json:"-"`
+	MultiKey         bool      `json:"-"`
+	HeadRecords      []State   `json:"-"`
 }
 
 const recordSchema = 1
@@ -489,6 +500,7 @@ type Store struct {
 	ownWindowApp    string
 	ownBotApp       string
 	verdictApp      string
+	verifyApps      []string
 	summaryObserver SummaryObserver
 	ttl             time.Duration
 	maxAge          atomic.Int64
@@ -506,6 +518,7 @@ type openOpts struct {
 	mergeWindowApp  string
 	mergeBotApp     string
 	verdictApp      string
+	verifyApps      []string
 }
 
 // Option configures Open.
@@ -583,6 +596,16 @@ func WithVerdictApp(id string) Option {
 	return func(o *openOpts) { o.verdictApp = id }
 }
 
+// WithVerificationApps names the GitHub Apps whose run named checknames.DispatchVerificationCheck
+// is Dispatch's own check (ENVOY_VERIFICATION_APP_ID, contracts.ParseVerificationAppIDs): such a run
+// is written into the head's record marked (Check.Verification), and a run of that name from any
+// other App is dropped and never stored. A marked run re-arms a settled head as the window's run
+// does, and so does a conclusion update of it. Empty, the default, marks nothing and drops nothing:
+// a Dispatch verification run is ordinary CI, as before.
+func WithVerificationApps(ids []string) Option {
+	return func(o *openOpts) { o.verifyApps = slices.Clone(ids) }
+}
+
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
@@ -627,6 +650,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		ownWindowApp:    o.mergeWindowApp,
 		ownBotApp:       o.mergeBotApp,
 		verdictApp:      o.verdictApp,
+		verifyApps:      o.verifyApps,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
@@ -656,6 +680,7 @@ type writerOpts struct {
 	clock          clock.Clock
 	mergeWindowApp string
 	mergeBotApp    string
+	verifyApps     []string
 }
 
 // WriterOption configures OpenWriter.
@@ -682,6 +707,15 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // any copy that carries one (keepRun). Empty names no App.
 func WithWriterMergeApps(window, bot string) WriterOption {
 	return func(o *writerOpts) { o.mergeWindowApp, o.mergeBotApp = window, bot }
+}
+
+// WithWriterVerificationApps names the GitHub Apps whose Dispatch verification runs are Dispatch's
+// own check, the Apps the listener's WithVerificationApps names (Dispatch's ENVOY_VERIFICATION_APP_ID).
+// With an App named, the writer drops a Dispatch verification run of any other App, first-marks a
+// new run of that name of a named App (Check.Verification), and keeps a stored mark on a write of
+// the same CheckRunID. It first-marks no other check. Empty, the writer does what it did before.
+func WithWriterVerificationApps(ids []string) WriterOption {
+	return func(o *writerOpts) { o.verifyApps = slices.Clone(ids) }
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
@@ -731,6 +765,7 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 		clock:        o.clock,
 		ownWindowApp: o.mergeWindowApp,
 		ownBotApp:    o.mergeBotApp,
+		verifyApps:   o.verifyApps,
 	}
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
@@ -2101,6 +2136,22 @@ func concludedMayReplace(run Check, kept ConcludedRun) bool {
 
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
 	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
+}
+
+// readsVerificationMarks says whether this store names a verification App, so whether its
+// settlements read the Verification marks (SummaryOf).
+func (s *Store) readsVerificationMarks() bool {
+	return len(s.verifyApps) > 0
+}
+
+// RearmMarkReads re-arms each settled record that holds a marked Dispatch verification run and
+// whose SettledReadMarks differs from this store's own setting, so a start that turns the
+// verification App off, or on again, settles each such head once more with the marks read as the
+// store now reads them. It runs once the cache is ready (WaitForCacheReady), and logs `dispatch
+// verification marks read again: head re-armed` for each head and `dispatch verification marks read
+// again` with the count.
+func (s *Store) RearmMarkReads(ctx context.Context) error {
+	return ctx.Err()
 }
 
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {

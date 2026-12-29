@@ -398,7 +398,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 	})
 
 	t.Run("the statuses are named apart from the check runs", func(t *testing.T) {
-		today := SummaryOf(todaysHead())
+		today := SummaryOf(todaysHead(), false)
 		withStatuses := todaysHead()
 		withStatuses.Statuses = map[string]Status{
 			"test":       {Context: "test", State: "failure", CreatedAt: "2026-11-17T06:01:00Z", URL: "https://ci.example.com/test", ObservedAt: 1},
@@ -456,7 +456,7 @@ func TestASettlementNamesStatusesAndKeepsTodaysFields(t *testing.T) {
 		passing := todaysHead()
 		passing.EmittedCount = 0
 		passing.Statuses = map[string]Status{"ci/preview": {Context: "ci/preview", State: "success"}}
-		if got, want := settledPayloadSummary(SummaryOf(passing)), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 0 failed"; got != want {
+		if got, want := settledPayloadSummary(SummaryOf(passing, false)), "checks settled on acme/widgets#7 @ 0123456: 1 passed, 1 failed, 1 cancelled, 1 skipped; failing: lint; statuses: 1 passed, 0 failed"; got != want {
 			t.Fatalf("a settlement of a passed status alone reads %q, want %q", got, want)
 		}
 	})

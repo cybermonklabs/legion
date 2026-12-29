@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The listener's CI record can mark Dispatch's own check run: `cistore.WithVerificationApps` and
+  `WithWriterVerificationApps` name the Apps (`ENVOY_VERIFICATION_APP_ID`,
+  `contracts.ParseVerificationAppIDs`), `Check.Verification` holds the mark, and `SummaryOf` takes
+  whether its caller reads the marks. `check_run_verdicts` gains `completed_at`, the last completion
+  Dispatch may have sent for each of its own check runs.
+time: 2026-12-29T04:00:59Z
+custom:
+    Issue: INFRA-4843

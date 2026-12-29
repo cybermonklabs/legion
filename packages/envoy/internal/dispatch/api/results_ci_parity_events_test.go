@@ -636,7 +636,7 @@ func TestOneCheckNameInTwoWorkflowsReadsAmbiguousNeverTheNewerPass(t *testing.T)
 					t.Fatalf("the listener's record holds suite %d of %q, want %s", suite.suite, facts.Path, suite.path)
 				}
 			}
-			if summary := cistore.SummaryOf(record); !slices.Contains(summary.Passed.Checks, "test") || slices.Contains(summary.FailedChecks(), "test") {
+			if summary := cistore.SummaryOf(record, false); !slices.Contains(summary.Passed.Checks, "test") || slices.Contains(summary.FailedChecks(), "test") {
 				t.Fatalf("the listener's settlement of #%d passes %v and fails %v, want test passed", row.number, summary.Passed.Checks, summary.FailedChecks())
 			}
 		})

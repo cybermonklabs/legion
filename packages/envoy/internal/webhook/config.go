@@ -20,6 +20,11 @@ const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
 const MergeBotAppEnvVar = "ENVOY_MERGE_BOT_APP_ID"
 
+// VerificationAppEnvVar names the GitHub Apps whose Dispatch verification runs the listener marks
+// (cistore.WithVerificationApps): a comma-separated list, so one apply can name both Apps of a
+// cutover (contracts.ParseVerificationAppIDs).
+const VerificationAppEnvVar = contracts.VerificationAppIDsSetting
+
 const CILaneEnvVar = "ENVOY_CI_LANE"
 
 const CICopiesEnvVar = "ENVOY_GITHUB_CI_COPIES"
@@ -33,15 +38,17 @@ type WebhookConfig struct {
 }
 
 type GitHubWebhook struct {
-	Secret            string
-	MentionTrigger    string
-	VerdictAppID      string
-	MergeWindowAppID  string
-	MergeBotAppID     string
-	RepositoryRenames ghrename.Renames
-	CILane            bool
-	CICopies          bool
-	Bodies            bool
+	Secret           string
+	MentionTrigger   string
+	VerdictAppID     string
+	MergeWindowAppID string
+	MergeBotAppID    string
+	// VerificationAppIDs are the Apps VerificationAppEnvVar names, in its order; none when unset.
+	VerificationAppIDs []string
+	RepositoryRenames  ghrename.Renames
+	CILane             bool
+	CICopies           bool
+	Bodies             bool
 }
 
 type SlackWebhook struct {

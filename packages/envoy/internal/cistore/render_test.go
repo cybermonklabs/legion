@@ -22,7 +22,7 @@ func mkChecks(spec map[string][2]string) map[string]Check {
 
 func renderOrFail(t *testing.T, s State) (string, Summary) {
 	t.Helper()
-	sum := SummaryOf(s)
+	sum := SummaryOf(s, false)
 	raw, err := json.Marshal(sum)
 	if err != nil {
 		t.Fatalf("marshal summary: %v", err)
@@ -174,7 +174,7 @@ func TestRenderSummaryCarriesEachRunsApp(t *testing.T) {
 	actions := without.Checks["actions"]
 	actions.AppID = ""
 	without.Checks["actions"] = actions
-	if other := SummaryOf(without); other.Snapshot != sum.Snapshot {
+	if other := SummaryOf(without, false); other.Snapshot != sum.Snapshot {
 		t.Fatalf("a record that differs by an App alone settles in the snapshot %s, want %s", other.Snapshot, sum.Snapshot)
 	}
 }
@@ -225,7 +225,7 @@ func TestARecordKeepsTheRepositoryIDsOfTheNewestDeliveryThatChangedIt(t *testing
 	if identified(other, func(*State) bool { return false })(&state) || state.RepositoryID != delivered.ID {
 		t.Fatalf("a delivery that changed nothing wrote the ids %q %q", state.RepositoryID, state.RepositoryNodeID)
 	}
-	sum := SummaryOf(state)
+	sum := SummaryOf(state, false)
 	if sum.RepositoryID != delivered.ID || sum.RepositoryNodeID != delivered.NodeID {
 		t.Fatalf("the settlement names the ids %q %q, want %q %q", sum.RepositoryID, sum.RepositoryNodeID, delivered.ID, delivered.NodeID)
 	}
@@ -378,10 +378,10 @@ func TestFailedChecksMatchesTheSummary(t *testing.T) {
 	s.Checks["check-148"] = Check{Status: "completed", Conclusion: "cancelled"}
 	s.Checks["check-147"] = Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
 	want := []string{"check-148", "check-149", "error", "legacy", "timeout"}
-	if got := SummaryOf(s).FailedChecks(); !slices.Equal(got, want) {
+	if got := SummaryOf(s, false).FailedChecks(); !slices.Equal(got, want) {
 		t.Fatalf("FailedChecks = %v, want %v", got, want)
 	}
-	sum := SummaryOf(s)
+	sum := SummaryOf(s, false)
 	fromSummary := append(slices.Clone(sum.Failed.Checks), sum.Cancelled.Checks...)
 	for _, status := range sum.Statuses {
 		if status.State == "failure" || status.State == "error" {

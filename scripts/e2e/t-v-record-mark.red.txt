@@ -1,0 +1,16 @@
+# INFRA-4843 t-v-record-mark (draft): each test below fails at the base, the t-v-own-check head.
+# Run as bash scripts/red-at-base.sh --base origin/infra-4843/t-v-own-check --list scripts/e2e/t-v-record-mark.red.txt
+# In this draft the interfaces are stubs, so these tests fail at the draft's head too; the
+# implementation turns them green. Guards that pass at the base by design, and are not listed:
+# TestAnUnmarkedVerificationRunCountsAsAnyRun and TestTheReconcileWriterWithNoAppKeepsTodaysBehaviour.
+go packages/envoy/internal/contracts ^TestParseVerificationAppIDs$ packages/envoy/internal/contracts/verification_apps_test.go
+go packages/envoy/internal/webhook ^TestTheConfigReadsTheVerificationApps$ packages/envoy/internal/webhook/verification_config_test.go
+go packages/envoy/internal/cistore ^TestADispatchVerificationRunOfItsAppIsMarked$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestADispatchVerificationRunOfAnotherAppIsDropped$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestALegionMergeOrderRunOfTheWindowsAppIsMarked$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestAMarkedVerificationFailureIsInNoGroup$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestASummaryReadsAMarkOnlyWhenItsCallerNamesTheApp$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterDropsAVerificationRunOfAnotherApp$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterMarksANewVerificationRunOfItsApp$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterKeepsTheMarkOnASameIDWrite$ packages/envoy/internal/cistore/verification_run_test.go
+go packages/envoy/internal/cistore ^TestTheReconcileWriterFirstMarksNoOtherCheck$ packages/envoy/internal/cistore/verification_run_test.go

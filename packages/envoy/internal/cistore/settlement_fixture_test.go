@@ -380,7 +380,7 @@ func TestAWebhookOfARunDispatchAlreadyReadGivesTheSettlementTheRepositoryIDs(t *
 	if !st.Webhook || len(st.Checks) != 1 {
 		t.Fatalf("the webhook of the run Dispatch read left the webhook mark %v and %d checks, want the mark and the one run", st.Webhook, len(st.Checks))
 	}
-	if sum := cistore.SummaryOf(st); sum.RepositoryID != idsRepositoryID || sum.RepositoryNodeID != idsRepositoryNodeID {
+	if sum := cistore.SummaryOf(st, false); sum.RepositoryID != idsRepositoryID || sum.RepositoryNodeID != idsRepositoryNodeID {
 		t.Fatalf("the settlement of the record the webhook marked names the repository ids %q %q, want the webhook's %q %q",
 			sum.RepositoryID, sum.RepositoryNodeID, idsRepositoryID, idsRepositoryNodeID)
 	}
@@ -401,7 +401,7 @@ func TestARejectedVerdictRunGivesTheRecordTheRepositoryIDsOfItsDelivery(t *testi
 		t.Fatalf("the record the rejected run's delivery changed holds the repository ids %q %q, want the delivery's %q %q",
 			st.RepositoryID, st.RepositoryNodeID, idsRepositoryID, idsRepositoryNodeID)
 	}
-	if sum := cistore.SummaryOf(st); sum.RepositoryID != idsRepositoryID || sum.RepositoryNodeID != idsRepositoryNodeID {
+	if sum := cistore.SummaryOf(st, false); sum.RepositoryID != idsRepositoryID || sum.RepositoryNodeID != idsRepositoryNodeID {
 		t.Fatalf("the record's settlement names the repository ids %q %q, want %q %q", sum.RepositoryID, sum.RepositoryNodeID, idsRepositoryID, idsRepositoryNodeID)
 	}
 }
