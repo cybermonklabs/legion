@@ -159,3 +159,44 @@ func TestTheMigrationMarksTheDocumentsWhoseWindowsHoldAPlanBinding(t *testing.T)
 		t.Error("a document whose window holds no plan binding is owed its windows, so it would be windowed for nothing")
 	}
 }
+
+func TestAnOlderServersWindowWriteEmbedsNoPlanBindingValue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedCoreWithADefaultAssignee(t, store)
+	key := seedIssueWithSpec(t, ctx, store, 5, "Assemble the release", plainSpec)
+	var document string
+	if err := store.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, key).Scan(&document); err != nil {
+		t.Fatalf("read the issue's primary document: %v", err)
+	}
+
+	for _, window := range []struct {
+		kind, id  string
+		keepsKeys bool
+	}{
+		{"document_block", document + "#b1", false},
+		{"comment_block", key + "/00000000-0000-0000-0000-000000000001#b1", true},
+	} {
+		execFixture(t, ctx, store, "write the window as a server that cuts nothing does",
+			`select embeddings_enqueue_window($1, $2, $3, array['b1'])`, window.kind, window.id, planBindingSpec)
+		var text string
+		var hashed bool
+		if err := store.Pool.QueryRow(ctx, `
+			select text_snapshot, content_hash = encode(sha256(convert_to(text_snapshot, 'UTF8')), 'hex')
+			  from embeddings where kind = $1 and id = $2`, window.kind, window.id).Scan(&text, &hashed); err != nil {
+			t.Fatalf("read the %s window: %v", window.kind, err)
+		}
+		for _, named := range []string{"OTHER-1", "OTHER-2"} {
+			if got := strings.Contains(text, named); got != window.keepsKeys {
+				t.Errorf("the %s window holds %s: %v, want %v:\n%s", window.kind, named, got, window.keepsKeys, text)
+			}
+		}
+		if !hashed {
+			t.Errorf("the %s window's content_hash is not the hash of its stored text", window.kind)
+		}
+		if !strings.Contains(text, "Assemble the parts.") || !strings.Contains(text, ":::plan_task{#assemble") {
+			t.Errorf("the %s window lost more than the binding values:\n%s", window.kind, text)
+		}
+	}
+}
