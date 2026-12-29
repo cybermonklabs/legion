@@ -1000,6 +1000,49 @@ func TestASocketPastItsAgeClosesWithMaxAge(t *testing.T) {
 	rig.sockets(t, 0)
 }
 
+func TestQueuedGitHubHeadNoticeClosesSocketAfterAccessChanges(t *testing.T) {
+	t.Parallel()
+	held := &heldWrites{}
+	rig := newLiveSocketRig(t, testServerOptions{
+		relay: true, clock: clocktest.Held(),
+		liveSocketClock: clocktest.Held(), liveSocketPingClock: clocktest.Held(),
+	}, held.listen)
+	createPlainIssue(t, rig.handler, "OPEN")
+	client := rig.dialBuild(t, "dev", asUser("alice")).servedBy(rig.database)
+	subscribeEvents(t, client, "feed", nil)
+	socket := rig.sockets(t, 1)[0]
+	held.hold(t)
+
+	epoch := rig.served.socketAccess.Epoch()
+	first := LiveGitHubHeadChanged{
+		Type: "github_head_changed", Repo: "acme/widgets", Number: 7, Head: strings.Repeat("a", 40),
+	}
+	second := first
+	second.Number++
+	notices := rig.served.githubHeadNotices
+	notices.mu.Lock()
+	for feed := range notices.feeds {
+		feed <- []visibleGitHubHead{
+			{frame: first, projects: []string{"OPEN"}, epoch: epoch},
+			{frame: second, projects: []string{"OPEN"}, epoch: epoch},
+		}
+	}
+	notices.mu.Unlock()
+	waitUntil(t, "the first notice in the writer and the second in its queue", func() bool {
+		return held.waiting.Load() > 0 && len(socket.stream) == 1
+	})
+	rig.served.socketAccess.Invalidate()
+	held.release()
+
+	first.Sub = "feed"
+	if frame := eventFeedFrame(t, client, "the notice the writer already started"); frame != first {
+		t.Fatalf("got %+v, want the first notice %+v", frame, first)
+	}
+	if code, extra := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose || extra != 0 {
+		t.Fatalf("got close code %d and %d more frames, want reopenable close %d and no queued notice", code, extra, contracts.LiveSocketMaxAgeClose)
+	}
+}
+
 func TestEachSocketsAgeFallsInItsWindow(t *testing.T) {
 	t.Parallel()
 	served := &server{}
