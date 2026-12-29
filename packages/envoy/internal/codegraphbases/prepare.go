@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"golang.org/x/sys/unix"
 )
 
 var (
@@ -331,26 +332,77 @@ func installedManifestIdentity(dir, repo, engine, generation string) (Manifest, 
 	return manifest, nil
 }
 
-func listDirs(dir string) ([]string, error) {
-	entries, err := os.ReadDir(dir)
+type directoryListing struct {
+	names   []string
+	skipped []os.DirEntry
+}
+
+func listDirs(dir string) (listing directoryListing, err error) {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return listing, err
+	}
+	if !info.IsDir() {
+		return listing, fmt.Errorf("%w: %s is not a directory", ErrObjectIntegrity, dir)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return listing, fmt.Errorf("%w: directory %s disappeared before enumeration", ErrObjectIntegrity, dir)
+	}
+	if err != nil {
+		return listing, &fs.PathError{Op: "open directory", Path: dir, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), dir)
+	defer func() { err = errors.Join(err, file.Close()) }()
+	entries, err := file.ReadDir(-1)
+	if errors.Is(err, fs.ErrNotExist) {
+		return listing, fmt.Errorf("%w: directory %s disappeared during enumeration", ErrObjectIntegrity, dir)
+	}
+	if err != nil {
+		return listing, fmt.Errorf("enumerate directory %s: %w", dir, err)
+	}
+	if err := checkOpenIndexEntry(unix.AT_FDCWD, dir, fd, unix.S_IFDIR); err != nil {
+		return listing, fmt.Errorf("%w: directory %s could not be rechecked after enumeration: %v", ErrObjectIntegrity, dir, err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			listing.names = append(listing.names, entry.Name())
+		} else {
+			listing.skipped = append(listing.skipped, entry)
+		}
+	}
+	slices.Sort(listing.names)
+	return listing, nil
+}
+
+func rejectOpaqueDirectories(dir string, skipped []os.DirEntry, expected func(string) bool) error {
+	for _, entry := range skipped {
+		if expected(entry.Name()) {
+			return fmt.Errorf("%w: %s is not a directory", ErrObjectIntegrity, filepath.Join(dir, entry.Name()))
+		}
+	}
+	return nil
+}
+
+func generationDirs(dir string) ([]string, error) {
+	listing, err := listDirs(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var names []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			names = append(names, entry.Name())
-		}
+	if err := rejectOpaqueDirectories(dir, listing.skipped, func(name string) bool {
+		return ValidGeneration(strings.TrimPrefix(name, deletingGenerationPrefix))
+	}); err != nil {
+		return nil, err
 	}
-	return names, nil
+	return listing.names, nil
 }
 
 func (c Consumer) localCandidates(ctx context.Context, repo string, repositoryID int64, engine, regionalBucket string, guess *estimates) ([]candidate, error) {
 	dir := filepath.Join(c.Root, engine, repo, "bases")
-	generations, err := listDirs(dir)
+	generations, err := generationDirs(dir)
 	if err != nil {
 		return nil, err
 	}

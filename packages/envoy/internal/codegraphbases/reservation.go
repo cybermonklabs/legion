@@ -126,15 +126,12 @@ func (u *storeUsage) add(raw int64) {
 }
 
 func inspectUsage(root, repo string) (storeUsage, error) {
-	engines, err := listDirs(root)
+	engines, err := storeEngines(root)
 	if err != nil {
 		return storeUsage{}, err
 	}
 	var result storeUsage
 	for _, engine := range engines {
-		if !ValidEngineHash(engine) {
-			continue
-		}
 		repoDir, err := storeRepoDir(filepath.Join(root, engine), repo)
 		if err != nil {
 			return storeUsage{}, err
@@ -142,7 +139,7 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 		if repoDir == "" {
 			continue
 		}
-		bases, err := listDirs(filepath.Join(repoDir, "bases"))
+		bases, err := generationDirs(filepath.Join(repoDir, "bases"))
 		if err != nil {
 			return storeUsage{}, err
 		}
@@ -167,7 +164,7 @@ func inspectUsage(root, repo string) (storeUsage, error) {
 			}
 			result.add(info.Size())
 		}
-		stages, err := listDirs(filepath.Join(repoDir, "staging"))
+		stages, err := generationDirs(filepath.Join(repoDir, "staging"))
 		if err != nil {
 			return storeUsage{}, err
 		}

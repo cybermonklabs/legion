@@ -603,8 +603,9 @@ func TestFetchLeavesNoGenerationOrStageOnIntegrityError(t *testing.T) {
 			}
 			repoDir := filepath.Join(c.Root, fixture.engine.Hash, objectTestRepo)
 			for _, path := range []string{"bases", "staging"} {
-				if items, err := listDirs(filepath.Join(repoDir, path)); err != nil || len(items) != 0 {
-					t.Fatalf("%s contains %v: %v", path, items, err)
+				items, err := listDirs(filepath.Join(repoDir, path))
+				if (err != nil && !errors.Is(err, os.ErrNotExist)) || len(items.names) != 0 || len(items.skipped) != 0 {
+					t.Fatalf("%s contains %+v: %v", path, items, err)
 				}
 			}
 			for _, request := range fake.history() {

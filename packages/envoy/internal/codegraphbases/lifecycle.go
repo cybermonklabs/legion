@@ -26,27 +26,63 @@ func prepareRegistrationName(checkout, generation string) string {
 }
 
 func (c Consumer) register(checkout, repo, engineHash, generation string) error {
-	dir := filepath.Join(c.Root, engineHash, repo, "overlays")
+	repoDir := filepath.Join(c.Root, engineHash, repo)
+	dir := filepath.Join(repoDir, "overlays")
 	filename := prepareRegistrationName(checkout, generation)
-	entries, err := os.ReadDir(dir)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	present, err := storeDirectory(dir)
+	if err != nil {
+		return err
+	}
+	var entries []os.DirEntry
+	if present {
+		entries, err = os.ReadDir(dir)
+		if err != nil {
+			return err
+		}
+	}
+	priorGenerations, err := generationDirs(filepath.Join(repoDir, "bases"))
+	if err != nil {
+		return err
+	}
+	owned := make(map[string]bool, len(priorGenerations))
+	for _, prior := range priorGenerations {
+		if ValidGeneration(prior) {
+			owned[prepareRegistrationName(checkout, prior)] = true
+		}
+	}
+	path := filepath.Join(dir, filename)
+	for _, entry := range entries {
+		if entry.Name() == filename && entry.IsDir() {
+			if err := removeIfPresent(path); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	record := checkoutRegistration{checkout, generation, engineHash, time.Now().UnixMilli()}
+	if err := writeJSONFile(path, record); err != nil {
 		return err
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !entry.Type().IsRegular() || name == filename || !strings.HasSuffix(name, ".json") {
+		if name == filename || !strings.HasSuffix(name, ".json") {
 			continue
 		}
-		path := filepath.Join(dir, name)
-		old, err := readJSONFile[checkoutRegistration](path)
-		if err == nil && old.Checkout == checkout && name == prepareRegistrationName(checkout, old.Generation) {
-			if err := removeIfPresent(path); err != nil {
-				return err
+		oldPath := filepath.Join(dir, name)
+		if !owned[name] {
+			if !entry.Type().IsRegular() {
+				continue
+			}
+			old, err := readJSONFile[checkoutRegistration](oldPath)
+			if err != nil || old.Checkout != checkout || name != prepareRegistrationName(checkout, old.Generation) {
+				continue
 			}
 		}
+		if err := removeIfPresent(oldPath); err != nil {
+			return err
+		}
 	}
-	record := checkoutRegistration{checkout, generation, engineHash, time.Now().UnixMilli()}
-	return writeJSONFile(filepath.Join(dir, filename), record)
+	return nil
 }
 
 func prepareRegistrations(dir, engine string) (map[string]bool, error) {
@@ -106,21 +142,16 @@ func (c Consumer) gcStore(ctx context.Context, engineHash string) error {
 		return err
 	}
 	defer lock.Close()
-	engines, err := c.storeEngines()
-	if err != nil {
-		return err
-	}
+	engines, err := storeEngines(c.Root)
+	failures := []error{err}
 	repos := make(map[string]bool)
 	for _, engine := range engines {
 		names, err := engineRepos(filepath.Join(c.Root, engine))
-		if err != nil {
-			return err
-		}
+		failures = append(failures, err)
 		for _, repo := range names {
 			repos[repo] = true
 		}
 	}
-	var failures []error
 	for repo := range repos {
 		lock, err := lockRepo(ctx, c.Root, repo)
 		if err != nil {
@@ -152,26 +183,46 @@ func (c Consumer) removeRetiredStore(ctx context.Context, engine string) error {
 	defer lock.Close()
 	dir := filepath.Join(c.Root, engine)
 	repos, err := engineRepoDirs(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	for _, repo := range repos {
 		for _, name := range []string{"bases", "staging"} {
-			ids, err := listDirs(filepath.Join(dir, repo, name))
+			path := filepath.Join(dir, repo, name)
+			listing, err := listDirs(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
 				return err
 			}
-			if len(ids) > 0 {
+			if len(listing.names) > 0 || len(listing.skipped) > 0 {
 				return nil
 			}
 		}
+		if _, err := prepareRegistrations(filepath.Join(dir, repo), engine); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return os.RemoveAll(dir)
 }
 
-func (c Consumer) storeEngines() ([]string, error) {
-	dirs, err := listDirs(c.Root)
-	return slices.DeleteFunc(dirs, func(dir string) bool { return !ValidEngineHash(dir) }), err
+func storeEngines(root string) ([]string, error) {
+	dirs, err := listDirs(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(dirs.names, func(dir string) bool { return !ValidEngineHash(dir) }),
+		rejectOpaqueDirectories(root, dirs.skipped, ValidEngineHash)
 }
 
 func engineRepos(engineDir string) ([]string, error) {
@@ -185,22 +236,42 @@ func engineRepoDirs(engineDir string) ([]string, error) {
 		return nil, err
 	}
 	var repos []string
-	for _, host := range hosts {
-		owners, err := listDirs(filepath.Join(engineDir, host))
-		if err != nil {
-			return nil, err
+	var failures []error
+	for _, entry := range hosts.skipped {
+		if entry.Type().IsRegular() && (entry.Name() == "marks-read" || entry.Name() == "marks-read.lock") {
+			continue
 		}
-		for _, owner := range owners {
-			names, err := listDirs(filepath.Join(engineDir, host, owner))
-			if err != nil {
-				return nil, err
+		failures = append(failures, fmt.Errorf("%w: %s is not a repository namespace directory", ErrObjectIntegrity, filepath.Join(engineDir, entry.Name())))
+	}
+	everyName := func(string) bool { return true }
+	for _, host := range hosts.names {
+		hostDir := filepath.Join(engineDir, host)
+		owners, err := listDirs(hostDir)
+		if errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("%w: listed repository namespace %s disappeared", ErrObjectIntegrity, hostDir)
+		}
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		failures = append(failures, rejectOpaqueDirectories(hostDir, owners.skipped, everyName))
+		for _, owner := range owners.names {
+			ownerDir := filepath.Join(hostDir, owner)
+			names, err := listDirs(ownerDir)
+			if errors.Is(err, os.ErrNotExist) {
+				err = fmt.Errorf("%w: listed repository namespace %s disappeared", ErrObjectIntegrity, ownerDir)
 			}
-			for _, name := range names {
+			if err != nil {
+				failures = append(failures, err)
+				continue
+			}
+			failures = append(failures, rejectOpaqueDirectories(ownerDir, names.skipped, everyName))
+			for _, name := range names.names {
 				repos = append(repos, host+"/"+owner+"/"+name)
 			}
 		}
 	}
-	return repos, nil
+	return repos, errors.Join(failures...)
 }
 
 func storeRepoDir(engineDir, repo string) (string, error) {
@@ -223,15 +294,18 @@ func storeDirectory(dir string) (bool, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
-	return err == nil && info.IsDir(), err
+	if err != nil {
+		return false, err
+	}
+	if !info.IsDir() {
+		return false, fmt.Errorf("%w: %s is not a directory", ErrObjectIntegrity, dir)
+	}
+	return true, nil
 }
 
 func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, lock *os.File) error {
-	engines, err := c.storeEngines()
-	if err != nil {
-		return err
-	}
-	var failures []error
+	engines, err := storeEngines(c.Root)
+	failures := []error{err}
 	for _, engine := range engines {
 		dir, err := storeRepoDir(filepath.Join(c.Root, engine), repo)
 		if dir == "" && err == nil {
@@ -242,14 +316,16 @@ func (c Consumer) gcRepoLocked(ctx context.Context, engineHash, repo string, loc
 			bases := filepath.Join(dir, "bases")
 			if engine == engineHash {
 				err = errors.Join(err, collectGenerations(bases, detachedGenerations, nil))
-				cmd := c.command(ctx, "base", "gc", "--repo", repo)
-				cmd.ExtraFiles = []*os.File{lock}
-				cmd.Env = append(cmd.Environ(),
-					"CODEGRAPH_SHARED_DIR="+filepath.Join(c.Root, engine),
-					"CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"),
-					"CODEGRAPH_FETCH_LOCK_FD=3")
-				if output, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
-					err = errors.Join(err, fmt.Errorf("codegraph base gc: %w: %s", cmdErr, output))
+				if err == nil {
+					cmd := c.command(ctx, "base", "gc", "--repo", repo)
+					cmd.ExtraFiles = []*os.File{lock}
+					cmd.Env = append(cmd.Environ(),
+						"CODEGRAPH_SHARED_DIR="+filepath.Join(c.Root, engine),
+						"CODEGRAPH_SHARED_CONFIG="+filepath.Join(c.Root, "shared.json"),
+						"CODEGRAPH_FETCH_LOCK_FD=3")
+					if output, cmdErr := cmd.CombinedOutput(); cmdErr != nil {
+						err = fmt.Errorf("codegraph base gc: %w: %s", cmdErr, output)
+					}
 				}
 			} else {
 				retained, registrationErr := prepareRegistrations(dir, engine)
@@ -281,10 +357,7 @@ const (
 )
 
 func collectGenerations(dir string, collection generationCollection, retained map[string]bool) error {
-	if ok, err := storeDirectory(dir); !ok || err != nil {
-		return err
-	}
-	ids, err := listDirs(dir)
+	ids, err := generationDirs(dir)
 	if err != nil {
 		return err
 	}
@@ -383,18 +456,14 @@ func tryGenerationLock(filename string) (int, error) {
 func removeEmptyRepo(dir string) error {
 	for _, name := range []string{"bases", "staging"} {
 		path := filepath.Join(dir, name)
-		info, err := os.Lstat(path)
+		listing, err := listDirs(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || !info.IsDir() {
+		if err != nil {
 			return err
 		}
-		entries, err := os.ReadDir(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if len(entries) != 0 {
+		if len(listing.names) != 0 || len(listing.skipped) != 0 {
 			return nil
 		}
 	}
