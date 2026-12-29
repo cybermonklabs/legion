@@ -322,26 +322,30 @@ type beginner interface {
 // Its statements share one snapshot. A job that the intake stored between the read of the runs and the read of their suites
 // would complete the suite and be missing from the runs, so a head with a failed job would read as passed.
 func ReadHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+	return readRecords(ctx, q, refs, false)
+}
+
+func readRecords(ctx context.Context, q store.Queryer, refs []HeadRef, checksOnly bool) ([]Head, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	db, begins := q.(beginner)
 	if !begins {
-		return readHeads(ctx, q, refs)
+		return readRecordsIn(ctx, q, refs, checksOnly)
 	}
 	var heads []Head
 	// A keyed request marks its key at the commit of each transaction. That is a write, which this one refuses, and the key is
 	// for the request's own write to mark.
 	err := pgx.BeginTxFunc(store.WithoutBeforeCommit(ctx), db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) (err error) {
-		heads, err = readHeads(ctx, tx, refs)
+		heads, err = readRecordsIn(ctx, tx, refs, checksOnly)
 		return err
 	})
 	return heads, err
 }
 
-func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, error) {
+func readRecordsIn(ctx context.Context, q store.Queryer, refs []HeadRef, checksOnly bool) ([]Head, error) {
 	asked := askHeads(refs)
-	lanes, err := lanesOf(ctx, q, asked)
+	lanes, err := recordLanes(ctx, q, asked, checksOnly)
 	if err != nil {
 		return nil, fmt.Errorf("cievents: read the lane's state at %s: %w", asked, err)
 	}
@@ -371,14 +375,20 @@ func readHeads(ctx context.Context, q store.Queryer, refs []HeadRef) ([]Head, er
 	if err := readRunSources(ctx, q, records); err != nil {
 		return nil, fmt.Errorf("cievents: read the source times of %s: %w", asked, err)
 	}
-	if err := readStatuses(ctx, q, asked, records); err != nil {
-		return nil, fmt.Errorf("cievents: read the statuses of %s: %w", asked, err)
-	}
-	if err := readGaveUp(ctx, q, asked, records); err != nil {
-		return nil, fmt.Errorf("cievents: read the given-up repairs of %s: %w", asked, err)
-	}
-	if err := readReceiptGaps(ctx, q, asked, records); err != nil {
-		return nil, fmt.Errorf("cievents: read the receipt gaps of %s: %w", asked, err)
+	if checksOnly {
+		if err := readChecksIntegrity(ctx, q, asked, records); err != nil {
+			return nil, fmt.Errorf("cievents: read check integrity at %s: %w", asked, err)
+		}
+	} else {
+		if err := readStatuses(ctx, q, asked, records); err != nil {
+			return nil, fmt.Errorf("cievents: read the statuses of %s: %w", asked, err)
+		}
+		if err := readGaveUp(ctx, q, asked, records); err != nil {
+			return nil, fmt.Errorf("cievents: read the given-up repairs of %s: %w", asked, err)
+		}
+		if err := readReceiptGaps(ctx, q, asked, records); err != nil {
+			return nil, fmt.Errorf("cievents: read the receipt gaps of %s: %w", asked, err)
+		}
 	}
 	heads := make([]Head, len(records))
 	for i := range records {

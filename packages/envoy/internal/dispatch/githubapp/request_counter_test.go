@@ -65,7 +65,7 @@ func TestRequestCounterGroupsChangingRateHeaders(t *testing.T) {
 		count(answer)
 	})
 	for _, etag := range []string{"", "", "", "", `"run-5"`} {
-		if _, _, _, err := client.ReadConditionalWithin(ctx, "ghs_unregistered", "/repos/acme/web/actions/runs/5", etag, responseLimit); err != nil {
+		if _, _, _, _, err := client.ReadConditionalWithin(ctx, "ghs_unregistered", "/repos/acme/web/actions/runs/5", etag, responseLimit); err != nil {
 			t.Fatalf("read run 5: %v", err)
 		}
 	}

@@ -175,8 +175,18 @@ func (s *server) checkSourceAccess(ctx context.Context, owner, name, branch stri
 	if err != nil {
 		return 0, sourceAccessError(err)
 	}
-	if _, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch); err != nil {
-		return 0, sourceAccessError(err)
+	ask := func(branch string) error {
+		_, err := s.deps.GitHub.Branch(ctx, token, owner, name, branch)
+		return err
+	}
+	var refused error
+	if branch == check.DefaultBranch {
+		refused = ask(branch)
+	} else if refused, err = s.askGitHub(ctx, owner+"/"+name, RepositoryItem{Kind: RepositoryItemBranch, ID: branch}, ask); err != nil {
+		return 0, err
+	}
+	if refused != nil {
+		return 0, sourceAccessError(refused)
 	}
 	return check.InstallationID, nil
 }

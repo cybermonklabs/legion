@@ -1293,6 +1293,16 @@ func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options te
 		}
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, repo)
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/ref/heads/{branch...}", func(w http.ResponseWriter, r *http.Request) {
+		branch := r.PathValue("branch")
+		commits := linked.branches[r.PathValue("owner")+"/"+r.PathValue("repo")+":"+branch]
+		if len(commits) == 0 {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+branch, commits[0])
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
 		repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
 		if slices.Contains(linked.failing, repo) {

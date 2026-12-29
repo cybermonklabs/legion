@@ -14,6 +14,7 @@ go_library(
         "lanestart.go",
         "owed.go",
         "record.go",
+        "record_checks.go",
         "record_statuses.go",
         "repair.go",
         "repair_loss.go",
