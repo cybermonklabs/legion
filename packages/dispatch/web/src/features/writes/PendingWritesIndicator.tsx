@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, innermostModal } from "@legion/design/ui";
 import {
   type ReactNode,
   type RefObject,
@@ -10,7 +10,13 @@ import {
 } from "react";
 
 import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
-import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  causedByReader,
+  firstFocusableIn,
+  inSightNow,
+  outOfSight,
+} from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
@@ -200,9 +206,11 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
       from.current = back;
       return;
     }
+    const modal = innermostModal();
+    const backInReach = back !== null && (modal === null || modal.contains(back)) && inSightNow(back, clips);
     focusFirst([
-      back !== null && inSightNow(back, clips) ? back : null,
-      document.getElementById("main-content"),
+      backInReach ? back : null,
+      modal === null ? document.getElementById("main-content") : firstFocusableIn(modal, () => true) ?? modal,
     ]);
   });
   return panel;

@@ -1,3 +1,4 @@
+import { holdModal, nextAcrossModal } from "@legion/design/ui";
 import {
   type RefObject,
   useEffect,
@@ -346,9 +347,18 @@ export function useDialog<T extends HTMLElement>({
     });
 
     openDialogs.add(container);
+    const releaseModal = container === null ? undefined : holdModal(container);
 
     const handleTab = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || container === null) {
+        return;
+      }
+      const active = document.activeElement;
+      const across =
+        active instanceof HTMLElement ? nextAcrossModal(container, active, event.shiftKey) : null;
+      if (across !== null) {
+        event.preventDefault();
+        across.focus();
         return;
       }
       const elements = focusableIn(container);
@@ -373,6 +383,7 @@ export function useDialog<T extends HTMLElement>({
 
     return () => {
       window.cancelAnimationFrame(initialFocusFrame);
+      releaseModal?.();
       openDialogs.delete(container);
       container?.removeEventListener("keydown", handleTab);
       stopBeingFocusable();

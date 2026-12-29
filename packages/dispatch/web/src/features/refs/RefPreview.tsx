@@ -733,12 +733,12 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
         closeRefPreview();
       }
     };
-    document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keydown", onKeyDown);
     window.addEventListener("click", closeRefPreview);
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     return () => {
       detachTriggers();
-      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("click", closeRefPreview);
       document.removeEventListener("scroll", onScroll, { capture: true });
       closeRefPreview();

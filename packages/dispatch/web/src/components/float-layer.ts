@@ -1,7 +1,7 @@
 const PACKAGE_DIALOG = '[aria-modal="true"][class~="z-(--layer-modal)"]';
 
 const OVER_A_DIALOG = [
-  PACKAGE_DIALOG,
+  `${PACKAGE_DIALOG}:not([data-closed])`,
   '[class~="z-(--layer-popup-in-modal)"]',
   '[style*="--layer-popup-in-modal"]',
 ].join(",");
@@ -23,5 +23,8 @@ export function floatLayer(part: keyof typeof ON_PAGE, of: Node | null): string 
 }
 
 export function openPackageDialog(): Element | null {
-  return document.querySelector(PACKAGE_DIALOG);
+  for (const dialog of document.querySelectorAll(PACKAGE_DIALOG)) {
+    if (dialog.closest("[data-closed]") === null) return dialog;
+  }
+  return null;
 }

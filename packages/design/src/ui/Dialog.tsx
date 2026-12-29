@@ -10,13 +10,15 @@ import {
   type PortalContainer,
   type RestoreFocus,
   stopPopupKey,
+  useModalElement,
   usePopupFinalFocus,
 } from "./layers";
 
 const DialogContext = createContext<{
   modal: boolean;
+  open: boolean;
   finalFocus?: BaseDialog.Popup.Props["finalFocus"];
-}>({ modal: true });
+}>({ modal: true, open: false });
 
 export type DialogProps<Payload = unknown> = BaseDialog.Root.Props<Payload> & {
   restoreFocusTo?: RestoreFocus;
@@ -34,7 +36,7 @@ export function Dialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: modal === true, finalFocus }}>
+    <DialogContext.Provider value={{ modal: modal === true, open, finalFocus }}>
       <BaseDialog.Root
         {...props}
         modal={modal}
@@ -68,7 +70,7 @@ export function AlertDialog<Payload = unknown>({
   const open = controlledOpen ?? uncontrolledOpen;
   const finalFocus = usePopupFinalFocus(open, restoreFocusTo);
   return (
-    <DialogContext.Provider value={{ modal: true, finalFocus }}>
+    <DialogContext.Provider value={{ modal: true, open, finalFocus }}>
       <BaseAlertDialog.Root
         {...props}
         open={open}
@@ -149,9 +151,11 @@ export function DialogPopup({
   placement = "center",
   children,
   onKeyDown,
+  ref,
   ...props
 }: DialogPopupProps) {
-  const { modal, finalFocus } = useContext(DialogContext);
+  const { modal, open, finalFocus } = useContext(DialogContext);
+  const modalElement = useModalElement(modal && open);
   return (
     <BaseDialog.Portal container={container} keepMounted={keepMounted}>
       {modal && (
@@ -164,7 +168,12 @@ export function DialogPopup({
         finalFocus={finalFocus}
         onKeyDown={(event) => {
           onKeyDown?.(event);
-          stopPopupKey(event);
+          if (!modal) stopPopupKey(event);
+        }}
+        ref={(node) => {
+          modalElement(node);
+          if (typeof ref === "function") return ref(node);
+          if (ref != null) ref.current = node;
         }}
         className={`fixed ${MODAL_LAYER} ${PLACEMENTS[placement]} max-h-dvh overflow-y-auto rounded-lg border border-border bg-surface p-4 text-text shadow-lg ${className ?? ""}`}
       >
