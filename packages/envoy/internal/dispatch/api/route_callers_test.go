@@ -579,6 +579,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}", reportCases(true)},
 		{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}", reportCases(true)},
 		{reportWriteRow, reportCases(false)},
+		{taskTextReadRow, reportCases(false)},
 		{latestReportReadRow, reportCases(false)},
 		{receiptReportReadRow, reportCases(false)},
 		{"POST /api/v2/session-moves", []callerCase{
