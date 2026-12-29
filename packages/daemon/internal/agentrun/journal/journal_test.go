@@ -644,6 +644,38 @@ func TestAThousandConfirmedEndsAreKept(t *testing.T) {
 	}
 }
 
+func TestEndsAreAllThatTheJournalKeeps(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	if got := r.Ends(); len(got) != 0 {
+		t.Errorf("Ends of an empty journal = %+v, want none", got)
+	}
+	r.must(r.NewRun("run-1"))
+	first := r.begin("")
+	r.must(r.Saved("report-1"))
+	r.end(first, launcherwire.EndReasonCompleted)
+	second := r.end(r.begin(""), launcherwire.EndReasonFailed).Turn
+	third := r.end(r.begin(""), launcherwire.EndReasonCompleted).Turn
+	r.must(r.Confirm(first))
+	r.must(r.Confirm(third))
+	r.reopen()
+	ends := r.Ends()
+	if got := turnsOf(ends); !slices.Equal(got, []string{first, second, third}) {
+		t.Fatalf("Ends = %q, want the confirmed ends too, oldest first: %q", got, []string{first, second, third})
+	}
+	if !ends[0].Confirmed || ends[1].Confirmed || !slices.Equal(ends[0].Saved, []string{"report-1"}) {
+		t.Errorf("Ends = %+v, want each end as it was saved", ends)
+	}
+	ends[0].Saved[0] = "changed"
+	if got := r.Ends()[0].Saved[0]; got != "report-1" {
+		t.Errorf("a caller changed the journal's end: it has the key %q", got)
+	}
+	r.must(r.NewRun("run-2"))
+	if got := turnsOf(r.Ends()); !slices.Equal(got, []string{second, third}) {
+		t.Errorf("after a new run: Ends = %q, want %q without the dropped end", got, []string{second, third})
+	}
+}
+
 func TestTheLimitKeepsTheNewestEndOfTheConversation(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

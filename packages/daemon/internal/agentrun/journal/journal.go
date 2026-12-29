@@ -458,6 +458,15 @@ func (j *Journal) Unconfirmed() []End {
 	return slices.DeleteFunc(copied(j.state.Ends), func(end End) bool { return end.Confirmed })
 }
 
+// Ends gives the ends that the journal still keeps, oldest first, also those of earlier conversations
+// and those that the daemon has confirmed. The journal drops confirmed ends, as NewRun and Confirm
+// say. So a turn without an end here can have ended all the same.
+func (j *Journal) Ends() []End {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return copied(j.state.Ends)
+}
+
 // LastEnd gives the end of the newest turn of the present conversation, or false when that
 // conversation has no end or the journal has dropped the newest one.
 func (j *Journal) LastEnd() (End, bool) {
