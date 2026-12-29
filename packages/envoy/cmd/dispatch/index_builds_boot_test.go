@@ -154,62 +154,97 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 }
 
 // c-index-declarations part (4): on a database migrated from empty by an open without the index
-// build budget and with the size bound at its default, so the step built every marked build
-// whatever the machine's load, with no transaction held open, index_build_declarations holds, right
-// after that migration and before any process runs on the database, no row for issues_in_flight,
-// which a later migration drops and store.RetiredIndexes retires, nor for the other three indexes
-// RetiredIndexes lists with the migration that drops each (store's
-// TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires); and a process on that database reports no
-// index of that set overdue. The process's boot, at bound 1, records the extra marked build
-// ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the job off
-// (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, each read
-// of the overdue check, a second apart, reports it. The check writes each read's lines whole before
-// its next read begins, so the third line of ib_empty_k follows every line of two whole reads, and
-// over those the process writes no overdue line of another index; a process whose check never reads
-// fails on ib_empty_k's lines. A step that declares a row whatever its own set retires leaves
-// issues_in_flight's row, which the read before the process finds, and fails this test, which is
-// its control.
+// build budget and with the size bound at its default, with no transaction held open,
+// index_build_declarations holds, right after that migration and before any process runs on the
+// database, no row for issues_in_flight, which a later migration drops and store.RetiredIndexes
+// retires, nor for the other three indexes RetiredIndexes lists with the migration that drops each
+// (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires); and a process on that database
+// reports no index of that set overdue. It runs on two databases. One migrates through the whole
+// embedded set, as a new deployment does: its newest baseline covers the builds of issues_in_flight
+// and graph_tuples_current_in, which it gets inside the baseline, so it holds no row for either.
+// The other migrates through the set's files without its baselines (MigrateVersions), so the step
+// builds every marked build whatever the machine's load and declares graph_tuples_current_in. The
+// process's boot, at bound 1, records the extra marked build ib_empty_k, on ib_empty_t, a table with
+// rows, as owed, and with the job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and
+// DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, each read of the overdue check, a second apart,
+// reports it. The check writes each read's lines whole before its next read begins, so the third
+// line of ib_empty_k follows every line of two whole reads, and over those the process writes no
+// overdue line of another index; a process whose check never reads fails on ib_empty_k's lines. A
+// step that declares a row whatever its own set retires leaves issues_in_flight's row on the second
+// database, which the read before the process finds, and fails this test, which is its control; it
+// cannot fail on the first, whose baseline builds issues_in_flight outside the step.
 func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	databaseURL := storetest.Empty(t)
-	database, err := store.Open(ctx, databaseURL)
-	if err != nil {
-		t.Fatalf("open the empty database: %v", err)
-	}
-	t.Cleanup(database.Pool.Close)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
-	}
-	rows, err := database.Pool.Query(ctx, `select format('%s.%s of version %s', schema, index_name, version) from index_build_declarations
-		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight"})
-	if err != nil {
-		t.Fatalf("read index_build_declarations: %v", err)
-	}
-	declared, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read index_build_declarations: %v", err)
-	}
-	if len(declared) != 0 {
-		t.Errorf("right after the migration from empty, index_build_declarations holds %q, whose indexes store.RetiredIndexes retires; want none of them", declared)
-	}
-	tableWithRows(t, database, "ib_empty_t")
-	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
-		"DISPATCH_TEST_LARGE_TABLE_BYTES":         "1",
-		"DISPATCH_TEST_MIGRATIONS":                extraMigrations(t, map[string]string{"29991231000001_ib_empty_k.up.sql": markedIndexBuild("ib_empty_k", "ib_empty_t (k)")}),
-		indexBuildJobOffSetting:                   "1",
-		"DISPATCH_TEST_INDEX_BUILD_OVERDUE":       "1s",
-		"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
-	}})
-	process.waitHealthy(t)
-	for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, " table=public.ib_empty_t ", " building=false") {
-		t.Log(line)
-	}
-	others := slices.DeleteFunc(process.logLines(`msg="`+indexBuildOverdueLine+`"`), func(line string) bool {
-		return strings.Contains(line, " index=public.ib_empty_k ")
-	})
-	if len(others) != 0 {
-		t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", others)
+	for _, row := range []struct {
+		name      string
+		baselines bool
+	}{
+		{"through the baseline", true},
+		{"file by file", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			databaseURL := storetest.Empty(t)
+			database, err := store.Open(ctx, databaseURL)
+			if err != nil {
+				t.Fatalf("open the empty database: %v", err)
+			}
+			t.Cleanup(database.Pool.Close)
+			if row.baselines {
+				if err := database.Migrate(ctx); err != nil {
+					t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
+				}
+			} else {
+				set, err := store.EmbeddedMigrations()
+				if err != nil {
+					t.Fatal(err)
+				}
+				var files []int
+				for _, migration := range set {
+					if migration.Baseline == nil {
+						files = append(files, migration.Version)
+					}
+				}
+				if _, err := database.MigrateVersions(ctx, nil, files); err != nil {
+					t.Fatalf("migrate the empty database through the embedded set's files without the budget: %v", err)
+				}
+			}
+			rows, err := database.Pool.Query(ctx, `select index_name from index_build_declarations
+				where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "graph_tuples_current_in", "issues_in_flight"})
+			if err != nil {
+				t.Fatalf("read index_build_declarations: %v", err)
+			}
+			declared, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatalf("read index_build_declarations: %v", err)
+			}
+			want := []string{}
+			if !row.baselines {
+				want = []string{"graph_tuples_current_in"}
+			}
+			if !slices.Equal(declared, want) {
+				t.Errorf("right after the migration from empty, index_build_declarations holds %q of graph_tuples_current_in and the indexes store.RetiredIndexes retires; want %q", declared, want)
+			}
+			tableWithRows(t, database, "ib_empty_t")
+			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
+				"DISPATCH_TEST_LARGE_TABLE_BYTES":         "1",
+				"DISPATCH_TEST_MIGRATIONS":                extraMigrations(t, map[string]string{"29991231000001_ib_empty_k.up.sql": markedIndexBuild("ib_empty_k", "ib_empty_t (k)")}),
+				indexBuildJobOffSetting:                   "1",
+				"DISPATCH_TEST_INDEX_BUILD_OVERDUE":       "1s",
+				"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
+			}})
+			process.waitHealthy(t)
+			for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, " table=public.ib_empty_t ", " building=false") {
+				t.Log(line)
+			}
+			others := slices.DeleteFunc(process.logLines(`msg="`+indexBuildOverdueLine+`"`), func(line string) bool {
+				return strings.Contains(line, " index=public.ib_empty_k ")
+			})
+			if len(others) != 0 {
+				t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", others)
+			}
+		})
 	}
 }
 

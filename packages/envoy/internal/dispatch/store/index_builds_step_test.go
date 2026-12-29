@@ -496,28 +496,53 @@ func TestTheOwableIndexesLeaveOutTheRetiredAlone(t *testing.T) {
 	}
 }
 
-// c-index-declarations part (4), in the store. A database migrated from empty through the embedded
-// set, with no transaction held open and the size bound at its default, so every marked build is
-// built in the step, declares each marked build its set owes and none it retires:
-// index_build_declarations holds graph_tuples_current_in's row and none for issues_in_flight, the
-// one retired index that runs as a marked build from empty, nor for the other three that
-// RetiredIndexes lists with the migration that drops each. The control is a step that inserts a row
-// for each marked build, which leaves issues_in_flight's row here.
+// c-index-declarations part (4), in the store. A database migrated from empty with no transaction
+// held open and the size bound at its default declares each marked build its set owes and none it
+// retires, on two databases. One migrates through the whole embedded set, as a new deployment
+// does: its newest baseline covers the builds of issues_in_flight and graph_tuples_current_in, which
+// it gets inside the baseline, so index_build_declarations holds a row for neither. The other
+// migrates through the set's files without its baselines, so every marked build is built in the
+// step: index_build_declarations holds graph_tuples_current_in's row and none for issues_in_flight,
+// the one retired index that runs as a marked build from empty there. Neither holds a row for the
+// other three that RetiredIndexes lists with the migration that drops each. The control is a step
+// that inserts a row for each marked build, which leaves issues_in_flight's row on the second; it
+// cannot fail on the first, whose baseline builds issues_in_flight outside the step.
 func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
-	store := openTestStore(t)
-	held := map[string]declaration{}
-	for _, row := range declarations(t, store) {
-		held[row.Index] = row
-	}
-	if row, ok := held["graph_tuples_current_in"]; !ok || row.Version != 20261220000107 || row.Schema != "public" || row.Table != "graph_tuples" || !row.OwedSinceApplied {
-		t.Errorf("index_build_declarations holds %+v for graph_tuples_current_in (%t), want its version, schema, table, owed since its version's applied_at", row, ok)
-	}
-	for _, dropped := range []string{"embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight", "delivery_run_jobs_failed"} {
-		if row, ok := held[dropped]; ok {
-			t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
+	dropped := []string{"embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight", "delivery_run_jobs_failed"}
+	held := func(t *testing.T, store *Store) map[string]declaration {
+		t.Helper()
+		rows := map[string]declaration{}
+		for _, row := range declarations(t, store) {
+			rows[row.Index] = row
 		}
+		for _, index := range dropped {
+			if row, ok := rows[index]; ok {
+				t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
+			}
+		}
+		return rows
 	}
+	t.Run("through the baseline", func(t *testing.T) {
+		t.Parallel()
+		store := openEmptyTestStore(t)
+		if err := store.Migrate(context.Background()); err != nil {
+			t.Fatalf("migrate the embedded set from empty: %v", err)
+		}
+		if row, ok := held(t, store)["graph_tuples_current_in"]; ok {
+			t.Errorf("index_build_declarations holds %+v, whose build the baseline covers", row)
+		}
+	})
+	t.Run("file by file", func(t *testing.T) {
+		t.Parallel()
+		store := openEmptyTestStore(t)
+		if err := store.migrate(context.Background(), pgmigrate.WithoutBaselines(migrationFiles, "migrations")); err != nil {
+			t.Fatalf("migrate the embedded set's files from empty, file by file: %v", err)
+		}
+		if row, ok := held(t, store)["graph_tuples_current_in"]; !ok || row.Version != 20261220000107 || row.Schema != "public" || row.Table != "graph_tuples" || !row.OwedSinceApplied {
+			t.Errorf("index_build_declarations holds %+v for graph_tuples_current_in (%t), want its version, schema, table, owed since its version's applied_at", row, ok)
+		}
+	})
 }
 
 // A version another process records between the run's recheck and the step's record is judged by
