@@ -343,9 +343,12 @@ func TestARefusalPrintedTwiceInItsStepIsOneRecord(t *testing.T) {
 // `You have exceeded a secondary rate limit`) or not (gh api's print of a GraphQL answer's errors,
 // the control: two errors alike after it are folded, not two records). A gh line whose own
 // message is one of the six documented messages folds nothing, so rule (A) never takes away a
-// refusal printed after it; a second gh line is another answer's. Mutants: m-FOLDSTATUS (only a
-// gh line with no status folds, as before): the first case scans to two records; fails. m-FOLDOWN
-// (a gh line whose own message is documented folds too): the third case scans to none; fails.
+// refusal printed after it; a second gh line is another answer's. A folded line's URL is no URL of
+// the request (round 11's red team: gh's limit line and a support URL after it were one group the
+// URL took away), while another host's refusal that names its URL on its own line stays none.
+// Mutants: m-FOLDSTATUS (only a gh line with no status folds, as before): the first case scans to
+// two records; fails. m-FOLDOWN (a gh line whose own message is documented folds too): the third
+// case scans to none; fails. m-HOSTALONE and m-HOSTFOLD: TestOnlyTheLinesOfAnAnswerNameItsHost.
 func TestTheLinesAfterGhsLineAreOneRecordWithIt(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -365,6 +368,53 @@ func TestTheLinesAfterGhsLineAreOneRecordWithIt(t *testing.T) {
 		{"two gh lines, one after the other", stamped("03:00:01",
 			"gh: Forbidden (HTTP 403)",
 			"gh: You have exceeded a secondary rate limit (HTTP 403)"), []string{Unclassified, Secondary}},
+		{"gh's 403 line and a support URL after it", stamped("03:00:01",
+			"gh: API rate limit exceeded for installation ID 4242. (HTTP 403)",
+			"See https://docs.example.org/ci/recovery"), []string{Primary}},
+		{"another host's refusal, its URL on its line, and a GitHub link after it", stamped("03:00:01",
+			"HTTP 403: API rate limit exceeded for installation ID 8. (https://ghe.example.com/api/v3/repos/acme/widgets)",
+			"See https://docs.github.com/rest"), nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := slices.Concat(runStep("bash .github/scripts/read-runs.sh"), c.lines,
+				[]string{"2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1."})
+			got, err := recordsOf(t, lines...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			classes := make([]string, len(got))
+			for i, r := range got {
+				classes[i], _, _ = strings.Cut(r, " ")
+			}
+			if !slices.Equal(classes, c.want) {
+				t.Errorf("records %q, want the classes %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A URL names the host of the request whose answer its own line shows. A line that shows nothing
+// else of an answer (a script's pointer to its own help) names no host, and a line folded into gh's
+// print of an answer, which is more of GitHub's message, names none either, so neither takes a
+// refusal away; the request's own URL beside its status or words still does (the control).
+// Mutants: m-HOSTALONE (a URL alone on its line names its host): curl's status and headers, then a
+// support URL, read as no refusal; fails. m-HOSTFOLD (a folded line names its host): gh's 403 line,
+// then a limit's words beside a support URL, read as no refusal; fails.
+func TestOnlyTheLinesOfAnAnswerNameItsHost(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		lines []string
+		want  []string
+	}{
+		{"curl's status and headers, then a support URL", stamped("03:00:01",
+			"HTTP/2 403",
+			"x-ratelimit-remaining: 0",
+			"See https://docs.example.org/ci/recovery"), []string{Primary}},
+		{"gh's 403 line, then a limit's words beside a support URL", stamped("03:00:01",
+			"gh: Forbidden (HTTP 403)",
+			"You have exceeded a secondary rate limit; see https://docs.example.org/ci/recovery"), []string{Secondary}},
+		{"another host's 429, its URL on its line", stamped("03:00:01",
+			"curl: (22) The requested URL returned error: 429 (https://registry.example.com/v2/)"), nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			lines := slices.Concat(runStep("bash .github/scripts/read-runs.sh"), c.lines,
