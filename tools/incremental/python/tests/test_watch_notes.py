@@ -1,0 +1,179 @@
+"""What becomes of the notes of the library. They are written by hand here, so no library is needed."""
+
+from __future__ import annotations
+
+import pathlib
+import struct
+from collections.abc import Iterable
+
+import pytest
+
+import incremental_watch as watch
+from incremental_watch import _library, _places, _stage
+
+FIRST = 64
+
+
+def notes(lines: Iterable[str | None], *, lost: int = 0) -> bytes:
+    """The file of the library with these lines. None is one whose writer was killed."""
+    text = b""
+    for line in lines:
+        data = b"r/half" if line is None else line.encode()
+        size = len(data) | (1 << 31 if line is None else 0)
+        text += struct.pack("<I", size) + data
+        text += b"\0" * (-len(text) % 8)
+    head = b"WATCH\0\0\1" + struct.pack("<QQQQ", FIRST + len(text), 0, lost, FIRST)
+    return head.ljust(FIRST, b"\0") + text + b"\0" * 64
+
+
+@pytest.fixture
+def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Path:
+    monkeypatch.setattr(_stage, "_places", _places.Places(str(tmp_path), [str(tmp_path / ".host")]))
+    monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_files", frozenset())
+    monkeypatch.setattr(_stage, "_dirs", frozenset())
+    return tmp_path
+
+
+def record(root: pathlib.Path, *lines: str | None, lost: int = 0) -> watch.Record:
+    """What is made of these lines, in which `~` is the root."""
+    path = root.parent / f"{root.name}.notes"
+    path.write_bytes(notes((line and line.replace("~", str(root)) for line in lines), lost=lost))
+    seen = _stage.Seen()
+    _stage._merge(seen, str(path))
+    assert not path.exists()
+    return _stage._record(seen, ())
+
+
+def test_the_reader_steps_over_a_line_whose_writer_was_killed(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "notes"
+    path.write_bytes(notes(["r/a", None, "s/b"], lost=2))
+    assert _library.read(str(path)) == ([("r", "/a"), ("s", "/b")], 3)
+
+
+def test_the_reader_refuses_another_file(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "notes").write_bytes(b"something else" * 10)
+    with pytest.raises(ValueError, match="has no notes"):
+        _library.read(str(tmp_path / "notes"))
+
+
+def test_lost_notes_are_said(root: pathlib.Path) -> None:
+    assert record(root, "r~/a", lost=1)["missed"] == [
+        "1 uses of C code or programs found no place in the notes"
+    ]
+
+
+def test_each_kind_of_path(root: pathlib.Path) -> None:
+    (root / "there").mkdir()
+    (root / "b").write_text("x")
+    found = record(
+        root,
+        "r~/a",
+        "b~/b",
+        "w~/w",
+        "d~/there",
+        "w~/there/own",
+        "s~/s",
+        "l~/l",
+        "q~/q",
+        "m~/m",
+        "w~/m/x",
+        "r~/m/x",
+    )
+    assert found["files"] == ["a"]
+    assert found["left"] == ["b"]
+    assert found["links"] == ["l", "q", "s"]
+    assert found["dirs"] == ["there"]
+    assert found["made_in"] == {"there": ["own"]}
+
+
+def test_a_file_that_a_program_made_and_then_read_is_left(root: pathlib.Path) -> None:
+    (root / "held").write_text("x")
+    assert record(root, "w~/held", "r~/held")["left"] == ["held"]
+    assert record(root, "r~/held", "w~/held")["left"] == ["held"]
+    assert record(root, "w~/held", "r~/held")["files"] == []
+
+
+def test_what_is_installed_and_what_the_host_keeps_does_not_count(root: pathlib.Path) -> None:
+    found = record(root, "r/usr/lib/x", "r/etc/passwd", "d/usr/share", "s/lib/y", "r~/.host/state")
+    assert found["files"] == found["links"] == found["dirs"] == []
+
+
+def test_a_look_for_a_shared_library_does_not_count(root: pathlib.Path) -> None:
+    assert record(root, "s~/libx.so.1")["links"] == []
+
+
+def test_variables_that_programs_ask_for(root: pathlib.Path) -> None:
+    found = record(root, "vGIT_AUTHOR_NAME", "vLC_ALL", "vLD_LIBRARY_PATH", "vTMPDIR", "fLEVEL")
+    assert found["variables"] == ["GIT_AUTHOR_NAME", "LEVEL", "TZ"]
+    assert found["of_project"] == ["LEVEL"]
+
+
+def test_a_program_that_said_that_it_has_the_library(root: pathlib.Path) -> None:
+    found = record(root, "X12 /usr/bin/cat", "P12 11", "S13 tools/run", "P13 11")
+    assert found["programs"] == ["/usr/bin/cat", str(root / "tools/run")]
+    assert found["missed"] == []
+
+
+@pytest.mark.parametrize("line", ["X12 /opt/cat", "S12 /opt/cat"])
+def test_a_program_that_never_said_it_is_named(root: pathlib.Path, line: str) -> None:
+    assert record(root, line)["missed"] == [
+        "nobody watched what /opt/cat used: it did not say that it has the library"
+    ]
+
+
+def test_a_program_that_did_not_start_is_not_named(root: pathlib.Path) -> None:
+    assert record(root, "X12 /opt/cat", "x12 /opt/cat")["missed"] == []
+
+
+def test_a_process_that_becomes_one_program_after_the_other(root: pathlib.Path) -> None:
+    found = record(root, "X12 /usr/bin/env", "P12 11", "X12 /opt/cat")
+    assert found["missed"] == [
+        "nobody watched what /opt/cat used: it did not say that it has the library"
+    ]
+
+
+def test_a_program_that_can_not_be_heard_is_named_with_the_reason(root: pathlib.Path) -> None:
+    found = record(root, "X12 /opt/tool", "U/opt/tool: it is a program of Go")
+    assert found["missed"] == ["nobody watched what /opt/tool used: it is a program of Go"]
+    assert found["programs"] == ["/opt/tool"]
+
+
+def test_a_shell_that_never_said_it_is_named(root: pathlib.Path) -> None:
+    assert record(root, "C11 /bin/sh", "P12 11")["missed"] == []
+    assert record(root, "C11 /bin/sh")["missed"] == [
+        "nobody watched what a shell used: it did not say that it has the library"
+    ]
+
+
+def test_a_container_is_named_by_its_image_alone(root: pathlib.Path) -> None:
+    found = record(
+        root,
+        "X12 /usr/bin/docker",
+        "Adocker\x1frun\x1f--rm\x1falpine:3\x1fcat\x1f/x",
+        "U/usr/bin/docker: it is a program of Go",
+    )
+    assert found["missed"] == [
+        "started docker with image alpine:3; nobody watched what the container read"
+    ]
+
+
+def test_a_library_with_its_own_calls_is_named(root: pathlib.Path) -> None:
+    assert record(root, "L/opt/libfast.so")["missed"] == [
+        "/opt/libfast.so can use files that nobody hears: it calls the kernel itself"
+    ]
+
+
+def test_a_new_file_beside_a_program_that_nobody_heard_counts_as_it_was_left(
+    root: pathlib.Path,
+) -> None:
+    (root / "made").write_text("x")
+    assert record(root, "r~/made")["files"] == ["made"]
+    assert record(root, "U/opt/tool: why", "r~/made")["left"] == ["made"]
+
+
+def test_what_a_forked_process_told_of_its_variables_and_connections(root: pathlib.Path) -> None:
+    assert record(root, "E", "N")["missed"] == [
+        "it took all variables at once; which of them it used is not compared",
+        "it used the network; what came back is not compared",
+    ]

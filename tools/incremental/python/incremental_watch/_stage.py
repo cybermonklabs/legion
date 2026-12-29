@@ -1,0 +1,497 @@
+"""What a stage used and did not declare.
+
+A worker does many stages one after the other. A module that one of them imported can keep what it
+read, and a later one then uses it without a look at the file. So what a stage looked at counts for
+the later ones of its process too.
+"""
+
+from __future__ import annotations
+
+import collections
+import os
+import time
+from collections.abc import Iterable
+from typing import TypedDict
+
+import incremental_watch._hooks as _hooks
+import incremental_watch._library as _library
+from incremental_watch._places import Places, normal, there
+
+
+class Record(TypedDict):
+    """What `finish_stage` gives. A path below the root is given from the root."""
+
+    files: list[str]
+    """Whose content was read, or that were looked for and are not there."""
+    links: list[str]
+    """Where it was asked whether something is there, or where a link points."""
+    dirs: list[str]
+    """Whose names were read."""
+    made_in: dict[str, list[str]]
+    """For each of `dirs`, the names that the stage itself made there."""
+    variables: list[str]
+    left: list[str]
+    """Files that the stage read and also changed. What counts is what it left there."""
+    programs: list[str]
+    """That were started."""
+    missed: list[str]
+    """What nobody watched, each in words for the user."""
+    earlier: list[str]
+    """Those of `files`, `links` and `dirs` that only an earlier stage of this process used."""
+    of_project: list[str]
+    """Those of `variables` that the project's own code asked for."""
+
+
+# They are other ones in each session, and say where the user is, not what the project does.
+_OF_A_SESSION = {"TMPDIR", "TEMP", "TMP", "PWD", "OLDPWD", "SHLVL", "_"}
+# What the C library, the loader and Python ask for at each start.
+_OF_THE_SYSTEM = (
+    "LD_",
+    "LC_",
+    "LANGUAGE",
+    "NLS",
+    "GCONV_",
+    "GETCONF",
+    "GLIBC",
+    "MALLOC",
+    "PYTHON",
+    _library.NOTES,
+)
+_CONTAINERS = {"docker", "podman", "nerdctl"}
+# How much older than its end a write can look: file systems take the time of the last tick.
+_TICK_NS = 10_000_000
+
+
+class Seen:
+    """What was heard since a moment, as the listener of the hooks."""
+
+    hears_all = False
+
+    def __init__(self) -> None:
+        self.reads: dict[str, None] = {}
+        self.links: dict[str, None] = {}
+        self.lists: dict[str, None] = {}
+        self.variables: dict[str, None] = {}
+        self.of_project: set[str] = set()
+        self.wrote: set[str] = set()
+        self.made: set[str] = set()  # files that were not there before
+        self.folders: set[str] = set()  # and directories
+        self.again: set[str] = set()  # what it wrote and then read
+        self.programs: dict[str, None] = {}
+        self.missed: dict[str, None] = {}
+        self.is_deaf = False  # a program ran that nobody heard
+        self.began = time.time_ns()
+
+    def read(self, path: str) -> None:
+        if path in self.wrote:
+            self.again.add(path)
+        elif path not in self.reads:
+            self.reads[path] = None
+
+    def write(self, path: str, *, anew: bool) -> None:
+        if path in self.wrote:
+            return
+        self.wrote.add(path)
+        is_first = path not in self.reads
+        if (is_first and anew) or there(path, follow=False) is None:
+            self.made.add(path)
+        elif is_first:
+            self.reads[path] = None
+
+    def list(self, path: str) -> None:
+        self.lists[path] = None
+
+    def ask(self, path: str) -> None:
+        self.links[path] = None
+
+    def make(self, path: str) -> None:
+        if there(path, follow=False) is None:
+            self.folders.add(path)
+
+    def variable(self, name: str, *, by_project: bool) -> None:
+        self.variables[name] = None
+        if by_project:
+            self.of_project.add(name)
+
+    def all_variables(self) -> None:
+        self.missed["it took all variables at once; which of them it used is not compared"] = None
+
+    def start(self, program: str) -> None:
+        if _held is None:
+            self.unwatched(program, "there is no library here that could hear it")
+
+    def network(self, address: object) -> None:
+        if isinstance(address, tuple):
+            self.missed["it used the network; what came back is not compared"] = None
+
+    def unwatched(self, program: str, why: str) -> None:
+        self.is_deaf = True
+        self.missed[f"nobody watched what {program} used: {why}"] = None
+
+
+class _Forked:
+    """The listener in a process that the stage forked: it tells the library, whose notes the
+    process of the stage reads at the end."""
+
+    hears_all = False
+
+    def __init__(self, library: _library.Library) -> None:
+        self._note = library.note
+
+    def _tell(self, kind: bytes, path: str) -> None:
+        kept, _hooks.listener = _hooks.listener, None
+        self._note(kind, path)
+        _hooks.listener = kept
+
+    def read(self, path: str) -> None:
+        self._tell(b"r", path)
+
+    def write(self, path: str, *, anew: bool) -> None:
+        self._tell(b"w" if anew else b"b", path)
+
+    def list(self, path: str) -> None:
+        self._tell(b"d", path)
+
+    def ask(self, path: str) -> None:
+        self._tell(b"q", path)
+
+    def make(self, path: str) -> None:
+        self._tell(b"m", path)
+
+    def variable(self, name: str, *, by_project: bool) -> None:
+        self._tell(b"f" if by_project else b"v", name)
+
+    def all_variables(self) -> None:
+        self._tell(b"E", "")
+
+    def start(self, program: str) -> None: ...
+
+    def network(self, address: object) -> None:
+        if isinstance(address, tuple):
+            self._tell(b"N", "")
+
+
+_held: _library.Library | None = None
+_places = Places("/")
+_files: frozenset[str] = frozenset()
+_dirs: frozenset[str] = frozenset()
+_running: Seen | None = None
+_notes: str | None = None
+_earlier = Seen()
+_knows_forks = False
+
+
+def install(own: Iterable[str], keep: str | None = None) -> None:
+    """Once in a process in which stages run, before the libraries of the project are imported.
+    `own` has the directories of the host's own code: what that uses is not told. In `keep` the
+    library keeps what it learned about a program."""
+    global _held, _knows_forks
+    _held = _library.here()
+    if _held is not None and keep is not None:
+        _held.keep(keep)
+    _hooks.install(tuple(os.path.join(path, "") for path in own))
+    if not _knows_forks:
+        os.register_at_fork(after_in_child=_in_a_fork)
+        _knows_forks = True
+
+
+def _in_a_fork() -> None:
+    told = _hooks.listener
+    if isinstance(told, Seen):
+        _hooks.listener = None if _held is None else _Forked(_held)
+
+
+def before_stages(root: str, scratch: str) -> None:
+    """From now on until the first stage begins, what is used counts for each stage of the process:
+    a library that is imported here reads its settings here."""
+    _start(root, scratch, ())
+
+
+def begin(
+    root: str,
+    scratch: str,
+    files: Iterable[str] = (),
+    dirs: Iterable[str] = (),
+    aside: Iterable[str] = (),
+) -> None:
+    """A stage begins. `files` and `dirs` are the absolute paths of what it declared, with each
+    file of a declared directory: the host has their content. `aside` has the directories in which
+    the host keeps its own things, and in `scratch` lie the notes of the stage."""
+    global _files, _dirs
+    before = _settle()
+    if before is not None:  # what came before the first stage, or a stage that failed
+        _leave(before)
+    _files, _dirs = frozenset(files), frozenset(dirs)
+    _start(root, scratch, aside)
+
+
+def _start(root: str, scratch: str, aside: Iterable[str]) -> None:
+    global _places, _notes, _running
+    _places = Places(root, [*aside, scratch])
+    _running = seen = Seen()
+    if _held is not None:
+        _notes = _library.new_notes(scratch)
+        if error := _held.begin(_notes):
+            _notes = None
+            seen.missed[f"nobody watched the C code and the programs: {error}"] = None
+    _hooks.forget()
+    _hooks.listener = seen
+
+
+def pause() -> None:
+    """The stage's own code is over. What the process does from here on is the host's."""
+    _hooks.listener = None
+    if _held is not None:
+        _held.end()
+
+
+def finish_stage(outs: Iterable[str] = ()) -> Record:
+    """What the stage used and did not declare. `outs` are the absolute paths of its outputs."""
+    seen = _settle()
+    if seen is None:
+        raise RuntimeError("no stage has begun")
+    record = _record(seen, tuple(outs))
+    _leave(seen)
+    return record
+
+
+def _settle() -> Seen | None:
+    """Ends what goes on, and gives what was heard, with the notes of the library."""
+    global _running, _notes
+    pause()
+    seen, _running = _running, None
+    if seen is not None and _notes is not None:
+        _merge(seen, _notes)
+    _notes = None
+    return seen
+
+
+# -- the notes of the library ---------------------------------------------------------------------
+
+
+def _merge(seen: Seen, path: str) -> None:
+    notes, lost = _library.read(path)
+    os.unlink(path)
+    if lost:
+        seen.is_deaf = True
+        seen.missed[f"{lost} uses of C code or programs found no place in the notes"] = None
+    programs = _Programs(seen)
+    for kind, text in notes:
+        if kind in "PXxSCUA":
+            programs.hear(kind, text)
+        elif kind == "L":
+            seen.missed[f"{text} can use files that nobody hears: it calls the kernel itself"] = (
+                None
+            )
+        elif kind in "vf":
+            if not text.startswith(_OF_THE_SYSTEM):
+                seen.variable(text, by_project=kind == "f")
+        elif kind == "E":
+            seen.all_variables()
+        elif kind == "N":
+            seen.network(())
+        else:
+            _hear_path(seen, kind, normal(text))
+    programs.end()
+
+
+def _hear_path(seen: Seen, kind: str, path: str) -> None:
+    if _places.is_installed(path + "/"):
+        return
+    if kind == "r":
+        seen.read(path)
+    elif kind == "w":
+        if path not in seen.wrote:
+            seen.wrote.add(path)
+            if path not in seen.reads:
+                seen.made.add(path)
+    elif kind == "b":
+        seen.read(path)
+        seen.wrote.add(path)
+    elif kind == "d":
+        seen.list(path)
+    elif kind == "m":
+        seen.folders.add(path)
+    elif ".so" not in path.rpartition("/")[2]:  # for a library, not for the project
+        seen.ask(path)
+
+
+class _Programs:
+    """Which programs were started, and which of them said that they have the library."""
+
+    def __init__(self, seen: Seen) -> None:
+        self._seen = seen
+        self._heard: set[int] = set()
+        self._due: dict[int, str] = {}
+        self._named: set[str] = set()
+        self._shells: collections.Counter[int] = collections.Counter()  # that a process asked for
+        self._children: collections.Counter[int] = collections.Counter()
+
+    def hear(self, kind: str, text: str) -> None:
+        number, _, what = text.partition(" ")
+        if kind == "P":
+            self._heard.add(int(number))
+            self._due.pop(int(number), None)
+            self._children[int(what)] += 1
+        elif kind == "X":
+            self._due[int(number)] = what
+            self._start(what)
+        elif kind == "x":
+            self._due.pop(int(number), None)
+        elif kind == "S":
+            self._start(what)
+            if int(number) not in self._heard:
+                self._due[int(number)] = what
+        elif kind == "C":
+            self._shells[int(number)] += 1
+        elif kind == "A":
+            self._seen.missed[_of_container(text.split("\x1f"))] = None
+            self._seen.is_deaf = True
+        else:
+            path, _, why = text.partition(": ")
+            self._named.add(path)
+            self._start(path)
+            if os.path.basename(path) not in _CONTAINERS:
+                self._seen.unwatched(path, why)
+
+    def _start(self, path: str) -> None:
+        self._seen.programs[normal(os.path.join(_places.root, path))] = None
+
+    def end(self) -> None:
+        for path in self._due.values():
+            if path not in self._named:
+                self._seen.unwatched(path, "it did not say that it has the library")
+        if any(self._children[number] < count for number, count in self._shells.items()):
+            self._seen.unwatched("a shell", "it did not say that it has the library")
+
+
+# What `docker` takes without a value, before its command and after `run`.
+_ALONE = {"-D", "--debug", "--tls", "--tlsverify", "-v", "--version"}
+_ALONE_IN_RUN = {
+    "--detach",
+    "--disable-content-trust",
+    "--init",
+    "--interactive",
+    "--no-healthcheck",
+    "--oom-kill-disable",
+    "--privileged",
+    "--publish-all",
+    "--quiet",
+    "--read-only",
+    "--rm",
+    "--sig-proxy",
+    "--tty",
+    "--use-api-socket",
+}
+
+
+def _of_container(words: list[str]) -> str:
+    name = os.path.basename(words[0])
+    command, rest = _first(words[1:], _ALONE)
+    if command == "container":
+        command, rest = _first(rest, set())
+    if command in {"run", "create"}:
+        image, _ = _first(rest, _ALONE_IN_RUN)
+        return f"started {name} with image {image}; nobody watched what the container read"
+    if command == "exec":
+        inside, _ = _first(rest, _ALONE_IN_RUN)
+        return f"started {name} in container {inside}; nobody watched what it read there"
+    return f"started {name} {command}; nobody watched what it read".replace("  ", " ")
+
+
+def _first(words: list[str], alone: set[str]) -> tuple[str, list[str]]:
+    """The first word that is no option and no value of one, and what comes after it."""
+    at = 0
+    while at < len(words) and words[at].startswith("-"):
+        word = words[at]
+        is_cluster = word[1:2] != "-" and set(word[1:]) <= set("ditqP")
+        at += 1 if word in alone or "=" in word or is_cluster else 2
+    return (words[at], words[at + 1 :]) if at < len(words) else ("", [])
+
+
+# -- the record -----------------------------------------------------------------------------------
+
+
+def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
+    before = _earlier
+    outs = tuple(os.path.join(out, "") for out in outs)
+    counts = _Counts(seen, outs)
+    files, left = list[str](), list[str]()
+    for path in {**seen.reads, **before.reads}:
+        if counts(path):
+            is_changed = path in seen.wrote or (seen.is_deaf and _is_newer(path, seen.began))
+            (left if is_changed else files).append(path)
+    for path in seen.again:
+        if path not in left and counts.outside_of_folders(path) and os.path.isfile(path):
+            left.append(path)
+    whole_files = {*files, *left}
+    links = [
+        path
+        for path in {**seen.links, **before.links}
+        if path not in whole_files and path not in _dirs and counts(path)
+        if path.startswith(_places.root) or not os.path.isdir(path)
+    ]
+    dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
+    made_in = collections.defaultdict[str, list[str]](list)
+    if dirs:
+        for path in sorted({*seen.made, *seen.folders}):
+            folder, _, name = path.rpartition("/")
+            made_in[folder or "/"].append(name)
+    names = {**seen.variables, **before.variables, "TZ": None}  # the C library reads `TZ` itself
+    own = {*seen.reads, *seen.links, *seen.lists, *seen.again}
+    short = _places.short
+    return {
+        "files": sorted(map(short, files)),
+        "links": sorted(map(short, links)),
+        "dirs": sorted(map(short, dirs)),
+        "made_in": {short(path): made_in[path] for path in sorted(dirs) if path in made_in},
+        "variables": sorted(name for name in names if name not in _OF_A_SESSION),
+        "left": sorted(map(short, left)),
+        "programs": list(seen.programs),
+        "missed": list(seen.missed),
+        "earlier": sorted(short(path) for path in {*files, *links, *dirs} - own),
+        "of_project": sorted((seen.of_project | before.of_project) - _OF_A_SESSION),
+    }
+
+
+class _Counts:
+    """Whether a path is one that the user could declare."""
+
+    def __init__(self, seen: Seen, outs: tuple[str, ...]) -> None:
+        self._made, self._folders, self._outs = seen.made, seen.folders, outs
+
+    def outside_of_folders(self, path: str) -> bool:
+        inside = path + "/"
+        return not (
+            path in _files
+            or inside.startswith(self._outs)
+            or _places.is_installed(inside)
+            or "/__pycache__" in path
+        )
+
+    def __call__(self, path: str) -> bool:
+        if path in self._made or not self.outside_of_folders(path):
+            return False
+        while self._folders and path:
+            if path in self._folders:
+                return False
+            path = path.rpartition("/")[0]
+        return True
+
+
+def _is_newer(path: str, moment: int) -> bool:
+    found = there(path)
+    return found is not None and found.st_ctime_ns >= moment - _TICK_NS
+
+
+def _leave(seen: Seen) -> None:
+    """A module may keep what this stage read, for those that come in the same process."""
+    counts = _Counts(seen, ())
+    for into, found in (
+        (_earlier.reads, seen.reads),
+        (_earlier.links, seen.links),
+        (_earlier.lists, seen.lists),
+    ):
+        into.update((path, None) for path in found if counts(path))
+    _earlier.variables.update(seen.variables)
+    _earlier.of_project |= seen.of_project
