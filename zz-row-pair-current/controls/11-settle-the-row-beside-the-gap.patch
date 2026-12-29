@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -127,9 +127,7 @@
+ 	whole := *read.Block
+ 	whole.Children = slices.Clone(table.Children)
+ 	for index, row := range rows {
+-		if !kept[row] {
+-			whole.Children[row] = read.Block.Children[1+index]
+-		}
++		whole.Children[row] = read.Block.Children[1+index]
+ 	}
+ 	read.Block = &whole
+ 	return read, true

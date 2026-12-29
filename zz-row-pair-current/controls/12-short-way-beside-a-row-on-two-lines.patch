@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -18,7 +18,7 @@
+ // edit left alone. Those of the whole blocks are what readBack answers for each. Such an answer
+ // holds alone, so a caller can keep it for the next edit of the same block.
+ func ReadBackBlockPair(before, after *Node, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
+-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
++	if was, now, ok := unchangedRows(before, after); ok {
+ 		readBefore, beforeOK := readBackRows(before, was, now)
+ 		readAfter, afterOK := readBackRows(after, now, was)
+ 		if beforeOK && afterOK {

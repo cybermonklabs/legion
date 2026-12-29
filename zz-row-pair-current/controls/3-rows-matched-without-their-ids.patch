@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/table_rows.go
++++ b/packages/envoy/internal/dispatch/pmdoc/table_rows.go
+@@ -36,7 +36,7 @@
+ 	was, now = make([]bool, len(old)), make([]bool, len(next))
+ 	if len(old) == len(next) {
+ 		for index := range old {
+-			same := old[index].EqualWithBlockIDs(next[index])
++			same := old[index].Equal(next[index])
+ 			was[index], now[index] = same, same
+ 		}
+ 		return was, now, true

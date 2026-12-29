@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
++++ b/packages/envoy/internal/dispatch/pmdoc/pmdoctest/tables.go
+@@ -206,8 +206,7 @@
+ }
+ 
+ func (t *Tables) split() *pmdoc.Node {
+-	splits := LineEnds()
+-	return splits[t.minted%len(splits)]
++	return LineEnds()[0]
+ }
+ 
+ // LineEnds is one inline node of each kind that a table cell writes on two lines, so that its row

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/block_runs.go
++++ b/packages/envoy/internal/dispatch/pmdoc/block_runs.go
+@@ -37,7 +37,7 @@
+ 			runs = AppendBlockRun(runs, BlockInserted, partner-next)
+ 		}
+ 		edit := BlockChanged
+-		if block.EqualWithBlockIDs(after.Children[partner]) {
++		if block.Equal(after.Children[partner]) {
+ 			edit = BlockKept
+ 		}
+ 		runs = AppendBlockRun(runs, edit, 1)
