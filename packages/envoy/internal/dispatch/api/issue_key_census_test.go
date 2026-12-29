@@ -663,6 +663,22 @@ func issueKeyBodyRows() []issueKeyRow {
 			answered("POST /api/"+version+"/delivery-rank", "issues[]", http.StatusOK, "", fromStep("", noProject), setting(map[string]any{"issues": []any{"$"}})),
 			answered("POST /api/"+version+"/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 				setting(map[string]any{"kind": "issue", "id": "$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "under", http.StatusBadRequest, "UNDER_INPUT", fromStep("", pathIssueProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "under", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "under", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"under": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/issues/{key}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", pathIssueProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/asks", "after", http.StatusBadRequest, "INVALID_ASK", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
+			answered("POST /api/"+version+"/artifacts/{id}/comments", "after", http.StatusBadRequest, "INVALID_COMMENT", fromStep("", noProject),
+				setting(map[string]any{"after": "dispatch://$"})),
 		)
 	}
 	for _, route := range []string{"POST /api/v1/projects/{key}/related", "POST /api/v2/projects/{key}/related-searches"} {
@@ -727,6 +743,15 @@ func issueKeyBodyRows() []issueKeyRow {
 			"going_runs", "going_run_grants", "graph_nodes", "graph_tuples", "backlink_pending"),
 		writing(answered("POST /api/v2/going-requests", "context.issue", http.StatusCreated, "", fromStep("", noProject), setting(map[string]any{"context.issue": "$"})),
 			"going_requests", "going_events", "graph_nodes", "graph_tuples", "backlink_pending", "text_trees"),
+		refused("POST /api/v2/issues/{key}/node-operations", "ops[].under", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			only(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+			}}})),
+		answered("POST /api/v2/issues/{key}/node-operations", "ops[].after", http.StatusBadRequest, "NODE_NEEDS_SOURCE", fromStep("", pathIssueProject),
+			only(map[string]any{"ops": []any{map[string]any{
+				"op": "create", "kind": "requirement", "text": "A rule.", "under": "dispatch://$/message/0b6f0b7e-3c1d-4a43-9d7e-4c56a8d1e2f3",
+				"after": "dispatch://$/message/5d0c8a3e-9b1f-4e7a-8c2d-6f3a1b9e7d40",
+			}}})),
 	)
 	return rows
 }

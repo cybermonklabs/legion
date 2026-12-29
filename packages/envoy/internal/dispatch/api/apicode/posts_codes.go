@@ -103,6 +103,15 @@ var (
 )
 
 var (
+	// UnderInput refuses an under that names no node an ask or a comment of the issue may be
+	// written under, and an after (on an ask, a comment or a requirement or check op) that names
+	// no node right under that under. A malformed address, a missing node, a deleted post, a node
+	// of another issue and a node the writer cannot read get the same words, so the refusal cannot
+	// show which.
+	UnderInput = both("UNDER_INPUT", http.StatusBadRequest)
+)
+
+var (
 	DeliveryNotFound             = v2Only("DELIVERY_NOT_FOUND", http.StatusNotFound)
 	NoticeDaemonRequired         = v2Only("NOTICE_DAEMON_REQUIRED", http.StatusForbidden)
 	NoticeArtifactRefusalInvalid = v2Only("NOTICE_ARTIFACT_REFUSAL_INVALID", http.StatusBadRequest)

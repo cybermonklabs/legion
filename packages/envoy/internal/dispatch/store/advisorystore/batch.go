@@ -47,7 +47,7 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 		panic("advisorystore: an embedded take of " + t.row.Name + " goes out alone, never in a batch")
 	}
 	if t.firstRefused {
-		panic("advisorystore: a try of several " + t.row.Name + " keys goes out alone, never in a batch")
+		panic("advisorystore: a try of " + t.row.Name + " that names the key it was refused goes out alone, never in a batch")
 	}
 	if b.takes == nil {
 		b.takes = make(map[*pgx.QueuedQuery]*attempt)

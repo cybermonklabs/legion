@@ -17,6 +17,7 @@ import (
 type askMentionResponse struct {
 	shapedAsk
 	People []string `json:"people,omitempty"`
+	Under  string   `json:"under,omitempty" description:"The canonical dispatch:// address of the node of the issue's conversation tree the ask was written under; absent when the write named no under."`
 }
 
 type issueMessageResponse struct {
