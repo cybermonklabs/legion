@@ -187,9 +187,10 @@ describe("followNatsCredential within a bound", () => {
     expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to"]);
   });
 
-  for (const [does, next, asked] of [
-    ["reconnects after it where a renewal", "ses_to", 1],
-    ["leaves the reconnect to a second switch that", "ses_third", 0],
+  for (const [does, later] of [
+    ["reconnects after it where a renewal", []],
+    ["leaves the reconnect to a second switch that", ["ses_third"]],
+    ["leaves the reconnect to a switch away and one back that", ["ses_third", "ses_to"]],
   ] as const) {
     for (const [problem, token] of PROBLEMS)
       test(`a switch in its flush ${does} lands ${token}`, async () => {
@@ -210,25 +211,29 @@ describe("followNatsCredential within a bound", () => {
         const first = ending(followNatsCredential(connection, credential));
         await turnsUntil("the switch at its flush", () => flushes.length === 1);
         jest.advanceTimersByTime(2_000);
-        session = next;
         broker.state.seconds = 600;
         broker.state.pathProblem = problem;
-        if (next === "ses_to") await credential.renew();
-        else {
+        if (later.length === 0) await credential.renew();
+        for (const [place, name] of later.entries()) {
+          session = name;
           ending(followNatsCredential(connection, credential));
-          await turnsUntil("the second switch at its flush", () => flushes.length === 2);
+          await turnsUntil("the later switch at its flush", () => flushes.length === place + 2);
         }
         expect(credential.asksAgain() || credential.listDiffers() !== undefined).toBe(true);
         flushes[0]?.();
         for (let turns = 0; turns < 20; turns++) await turn();
-        expect(fake.reconnects.length).toBe(asked);
-        if (next !== "ses_to") flushes[1]?.();
+        expect(fake.reconnects.length).toBe(later.length === 0 ? 1 : 0);
+        for (const answer of flushes.slice(1)) answer();
         await turnsUntil("the one reconnect", () => fake.reconnects.length === 1);
         expect(credential.needsReconnect()).toBe(false);
         fake.push("reconnect");
         await turnsUntil("the first switch's end", () => first.outcome() !== undefined);
         expect(first.outcome()).toBe("followed");
-        expect(broker.state.minted.map((one) => one.session)).toEqual(["ses_from", "ses_to", next]);
+        expect(broker.state.minted.map((one) => one.session)).toEqual([
+          "ses_from",
+          "ses_to",
+          ...(later.length === 0 ? ["ses_to"] : later),
+        ]);
       });
   }
 });

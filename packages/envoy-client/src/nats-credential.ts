@@ -724,20 +724,15 @@ function seconds(ms: number): number {
 }
 
 function owedReconnect(
-  credential: Pick<
-    BrokerNatsCredential,
-    "tokenGeneration" | "tokenSession" | "asksAgain" | "listDiffers"
-  >,
-  isWanted: () => boolean
+  credential: Pick<BrokerNatsCredential, "tokenGeneration">,
+  isWanted: () => boolean,
+  isLeftByRenewal: () => boolean = () => false
 ): () => boolean {
   const generation = credential.tokenGeneration();
-  const session = credential.tokenSession();
-  const isLeftByRenewal = () =>
-    credential.tokenSession() === session &&
-    (credential.asksAgain() || credential.listDiffers() !== undefined);
-  const isReplaced = () => credential.tokenGeneration() !== generation && !isLeftByRenewal();
-  return () => isWanted() && !isReplaced();
+  return () => isWanted() && (credential.tokenGeneration() === generation || isLeftByRenewal());
 }
+
+const switchesOf = new WeakMap<object, number>();
 
 export async function followNatsCredential(
   connection: Pick<
@@ -751,6 +746,11 @@ export async function followNatsCredential(
     await credential.ready({ boundMs });
     return;
   }
+  const place = (switchesOf.get(connection) ?? 0) + 1;
+  switchesOf.set(connection, place);
+  const isLeftByRenewal = () =>
+    switchesOf.get(connection) === place &&
+    (credential.asksAgain() || credential.listDiffers() !== undefined);
   const started = performance.now();
   const bound = Math.max(0, Math.min(FOLLOW_DEADLINE_MS, boundMs));
   const tradeMs = bound - Math.min(FOLLOW_RECONNECT_MS, bound / 2);
@@ -768,7 +768,7 @@ export async function followNatsCredential(
   const reconnectMs = Math.max(0, Math.min(FOLLOW_RECONNECT_MS, left));
   const deadline = AbortSignal.timeout(reconnectMs);
   const reconnect = () => {
-    const isOwed = owedReconnect(credential, credential.awaitsAdmission);
+    const isOwed = owedReconnect(credential, credential.awaitsAdmission, isLeftByRenewal);
     return reconnectAfterFlush(connection, () => !connection.isClosed() && isOwed());
   };
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
