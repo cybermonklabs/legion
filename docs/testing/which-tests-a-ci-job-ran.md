@@ -4,6 +4,9 @@ On a GitHub pull request, the required `ci` check runs the changed modules' vets
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 Remove a label from `KNOWN_FAILURES` with its repair.
+The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
+Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
+The check reports removed or renamed tests without blocking the change.
 The package checks fail if Bazel reports success without a passing or flaky result for each selected label.
 The separate `Full CI` workflow has two jobs, neither required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
