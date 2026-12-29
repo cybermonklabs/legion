@@ -1069,14 +1069,6 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 }
 
-// Two processes stored a private project's snapshot rows at one event id and one written_at, with
-// different repositories. The next Update stores the project again with the repositories of
-// Dispatch's database, whichever row it read, and the Update after it stores nothing, though the two
-// rows still stand below the new one. In each case the two projects hold their rows in opposite
-// insertion order, so a read that takes one row of the two, or joins their lists as it meets them,
-// finds one of the projects as Dispatch's database lists it. Where a merge has already kept one row
-// of the two, the right list stands after the next Update too.
-//
 //nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
 func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
 	store := migratedStoreNoReader(t)
