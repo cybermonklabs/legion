@@ -181,7 +181,7 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 	if err != nil {
 		return nil, err
 	}
-	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, refs.Viewer{Origins: s.deps.Origins, Projects: projects}, asked)
+	whole, many, err := refs.ResolvePrefixes(ctx, s.deps.Store.Pool, &who, projects, asked)
 	if err != nil {
 		return nil, err
 	}
@@ -193,14 +193,14 @@ func (s *server) wholeReferences(ctx context.Context, who model.Actor, reference
 			ambiguous[index] = true
 			continue
 		}
-		candidate, found := whole[id]
+		named, found := whole[id]
 		if !found {
 			continue
 		}
 		if ref := &references[index]; ref.Kind == "block" && ref.Item == "" {
-			ref.Block = candidate.ID
+			ref.Block = named
 		} else {
-			ref.ID = candidate.ID
+			ref.ID = named
 		}
 	}
 	return ambiguous, nil
