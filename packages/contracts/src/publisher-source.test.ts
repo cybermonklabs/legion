@@ -18,12 +18,8 @@ test("the shared vectors hold their rows", () => {
   expect(vectors.length).toBeGreaterThanOrEqual(36);
 });
 
-test("each publisher source passes on its origin subject exactly when its vector says", () => {
-  for (const { source, origin_subject: originSubject, allowed } of vectors) {
-    expect({
-      source,
-      originSubject,
-      allowed: publisherSourceAllowed(source, originSubject),
-    }).toEqual({ source, originSubject, allowed });
-  }
-});
+for (const { source, origin_subject: originSubject, allowed } of vectors) {
+  test(`${source || "no source"} on ${originSubject} ${allowed ? "passes" : "is refused"}`, () => {
+    expect(publisherSourceAllowed(source, originSubject)).toBe(allowed);
+  });
+}

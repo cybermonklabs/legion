@@ -9,8 +9,10 @@ It has no release of its own and depends at run time on `zod` and `uuid` alone.
 
 The side that defines a shape holds its source; the other side is generated from it or held to it by a fixture, apart from the delivery modes' hand-written checks (Invariants).
 
-- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
-  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
+- Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the words and bounds of native delivery (`src/envoy-native-*.ts`), the `delivery_ready` wake report (`src/legion-wake-report.ts`), the Dispatch specs the `dispatch` command is built from, the typed-block schema, and the launcher's local connection with the requests that the `dispatch` command saves (`schemas/launcher.schema.json`).
+  `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`: the native words and bounds, with the one Go reader of a stored envelope, go into `listenerwire/native`, `LegionProjectToken` and the `delivery_ready` reader `DecodeDeliveryReady` into `listenerwire`, the launcher's contract into `launcherwire`, and the header of the question who holds a role into `rolecaller`.
+  `DecodeDeliveryReady`'s rules are written by hand in its template (`scripts/gen-go-legion-wake-report.ts`), so `fixtures/legion-wake-report/delivery-ready.json` holds it to `parseDeliveryReadyReport`: both readers give each payload there the same verdict, the same first refused field and the same report.
+  Each reader keeps to the other's limits: `parseDeliveryReadyReport` refuses a payload nested deeper than `encoding/json` reads, and `DecodeDeliveryReady` reads a number as `JSON.parse` does, past the exponent `strconv` stops counting at.
   The rules of the launcher's contract are the descriptions in its schema, which both languages get as comments.
   Its ACP content blocks are a copy of the ones in `github.com/coder/acp-go-sdk`, for TypeScript alone: Go uses the SDK's types, and a Go test holds the copy's fields to them.
 
@@ -59,8 +61,14 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
   A viewer counts a frame of a kind it does not know as an unreadable record when a replay holds it, and drops it when it arrives live.
   So a replay never holds a `plan` or `subagents` frame: a session must send both live, an empty list too, after each replay it answers and each time a watch starts again.
   A subagent is `incomplete` when it was stopped or when no end was recorded for it.
+  A subagent's `transcriptCursor` goes out as a history request's `before`, and the answer is a history page that names the parent session, so the relay and the server pass it as they pass any page.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
+
+- `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
+  A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  No row authorizes the listener's kept lane or delivery-exception lanes.
+  Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
 ## Import rules
 
