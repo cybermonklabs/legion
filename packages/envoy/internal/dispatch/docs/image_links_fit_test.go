@@ -342,7 +342,7 @@ func TestAWriteThatDropsItsImageLinksKeepsItsBlocksIDsAndComments(t *testing.T) 
 		t.Run(write.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, intro+leaver+kept)
+			seedServiceText(t, service, artifactID, intro+kept+leaver)
 			settleCurrentGeneration(t, service, artifactID)
 			before, links := blocks(liveTree(t, service, artifactID))
 			if links != 104 {
@@ -412,5 +412,28 @@ func TestAWriteThatDropsItsImageLinksKeepsItsBlocksIDsAndComments(t *testing.T) 
 				t.Errorf("the second upload of the same text wrote %d updates, want none", wrote)
 			}
 		})
+	}
+}
+
+func TestAnUploadTooLargeInBothReadingsIsRefused(t *testing.T) {
+	t.Parallel()
+	callout := func(id, picture string) string {
+		return ":::callout{" + id + "kind=\"note\" title=\"T\"}\nSee " + picture + " here.\n:::\n\n"
+	}
+	held := callout("#"+strings.Repeat("c", 64)+" ", "![](i)")
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, held+"Before.\n")
+	before, err := service.Text(context.Background(), artifactID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filler := strings.Repeat("a", pmdoc.MaxDocumentBytes+20-len(held)-1) + "\n"
+	stored, err := joinedReplaceText(service, artifactID, callout("", "[![](i)](https://u.c)")+filler, model.Actor{Kind: "user", ID: "alice"})
+	if !errors.Is(err, ErrDocumentTooLarge) {
+		t.Errorf("the upload answers %d bytes opening %.120q (%v), want it refused: with the id that its callout holds it is 20 bytes too large without its link", len(stored), stored, err)
+	}
+	if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
+		t.Errorf("after the refused upload the document reads %d bytes opening %.120q (%v), want it as before", len(after), after, err)
 	}
 }

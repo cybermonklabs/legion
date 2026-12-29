@@ -169,8 +169,8 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 }
 
 // ParseWrittenWithoutImageLinks reads an upload as ParseWritten does, each image without the link
-// around it. The links go before the blocks take their ids, so an image matches the live one that
-// is stored without its link.
+// around it. The links go before the blocks take the ids of live, which the caller gives without
+// its image links too, so a block with an image matches the live one that differs in the link alone.
 func ParseWrittenWithoutImageLinks(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 	doc, definitions, err := parseWrite(markdown, dropLeadingMark, true, "", NewWriteBudget())
 	if err != nil {

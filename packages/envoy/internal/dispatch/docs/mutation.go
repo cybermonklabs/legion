@@ -750,11 +750,15 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 				return err
 			}
 		}
+		working := s.stillWorkingIn(ctx)
+		if err := working(); err != nil {
+			return err
+		}
 		upload, err := readUpload(pmdoc.ParseWritten, current, markdown)
 		if err != nil {
 			return err
 		}
-		if upload, err = upload.withoutImageLinksWhereTooLarge(markdown, currentMarkdown, s.stillWorkingIn(ctx)); err != nil {
+		if upload, err = upload.withoutImageLinksWhereTooLarge(markdown, currentMarkdown, working); err != nil {
 			return err
 		}
 		current, written, read = upload.live, upload.stored, upload.read
