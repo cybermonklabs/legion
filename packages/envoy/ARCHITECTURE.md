@@ -197,6 +197,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`resolveThenLock` in `internal/dispatch/api/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
+  Once a write is stored, the questions to Envoy that name its recipients in the answer share one deadline of one second, which begins at the first of them; the database reads between them keep the request's context.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/api/routes_table.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/request_keys.go`).
 
@@ -556,6 +557,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A role message goes only to the holder, never to the role topic's followers, and the holder's own echo is dropped.
   Each claim carries a holder epoch that a change of holder raises, as the raise after a restore does, and that never goes down or repeats for its role; Envoy carries it so that Dispatch and the daemon can check a former holder's effects against it, and each listed Envoy route refuses an older stated epoch as `superseded`.
   An answer carries a claim's epoch only where it names that claim's holder, so an edge listener tells no epoch of a holder it hides.
+
+- A role claim closes publication admission at the bus update boundary before returning from its bounded write.
+  If the close precedes admission, no later callback can publish; if admission precedes the close, an unanswered write may still take effect.
+  A known nonwrite stays a failed attempt even while a guard reread is unfinished and cannot adopt another attempt's grant.
+  Recovery outside genuine compare-and-swap conflicts requires this attempt's own grant; conflicts keep their separate retry and revision rules.
+  Primary permanent refusals keep their status and no retry advice; recovery and cleanup errors remain diagnostic and do not choose the status or machine-readable code.
+  An uncertain role-topic removal fences a current topic-present interest row even when a successful role reread finds no holder or another session.
+  The fence rewrites the row unchanged at a newer revision and adds no absent topic.
+  If compensation instead observes absence, one counter-silent ownership recheck within the remaining cleanup budget permits restoration only for a clean same-session holder.
+  This is bounded compensation, not an atomic rollback across the role and interest buckets.
 
 - A session's state comes from its last registration alone.
   An `unresponsive` session keeps its claims, and messages wait for it.
