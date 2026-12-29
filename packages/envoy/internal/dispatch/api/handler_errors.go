@@ -349,6 +349,10 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.InvalidMarkdown, err.Error())
 		return
 	}
+	if errors.Is(err, docs.ErrDocumentLive) {
+		writeError(w, r, apicode.DocumentLive, err.Error())
+		return
+	}
 	if docs.IsTooLarge(err) {
 		writeError(w, r, apicode.CapExceededTooLarge, err.Error())
 		s.logHandlerError(r, slog.LevelWarn, "dispatch: API refused a document too large to store", err)

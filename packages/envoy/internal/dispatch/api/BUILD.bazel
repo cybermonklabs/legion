@@ -61,6 +61,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/architecture",
         "//packages/envoy/internal/dispatch/architecture/notes",
         "//packages/envoy/internal/dispatch/asks",
@@ -79,6 +80,7 @@ go_library(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/draftstream",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
@@ -193,6 +195,7 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "continued_walk",
         "contracts",
         "cut_bounds",
         "dispatch_cli",
@@ -228,10 +231,6 @@ _TEST_MEMBERSHIP = {
     ]
 }
 
-# The "contracts" cases read fixtures or sources of //packages/contracts, or run Bun. They run in
-# api_contracts_test, which has that data and those tools, so the 47 api_test shards rerun only
-# when code they use changes. The OpenAPI documents stay with the shards: every change to them
-# changes this package too.
 _API_CONTRACTS_DATA = [
     "//packages/contracts:files_fixtures_dispatch_api_all",
     "//packages/contracts:files_fixtures_dispatch_results_any",
@@ -411,6 +410,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/answertreetest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/architecture",
@@ -436,6 +436,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docspeer",
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/docs/docstest/newerversion",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/embed",
@@ -622,8 +623,6 @@ go_test_part(
     ],
 )
 
-# These cases count the shared buffer blocks a listing reads against main's text, so they run
-# alone on their PostgreSQL server: beside the other cases of a shard a listing reads more.
 # keep
 go_test_part(
     name = "api_listing_blocks_test",
@@ -799,8 +798,6 @@ go_test_part(
 )
 
 # keep
-# The tests that start the listener have a part of their own, so a change of cmd/listener reruns it
-# and not the api_test shards.
 go_test_part(
     name = "api_listener_sends_test",
     size = "small",
@@ -959,6 +956,11 @@ go_test_part(
             "api_bm25_ranker_test",
             "postgres_dispatch",
             _TEST_MEMBERSHIP["either_ranker"] + _TEST_MEMBERSHIP["bm25_ranker"],
+        ),
+        (
+            "api_continued_walk_postgres17_test",
+            "postgres17",
+            _TEST_MEMBERSHIP["continued_walk"],
         ),
         (
             "api_builtin_snapshot_grants_test",

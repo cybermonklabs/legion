@@ -36,6 +36,7 @@ type rowDrive struct {
 	provenSession    bool
 	provenDaemon     bool
 	expiredLink      bool
+	plain            *rowDrive
 	stored           string
 }
 
@@ -376,6 +377,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/signins":                  {target: "/api/v1/signins", fromMemory: noBroker, status: http.StatusNotFound},
 	"GET /api/v1/credentials/capabilities": {target: "/api/v1/credentials/capabilities", fromMemory: noBroker},
 	"GET /api/v1/artifacts/_test/rooms":    {target: "/api/v1/artifacts/_test/rooms", fromMemory: testHookRead},
+	"GET /api/v1/artifacts/_test/room-faults": {target: "/api/v1/artifacts/_test/room-faults",
+		fromMemory: testHookRead},
 	"GET /api/v1/artifacts/_test/schema-rechecks": {target: "/api/v1/artifacts/_test/schema-rechecks",
 		fromMemory: testHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/ask-attributes": {target: "/api/v1/artifacts/$spec/_test/ask-attributes",
@@ -391,6 +394,8 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/artifacts/{id}/_test/socket-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/socket-pauses/before-token?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/artifacts/{id}/_test/write-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/write-pauses/after-read?wait=100ms",
+		fromMemory: documentHookRead, status: http.StatusNotFound},
+	"GET /api/v1/artifacts/{id}/_test/compaction-pauses/{point}": {target: "/api/v1/artifacts/$spec/_test/compaction-pauses/after-fold?wait=100ms",
 		fromMemory: documentHookRead, status: http.StatusNotFound},
 	"GET /api/v1/messages/_test/queued": {target: "/api/v1/messages/_test/queued", fromMemory: testHookRead},
 	"GET /api/v1/github/_test/authority": {
@@ -583,6 +588,12 @@ var (
 // row's drive names, and the refresh's claim of the connection and the rotated pair it writes
 // (refreshClaim, refreshedPair), so a refresh that wrote nothing fails the row.
 //
+// A row whose drive names a plain read, each continued issue list, is sent once more with each
+// pair, without continuation=true, after its own pairs, each read-only request in a window that is
+// judged as no row's: it must hold no write a read may not make, the continuation's inserts among
+// them (readMayWrite), its credential check and the statement its plain drive names, and its answer
+// must equal its writer's.
+//
 // The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
 // seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once, beside
 // each other inside the test's own -parallel slot, and each sends its rows one after another, so
@@ -629,7 +640,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						})
 					}
 					tail := world.tracer.window(t, "after the world's last row", driveCalibrationWindow, func() {})
-					requireReadsWrites(t, "after the world's last row", nonOracleStatements(tail))
+					requireReadsWrites(t, "", "after the world's last row", nonOracleStatements(tail))
 					writes := make([]string, 0, len(tally.writes))
 					for _, write := range slices.Sorted(maps.Keys(tally.writes)) {
 						writes = append(writes, fmt.Sprintf("%s ×%d", write, tally.writes[write]))
@@ -674,7 +685,7 @@ func (w *driveWorld) precheck(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
-		requireReadsWrites(t, what, statements)
+		requireReadsWrites(t, "", what, statements)
 		return statements
 	}
 	count := func(statements []drivenStatement, pattern *regexp.Regexp) (all, unmarked int) {
@@ -730,18 +741,21 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	}
 	if drive.stepReportTarget != "" {
 		t.Run("step report", func(t *testing.T) {
-			w.driveReadTarget(t, name, drive.stepReportTarget, drive, tally, w.reportRead.requireReceipt)
+			w.driveReadTarget(t, name, name, drive.stepReportTarget, drive, tally, w.reportRead.requireReceipt)
 		})
 		t.Run("task report", func(t *testing.T) {
-			w.driveReadTarget(t, name, drive.target, drive, tally, checkAnswer)
+			w.driveReadTarget(t, name, name, drive.target, drive, tally, checkAnswer)
 		})
 	} else {
-		w.driveReadTarget(t, name, drive.target, drive, tally, checkAnswer)
+		w.driveReadTarget(t, name, name, drive.target, drive, tally, checkAnswer)
+	}
+	if drive.plain != nil {
+		w.driveReadTarget(t, name, "", drive.plain.target, *drive.plain, tally, nil)
 	}
 	tally.rows++
 }
 
-func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowDrive, tally *driveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
+func (w *driveWorld) driveReadTarget(t *testing.T, name, row, path string, drive rowDrive, tally *driveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
 	t.Helper()
 	target := w.fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
@@ -770,7 +784,7 @@ func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowD
 		statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(readOnly.request(t, target)) })
 		tally.windows++
 		tally.statements += len(statements)
-		for _, write := range requireReadsWrites(t, what, statements) {
+		for _, write := range requireReadsWrites(t, row, what, statements) {
 			tally.writes[write]++
 			if write == "insert text_trees" && !slices.Contains(tally.treesStored, name) {
 				tally.treesStored = append(tally.treesStored, name)
@@ -815,7 +829,7 @@ func (w *driveWorld) driveReadTarget(t *testing.T, name, path string, drive rowD
 			var answered *httptest.ResponseRecorder
 			what := writer.who + " on " + target
 			statements := w.tracer.window(t, what, 0, func() { answered = w.rig.serve(writer.request(t, target)) })
-			requireReadsWrites(t, what, statements)
+			requireReadsWrites(t, row, what, statements)
 			for _, query := range []*regexp.Regexp{proofInsert, drive.statement} {
 				if !holdsStatement(statements, query) {
 					t.Errorf("%s: the window holds no statement matching %s:\n%s", what, query, statementList(statements))
@@ -864,7 +878,7 @@ func (w *driveWorld) driveExpiredLink(t *testing.T, target string, drive rowDriv
 	request := drivenRequest(newDispatchRequest(t, http.MethodGet, target, nil, drivePerson))
 	var answer *httptest.ResponseRecorder
 	statements := w.tracer.window(t, what, 0, func() { answer = w.rig.serve(request) })
-	requireReadsWrites(t, what, statements)
+	requireReadsWrites(t, "", what, statements)
 	for _, want := range []*regexp.Regexp{drive.statement, refreshClaim, refreshedPair} {
 		if want != nil && !holdsStatement(statements, want) {
 			t.Errorf("%s: the window holds no statement matching %s among %d:\n%s", what, want, len(statements), statementList(statements))

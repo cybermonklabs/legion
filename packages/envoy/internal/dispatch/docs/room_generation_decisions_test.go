@@ -17,6 +17,7 @@ import (
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -171,6 +172,7 @@ func newRoomOfReplacedHistory(t *testing.T, extraOnReplace ...[]byte) (processPa
 	writeRoomStateRow(t, pair.database.Pool, pair.artifactID, replacedGeneration, V)
 
 	alice := pair.openReader(t, pair.serverA, "alice")
+	setRoomFaults(t, pair.taskA, roombus.FaultSettings{RereadOff: true})
 	notes := runCatchUps(t, pair.taskA)
 	replaceHistoryAtSameHead(t, pair.database, pair.artifactID, replacementGeneration, V, replacementText, extraOnReplace...)
 	return pair, alice, notes, V
@@ -402,7 +404,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open rooms pool: %v", err)
 		}
-		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: replacedGeneration, loss: check}, true)
+		lost, err := pair.taskA.lostAtStoredHead(ctx, rooms, &liveWrite{artifactID: pair.artifactID, generation: replacedGeneration, loss: check})
 		if err != nil {
 			t.Fatalf("lostAtStoredHead: %v", err)
 		}
@@ -527,6 +529,7 @@ func TestEveryReadUnderTheRoomsLockReadsItsGeneration(t *testing.T) {
 			}
 		})
 		server := newTestServer(t, service)
+		setRoomFaults(t, service, roombus.FaultSettings{RereadOff: true})
 		notes := runCatchUps(t, service)
 
 		reached, resume := make(chan struct{}), make(chan struct{})

@@ -80,6 +80,8 @@ type bootConfig struct {
 	MarkWait                      time.Duration
 	UnrecordedMarkTTL             time.Duration
 	RoomQueryDeadline             clock.Deadline
+	RoomRereadOff                 bool
+	RoomDropLegacy                []string
 	StoreDeliveryLimit            time.Duration
 	RouteRosterTTL                time.Duration
 	CredentialCheck               time.Duration
