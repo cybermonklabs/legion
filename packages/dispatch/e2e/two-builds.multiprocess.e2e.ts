@@ -295,6 +295,15 @@ interface Visit {
   readonly asks?: string;
   readonly after?: (page: Page) => Promise<void>;
   readonly outline?: true;
+  readonly addsNoAsset?: true;
+}
+
+const walkParts = ["the visits that load every asset", "the visits that add no asset"] as const;
+
+type WalkPart = (typeof walkParts)[number];
+
+function partOf(visit: Visit): WalkPart {
+  return visit.addsNoAsset ? "the visits that add no asset" : "the visits that load every asset";
 }
 
 function heading(page: Page, name: string): Locator {
@@ -366,6 +375,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/",
     },
     {
+      addsNoAsset: true,
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
       route: "/",
       shows: (page) => [
@@ -376,6 +386,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/",
     },
     {
+      addsNoAsset: true,
       route: "/answers",
       shows: (page) => [
         page
@@ -396,6 +407,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits",
     },
     {
+      addsNoAsset: true,
       route: "/unsent-edits/:artifactId",
       shows: (page) =>
         keepsEdits
@@ -407,12 +419,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/unsent-edits/00000000-0000-4000-8000-000000000000",
     },
     {
+      addsNoAsset: true,
       route: "/replies",
       shows: (page) => [heading(page, "Inbox")],
       url: "/replies",
     },
     { route: "/agents", shows: (page) => [heading(page, "Agents")], url: "/agents" },
     {
+      addsNoAsset: true,
       route: "/agents/workspace",
       shows: (page) => [page.getByText("Open an agent from Agents or the sidebar.")],
       url: "/agents/workspace",
@@ -474,8 +488,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/machines/${machine}`,
     },
-    { route: "/issues/:key/*", shows: (page) => [issueHeading(page, shown.issue)], url: issue },
     {
+      addsNoAsset: true,
+      route: "/issues/:key/*",
+      shows: (page) => [issueHeading(page, shown.issue)],
+      url: issue,
+    },
+    {
+      addsNoAsset: true,
       loads: ["dashboard"],
       route: "/issues/:key/*",
       shows: (page) => [
@@ -487,6 +507,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/dashboard`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.spec),
@@ -541,11 +562,13 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/children`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByTestId(`artifact-${seed.issueArtifact}`)],
       url: `${issue}/artifacts`,
     },
     {
+      addsNoAsset: true,
       loads: ["editor"],
       route: "/issues/:key/*",
       shows: (page) => openDocument(page, shown.issueArtifact),
@@ -562,6 +585,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/artifacts/${seed.issueFile}`,
     },
     {
+      addsNoAsset: true,
       route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
@@ -596,6 +620,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/architecture",
       shows: (page) => [
         page.getByTestId("architecture-source").filter({ hasText: "acme/architecture/main" }),
@@ -603,6 +628,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/architecture",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/issues",
       shows: (page) => [
         page.locator("#project-issues-panel").getByText(shown.issue, { exact: true }).first(),
@@ -610,6 +636,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/issues",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/access",
       shows: (page) => [
         page
@@ -619,6 +646,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/access",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/documents",
       shows: (page) => [
         page.locator("#project-documents-panel").getByRole("listitem", { name: "handbook.md" }),
@@ -626,6 +654,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/delivery",
       shows: (page) =>
         pipelinePage
@@ -638,6 +667,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/delivery",
     },
     {
+      addsNoAsset: true,
       route: "/projects/:key/pipeline",
       shows: (page) =>
         pipelinePage
@@ -656,6 +686,7 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `/projects/CORE/documents/${seed.document}`,
     },
     {
+      addsNoAsset: true,
       route: "/credentials/*",
       shows: (page) => [heading(page, "Inbox")],
       url: "/credentials/record-old-broker",
@@ -665,7 +696,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       shows: (page) => [heading(page, "Enter machine login code")],
       url: "/credentials/machine",
     },
-    { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
+    {
+      addsNoAsset: true,
+      route: "/settings",
+      shows: (page) => [heading(page, "Settings")],
+      url: "/settings",
+    },
     {
       after: async (page) => {
         if (!prList) return;
@@ -691,7 +727,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: "/people/alice",
     },
-    { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
+    {
+      addsNoAsset: true,
+      route: "*",
+      shows: (page) => [heading(page, "Page not found")],
+      url: "/no-such-page",
+    },
     {
       after: async (page) => {
         const search = searchBar(page);
@@ -830,10 +871,11 @@ const missedReported = 20;
 async function walk(
   browser: Browser,
   pageProcess: DispatchProcess,
-  assetProcess: DispatchProcess
+  assetProcess: DispatchProcess,
+  part: WalkPart
 ): Promise<void> {
   const dist = given.dists[pageProcess];
-  const planned = walkOf(await seedEveryRoute(), dist);
+  const planned = walkOf(await seedEveryRoute(), dist).filter((visit) => partOf(visit) === part);
 
   const assetsFrom = `Dispatch ${assetProcess.toUpperCase()}`;
   const context = await browser.newContext();
@@ -962,10 +1004,11 @@ async function walk(
   expect
     .soft(
       failures,
-      `every route renders with its page from Dispatch ${pageProcess.toUpperCase()} and its ` +
-        `assets from ${assetsFrom}`
+      `${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset ` +
+        `from ${assetsFrom}`
     )
     .toEqual([]);
+  if (part === "the visits that add no asset") return;
   const missed = [...dist.files.keys()].filter(
     (file) =>
       /\.(js|css)$/.test(file) &&
@@ -995,27 +1038,27 @@ async function walk(
   }
   expect(
     missed,
-    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}`
+    `every script and stylesheet of ${dist.dir}/assets was answered 200 by ${assetsFrom}, in the ` +
+      "visits without addsNoAsset"
   ).toEqual([]);
 }
 
 const walkTimeout = 300_000;
 
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch A and every asset from Dispatch B", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "a", "b");
-});
-
-// SLOW(>=2s): a walk of every route, one page load each, each waiting on its own content.
-test("every route renders with its page from Dispatch B and every asset from Dispatch A", async ({
-  browser,
-}) => {
-  test.setTimeout(walkTimeout);
-  await walk(browser, "b", "a");
-});
+for (const [pageProcess, assetProcess] of [
+  ["a", "b"],
+  ["b", "a"],
+] as const) {
+  for (const part of walkParts) {
+    // SLOW(>=2s): a walk of about half the visits, one page load each, waiting on its own content.
+    test(`${part} render with their page from Dispatch ${pageProcess.toUpperCase()} and each asset from Dispatch ${assetProcess.toUpperCase()}`, async ({
+      browser,
+    }) => {
+      test.setTimeout(walkTimeout);
+      await walk(browser, pageProcess, assetProcess, part);
+    });
+  }
+}
 
 async function focusedTab(
   browser: Browser,
