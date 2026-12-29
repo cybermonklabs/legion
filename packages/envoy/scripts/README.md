@@ -2154,6 +2154,15 @@ The copy stays in the Job.
 For its own tests, it can also restore a local directory that holds a dump of a seeded database.
 It prints the restored database's `DATABASE_URL`.
 It restores each table that `corpus-copy-tables.txt` lists.
+The `version_texts` stage runs after `load` and repoints a delta whose base is newer than the document's newest copied whole version onto that whole version.
+In the same transaction, it records documents with a copied whole Markdown row beside a delta form, plus every document returned by the base repair.
+These sets cover saves between the separate exports: a save can demote the copied newest whole row against an absent newer version, or repoint equal-text members beyond the copied rows.
+One bounded structural query checks that every true delta (`markdown IS NULL AND text_form = 2`) reaches a copied whole version through increasing bases in at most 15 steps, without reading Markdown or delta bodies.
+Only the recorded documents get full `artifact_version_text` reads and reconstruction, length and SHA-256 checks, in document UUID and version-number order.
+The stage returns no version text, rejects an unexpected null document text, and names the document and version on failure; corruption reports `XX001`, while other errors report only their SQLSTATE.
+Orphan form rows are accepted and counted as `{"kind":"ignored","name":"artifact_version_forms","rows":N}`.
+Delta bodies and digests of unaffected documents are not checked, so this is not a full integrity audit of their text.
+An originally null Markdown row with a missing form is indistinguishable from a file version in these exports, so validation cannot prove that every copied version is readable.
 It refuses, before loading rows, a night whose recorded migrations lack any creating migration of the ten retired one-time fills, and asks for a later night.
 It rebuilds `issue_resolved` and `priority_members` from the restored rows before offering the copy.
 The shipped table list does not restore `priority_tuples`, so the rebuilt `priority_members` is empty rather than a copy of production's priority membership.
