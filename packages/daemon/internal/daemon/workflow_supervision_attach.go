@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -55,7 +56,7 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return true, nil
 }
 
-func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
+func (w *workflowRuntime) newOutbox(publisher notify.Roles, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
 		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.closeReadClock = w.clockNow
@@ -73,7 +74,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.virtualWorkspaceOf = pods.VirtualWorkspaceOf
 	}
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
-	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
+	w.outbox = w.newOutbox(supervision.plan.roles(supervision.cfg.EnvoyURL, w.pool, w.log),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
@@ -92,7 +93,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
-	w.outbox.alerts = w.alerts
+	w.outbox.alerts, w.outbox.sendAlerts = w.alerts, supervision.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
 	w.outbox.sweepEvery = w.outboxSweep

@@ -56,6 +56,22 @@ Its report names each call it converts, pins or refuses, and why.
 Its `DISPATCH_TEST_DATABASE_URL` names a login that is no superuser and reads no superuser-only setting, so a target on it tests Dispatch's search without BM25 (`store_builtin_ranker_test`, `api_builtin_ranker_test`).
 The database owner can create trusted extensions, including the `btree_gin` that Dispatch's migrations create.
 The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale data, lists only those locales when it initializes its catalog, and uses the pinned UTC timezone.
+`postgres_dispatch` (`//bazel/postgres:server_dispatch`) is the PostgreSQL 18 service with `storetest`'s Open template already in it, so a test that names it replays no migration.
+A test that needs an empty server, another template or a superuser's settings of its own names plain `postgres`.
+The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
+The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.
+With remote execution, the workers build and restore the archive, and the image in their platform's properties is the key (`bazel/remote/README.md`).
+The archive records the version it was made with, and a server on a machine of another version refuses it and names both; `pg_server_other_libc_test` checks that.
+`storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
+
+The archive's bytes depend only on its inputs, so test results are shared between machines that each built it; `dispatch_snapshot_bytes_test` builds it again and compares, against another machine's build where the archive came from Bazel's cache.
+The action's server runs with `fixed_clock.c` preloaded: its clock stands at the newest migration's time, and `initdb` gets a fixed process id and fixed random bytes, from which PostgreSQL makes the system identifier, the login nonce and the password's salt.
+Every copy therefore has the same system identifier and the same password verifier, which is fine only for a test's own server on loopback.
+No test's server has the library; `dispatch_server_clock_test` checks that.
+A row that a migration wrote with `now()` carries the newest migration's time in a copy, not the test's: a test that needs a fresh row writes it.
+A migration that stores random values, such as those of `gen_random_uuid()`, gives each build other bytes, so `dispatch_snapshot_bytes_test` fails on it.
+When you change the action, also compare the SHA-256 of two builds with no cache on two machines: where nothing was cached, that test compares two builds of one machine.
+
 A PostgreSQL service of a test with `size = "small"` keeps its data directory and the log it writes in a private directory under `/dev/shm`, so that a busy disk does not delay it, where that memory filesystem has room for what the service reserves: 512 MiB, or 2,048 MiB for `postgres_large`.
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 A larger test's service stays in the test's own directories, and so does a small test's without that room or where `TEST_TMPDIR` is in memory already.

@@ -59,6 +59,13 @@ func stopBy(sig syscall.Signal) error {
 	return nil
 }
 
+func sendToSelf(sig syscall.Signal) (pending bool) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	_ = unix.Tgkill(unix.Getpid(), unix.Gettid(), sig)
+	return false
+}
+
 func quitWithoutCore() error {
 	var dfl linuxSigaction
 	if err := sigaction(syscall.SIGQUIT, &dfl, nil); err != nil {

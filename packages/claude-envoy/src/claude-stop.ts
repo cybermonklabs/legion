@@ -225,9 +225,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
       if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
-      const state = await mod.stopState(remaining())
-      if (!state.interactive) throw new Error("the Claude Code session is not interactive")
-      if (state.turnId !== turn || ended) return { outcome: "nothing" }
+      if (!interactive) throw new Error("the Claude Code session is not interactive")
+      if (current?.running !== true || current.turn !== turn || ended) return { outcome: "nothing" }
       const waiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",
