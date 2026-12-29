@@ -190,8 +190,7 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
-		var refused reconnectingSend
-		if sends > 1 && errors.As(err, &refused) {
+		if sends > 1 && refusedUnsent(err) {
 			sends--
 			logger.Warn("envoy nats stream request refused while NATS reconnects; sending it again once connected",
 				slog.String("request", request), slog.Int("sent", sends))
@@ -227,6 +226,16 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 		return
 	}
 	_ = awaitConnected(waitCtx, refused.conn)
+}
+
+// refusedUnsent reports whether err is nats.go's refusal of a send while it reconnects, which it
+// makes before it writes a byte, so the request never left. namedOn also names ErrReconnecting an
+// answer that came while the connection was down, the server's reply to a send that left among
+// them: that answer is the step's, never a send to make again.
+func refusedUnsent(err error) bool {
+	var refused reconnectingSend
+	return errors.As(err, &refused) &&
+		(errors.Is(refused.refusal, nats.ErrReconnectBufExceeded) || errors.Is(refused.refusal, nats.ErrConnectionReconnecting))
 }
 
 func unansweredUntil(sends int, last, ended error) error {
@@ -292,11 +301,19 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 }
 
 func readAgain[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, read func() (T, error)) (T, error) {
+	return readAgainEach(ctx, logger, request, limit, func(send func() (T, error)) (T, error) { return send() }, read)
+}
+
+// readAgainEach is readAgain with each send run through each: the keeper holds a bucket's probe
+// through it (probeCopiedBucket), for one send at a time and not across the waits between them.
+func readAgainEach[T any](ctx context.Context, logger *slog.Logger, request string, limit *readLimit, each func(send func() (T, error)) (T, error), read func() (T, error)) (T, error) {
 	return sentAgain(ctx, logger, request, func() (T, error) {
-		value, wait, answered, err := limitedRead(ctx, limit, read)
-		if !answered {
-			err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
-		}
-		return value, err
+		return each(func() (T, error) {
+			value, wait, answered, err := limitedRead(ctx, limit, read)
+			if !answered {
+				err = fmt.Errorf("no answer within %s: %w", wait, context.DeadlineExceeded)
+			}
+			return value, err
+		})
 	})
 }

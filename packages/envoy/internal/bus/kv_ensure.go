@@ -172,8 +172,13 @@ func streamNotFound(err error) bool {
 }
 
 func readBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string) (*nats.StreamInfo, error) {
+	return readBucketStreamEach(ctx, logger, js, bucket, func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error) { return send() })
+}
+
+// readBucketStreamEach is readBucketStream with each of its sends run through each (readAgainEach).
+func readBucketStreamEach(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, bucket string, each func(send func() (*nats.StreamInfo, error)) (*nats.StreamInfo, error)) (*nats.StreamInfo, error) {
 	stream := "KV_" + bucket
-	info, err := readAgain(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
+	info, err := readAgainEach(ctx, logger, stream+" STREAM.INFO", readLimitOf(ctx), each, func() (*nats.StreamInfo, error) { return js.StreamInfo(stream) })
 	eventline.APIError("readBucketStream", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("raise %s: %w", stream, err)

@@ -24,6 +24,12 @@ func (e reconnectingSend) Error() string   { return "bus: " + ErrReconnecting.Er
 func (e reconnectingSend) Unwrap() []error { return []error{ErrReconnecting, e.refusal} }
 
 func Reconnecting(err error) error {
+	return reconnectingOn(nil, err)
+}
+
+// reconnectingOn is Reconnecting that names conn, the connection whose nats.go refused the send,
+// so that a step that sends again waits for that connection's reconnect (awaitReconnect).
+func reconnectingOn(conn *nats.Conn, err error) error {
 	if err == nil {
 		return nil
 	}
@@ -32,7 +38,7 @@ func Reconnecting(err error) error {
 		return err
 	}
 	if errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) {
-		return reconnectingSend{refusal: err}
+		return reconnectingSend{refusal: err, conn: conn}
 	}
 	return err
 }
