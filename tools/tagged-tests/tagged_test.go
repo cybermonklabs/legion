@@ -91,6 +91,11 @@ func TestTaggedFilterRefusesCompoundConstraintsAndUnsupportedPatterns(t *testing
 }
 
 func TestTaggedFilterLeavesOutTheTestsTheNegatedTagCompilesOut(t *testing.T) {
+	tmp := filepath.Join(os.TempDir(), "off_test.go-!multiprocess")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
 	root := t.TempDir()
 	writeTaggedFile(t, filepath.Join(root, "pkg", "both", "on_test.go"), "multiprocess", "func TestOn(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "both", "off_test.go"), "!multiprocess", "func TestOff(t *testing.T) {}")
