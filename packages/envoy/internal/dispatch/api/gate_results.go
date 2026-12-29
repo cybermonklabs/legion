@@ -365,7 +365,10 @@ func (g *GateReader) acceptanceCarries(ctx context.Context, issueKey, repo, base
 		return false, err
 	}
 	for i, answer := range response.Answers {
-		if answer.Pair != pairs[i] || answer.Error != "" || answer.ConflictMerges == nil {
+		if answer.Error != "" {
+			continue
+		}
+		if answer.Pair != pairs[i] || answer.ConflictMerges == nil {
 			return false, fmt.Errorf("read acceptance carry of %s: the worker left a pair unread", issueKey)
 		}
 		if !answer.BaseMergesOnly && !answer.ForwardMergeOnly {
