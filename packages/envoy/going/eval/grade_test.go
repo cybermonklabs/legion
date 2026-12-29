@@ -317,7 +317,13 @@ func TestAChartRowInProseIsItsLabelWithItsCountNearItAndNotTheWordsOfALink(t *te
 }
 
 func TestAnAnswerThatWritesARowOfItsTableAgainIsFound(t *testing.T) {
-	table := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"label":"bug","issues":14},{"label":"settings","issues":1},{"label":"needs_review","issues":3}],"spec":{"columns":["label","issues"]}}`)}
+	table := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"label":"bug","issues":14},{"label":"settings","issues":1},{"label":"needs_review","issues":3}],
+		"spec":{"columns":["label","issues"],"chain":[{"op":"group","field":"labels","as":"label"},{"op":"count","as":"issues"}]}}`)}
+	items := []json.RawMessage{json.RawMessage(`{"kind":"table","rows":[{"key":"DEMO-20","title":"Specs","priority":2},{"key":"DEMO-22","title":"Progress bar","priority":1}],
+		"spec":{"columns":["key","title","priority"],"chain":[{"op":"filter","field":"status","is":"needs_review"},{"op":"sort","field":"key","order":"asc"}]}}`)}
+	if got := RepeatedRows("DEMO has 2 issues waiting for review: [DEMO-20](dispatch://DEMO-20) and DEMO-22, at priority 1.", items); len(got) != 0 {
+		t.Errorf("a table of the items themselves repeats %v, want no row: it counts nothing", got)
+	}
 	for _, c := range []struct {
 		answer string
 		want   []string
