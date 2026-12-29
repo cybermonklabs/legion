@@ -129,6 +129,47 @@ function dataOf(raw: unknown, digest: string): string | undefined {
   return checked !== undefined && digestOf(checked) === digest ? checked.data : undefined;
 }
 
+const detailParts = new WeakMap<readonly unknown[], readonly unknown[]>();
+
+function payloadPart(raw: unknown): unknown {
+  if (isImagePart(raw) || typeof raw !== "object" || raw === null) return raw;
+  const { data, mimeType } = raw as { readonly data?: unknown; readonly mimeType?: unknown };
+  return typeof data === "string" && typeof mimeType === "string"
+    ? { data, mimeType, type: "image" }
+    : raw;
+}
+
+function listedImages(details: unknown): readonly unknown[] | undefined {
+  if (typeof details !== "object" || details === null || !("images" in details)) return undefined;
+  const listed: unknown = details.images;
+  return Array.isArray(listed) && listed.length > 0 ? listed : undefined;
+}
+
+function dispatchedDetails(details: unknown): unknown {
+  if (typeof details !== "object" || details === null || !("xdev" in details)) return undefined;
+  const device: unknown = details.xdev;
+  return typeof device === "object" && device !== null && "inner" in device
+    ? device.inner
+    : undefined;
+}
+
+function detailImages(details: unknown): readonly unknown[] | undefined {
+  const listed = listedImages(details) ?? listedImages(dispatchedDetails(details));
+  if (listed === undefined) return undefined;
+  let parts = detailParts.get(listed);
+  if (parts === undefined) {
+    parts = listed.map(payloadPart);
+    detailParts.set(listed, parts);
+  }
+  return parts;
+}
+
+export function rowImages(content: unknown, details: unknown): unknown {
+  const made = detailImages(details);
+  if (made === undefined) return content;
+  return Array.isArray(content) ? [...content, ...made] : [...made];
+}
+
 export function imageData(
   content: unknown,
   { digest, part }: Pick<ImagePlace, "digest" | "part">
