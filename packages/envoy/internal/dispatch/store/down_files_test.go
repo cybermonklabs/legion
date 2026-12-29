@@ -5,13 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"maps"
 	"os/exec"
 	"path"
-	"reflect"
-	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -24,10 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int, modeOf func(name, text string) (downRunMode, error)) (ran []string, failures []error) {
+func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Migration, ladder *templateLadder, start, end int) (ran []string, failures []error) {
 	t.Helper()
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
@@ -69,7 +64,7 @@ func checkDownFiles(t *testing.T, ctx context.Context, migrations []pgmigrate.Mi
 		if err != nil {
 			t.Fatalf("connect to apply %s: %v", migration.DownName, err)
 		}
-		applied := runDownFileWith(ctx, conn, migration.DownName, migration.Down, modeOf)
+		applied := runDownFile(ctx, conn, migration.DownName, migration.Down)
 		_ = conn.Close(ctx)
 		ran = append(ran, migration.DownName)
 		if applied != nil {
@@ -107,10 +102,6 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 	if err != nil {
 		return "", fmt.Errorf("parse %s: %w", name, err)
 	}
-	return downRunModeOfStatements(name, statements)
-}
-
-func downRunModeOfStatements(name string, statements []*pg_query.RawStmt) (downRunMode, error) {
 	own := false
 	for i, raw := range statements {
 		node := raw.GetStmt()
@@ -147,11 +138,7 @@ func downRunModeOfStatements(name string, statements []*pg_query.RawStmt) (downR
 }
 
 func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
-	return runDownFileWith(ctx, conn, name, text, downRunModeOf)
-}
-
-func runDownFileWith(ctx context.Context, conn *pgx.Conn, name, text string, modeOf func(name, text string) (downRunMode, error)) error {
-	mode, err := modeOf(name, text)
+	mode, err := downRunModeOf(name, text)
 	if err != nil {
 		return err
 	}
@@ -251,131 +238,8 @@ func applyOutsideTheRunner(store *Store, ctx context.Context, migrations []pgmig
 	return pgmigrate.ResetSession(ctx, conn.Conn())
 }
 
-type downModes struct {
-	done   chan struct{}
-	byName map[string]downRunMode
-	counts downModeCounts
-	err    error
-}
-
-type downModeCounts struct {
-	modes         map[downRunMode]int
-	topLevelLocks int
-}
-
-// readDownModes parses every down file of migrations in a goroutine of its own, which stops before
-// the next file once ctx is done.
-func readDownModes(ctx context.Context, migrations []pgmigrate.Migration) *downModes {
-	pass := &downModes{done: make(chan struct{}), byName: map[string]downRunMode{}, counts: downModeCounts{modes: map[downRunMode]int{}}}
-	go func() {
-		defer close(pass.done)
-		for _, migration := range migrations {
-			if err := ctx.Err(); err != nil {
-				pass.err = fmt.Errorf("the parse of every down file stopped before %s: %w", migration.Name, err)
-				return
-			}
-			if migration.DownName == "" {
-				continue
-			}
-			statements, err := parsedStatements(migration.Down)
-			if err != nil {
-				pass.err = fmt.Errorf("parse %s: %w", migration.DownName, err)
-				return
-			}
-			mode, err := downRunModeOfStatements(migration.DownName, statements)
-			if err != nil {
-				pass.err = err
-				return
-			}
-			pass.byName[migration.DownName] = mode
-			pass.counts.modes[mode]++
-			for _, statement := range statements {
-				if statement.GetStmt().GetLockStmt() != nil {
-					pass.counts.topLevelLocks++
-					break
-				}
-			}
-		}
-	}()
-	return pass
-}
-
-func (pass *downModes) wait(t *testing.T) (downModeCounts, error) {
-	t.Helper()
-	testwait.Receive(t, "the parse of every down file", pass.done)
-	return pass.counts, pass.err
-}
-
-func (pass *downModes) modeOf(name, _ string) (downRunMode, error) {
-	mode, ok := pass.byName[name]
-	if !ok {
-		return "", fmt.Errorf("the parse of every down file did not read %s", name)
-	}
-	return mode, nil
-}
-
-// The down-file walk is downFileRanges ranges (downRanges), run as downFileParts tests of
-// consecutive ranges, each in a Bazel target of its own (DOWN_FILE_PARTS in BUILD.bazel) with a
-// ladder of its own, so no one test replays the whole history beside its neighbours.
-// TestEveryDownFileIsInExactlyOnePartOfTheWalk checks that the parts together run every down file
-// of the migrations directory once.
-const (
-	downFileRanges = 8
-	downFileParts  = 4
-)
-
-// downFilePart is part (1 to downFileParts) of the walk's ranges: consecutive ranges, as many in
-// each part as the count allows, so no part is empty while there are at least as many ranges as
-// parts.
-func downFilePart(ranges []downRange, part int) []downRange {
-	return ranges[(part-1)*len(ranges)/downFileParts : part*len(ranges)/downFileParts]
-}
-
-const downFilePartPrefix = "TestEveryDownFileRestoresTheSchemaBeforeItsUpPart"
-
-// downFilePartTests run the parts of the walk in order. Each runs the part its own name numbers
-// (downFilePartOf), and TestEveryDownFileIsInExactlyOnePartOfTheWalk holds this list to
-// downFileParts tests named in order, so no part runs another's ranges and none is left out.
-var downFilePartTests = []func(*testing.T){
-	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart1,
-	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart2,
-	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart3,
-	TestEveryDownFileRestoresTheSchemaBeforeItsUpPart4,
-}
-
-func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart1(t *testing.T) {
+func TestEveryDownFileRestoresTheSchemaBeforeItsUp(t *testing.T) {
 	t.Parallel()
-	everyDownFileOfPartRestores(t)
-}
-
-func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart2(t *testing.T) {
-	t.Parallel()
-	everyDownFileOfPartRestores(t)
-}
-
-func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart3(t *testing.T) {
-	t.Parallel()
-	everyDownFileOfPartRestores(t)
-}
-
-func TestEveryDownFileRestoresTheSchemaBeforeItsUpPart4(t *testing.T) {
-	t.Parallel()
-	everyDownFileOfPartRestores(t)
-}
-
-// downFilePartOf answers the part of the walk that the test's name numbers.
-func downFilePartOf(t *testing.T) int {
-	t.Helper()
-	digits, ok := strings.CutPrefix(t.Name(), downFilePartPrefix)
-	part, err := strconv.Atoi(digits)
-	if !ok || err != nil || part < 1 || part > downFileParts {
-		t.Fatalf("%s names no part of the down-file walk: want %s1 to %s%d", t.Name(), downFilePartPrefix, downFilePartPrefix, downFileParts)
-	}
-	return part
-}
-
-func everyDownFileOfPartRestores(t *testing.T) {
-	part := downFilePartOf(t)
 	if _, err := exec.LookPath("pg_dump"); err != nil {
 		testdb.SkipOutsideCI(t, "pg_dump is not on PATH: install PostgreSQL 18's client (postgresql-client-18)")
 	}
@@ -383,23 +247,34 @@ func everyDownFileOfPartRestores(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the set the down files belong to: %v", err)
 	}
-	ranges := downFilePart(downRanges(migrations, downFileRanges), part)
-	if len(ranges) == 0 {
-		t.Fatalf("part %d of the down-file walk holds no range: the loaded migration set holds too few down files", part)
+	modes := map[downRunMode]int{}
+	topLevelLocks := 0
+	for _, migration := range migrations {
+		if migration.DownName == "" {
+			continue
+		}
+		mode, err := downRunModeOf(migration.DownName, migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		modes[mode]++
+		statements, err := parsedStatements(migration.Down)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, statement := range statements {
+			if statement.GetStmt().GetLockStmt() != nil {
+				topLevelLocks++
+				break
+			}
+		}
 	}
-	inPart := migrations[ranges[0].start:ranges[len(ranges)-1].end]
-	// The parse stops once t.Context() is done, just before the cleanups run, and the cleanup
-	// joins it, so it does not run on past the test when the test ends before the wait below.
-	parse := readDownModes(t.Context(), inPart)
-	joined := false
-	t.Cleanup(func() {
-		if joined {
-			return
-		}
-		if _, err := parse.wait(t); err != nil && !errors.Is(err, context.Canceled) {
-			t.Error(err)
-		}
-	})
+	t.Logf("parsed down-file modes: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d",
+		modes[downInOneTransaction], modes[downOutsideATransaction], modes[downOwnTransaction], topLevelLocks)
+	ranges := downRanges(migrations, 8)
+	if len(ranges) == 0 {
+		t.Fatal("the loaded migration set contains no down files")
+	}
 	ladder := newDownFileLadder(t, migrations)
 	admin := adminDatabaseURL(t)
 	for _, r := range ranges {
@@ -409,20 +284,13 @@ func everyDownFileOfPartRestores(t *testing.T) {
 		}
 		ladder.template(t, admin, predecessor)
 	}
-	counts, err := parse.wait(t)
-	joined = true
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("parsed down-file modes of part %d: ordinary=%d concurrent-drop=%d file-owned=%d; files with top-level LOCK TABLE=%d", part,
-		counts.modes[downInOneTransaction], counts.modes[downOutsideATransaction], counts.modes[downOwnTransaction], counts.topLevelLocks)
 	results := make([][]string, len(ranges))
 	t.Run("migration ranges", func(t *testing.T) {
-		for i, r := range ranges {
+		for part, r := range ranges {
 			t.Run(fmt.Sprintf("%d–%d", migrations[r.start].Version, migrations[r.last].Version), func(t *testing.T) {
 				t.Parallel()
-				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end, parse.modeOf)
-				results[i] = ran
+				ran, failures := checkDownFiles(t, t.Context(), migrations, ladder, r.start, r.end)
+				results[part] = ran
 				for _, failure := range failures {
 					t.Error(failure)
 				}
@@ -431,94 +299,33 @@ func everyDownFileOfPartRestores(t *testing.T) {
 	})
 	for _, ran := range results {
 		if ran == nil {
-			t.Fatal("a range stopped before its last down file, as its failure above says, so the part's inventory is not checked")
+			t.Fatal("a range stopped before its last down file, as its failure above says, so the walk's inventory is not checked")
 		}
 	}
 	ran := slices.Concat(results...)
-	var want []string
-	for _, migration := range inPart {
-		if migration.DownName != "" {
-			want = append(want, migration.DownName)
-		}
-	}
 	for _, name := range ran {
 		t.Logf("ran %s", name)
-	}
-	if !slices.Equal(ran, want) {
-		t.Errorf("part %d ran the down files %v, want %v, the down files of its ranges in version order", part, ran, want)
-	}
-}
-
-// downFilePartsProblems names each down file of paths that the parts partOf gives do not run
-// exactly once, and each down file they run that paths does not hold.
-func downFilePartsProblems(migrations []pgmigrate.Migration, paths []string, partOf func([]downRange, int) []downRange) []string {
-	ranges := downRanges(migrations, downFileRanges)
-	runs := map[string]int{}
-	for part := 1; part <= downFileParts; part++ {
-		for _, r := range partOf(ranges, part) {
-			for _, migration := range migrations[r.start:r.end] {
-				if migration.DownName != "" {
-					runs[migration.DownName]++
-				}
-			}
-		}
-	}
-	var problems []string
-	for _, p := range paths {
-		name := path.Base(p)
-		if runs[name] != 1 {
-			problems = append(problems, fmt.Sprintf("%s is run by %d parts of the walk, want 1", name, runs[name]))
-		}
-		delete(runs, name)
-	}
-	for _, name := range slices.Sorted(maps.Keys(runs)) {
-		problems = append(problems, fmt.Sprintf("the walk runs %s, which is no *.down.sql file of the migrations directory", name))
-	}
-	return problems
-}
-
-func TestEveryDownFileIsInExactlyOnePartOfTheWalk(t *testing.T) {
-	t.Parallel()
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatalf("load the set the down files belong to: %v", err)
 	}
 	paths, err := fs.Glob(migrationFiles, "migrations/*.down.sql")
 	if err != nil {
 		t.Fatalf("list the down files of the migrations directory: %v", err)
 	}
-	if len(paths) == 0 {
-		t.Fatal("the migrations directory holds no down file, so the check proves nothing")
+	want := make([]string, 0, len(paths))
+	for _, p := range paths {
+		want = append(want, path.Base(p))
 	}
-	if len(downFilePartTests) != downFileParts {
-		t.Errorf("%d tests run the parts of the walk, want one for each of its %d parts", len(downFilePartTests), downFileParts)
-	}
-	for i, test := range downFilePartTests {
-		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
-		if want := fmt.Sprintf(".%s%d", downFilePartPrefix, i+1); !strings.HasSuffix(name, want) {
-			t.Errorf("part %d of the walk is run by %s, want the test %s%d", i+1, name, downFilePartPrefix, i+1)
+	for _, name := range want {
+		if !slices.Contains(ran, name) {
+			t.Errorf("the walk did not run %s, a down file of the migrations directory", name)
 		}
 	}
-	for _, problem := range downFilePartsProblems(migrations, paths, downFilePart) {
-		t.Error(problem)
-	}
-	// The control: the same parts with the last part's last range ending at its last down file,
-	// which drops exactly that file from the walk, must give exactly that problem.
-	last := downFilePart(downRanges(migrations, downFileRanges), downFileParts)
-	if len(last) == 0 {
-		t.Fatalf("the last part of the walk holds no range, so the control has no down file to drop: %d down files make fewer ranges than the %d parts", len(paths), downFileParts)
-	}
-	dropped := migrations[last[len(last)-1].last].DownName
-	dropOne := func(ranges []downRange, part int) []downRange {
-		parts := slices.Clone(downFilePart(ranges, part))
-		if part == downFileParts {
-			parts[len(parts)-1].end = parts[len(parts)-1].last
+	for _, name := range ran {
+		if !slices.Contains(want, name) {
+			t.Errorf("the walk ran %s, which is no *.down.sql file of the migrations directory", name)
 		}
-		return parts
 	}
-	want := []string{dropped + " is run by 0 parts of the walk, want 1"}
-	if got := downFilePartsProblems(migrations, paths, dropOne); !slices.Equal(got, want) {
-		t.Errorf("control: with %s dropped from the walk the check finds %q, want %q", dropped, got, want)
+	if len(ran) != len(want) {
+		t.Errorf("the walk ran %d down files, want %d", len(ran), len(want))
 	}
 }
 
@@ -614,7 +421,7 @@ func checkCraftedDownFiles(t *testing.T, ctx context.Context, fsys fs.FS, parts 
 	}
 	ladder := newDownFileLadder(t, migrations)
 	for _, part := range downRanges(migrations, parts) {
-		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end, downRunModeOf)
+		partRan, partFailures := checkDownFiles(t, ctx, migrations, ladder, part.start, part.end)
 		ran = append(ran, partRan...)
 		failures = append(failures, partFailures...)
 	}
