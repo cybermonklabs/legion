@@ -31,7 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Scope: scopeProject, ProjectOf: projectPathResult,
 		IDs: &idRoute{Reason: "a check result id"},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, resultMissingRefusal,
+			ownerBusyRefusal, undeclaredKeyRefusal, resultMissingRefusal,
 			{Condition: apicode.ResultSupersessionInvalid, Code: apicode.ResultSupersessionInput},
 			{Condition: apicode.GitHubReadFailed, Code: apicode.GitHubUnreadable},
 			{Condition: apicode.ResultSupersessionReviewer, Code: apicode.ResultSupersessionForbidden},

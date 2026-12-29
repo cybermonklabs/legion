@@ -208,12 +208,6 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		writeError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
-	tx, err := s.begin(ctx)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
 	if teamIssue != "" && teamIssue != key && legionProjectOf(teamIssue) != writer.callerProject {
 		s.writeHandlerError(w, r, errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue"))
 		return
@@ -222,14 +216,17 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	if graphWrite {
 		lock = lockDeploymentIssueDependencies
 	}
-	if err := lock(ctx, tx); err != nil {
+	tx, err := s.beginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := lock(ctx, tx); err != nil {
+			return err
+		}
+		return store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...)
+	})
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := store.LockOwners(ctx, tx, taskTakeOwners(key, teamIssue)...); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	defer tx.Rollback(ctx)
 	err = taskSourceScope(ctx, tx, writer, key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
