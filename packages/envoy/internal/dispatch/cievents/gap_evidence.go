@@ -124,7 +124,7 @@ func TakeCILaneAt(ctx context.Context, tx pgx.Tx, w CILaneWriter, at time.Time) 
 			return 0, fmt.Errorf("clear the copy position's publish provenance and fence its saved delivery: %w", err)
 		}
 	}
-	if prior < CIFetchLedgerGeneration && w.Generation >= CIFetchLedgerGeneration {
+	if prior < CIFetchLedgerGeneration && w.Generation >= CIFetchLedgerGeneration && w.Writer == CILaneIntake {
 		if err := fenceCIFetchLedger(ctx, tx, at); err != nil {
 			return 0, err
 		}
