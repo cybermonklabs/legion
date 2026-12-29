@@ -517,7 +517,8 @@ func (c *comparer) heads(at int, left, right answer) []difference {
 				differ("header "+name, lt, rt)
 			}
 		case name == "Etag":
-			if !c.sameTag(lt, rt, sameBytes) {
+			// A 304 has no body, so its tag digests bytes that the answer does not show.
+			if !c.sameTag(lt, rt, sameBytes && len(left.Body) > 0) {
 				differ("header "+name, lt, rt)
 			}
 		default:
