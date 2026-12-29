@@ -154,7 +154,10 @@ func (p *Pool) under(decorators []Decorator) *Pool {
 	}
 	p.decorators, p.conn = decorators, baseConn{p}
 	if p.turns == nil {
-		p.turns = newTurnQueue()
+		p.turns = newTurnQueue(defaultTurnLimits)
+		if p.pool != nil {
+			p.turns.limits = turnLimitsOf(p.pool.Config().MaxConns)
+		}
 	}
 	for _, decorate := range decorators {
 		p.conn = decorate(p.conn)
