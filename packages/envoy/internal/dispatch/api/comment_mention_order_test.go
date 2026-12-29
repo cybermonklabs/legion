@@ -134,3 +134,15 @@ func unpublishedEvents(t *testing.T, database *store.Store, issueKey string) int
 	}
 	return count
 }
+
+func unmark(t *testing.T, database *store.Store, id int64) {
+	t.Helper()
+	for _, statement := range []string{
+		`delete from event_recipients_written where event_id = $1`,
+		`delete from event_recipients where event_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(context.Background(), statement, id); err != nil {
+			t.Fatalf("unmark event %d: %s: %v", id, statement, err)
+		}
+	}
+}
