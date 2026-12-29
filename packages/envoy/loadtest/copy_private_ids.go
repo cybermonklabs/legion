@@ -28,10 +28,10 @@ var copyIDNoWord = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]
 var copyIDHex = regexp.MustCompile(`^[0-9a-f]{7,}$`)
 
 type copyIDTable struct {
-	name                     string
-	columns                  []copyRepoColumn
-	holds                    bool
-	private, public, rewrite string
+	name            string
+	columns         []copyRepoColumn
+	holds           bool
+	private, public string
 }
 
 type copyPrivateIDs struct {
@@ -207,9 +207,6 @@ func copyIDTables(s *copyIDSchema, byTable map[string][]copyRepoColumn) []copyID
 		if t.holds {
 			t.private = s.private(table, "t", 0, nil)
 			t.public = "not coalesce(" + t.private + ", false)"
-			t.rewrite = t.private
-		} else {
-			t.rewrite = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) join pg_temp.loadtest_id_words p on p.word = w.word)"
 		}
 		out = append(out, t)
 	}
@@ -225,6 +222,43 @@ func (t copyIDTable) text() string {
 		parts = append(parts, copyEventIDText("t"))
 	}
 	return "concat_ws(' ', " + strings.Join(parts, ", ") + ")"
+}
+
+func (t copyIDTable) privateTexts() string {
+	return fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private)
+}
+
+func (t copyIDTable) wordsAmong(words, where string) string {
+	return fmt.Sprintf("select distinct w.word from %s t cross join lateral regexp_split_to_table(%s, '[^[:alnum:]]+') w(word) where w.word = any(%s::text[]) and %s",
+		quoteIdent(t.name), t.text(), words, where)
+}
+
+func (t copyIDTable) rewritten() string {
+	where := t.private
+	if !t.holds {
+		where = "exists (select 1 from regexp_split_to_table(" + t.text() + ", '[^[:alnum:]]+') w(word) where w.word = any($1::text[]))"
+	}
+	return fmt.Sprintf("select t.tableoid as rel, t.ctid as tid from %s t where %s", quoteIdent(t.name), where)
+}
+
+// allowScanWorkers lets each later statement of tx read a table with every parallel worker the
+// server has: at ten times production's data one backend takes hours for each whole read of
+// graph_tuples. A cursor, and a statement that names a temporary table, never gets such a plan.
+func allowScanWorkers(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `select set_config('max_parallel_workers_per_gather', current_setting('max_parallel_workers'), true),
+		set_config('parallel_setup_cost', '0', true), set_config('parallel_tuple_cost', '0', true), set_config('min_parallel_table_scan_size', '0', true)`); err != nil {
+		return fmt.Errorf("allow parallel reads: %w", err)
+	}
+	return nil
+}
+
+func withScanWorkers(ctx context.Context, pool *store.Pool, read func(tx pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := allowScanWorkers(ctx, tx); err != nil {
+			return err
+		}
+		return read(tx)
+	})
 }
 
 func copyEventIDText(alias string) string {
@@ -356,26 +390,31 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	}
 
 	words := map[string]bool{}
-	for _, t := range tables {
-		if !t.holds {
-			continue
+	if err := withScanWorkers(ctx, pool, func(tx pgx.Tx) error {
+		for _, t := range tables {
+			if !t.holds {
+				continue
+			}
+			rows, err := tx.Query(ctx, t.privateTexts(), privateProjects)
+			if err != nil {
+				return fmt.Errorf("read the private words of %s: %w", t.name, err)
+			}
+			var value string
+			if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
+				eachWord(value, func(word string) {
+					x.taken[strings.ToLower(word)] = true
+					if !x.keptWord(word) {
+						words[word] = true
+					}
+				})
+				return nil
+			}); err != nil {
+				return fmt.Errorf("read the private words of %s: %w", t.name, err)
+			}
 		}
-		rows, err := pool.Query(ctx, fmt.Sprintf("select distinct %s from %s t where %s", t.text(), quoteIdent(t.name), t.private), privateProjects)
-		if err != nil {
-			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
-		}
-		var value string
-		if _, err := pgx.ForEachRow(rows, []any{&value}, func() error {
-			eachWord(value, func(word string) {
-				x.taken[strings.ToLower(word)] = true
-				if !x.keptWord(word) {
-					words[word] = true
-				}
-			})
-			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("read the private words of %s: %w", t.name, err)
-		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	documents, err := privateVersionDocuments(ctx, pool, privateProjects)
 	if err != nil {
@@ -396,8 +435,11 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	for word := range x.keep {
 		x.taken[strings.ToLower(word)] = true
 	}
-	publicBranches, err := readPublicBranches(ctx, pool, tables, privateProjects)
-	if err != nil {
+	var publicBranches map[string]bool
+	if err := withScanWorkers(ctx, pool, func(tx pgx.Tx) (err error) {
+		publicBranches, err = readPublicBranches(ctx, tx, tables, privateProjects)
+		return err
+	}); err != nil {
 		return nil, err
 	}
 
@@ -409,14 +451,8 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 	if _, err := tx.Exec(ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `create temp table loadtest_id_words (word text primary key) on commit drop`); err != nil {
+	if err := allowScanWorkers(ctx, tx); err != nil {
 		return nil, err
-	}
-	sortedWords := slices.Sorted(maps.Keys(words))
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_id_words"}, []string{"word"}, pgx.CopyFromSlice(len(sortedWords), func(i int) ([]any, error) {
-		return []any{sortedWords[i]}, nil
-	})); err != nil {
-		return nil, fmt.Errorf("write the private words: %w", err)
 	}
 	for _, t := range tables {
 		if len(words) == 0 {
@@ -425,20 +461,19 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 		if !t.holds {
 			continue
 		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf(`delete from pg_temp.loadtest_id_words w using (
-			select regexp_split_to_table(%s, '[^[:alnum:]]+') as word from %s t where %s) p where w.word = p.word`,
-			t.text(), quoteIdent(t.name), t.public), privateProjects); err != nil {
+		rows, err := tx.Query(ctx, t.wordsAmong("$2", t.public), privateProjects, slices.Sorted(maps.Keys(words)))
+		if err != nil {
 			return nil, fmt.Errorf("find the public words of %s: %w", t.name, err)
 		}
+		public, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, fmt.Errorf("find the public words of %s: %w", t.name, err)
+		}
+		for _, word := range public {
+			delete(words, word)
+		}
 	}
-	rows, err = tx.Query(ctx, `select word from pg_temp.loadtest_id_words order by 1`)
-	if err != nil {
-		return nil, err
-	}
-	private, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
+	private := slices.Sorted(maps.Keys(words))
 	for _, word := range private {
 		if !privateKeys[word] {
 			image, err := x.image(word)
@@ -511,7 +546,7 @@ func scrubPrivateIDs(ctx context.Context, database *store.Store, privateProjects
 			return nil, fmt.Errorf("drop the meaning vectors partition of %s, whose rows its new key holds: %w", r.old, err)
 		}
 	}
-	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), len(private) > 0); err != nil {
+	if err := x.rewriteRows(ctx, tx, tables, x.renamedKeys(privateProjects), private); err != nil {
 		return nil, err
 	}
 	if err := x.rewriteEventReferences(ctx, tx, x.renamedKeys(privateProjects)); err != nil {
@@ -629,22 +664,14 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 		if len(images) == 0 {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `create temp table loadtest_id_images (image text primary key) on commit drop`); err != nil {
-			return err
-		}
 		sorted := slices.Sorted(maps.Keys(images))
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"loadtest_id_images"}, []string{"image"}, pgx.CopyFromSlice(len(sorted), func(i int) ([]any, error) {
-			return []any{sorted[i]}, nil
-		})); err != nil {
-			return err
-		}
 		held := map[string]bool{}
-		sources := []string{"select key as word from projects"}
+		sources := []string{"select key from projects where key = any($1::text[])"}
 		for _, t := range tables {
-			sources = append(sources, fmt.Sprintf("select regexp_split_to_table(%s, '[^[:alnum:]]+') from %s t", t.text(), quoteIdent(t.name)))
+			sources = append(sources, t.wordsAmong("$1", "true"))
 		}
 		for _, source := range sources {
-			rows, err := tx.Query(ctx, "select i.image from pg_temp.loadtest_id_images i where i.image in ("+source+")")
+			rows, err := tx.Query(ctx, source, sorted)
 			if err != nil {
 				return err
 			}
@@ -655,9 +682,6 @@ func (x *copyPrivateIDs) avoidHeld(ctx context.Context, tx pgx.Tx, tables []copy
 			for _, image := range found {
 				held[image] = true
 			}
-		}
-		if _, err := tx.Exec(ctx, `drop table pg_temp.loadtest_id_images`); err != nil {
-			return err
 		}
 		if len(held) == 0 {
 			return nil
@@ -1032,14 +1056,23 @@ func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
 	return nil, false, fmt.Errorf("the id rule reads no value of type %T", v)
 }
 
-func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects []string, words bool) error {
+func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []copyIDTable, privateProjects, words []string) error {
 	origins := len(x.words) == 0 && len(x.keys) == 0 && len(x.roles) == 0
 	var updates []string
 	for n, t := range tables {
 		columns := slices.DeleteFunc(slices.Clone(t.columns), func(c copyRepoColumn) bool {
 			return copyBranchColumn(t.name, c.name) || origins && c.typ != "json" && c.typ != "jsonb"
 		})
-		if len(columns) == 0 || !t.holds && !words {
+		if len(columns) == 0 || !t.holds && len(words) == 0 {
+			continue
+		}
+		found, args := fmt.Sprintf("loadtest_id_found_%d", n), []any{words}
+		if t.holds {
+			args = []any{privateProjects}
+		}
+		if tag, err := tx.Exec(ctx, fmt.Sprintf("create temp table %s on commit drop as %s", found, t.rewritten()), args...); err != nil {
+			return fmt.Errorf("find the rows of %s the id rule rewrites: %w", t.name, err)
+		} else if tag.RowsAffected() == 0 {
 			continue
 		}
 		temp := fmt.Sprintf("loadtest_id_rows_%d", n)
@@ -1071,12 +1104,8 @@ func (x *copyPrivateIDs) rewriteRows(ctx context.Context, tx pgx.Tx, tables []co
 		if len(inputsChanged) > 0 {
 			sets = append(sets, "read_inputs_digest = case when t.read_inputs_digest is not null and ("+strings.Join(inputsChanged, " or ")+") then '' else t.read_inputs_digest end")
 		}
-		var args []any
-		if t.holds {
-			args = []any{privateProjects}
-		}
-		if _, err := tx.Exec(ctx, fmt.Sprintf("declare loadtest_id_cursor no scroll cursor for select %s from %s t where %s",
-			strings.Join(selects, ", "), quoteIdent(t.name), t.rewrite), args...); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("declare loadtest_id_cursor no scroll cursor for select %s from pg_temp.%s f join %s t on t.tableoid = f.rel and t.ctid = f.tid",
+			strings.Join(selects, ", "), found, quoteIdent(t.name))); err != nil {
 			return fmt.Errorf("read the rows of %s the id rule rewrites: %w", t.name, err)
 		}
 		changed := false
