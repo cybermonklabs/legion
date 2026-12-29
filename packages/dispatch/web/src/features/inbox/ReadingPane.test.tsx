@@ -844,14 +844,6 @@ function seedPhoneSpec(client: QueryClient, state: "approved" | "awaiting"): voi
   seedDocument(client, phoneSpec(state), { 3: "# Earlier spec\n", 4: "# Spec\n" });
 }
 
-function expectMore(
-  menu: HTMLElement,
-  { approve, earlier }: { approve: boolean; earlier: boolean }
-) {
-  expect(within(menu).queryAllByRole("button", { name: "Approve" })).toHaveLength(approve ? 1 : 0);
-  expect(within(menu).queryAllByText(/^Approved at version 3 on/)).toHaveLength(earlier ? 1 : 0);
-}
-
 function approvalItem(): HTMLElement {
   const item = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-approval-held]");
   if (item === null) throw new Error("the question has no box under it");
@@ -952,7 +944,8 @@ test("on a phone the card holds its Approve, and its item draws no approval stat
   }
 });
 
-test("on a phone the item of a one-document request shows a chip that opens the document's reviews", async () => {
+test("on a phone an approval of one document opens the document's reviews from More, then Reviews, in the card head", async () => {
+  const user = userEvent.setup();
   const { mark, menu, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -961,18 +954,16 @@ test("on a phone the item of a one-document request shows a chip that opens the 
     },
   });
   try {
-    expectMore(menu, { approve: true, earlier: false });
-    const headerChip = within(menu).getByRole("button", { name: "Awaiting approval" });
-    expect(headerChip).toHaveAttribute("aria-haspopup", "dialog");
-    expect(headerChip).not.toHaveAttribute("title");
-    const item = approvalItem();
-    const chip = await within(item).findByRole("button", { name: "Awaiting approval" });
-    expect(chip).toHaveAttribute("aria-haspopup", "dialog");
-    expect(chip).not.toHaveAttribute("title");
-    expect(item.querySelector("[data-request-awaits]")).toBeNull();
+    const pane = await settledApprovalCard();
+    expect(within(menu).queryAllByRole("button", { name: "Awaiting approval" })).toHaveLength(0);
     expectNoApprovalState(mark);
-    await userEvent.setup().click(chip);
-    expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
+    const more = pane.querySelector<HTMLElement>("[data-ask-card-head] [data-ask-more]");
+    if (more === null) throw new Error("the card head has no More");
+    await user.click(more);
+    await user.click(await screen.findByRole("menuitem", { name: "Reviews" }));
+    expect(await screen.findByRole("dialog", { name: "Reviews" })).toHaveTextContent(
+      "No reviews yet."
+    );
   } finally {
     view.unmount();
   }
@@ -1588,8 +1579,11 @@ test("an approval draws the replies on its ask from the row's own thread, with i
     if (question === null) throw new Error("the card drew no question");
     expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
     expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
-    const foot = scroller.querySelector<HTMLElement>("[data-held-foot]");
-    if (foot === null) throw new Error("the card holds no foot");
+    const card = scroller.closest<HTMLElement>("[data-ask-card]");
+    const foot = card?.querySelector<HTMLElement>(
+      ":scope > [data-held-foot-slot] > [data-held-foot]"
+    );
+    if (foot == null) throw new Error("the card holds no foot under its scroller");
     expect(within(foot).getByRole("textbox", { name: "Note (optional)" })).toBeDefined();
     expect(within(foot).getByRole("button", { name: "Reply" })).toBeDefined();
     expect(

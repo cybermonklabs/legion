@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 import { createPortal } from "react-dom";
 
 export const HeldFootSlot = createContext<HTMLElement | null>(null);
@@ -6,10 +6,6 @@ export const HeldFootSlot = createContext<HTMLElement | null>(null);
 export function usePaneHoldsFoot(): boolean {
   return useContext(HeldFootSlot) !== null;
 }
-
-const NO_HOLD = () => () => {};
-
-export const HoldReadersLine = createContext<() => () => void>(NO_HOLD);
 
 const InHeldFoot = createContext(false);
 
@@ -27,8 +23,6 @@ export function useReplySent(text: string, landedAt: number, held: boolean): boo
 }
 
 export function ReplySent({ className }: { className: string }): ReactNode {
-  const hold = useContext(HoldReadersLine);
-  useLayoutEffect(() => hold(), [hold]);
   return (
     <span className={`min-w-0 flex-1 basis-0 truncate text-sm ${className}`} role="status">
       Reply sent

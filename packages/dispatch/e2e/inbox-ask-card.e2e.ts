@@ -656,72 +656,211 @@ for (const type of CARD_TYPES) {
   }
 }
 
+const SENT = "Noted: the mirror keeps the lease.";
+
+async function countScrollWrites(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    Object.assign(window, { scrollWrites: writes });
+    const note = (what: string, element: Element) => {
+      const column = element.closest("[data-inbox-pane-scroller]");
+      if (column !== null && (what !== "scrollIntoView" || column !== element)) writes.push(what);
+    };
+    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+    if (top?.set !== undefined && top.get !== undefined) {
+      const { get, set } = top;
+      Object.defineProperty(Element.prototype, "scrollTop", {
+        ...top,
+        get,
+        set(this: Element, value: number) {
+          note("scrollTop", this);
+          set.call(this, value);
+        },
+      });
+    }
+    for (const name of ["scrollTo", "scrollBy", "scrollIntoView"] as const) {
+      const original = Element.prototype[name] as (...args: unknown[]) => void;
+      Object.defineProperty(Element.prototype, name, {
+        configurable: true,
+        value(this: Element, ...args: unknown[]) {
+          note(name, this);
+          return original.apply(this, args);
+        },
+        writable: true,
+      });
+    }
+  });
+}
+
+async function scrollWrites(page: Page, clear = false): Promise<readonly string[]> {
+  return page.evaluate((emptied) => {
+    const writes: unknown =
+      "scrollWrites" in window ? Reflect.get(window, "scrollWrites") : undefined;
+    if (!Array.isArray(writes)) throw new Error("the scroll writes are not counted");
+    const seen = writes.map(String);
+    if (emptied) writes.length = 0;
+    return seen;
+  }, clear);
+}
+
+async function placeAt(page: Page, selector: string, below: number): Promise<void> {
+  await scroller(page).evaluate(
+    (column, [inside, offset]) => {
+      const target = column.querySelector(inside);
+      if (target === null) throw new Error(`no ${inside} in the column`);
+      column.scrollTop +=
+        target.getBoundingClientRect().top - column.getBoundingClientRect().top - offset;
+    },
+    [selector, below] as const
+  );
+}
+
+async function footRow(foot: Locator): Promise<{ box: number; buttons: number[] }> {
+  return foot.evaluate((held) => ({
+    box: held.querySelector("textarea")?.getBoundingClientRect().top ?? Number.NaN,
+    buttons: [
+      ...new Set(
+        [...held.querySelectorAll("button")].map((one) =>
+          Math.round(one.getBoundingClientRect().top)
+        )
+      ),
+    ].sort((a, b) => a - b),
+  }));
+}
+
+async function sendFromFoot(page: Page, foot: Locator): Promise<void> {
+  const box = foot.getByRole("textbox").first();
+  const send = await boxOf(
+    foot.getByRole("button", { name: /^(Ask back|Reply|Send)$/ }).first(),
+    "the send button"
+  );
+  await page.mouse.click((send.left + send.right) / 2, (send.top + send.bottom) / 2);
+  await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
+  await expect(box).toHaveValue("");
+}
+
+async function typeInFoot(page: Page, foot: Locator): Promise<void> {
+  const box = foot.getByRole("textbox").first();
+  const field = await boxOf(box, "the box");
+  await page.mouse.click((field.left + field.right) / 2, (field.top + field.bottom) / 2);
+  await expect(box).toBeFocused();
+  await page.keyboard.type(SENT);
+}
+
 for (const type of CARD_TYPES) {
+  const inDocument = type === "approval" || type === "decision";
   for (const [width, order] of [
     [1440, "oldest"],
     [1440, "newest"],
     [390, "oldest"],
     [390, "newest"],
   ] as const) {
-    // SLOW(>=2s): one card with six replies seeded, then a reply sent from the middle of its scroll.
-    test(`a reply sent from a ${type} at ${width} px, ${order} first, keeps the reader's place to the pixel and says Reply sent in the foot`, async ({
+    const listFirst = !inDocument && order === "newest";
+    const what = listFirst
+      ? "with the list in view shows the reply at its top and moves the older replies down by the reply's height"
+      : inDocument
+        ? "keeps the line the reader reads in the document to the pixel"
+        : "keeps the line the reader reads to the pixel";
+    // SLOW(>=2s): one card with six replies seeded, then a reply typed and sent from the foot.
+    test(`a reply sent from a ${type} at ${width} px, ${order} first, ${what}${inDocument ? "" : ", writes no scroll position"}, and says Reply sent in the foot`, async ({
       page,
     }) => {
+      await countScrollWrites(page);
       const seeded = await seedType(type);
       const card = await openType(page, width, seeded);
       await setOrder(card, order);
       const foot = heldFoot(card);
-      const box = foot.getByRole("textbox").first();
-      await scrollTo(page, 0.5);
-      const read = async () => {
+      const replies = "li[data-reply], [data-inbox-thread] > div > [data-inbox-reply]";
+      if (inDocument) {
+        await expect(
+          card
+            .locator("[data-ask-documents]")
+            .getByText(/^Step 24:/)
+            .first(),
+          "the document drawn"
+        ).toBeVisible();
+        await page.waitForLoadState("networkidle");
+        await placeAt(page, "[data-ask-documents]", -300);
+      } else if (listFirst) {
+        await card.locator(replies).nth(1).waitFor();
+        await card.evaluate((frame, all) => {
+          const [newest, next] = frame.querySelectorAll(all);
+          newest?.setAttribute("data-test-newest", "");
+          next?.setAttribute("data-test-next", "");
+        }, replies);
+        await placeAt(page, "[data-test-newest]", 160);
+      } else {
+        await scrollTo(page, 0.5);
+      }
+      await twoFrames(page);
+      expect(await scrollWrites(page, true), "the test's own scroll").not.toHaveLength(0);
+      const row = await footRow(foot);
+      if (listFirst) {
+        const newest = card.locator("[data-test-newest]");
+        await expect(newest).toHaveCount(1);
+        const before = await boxOf(newest, "the newest reply");
+        const gap =
+          (await boxOf(card.locator("[data-test-next]"), "the next reply")).top - before.bottom;
+        await typeInFoot(page, foot);
         await twoFrames(page);
-        return scroller(page).evaluate((column) => {
-          let at = column.querySelector<HTMLElement>("[data-reader-place]");
-          if (at === null) {
-            const line = column.getBoundingClientRect().top + 120;
-            at =
-              [...column.querySelectorAll<HTMLElement>("[data-inbox-pane-content] *")].find(
-                (one) =>
-                  one.childElementCount === 0 &&
-                  (one.textContent ?? "").trim().length >= 20 &&
-                  one.getBoundingClientRect().top >= line
-              ) ?? null;
-            at?.setAttribute("data-reader-place", "");
-          }
-          return at === null
-            ? null
-            : {
-                text: (at.textContent ?? "").trim().slice(0, 120),
-                top: at.getBoundingClientRect().top,
-              };
-        });
-      };
-      const place = await read();
-      expect(place?.text, "a line of text in view").toBeTruthy();
-      const field = await boxOf(box, "the box");
-      await page.mouse.click((field.left + field.right) / 2, (field.top + field.bottom) / 2);
-      await expect(box).toBeFocused();
-      await page.keyboard.type("Noted: the mirror keeps the lease.");
-      expect(await read(), "the reader's place while they type in the box").toEqual(place);
-      await box.evaluate((node) => (node as HTMLElement).blur());
-      await box.evaluate((node) => (node as HTMLElement).focus());
-      expect(await read(), "the reader's place once the box takes the focus").toEqual(place);
-      const boxBefore = await boxOf(box, "the box");
-      const send = await boxOf(
-        foot.getByRole("button", { name: /^(Ask back|Reply|Send)$/ }).first(),
-        "the send button"
-      );
-      await page.mouse.click((send.left + send.right) / 2, (send.top + send.bottom) / 2);
-      await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
-      expect(await read(), "the reader's place right after the send").toEqual(place);
-      await page.waitForLoadState("networkidle");
-      await expect(foot.getByRole("status").filter({ hasText: "Reply sent" })).toBeVisible();
-      expect(await read(), "the reader's place once the reads land").toEqual(place);
-      expect((await boxOf(box, "the box")).top, "the box stays where it was").toBeCloseTo(
-        boxBefore.top,
-        0
-      );
-      await box.click();
+        expect((await boxOf(newest, "the newest reply")).top, "while they type").toBe(before.top);
+        await sendFromFoot(page, foot);
+        const sent = card.locator(replies).filter({ hasText: SENT });
+        await expect(sent, "the reply sent").toHaveCount(1);
+        await twoFrames(page);
+        const mine = await boxOf(sent, "the reply sent");
+        expect(mine.top, "the reply sent stands where the newest reply stood").toBe(before.top);
+        expect(
+          (await boxOf(newest, "the newest reply")).top - before.top,
+          "the older replies move down by the sent reply's height and the list's gap"
+        ).toBeCloseTo(mine.bottom - mine.top + gap, 1);
+      } else {
+        const read = async () => {
+          await twoFrames(page);
+          return scroller(page).evaluate(
+            (column, within) => {
+              let at = column.querySelector<HTMLElement>("[data-reader-place]");
+              if (at === null) {
+                const line = column.getBoundingClientRect().top + 120;
+                at =
+                  [...column.querySelectorAll<HTMLElement>(`${within} *`)].find(
+                    (one) =>
+                      one.childElementCount === 0 &&
+                      (one.textContent ?? "").trim().length >= 20 &&
+                      one.getBoundingClientRect().top >= line
+                  ) ?? null;
+                at?.setAttribute("data-reader-place", "");
+              }
+              return at === null
+                ? null
+                : {
+                    text: (at.textContent ?? "").trim().slice(0, 120),
+                    top: at.getBoundingClientRect().top,
+                  };
+            },
+            inDocument ? "[data-ask-documents]" : "[data-inbox-pane-content]"
+          );
+        };
+        const place = await read();
+        expect(place?.text, "a line of text under the reader").toBeTruthy();
+        await typeInFoot(page, foot);
+        expect(await read(), "the reader's line while they type").toEqual(place);
+        const box = foot.getByRole("textbox").first();
+        await box.evaluate((node) => (node as HTMLElement).blur());
+        await box.evaluate((node) => (node as HTMLElement).focus());
+        expect(await read(), "the reader's line once the box takes the focus again").toEqual(place);
+        await sendFromFoot(page, foot);
+        expect(await read(), "the reader's line once the reply is sent and the reads land").toEqual(
+          place
+        );
+      }
+      expect(await footRow(foot), "the box and its buttons stay where they were").toEqual(row);
+      if (!inDocument) {
+        expect(await scrollWrites(page), "scroll positions the app wrote").toEqual([]);
+      }
+      await foot.getByRole("textbox").first().click();
       await page.keyboard.type("A");
       await expect(foot.getByText("Reply sent")).toHaveCount(0);
     });

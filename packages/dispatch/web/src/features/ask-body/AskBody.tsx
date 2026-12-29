@@ -1163,6 +1163,19 @@ export function AskBody({
       )}
     </>
   );
+  const turnLast = framed && holdsFoot;
+  const turnRegion = (
+    <div className="contents" data-ask-turn-region="" key="turn">
+      <AskTurnLine
+        agentNames={agentNames}
+        ask={displayedAsk}
+        handOn={menu.handOn}
+        marks={marks}
+        turnHolder={turnHolder}
+        viewer={viewer}
+      />
+    </div>
+  );
   const rest = (
     <>
       {framed ? (
@@ -1225,16 +1238,7 @@ export function AskBody({
           {documentPanel}
         </div>
       )}
-      <div className="contents" data-ask-turn-region="">
-        <AskTurnLine
-          agentNames={agentNames}
-          ask={displayedAsk}
-          handOn={menu.handOn}
-          marks={marks}
-          turnHolder={turnHolder}
-          viewer={viewer}
-        />
-      </div>
+      {turnLast ? null : turnRegion}
       {askChanged ? (
         <p
           className={`mt-3 text-sm font-medium ${tooltips ? inlineWarningText : ON_PAGE.warning}`}
@@ -1249,11 +1253,12 @@ export function AskBody({
             <div className="mt-4 min-w-0" data-ask-documents="" key="documents">
               {documents}
             </div>,
+            turnLast ? turnRegion : null,
             heldForm,
           ]
-        : answerFirst && !(framed && holdsFoot)
+        : answerFirst && !turnLast
           ? [heldForm, threadBlock]
-          : [threadBlock, heldForm]}
+          : [threadBlock, turnLast ? turnRegion : null, heldForm]}
       {menu.overlays}
     </>
   );

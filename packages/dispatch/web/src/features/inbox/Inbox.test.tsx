@@ -9917,8 +9917,9 @@ test("the answer keys act on the selected decision block, not the first one in t
     ).toBe(false);
 
     await user.keyboard("{Enter}");
-    const answerBox = selectedCard.querySelector("[data-ask-answer]");
+    const answerBox = selectedCard.querySelector("[data-held-foot] [data-ask-answer]");
     expect(answerBox).not.toBeNull();
+    expect(answerBox?.closest("[data-ask-card]")).toBe(selectedCard);
     expect(firstCard.querySelector("[data-ask-answer]")).not.toHaveFocus();
     expect(answerBox).toHaveFocus();
   } finally {
