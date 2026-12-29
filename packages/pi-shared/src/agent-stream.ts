@@ -176,6 +176,7 @@ interface AttachedHistory {
   readonly readImage: (place: ImagePlace) => Promise<ImageRead | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
+  readonly cursorPrefix: string;
   unwatchedThrough: number;
   announcedUnwatchedThrough: number | undefined;
 }
@@ -1002,7 +1003,8 @@ export class AgentStreamPublisher {
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
     hasEarlier: () => boolean = () => false,
-    secret: Uint8Array = randomBytes(32)
+    secret: Uint8Array = randomBytes(32),
+    cursorPrefix = ""
   ): void {
     this.#seq += 1;
     const history: AttachedHistory = {
@@ -1026,6 +1028,7 @@ export class AgentStreamPublisher {
         if (data === undefined || transcript.transcriptSources === undefined) return { data };
         return { data, transcriptSources: transcript.transcriptSources() };
       },
+      cursorPrefix,
       secret,
       sessionID,
       unwatchedThrough: this.#seq,
@@ -2012,7 +2015,8 @@ export class AgentStreamPublisher {
 
   #images(history: AttachedHistory | undefined): MintImageCursor | undefined {
     if (history === undefined) return undefined;
-    return (tie, part, digest) => imageCursor(history.secret, { digest, offset: 0, part, tie });
+    return (tie, part, digest) =>
+      `${history.cursorPrefix}${imageCursor(history.secret, { digest, offset: 0, part, tie })}`;
   }
 
   #heldByTie(tie: string): RingEntry | undefined {
@@ -2038,8 +2042,12 @@ export class AgentStreamPublisher {
     if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
       return undefined;
     }
-    const piece = imagePiece(history.sessionID, read.data, place, (offset) =>
-      imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)
+    const piece = imagePiece(
+      history.sessionID,
+      read.data,
+      place,
+      (offset) =>
+        `${history.cursorPrefix}${imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)}`
     );
     return (
       piece && {
