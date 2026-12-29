@@ -643,8 +643,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 
 	named := make([]string, 0, 3+len(inheriting))
 	if fold != nil {
-		named = append(named, fold.target)
+		sees, err := fold.seesTarget(ctx, tx, call.writer)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if fold.unseen = !sees; sees {
+			named = append(named, fold.target)
+		}
 	}
+	unseenFold := fold != nil && fold.unseen
 	if parent != nil && !parentAbsent {
 		named = append(named, *parent)
 		if authorityChain {
@@ -674,14 +681,14 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (_ 
 	// A planned stop reads its recipients here, before the first owner lock, so that they join the one
 	// sorted set of owners this write locks rather than being locked one at a time after it.
 	var stopOwners []string
-	if mayStop {
+	if mayStop && !unseenFold {
 		stopOwners, err = stopFanoutRecipients(ctx, tx, key)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
 		named = append(named, stopOwners...)
 	}
-	if input.CheckAdmission {
+	if input.CheckAdmission && !unseenFold {
 		// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 		// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
 		// every status write takes its issue's owner lock - either commit before that read, which

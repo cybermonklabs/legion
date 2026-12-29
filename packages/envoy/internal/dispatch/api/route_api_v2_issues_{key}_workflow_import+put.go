@@ -33,9 +33,10 @@ var _ = declareRow(func(s *server) routeRow {
 func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[workflowstore.TaskWorkflowImport](r)
 	graphWrite := slices.ContainsFunc(input.Plan.Tasks, func(task report.PlanTask) bool {
-		return len(task.QualifiedNeeds) != 0 || task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
+		return task.ChildIssue != "" || len(task.QualifiedNeeds) != 0 || len(task.DependencyInputs) != 0 ||
+			task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
 	})
-	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	s.mutateTaskGraph(w, r, false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.provesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
@@ -58,6 +59,9 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		answer, changed, err := workflow.Import(ctx, tx, input, writer.actor, s.clock().Now())
+		if errors.Is(err, workflowstore.ErrPlanInput) {
+			return nil, false, errorf(apicode.PlanInput, "%s", err)
+		}
 		if err != nil || !changed {
 			return answer, changed, err
 		}
@@ -88,7 +92,17 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller st
 	if err := preparePlanDependencies(ctx, tx, caller, workflow.Plan, &candidate); err != nil {
 		return err
 	}
+	visible := planIssueVisible(ctx, tx, caller)
 	for i, task := range candidate.Tasks {
+		for _, input := range task.DependencyInputs {
+			ok, err := visible(input.Issue)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return errorf(apicode.PlanInput, "task %s holds a dependency result of missing or inaccessible issue %s", task.ID, input.Issue)
+			}
+		}
 		if !slices.Equal(task.QualifiedNeeds, written.Tasks[i].QualifiedNeeds) {
 			return errorf(apicode.PlanInput, "task %s's imported dependencies differ from the selected plan references", task.ID)
 		}

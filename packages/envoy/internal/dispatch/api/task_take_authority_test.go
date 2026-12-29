@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -779,22 +781,31 @@ func activeTaskTeam(t *testing.T, tour *routeTour) (taskWorkflowRig, string) {
 
 func activateTaskTeam(t *testing.T, rig taskWorkflowRig) string {
 	t.Helper()
-	daemon := rig.daemon
+	team := uuid.NewString()
+	activateTaskTeamRun(t, rig, team)
+	return team
+}
+
+func activateTaskTeamIssue(t *testing.T, rig taskWorkflowRig) {
+	t.Helper()
 	wantStatus(t, "start the team's own issue", rig.call(t, http.MethodPatch, "", tourPerson("alice"), map[string]any{
 		"labels_add": []string{"legion"}, "status": "in_progress",
 	}), http.StatusOK)
-	wantStatus(t, "publish the team's current architect", rig.call(t, http.MethodPut, "/role-holder-session-set", daemon, map[string]any{
+	wantStatus(t, "publish the team's current architect", rig.call(t, http.MethodPut, "/role-holder-session-set", rig.daemon, map[string]any{
 		"holders": []map[string]any{{"role": "architect", "session": "session-architect"}},
 	}), http.StatusOK)
+}
+
+func activateTaskTeamRun(t *testing.T, rig taskWorkflowRig, team string) {
+	t.Helper()
+	activateTaskTeamIssue(t, rig)
 	state := decodeBody[issueWorkflowSnapshot](t, wantStatus(t, "read the owning team's plan task",
 		rig.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
 	if state.PlanCustody == nil || !state.PlanCustody.Ready {
 		t.Fatalf("the active team's plan is missing or unready: %+v", state.PlanCustody)
 	}
-	team := uuid.NewString()
-	wantStatus(t, "bind the team's run to its own plan task", rig.call(t, http.MethodPost, "/tasks/@plan/take", daemon,
+	wantStatus(t, "bind the team's run to its own plan task", rig.call(t, http.MethodPost, "/tasks/@plan/take", rig.daemon,
 		takeTaskBody(team, uuid.NewString(), state.PlanCustody.ReadinessRevision)), http.StatusOK)
-	return team
 }
 
 func outsideTaskTakeBody(issue, team string, revision int64, repo, role string) map[string]any {
@@ -986,6 +997,81 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 		receipt.Status != report.Accepted || len(after.Attempts) != 1 || after.Attempts[0].Report == nil ||
 		after.Attempts[0].Report.ID != receipt.ID || after.Attempts[0].Report.Commit != taskWorkflowHead {
 		t.Fatalf("outside report lost its original source or author: receipt %+v, workflow %+v", receipt, after)
+	}
+}
+
+func TestATakeForAnAbsentTeamIssueRefusesItsOtherInputsFirst(t *testing.T) {
+	t.Parallel()
+	source, taker, team, _ := manualOutsideTask(t)
+	absent := nextIssueKey(t, source.database, legionProjectOf(taker.issue.Key))
+	take := outsideTaskTakeBody(absent, team, source.revision(t, "work"), "acme/source", "implementer")
+	for _, test := range []struct {
+		name, task string
+		changed    map[string]any
+		status     int
+		code       string
+	}{
+		{"malformed team run", "work", map[string]any{"team_run": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"malformed request", "work", map[string]any{"request_id": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"missing task", "absent", nil, http.StatusNotFound, "RUN_REPORT_NOT_FOUND"},
+		{"malformed held attempt", "work", map[string]any{"held_attempt": "not-a-uuid"}, http.StatusBadRequest, "RUN_REPORT_INPUT"},
+		{"no other fault", "work", nil, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+		{"another project's team issue", "absent", map[string]any{"team_issue": "ELSE-1", "team_run": "not-a-uuid"}, http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requireRefused(t, source.call(t, http.MethodPost, "/tasks/"+test.task+"/take", taker.daemon, withFields(take, test.changed)), test.status, test.code)
+		})
+	}
+}
+
+func TestATakeRefusesATeamIssueCreatedWhileItWaited(t *testing.T) {
+	t.Parallel()
+	source, taker, _, _ := manualOutsideTask(t)
+	project, revision := legionProjectOf(taker.issue.Key), source.revision(t, "work")
+	for _, test := range []struct {
+		name      string
+		holdsPlan bool
+		changed   map[string]any
+	}{
+		{"the team holds its plan", true, nil},
+		{"the team holds no plan", false, nil},
+		{"the team holds no plan and the source revision is stale", false, map[string]any{"readiness_revision": revision + 1}},
+		{"the team holds no plan and names a held attempt", false, map[string]any{"held_attempt": uuid.NewString()}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			team, unborn := uuid.NewString(), nextIssueKey(t, source.database, project)
+			take := source.requestFor(t, http.MethodPost, "/tasks/work/take", taker.daemon,
+				withFields(outsideTaskTakeBody(unborn, team, revision, "acme/source", "implementer"), test.changed))
+			handler, pid := oneConnectionHandler(t, source.served.deps)
+			hold := holdKeyOwner(t, source.database, source.issue.Key)
+			defer hold.Release()
+			answered := startResultRequest(handler, take)
+			if early, answeredEarly := storetest.WaitForQueuedBehind(t, hold.Tx, pid, answered); answeredEarly {
+				t.Fatalf("the take answered %d %s before the source issue's lock was free", early.Code, early.Body)
+			}
+			born := decodeBody[tourIssue](t, wantStatus(t, "create the team's issue", dispatchRequest(t, source.handler, http.MethodPost, "/api/v1/issues",
+				map[string]any{"project": project, "title": "The team's issue", "spec": "# Spec\n\nThe work.", "force": true}, "alice"), http.StatusCreated))
+			if born.Key != unborn {
+				t.Fatalf("the project's next issue is %s, want %s", born.Key, unborn)
+			}
+			awaitSettled(t, source.database, born.Document)
+			rig := taskWorkflowRig{routeTour: source.routeTour, issue: born, daemon: taker.daemon}
+			if test.holdsPlan {
+				activateTaskTeamRun(t, rig, team)
+			} else {
+				activateTaskTeamIssue(t, rig)
+			}
+			slot := lockstep.HoldRow(t, source.database, &lockstep.Hold{Name: "the team's plan slot"},
+				`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, $2, $2)
+				on conflict (issue_key, task_key) do update set task_id = excluded.task_id`, born.Key, workflowstore.PlanningTaskKey)
+			defer slot.Release()
+			hold.Release()
+			refused, answeredUnqueued := storetest.WaitForQueuedBehind(t, slot.Tx, pid, answered)
+			if !answeredUnqueued {
+				t.Fatalf("the take queued behind %s without the owner lock of the team's issue", slot.Name)
+			}
+			requireRefused(t, refused, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+		})
 	}
 }
 

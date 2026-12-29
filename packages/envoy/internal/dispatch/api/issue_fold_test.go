@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -349,4 +350,89 @@ func TestAFoldKeepsTheCloseVisibleWhenTheReceivingProjectIsHidden(t *testing.T) 
 		t.Fatalf("unreadable fold target answered %d %s, want 400", denied.Code, denied.Body)
 	}
 	requireChildStatusUnchanged(t, rig, before, otherChild)
+}
+
+func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
+	child := rig.issue(t, nil, parent, "testing")
+	const project = "FOLD"
+	requireTaken(t, "create the receiving project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
+		map[string]any{"key": project, "name": "Receiving work"}), http.StatusCreated)
+	hidden := rig.issueIn(t, project, "", "")
+	descendant := rig.issueIn(t, project, child, "in_progress")
+	blocker := rig.issueIn(t, project, "", "in_progress")
+	requireTaken(t, "block the child on a receiving issue", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
+	absent := nextIssueKey(t, rig.database, project)
+	for _, test := range []struct {
+		name, target, held string
+		appears, admission bool
+	}{
+		{name: "hidden", target: hidden, held: hidden},
+		{name: "hidden until the fold holds its locks", target: hidden, held: hidden, appears: true},
+		{name: "absent", target: absent, held: absent},
+		{name: "hidden open descendant", target: descendant, held: descendant},
+		{name: "hidden blocker of a checked admission", target: blocker, held: blocker, admission: true},
+		{name: "absent beside a locked open descendant", target: absent, held: descendant},
+		{name: "absent beside a locked blocker of a checked admission", target: absent, held: blocker, admission: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			seedExec(t, rig.database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, project)
+			served, handler, pid := oneConnectionServerOn(t, rig.served.deps, rig.database.Pool.Config())
+			if test.appears {
+				served.afterIssueLoad = func(context.Context, string) {
+					if _, err := rig.database.Pool.Exec(t.Context(), `update projects set visibility = 'public' where key = $1`, project); err != nil {
+						t.Errorf("make the receiving project public: %v", err)
+					}
+				}
+			}
+			caller := newBrokerCaller(t)
+			answer := liveNamedToken(caller.jkt)
+			answer.Session = childStatusArchitect
+			token := "token." + caller.jkt
+			rig.broker.Says(token, answer)
+			fold := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, token, map[string]any{
+				"status": "done", "folded_into": test.target, "fold_reason": "The other issue holds the work.",
+				"expected_sequence": issueLastSeq(t, rig.database, child), "check_admission": test.admission,
+			})
+			hold := holdKeyOwner(t, rig.database, test.held)
+			defer hold.Release()
+			refused := answeredAtOnce(t, hold, handler, pid, fold, "a fold into "+test.target)
+			status, code, want := http.StatusBadRequest, "INVALID_ISSUE", "fold target "+test.target+" not found"
+			if test.admission {
+				status, code, want = http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", "can check admission for a slot"
+			}
+			requireRefused(t, refused, status, code)
+			if !strings.Contains(refused.Body.String(), want) {
+				t.Errorf("the refusal is %s, want %q", refused.Body, want)
+			}
+		})
+	}
+}
+
+func TestAFoldRefusesATargetCreatedAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	rig := childStatusRig(t)
+	parent := newFoldParentAtTesting(t, rig, childStatusArchitect)
+	child := rig.issue(t, nil, parent, "testing")
+	unborn := nextIssueKey(t, rig.database, brokerTestProject)
+	served, handler, _ := oneConnectionServerOn(t, rig.served.deps, rig.database.Pool.Config())
+	served.afterIssueLoad = func(context.Context, string) {
+		created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": brokerTestProject, "title": "Receiving work", "force": true})
+		if key := decodeBody[model.Issue](t, created).Key; key != unborn {
+			t.Errorf("the project's next issue is %q (%d %s), want %s", key, created.Code, created.Body, unborn)
+		}
+	}
+	caller := newBrokerCaller(t)
+	answer := liveNamedToken(caller.jkt)
+	answer.Session = childStatusArchitect
+	token := "token." + caller.jkt
+	rig.broker.Says(token, answer)
+	fold := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, token, map[string]any{
+		"status": "done", "folded_into": unborn, "fold_reason": "The other issue holds the work.",
+		"expected_sequence": issueLastSeq(t, rig.database, child),
+	})
+	requireRefused(t, <-startResultRequest(handler, fold), http.StatusBadRequest, "INVALID_ISSUE")
 }

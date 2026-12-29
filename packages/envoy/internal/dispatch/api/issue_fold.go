@@ -25,6 +25,7 @@ type issueFold struct {
 	target      string
 	reason      string
 	expectedSeq int64
+	unseen      bool
 }
 
 func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, error) {
@@ -51,14 +52,22 @@ func parseIssueFold(input updateIssueInput, issue, status string) (*issueFold, e
 	return &issueFold{target: target, reason: reason, expectedSeq: *input.ExpectedSeq}, nil
 }
 
-func (fold issueFold) verifyTarget(ctx context.Context, q queryer, writer issueWriter) error {
+func (fold issueFold) seesTarget(ctx context.Context, q queryer, writer issueWriter) (bool, error) {
 	found, err := readDependencyKeys(ctx, q, []string{fold.target})
+	if err != nil {
+		return false, err
+	}
+	target := found[0]
+	return target.project != "" && referenceSeen(ctx)(target.project) &&
+		(writer.callerProject == "" || access.CredentialCovers(listedCredential(ctx, writer.callerProject), target.project, target.private)), nil
+}
+
+func (fold issueFold) verifyTarget(ctx context.Context, q queryer, writer issueWriter) error {
+	sees, err := fold.seesTarget(ctx, q, writer)
 	if err != nil {
 		return err
 	}
-	target := found[0]
-	if target.project == "" || !referenceSeen(ctx)(target.project) ||
-		(writer.callerProject != "" && !access.CredentialCovers(listedCredential(ctx, writer.callerProject), target.project, target.private)) {
+	if fold.unseen || !sees {
 		return errorf(apicode.InvalidIssue, "fold target %s not found", fold.target)
 	}
 	return nil

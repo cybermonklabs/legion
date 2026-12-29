@@ -35,6 +35,30 @@ func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *ht
 	return hidden
 }
 
+func (w *callerWorld) seesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
+	t.Helper()
+	if mount.socket {
+		return true
+	}
+	read, held := w.served.sightOf(projectPathOf(mount.route.ProjectOf, mount.route.Pattern))
+	if !held {
+		return true
+	}
+	viewer := call.viewer
+	if access.SeesEveryRow(viewer) {
+		viewer = *model.ServerViewer
+	}
+	asked := presented.Clone(presented.Context())
+	for name, value := range call.path {
+		asked.SetPathValue(name, value)
+	}
+	found, sees, err := read(asof.WithoutCut(asked.Context()), w.database.Pool, asked, viewer)
+	if err != nil {
+		t.Fatalf("read whether %s's caller sees the row its path names: %v", mount.name(), err)
+	}
+	return found && sees
+}
+
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
 	t.Helper()
 	presented := kind.present(t, w, send.rekeyed(), target)
@@ -59,13 +83,16 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.pathValues(send.target)}
 	_, call.dpop = ciphertoken.Presented(presented)
 	call.hidden = w.hidesTarget(t, mount, presented, call)
+	call.seesTarget = w.seesTarget(t, mount, presented, call)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
-			Actor *model.Actor `json:"actor"`
+			Actor                *model.Actor `json:"actor"`
+			AttestLegacyBranches bool         `json:"attest_legacy_branches"`
 		}
 		raw, err := io.ReadAll(presented.Body)
 		call.json = err == nil && json.Unmarshal(raw, &body) == nil
 		call.supplied = body.Actor
+		call.attestsLegacyBranches = body.AttestLegacyBranches
 	}
 	return call, true
 }
@@ -96,14 +123,16 @@ func (admission callerAdmission) String() string {
 }
 
 type callerCall struct {
-	actor    model.Actor
-	human    bool
-	dpop     bool
-	viewer   model.Viewer
-	hidden   bool
-	supplied *model.Actor
-	json     bool
-	path     map[string]string
+	actor                 model.Actor
+	human                 bool
+	dpop                  bool
+	viewer                model.Viewer
+	hidden                bool
+	seesTarget            bool
+	attestsLegacyBranches bool
+	supplied              *model.Actor
+	json                  bool
+	path                  map[string]string
 }
 
 func (call callerCall) proves() string {
@@ -187,7 +216,8 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
 	CallerResultSupersession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(call.human || call.dpop && call.proves() != "" && call.actor.Proven, true)
+		session := call.dpop && call.proves() != "" && call.actor.Proven && !call.attestsLegacyBranches
+		return callerExpect(call.seesTarget && (call.human || session), true)
 	},
 	callerWorkflowWaitSession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		session := call.proves()
@@ -314,7 +344,8 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 	callerIssueCloser: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.credential()
-		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
+		named := call.human || call.proves() != ""
+		return callerExpect((credential.IsPerson() || call.provesProjectDaemon(project)) && named, true)
 	},
 	callerTaskRelease: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
