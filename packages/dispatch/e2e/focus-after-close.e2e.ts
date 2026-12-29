@@ -116,10 +116,13 @@ async function seedDismissedRows(expected: number) {
 }
 
 for (const action of ["Dismiss", "Move to Inbox"] as const) {
-  for (const surface of ["list", "reading pane"] as const) {
+  for (const surface of ["list", "reading pane", "card head at the split width"] as const) {
     for (const position of ["next row", "previous row", "empty list"] as const) {
-      const label = `${action} in the Inbox ${surface} with ${position}`;
+      const atSplit = surface === "card head at the split width";
+      const where = atSplit ? `card head at ${SPLIT_WIDTH} px` : surface;
+      const label = `${action} in the Inbox ${where} with ${position}`;
       test(`${label} hands off focus`, async ({ page }) => {
+        if (atSplit) await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
         await setLiveSessions([THREAD_SESSION]);
         await createProject({ key: "CORE", name: "Core" });
         const issue = await createIssue({ project: "CORE", title: "Replay budget" });
@@ -145,7 +148,8 @@ for (const action of ["Dismiss", "Move to Inbox"] as const) {
             ? page.getByRole("region", { name: "Inbox list" })
             : inboxRow(page, id === first ? second : first);
         await selectRow(page, id);
-        const surfaceRoot = surface === "list" ? inboxList(page) : inboxPane(page);
+        const column = surface === "list" ? inboxList(page) : inboxPane(page);
+        const surfaceRoot = atSplit ? await headControls(page) : column;
         const button = surfaceRoot.locator(`[data-inbox-dismiss="${id}"]`);
         await expect(button, `${label}: row action is visible`).toHaveText(action);
         await page.mouse.move(0, 0);

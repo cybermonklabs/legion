@@ -84,6 +84,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     .mockResolvedValueOnce([first, second])
     .mockReturnValue(read.promise);
   const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
   const answerAsk = answerAskAnswers().mockReturnValue(response.promise);
   const createComment = answerIssueComments()
     .mockReturnValueOnce(refusal.promise)
@@ -142,6 +143,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     createComment.mockRestore();
     answerAsk.mockRestore();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     getInbox.mockRestore();
     setSystemTime();
   }
@@ -728,13 +730,15 @@ test("a thread's own Send from the reading column hands the focus to the thread'
     await afterFrameAndTasks();
     const pane = screen.getByRole("region", { name: "Question body" });
     expect(pane).toHaveTextContent("Could not load this thread.");
-    expect(pane).toHaveFocus();
+    const headMore = within(pane).getByRole("button", { name: "More" });
+    expect(headMore.closest("[data-inbox-thread-card]")).not.toBeNull();
+    expect(headMore).toHaveFocus();
 
     getComment.mockResolvedValue(answered);
     await act(async () => queryClient.invalidateQueries({ queryKey: ["comment", "comment-1"] }));
     await waitFor(() => expect(pane).not.toHaveTextContent("Could not load this thread."));
     await afterFrameAndTasks();
-    expect(pane).toHaveFocus();
+    expect(headMore).toHaveFocus();
   } finally {
     reread.reject(new Error("closed"));
     unmount();
@@ -959,10 +963,10 @@ async function removeRecipient(
   list: string,
   remove: "Unfollow" | "Unsubscribe"
 ): Promise<void> {
-  const asker = pane.querySelector("[data-ask-asker-name]")?.closest("button");
-  if (asker == null) throw new Error("X's card draws no asker control");
-  await user.click(asker);
-  const recipients = await screen.findByRole("region", { name: "Recipients" });
+  const reaches = pane.querySelector<HTMLElement>("[data-ask-reaches]");
+  if (reaches === null) throw new Error("X's card draws no recipients control");
+  await user.click(reaches);
+  const recipients = within(pane).getByRole("region", { name: "Recipients" });
   const listed = await within(recipients).findByRole("list", { name: list });
   await user.click(within(listed).getByRole("button", { name: remove }));
   await user.click(
@@ -970,12 +974,10 @@ async function removeRecipient(
   );
 }
 
-async function livePressActions(user: UserEvent, pane: HTMLElement, layout: "column" | "view") {
-  const column = within(pane);
-  if (layout === "column") return column;
-  const view = screen.getByTestId("inbox-reading-view");
-  await user.click(within(view).getByRole("button", { name: "More" }));
-  return screen;
+function cardMore(pane: HTMLElement): HTMLElement {
+  const more = pane.querySelector<HTMLElement>("[data-ask-more]");
+  if (more === null) throw new Error("X's card draws no More");
+  return more;
 }
 
 const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress> = {
@@ -1091,10 +1093,9 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
         await unsnoozed.promise;
       },
       asks: [x, ...ys],
-      press: async (user, pane, layout) => {
-        const actions = await livePressActions(user, pane, layout);
+      press: async (user, pane) => {
         await user.click(
-          actions.getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
+          within(pane).getByRole("button", { name: "Un-snooze CORE-1: Which approach?" })
         );
         await waitFor(() => expect(unsnoozeAsk).toHaveBeenCalledTimes(1));
       },
@@ -1118,8 +1119,12 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     return {
       asks: [x, ...ys],
       press: async (user, pane, layout) => {
-        const actions = await livePressActions(user, pane, layout);
-        await user.click(actions.getByRole("button", { name: "Assign CORE-1 to me" }));
+        if (layout === "view") await user.click(cardMore(pane));
+        await user.click(
+          within(pane).getByRole(layout === "view" ? "menuitem" : "button", {
+            name: "Assign CORE-1 to me",
+          })
+        );
         await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
       },
       refuse: async () => {
@@ -1144,11 +1149,10 @@ const LIVE_PRESSES: Record<LivePressKind, (ys: readonly InboxRow[]) => LivePress
     const getAsk = mockAskReads([x, ...ys]);
     return {
       asks: [x, ...ys],
-      press: async (user, pane, layout) => {
-        const actions = await livePressActions(user, pane, layout);
+      press: async (user, pane) => {
         await pickIn(
           user,
-          () => actions.getByLabelText("Snooze CORE-1: Which approach?"),
+          () => within(pane).getByLabelText("Snooze CORE-1: Which approach?"),
           "Tomorrow"
         );
         await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));

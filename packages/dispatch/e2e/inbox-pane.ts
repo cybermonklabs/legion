@@ -1,7 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { hasItemStrip, hasReadingPane } from "./reading-pane";
-import { clickExpandedControl, expandedState, settledState } from "./settled";
+import { hasReadingPane } from "./reading-pane";
+import { settledState } from "./settled";
 
 export function inboxList(within: Page | Locator): Locator {
   return within.getByTestId("inbox-list");
@@ -100,22 +100,11 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
 }
 
 export async function headControls(page: Page): Promise<Locator> {
-  if (!hasItemStrip(page)) return inboxPane(page).locator("header").first();
-  const item = page.locator("[data-inbox-reading-row]");
-  const more = item.getByRole("button", { exact: true, name: "More" });
-  if ((await expandedState("the reading view's More", more)) === "shut") {
-    const strip = item.locator("[data-inbox-reading-bar]");
-    const place = await settledState("the reading view's strip", [
-      ["away", item.locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
-      ["shown", item.locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])")],
-    ]);
-    if (place === "away") {
-      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
-      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    }
-    await clickExpandedControl("the reading view's More", more, "open");
-  }
-  return item.locator("[data-inbox-more-menu] header");
+  const card = (hasReadingPane(page) ? inboxPane(page) : readingView(page))
+    .locator("article[data-ask-card], article[data-inbox-thread-card]")
+    .first();
+  await expect(card, "the open card").toBeVisible();
+  return card;
 }
 
 export async function askControls(page: Page, askId: string): Promise<Locator> {

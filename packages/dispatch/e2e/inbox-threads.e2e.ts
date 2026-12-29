@@ -146,7 +146,7 @@ test("an issue thread's expanded Inbox header can change its issue priority @pho
     await expect(inboxRow(page, id)).toBeVisible();
     await selectRow(page, id);
     const pane = inboxPane(page);
-    const scope = width < 1024 ? page.locator("[data-inbox-more-menu]") : pane;
+    const scope = width < 1024 ? page.locator("[data-ask-more-menu]") : pane;
     if (width < 1024) {
       const more = page.getByRole("button", { name: "More", exact: true });
       await expect(more).toHaveCount(1);

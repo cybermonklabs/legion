@@ -469,7 +469,7 @@ export async function expectPhoneInboxOneRow(
   }
   await expectPhoneSelectionLine(selection, "1 selected", where);
   const more = selectionButton("More");
-  const itemMenu = view.locator("[data-inbox-more-menu]");
+  const itemMenu = view.locator("[data-ask-more-menu]");
   await more.click();
   await expect(itemMenu).toBeVisible();
   await more.click();

@@ -13,7 +13,6 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
-  answerArtifactReviews,
   answerAskAnswers,
   answerAskDeclines,
   answerAskSnoozes,
@@ -22,13 +21,7 @@ import {
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
-import type {
-  ArtifactReview,
-  InboxRow,
-  Issue,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
+import type { InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { armHandOff, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
@@ -569,6 +562,7 @@ test("below the split width Request changes on the last approval leaves focus on
     },
     approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
     kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
   });
   const reread = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
@@ -589,21 +583,18 @@ test("below the split width Request changes on the last approval leaves focus on
     slug: "spec",
     versions: [],
   });
-  const written = Promise.withResolvers<ArtifactReview>();
-  const createReview = answerArtifactReviews().mockReturnValue(written.promise);
-  const review: ArtifactReview = {
-    actor: { id: "alice", kind: "user" },
-    artifact_id: "artifact-1",
-    ask_id: only.id,
-    carries_version: null,
-    content_sha256: null,
-    content_sha256_source: null,
-    created_at: only.created_at,
-    id: "review-1",
-    kind: "person",
-    reason: "Name the rollback step.",
-    state: "changes_requested",
-    version: 4,
+  const written = Promise.withResolvers<InboxRow>();
+  const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
+  const reason = "Name the rollback step.";
+  const changesRequested: InboxRow = {
+    ...only,
+    answer: {
+      at: "2026-09-11T03:00:00Z",
+      selected: ["Request changes"],
+      text: reason,
+      user: "alice",
+    },
+    state: "answered",
   };
   const { unmount } = renderInbox();
   try {
@@ -611,38 +602,41 @@ test("below the split width Request changes on the last approval leaves focus on
     await waitFor(() => expect(rowIds()).toEqual([only.id]));
     await user.click(shortRow(only.id));
     const view = await screen.findByTestId("inbox-reading-view");
-    const opener = await (await viewMore(user, view)).findByRole("button", {
-      name: "Request changes",
-    });
+    const opener = await within(view).findByRole("button", { name: "Request changes" });
     act(() => opener.focus());
     await user.keyboard("{Enter}");
-    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
-    await user.type(dialog.getByRole("textbox"), review.reason ?? "");
-    const submit = dialog.getByRole("button", { name: "Request changes" });
+    const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
+    await user.type(box, reason);
+    const submit = within(view).getByRole("button", { name: "Send request for changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(createReview).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
+      selected: ["Request changes"],
+      text: reason,
+    });
     await afterFrameAndTasks();
     expect(submit).toHaveFocus();
 
     getInbox.mockReturnValue(reread.promise);
-    await act(async () => written.resolve(review));
-    await waitFor(() => expect(view).not.toBeInTheDocument());
-    expect(rowIds()).toEqual([only.id]);
-    expect(inbox).toHaveFocus();
+    await act(async () => written.resolve(changesRequested));
+    await afterFrameAndTasks();
+    expect(view).toBeInTheDocument();
+    expect(submit).toHaveFocus();
 
     await act(async () => reread.resolve([]));
+    await waitFor(() => expect(view).not.toBeInTheDocument());
     await waitFor(() => expect(rowIds()).toEqual([]));
     await afterFrameAndTasks();
     expect(submit).not.toBeInTheDocument();
-    expect(inbox).toHaveFocus();
+    expect(document.activeElement).toBe(within(inbox).getByRole("region", { name: "Inbox list" }));
   } finally {
     await act(async () => {
-      written.resolve(review);
+      written.resolve(changesRequested);
       reread.resolve([]);
     });
     unmount();
-    createReview.mockRestore();
+    answerAsk.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
@@ -842,7 +836,9 @@ const SNOOZED_ROWS = [
 ];
 
 async function viewMore(user: UserEvent, view: HTMLElement) {
-  await user.click(within(view).getByRole("button", { name: "More" }));
+  const more = view.querySelector<HTMLElement>("[data-ask-more]");
+  if (more === null) throw new Error("the reading view's card draws no More");
+  await user.click(more);
   return screen;
 }
 
@@ -1014,7 +1010,7 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(shortRow("ask-b"));
     await screen.findByTestId("inbox-reading-view");
-    for (const name of ["Next item", "Previous item", "More", "Back to the Inbox list"]) {
+    for (const name of ["Next item", "Previous item", "Back to the Inbox list"]) {
       const inStrip = within(strip()).getByRole("button", { name });
       act(() => inStrip.focus());
       await user.keyboard("x");
@@ -1477,7 +1473,7 @@ test("below the split width Assign to me in the reading view's head PATCHes the 
     await user.click(shortRow("ask-orphan"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+      (await viewMore(user, view)).getByRole("menuitem", { name: "Assign CORE-3 to me" })
     );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -1998,7 +1994,7 @@ test("below the split width a pick whose option draws after a live update took a
     await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
     expect(view.querySelector("[data-ask-option]")).toBeNull();
 
-    const unsnooze = (await viewMore(user, view)).getByRole("button", { name: /^Un-snooze / });
+    const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
     act(() => unsnooze.focus());
     served = [open, { ...decision, snoozed_until: null }];
     await act(async () => {
@@ -2043,7 +2039,7 @@ test("below the split width the reader's own Assign to me under Unassigned moves
     await user.click(shortRow("ask-oa"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+      (await viewMore(user, view)).getByRole("menuitem", { name: "Assign CORE-3 to me" })
     );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -2488,7 +2484,7 @@ test("below the split width an open row the reader's own Assign to me left in th
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
     await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+      (await viewMore(user, view)).getByRole("menuitem", { name: "Assign CORE-3 to me" })
     );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -2546,7 +2542,7 @@ test("below the split width an open row whose own Assign to me was refused, with
     const view = await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow("ask-oa"));
     await user.click(
-      (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-3 to me" })
+      (await viewMore(user, view)).getByRole("menuitem", { name: "Assign CORE-3 to me" })
     );
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
@@ -2939,15 +2935,21 @@ describe("the selection bar's hand-off over the Inbox reading view at 390 px, by
     expect(stays).toHaveFocus();
   });
 
-  test("the open row is a row: Shift+Tab from the view's scroller onto the view head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
+  test("the open row is a row: Tab from the view's scroller onto the card head's Dismiss leaves the focus in the open row, and the landing is made in the next row's view", async () => {
     const user = userEvent.setup();
     const held = await owedOpenRow(user);
     const view = screen.getByTestId("inbox-reading-view");
     const dismiss = view.querySelector<HTMLElement>('[data-inbox-dismiss="reply:c2"]');
     expect(dismiss).not.toBeNull();
-    await user.keyboard("{Shift>}{Tab}{/Shift}");
+    expect(document.activeElement).toBe(held.mark);
+    const passed: string[] = [];
+    while (document.activeElement !== dismiss && passed.length < 8) {
+      await user.tab();
+      passed.push(placeOf(document.activeElement));
+    }
     await act(afterTask);
-    expect(document.activeElement).toBe(dismiss);
+    expect(document.activeElement, passed.join(" > ")).toBe(dismiss);
+    expect(held.mark.contains(dismiss)).toBe(true);
     const focus = recordFocus();
     restores.push(focus.stop);
     await held.letGo();
@@ -3463,7 +3465,7 @@ test("credential content supplies no target beside a held row", async () => {
         const view = await screen.findByTestId("inbox-reading-view");
         await user.unhover(shortRow("ask-a"));
         await user.click(
-          (await viewMore(user, view)).getByRole("button", { name: "Assign CORE-1 to me" })
+          (await viewMore(user, view)).getByRole("menuitem", { name: "Assign CORE-1 to me" })
         );
         await waitFor(() =>
           expect(patchIssue).toHaveBeenCalledWith("CORE-1", { assignee: "alice" }, keyedAttempt)

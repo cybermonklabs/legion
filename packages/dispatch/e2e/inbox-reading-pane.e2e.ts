@@ -1140,11 +1140,11 @@ test("on a phone an approval of one document draws its chip in the item, which o
     ).toHaveCount(0);
 
     await page.setViewportSize({ height: 664, width: 320 });
-    const more = strip.locator("[data-inbox-more]");
-    await expect(more, "at 320 px More is not visible in the strip").toBeVisible();
+    const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
+    await expect(more, "at 320 px the card head's More is not visible").toBeVisible();
     const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
     expect
-      .soft(moreRight, "at 320 px the strip's More ends past the screen")
+      .soft(moreRight, "at 320 px the card head's More ends past the screen")
       .toBeLessThanOrEqual(320 + 0.5);
     const label = await strip.evaluate(readDrawnText, { allowEllipsis: true, width: 320 });
     expect
@@ -1291,10 +1291,12 @@ test("an approval whose Verification changed since its request is approved from 
         "the strip holds an approval chip"
       ).toHaveCount(0);
       await expect(strip, "the strip reads the request as approved").not.toContainText("Approved");
-      const more = strip.locator("[data-inbox-more]");
-      await expect(more, "the strip's More is not visible").toBeVisible();
+      const more = readingView(page).locator("[data-ask-card-head] [data-ask-more]");
+      await expect(more, "the card head's More is not visible").toBeVisible();
       const moreRight = await more.evaluate((button) => button.getBoundingClientRect().right);
-      expect(moreRight, "the strip's More ends past the screen").toBeLessThanOrEqual(width + 0.5);
+      expect(moreRight, "the card head's More ends past the screen").toBeLessThanOrEqual(
+        width + 0.5
+      );
 
       const specChip = head.locator('button[aria-haspopup="dialog"]');
       await expect(specChip, "More does not show the approved spec's chip").toHaveText(

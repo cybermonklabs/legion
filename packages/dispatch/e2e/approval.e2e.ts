@@ -79,16 +79,17 @@ test("a spec's approval is a human review pinned to its version: requested by th
   try {
     const page = await alice.newPage();
     await page.goto("/");
-    const head = await askControls(page, requested.ask.id);
-    const approve = head.getByRole("button", { exact: true, name: "Approve" });
+    const card = await askControls(page, requested.ask.id);
+    const approve = card.getByRole("button", { exact: true, name: "Approve" });
     await expect(approve).toBeVisible();
-    const requestChanges = head.getByRole("button", { exact: true, name: "Request changes" });
+    const requestChanges = card.getByRole("button", { exact: true, name: "Request changes" });
     await expect(requestChanges).toBeVisible();
     await requestChanges.click();
-    const reason = page.getByRole("dialog", { name: "Request changes" });
-    await expect(reason.getByRole("button", { name: "Request changes" })).toBeDisabled();
-    await reason.getByRole("button", { name: "Cancel" }).click();
-    await expect(reason).toHaveCount(0);
+    await expect(card.getByRole("textbox", { name: "Reason (required)" })).toBeFocused();
+    const send = card.getByRole("button", { exact: true, name: "Send request for changes" });
+    await expect(send).toHaveAttribute("aria-disabled", "true");
+    await card.getByRole("button", { exact: true, name: "Cancel" }).click();
+    await expect(send).toHaveCount(0);
     await approve.click();
     await expect(inboxRow(page, requested.ask.id)).toHaveCount(0);
     await expect

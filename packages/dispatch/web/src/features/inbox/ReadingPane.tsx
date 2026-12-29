@@ -128,15 +128,9 @@ function approvalFoot({
   );
 }
 
-function QuestionCard({
-  approvalArtifact,
-  ask,
-  onAnswered,
-  viewer,
-}: PaneFlowProps & { approvalArtifact?: Artifact | undefined }): ReactNode {
+function QuestionCard({ ask, onAnswered, viewer }: PaneFlowProps): ReactNode {
   return (
     <AskCard
-      approvalFoot={approvalFoot({ artifact: approvalArtifact, ask, onAnswered })}
       approvalState={<ApprovalLines gate={rowApprovalGate({ ask, kind: "ask" })} />}
       ask={ask}
       head={columnHead({ ask, onAnswered, viewer })}
@@ -327,74 +321,68 @@ function ApprovalBody({
   const drawn = !opening && isText(versionQuery.data);
   const head = columnHead({ ask, onAnswered, viewer });
 
-  if (failed) {
-    return (
-      <PaneFrame content={content} head={null} scroller={scroller}>
-        <QuestionCard
-          approvalArtifact={artifact}
-          ask={ask}
-          onAnswered={onAnswered}
-          viewer={viewer}
-        />
-      </PaneFrame>
-    );
-  }
-
   return (
     <PaneFrame content={content} head={null} scroller={scroller}>
       <AskCard
         approvalFoot={
-          artifact === undefined
+          artifact === undefined && !failed
             ? () => <HeldApprove />
             : approvalFoot({ artifact, ask, onAnswered })
         }
         approvalState={
           <ApprovalLines
-            after={documents.length === 0 ? null : <RequestDocumentList documents={documents} />}
+            after={
+              failed || documents.length === 0 ? null : (
+                <RequestDocumentList documents={documents} />
+              )
+            }
             gate={gate}
           />
         }
         ask={ask}
         documents={
-          <div data-inbox-approval-content="">
-            <ApprovalDocumentFloor per={ask.id} settled={drawn}>
-              {opening ? (
-                <div className="min-h-[calc(24rem+3.5rem)]">
-                  <LoadingSkeleton label={`Opening ${approval.name}`} />
-                </div>
-              ) : (
-                <>
-                  <MarkingLine
-                    approved={approval.approved}
-                    marked={marked}
-                    name={approval.name}
-                    onNextChange={marked > 0 ? nextChange : undefined}
-                    version={latestVersion}
-                  />
-                  <VersionView
-                    artifactId={artifact.id}
-                    asks={[]}
-                    changeBaseline={changeBaseline}
-                    createdAt={
-                      (artifact.versions ?? []).find((version) => version.number === latestVersion)
-                        ?.created_at
-                    }
-                    definePlace={documentPlace(artifact)}
-                    highlight={undefined}
-                    issueKey={artifact.issue_key}
-                    keyScope="inbox"
-                    owner={
-                      artifact.issue_key === null
-                        ? { project: artifact.project, slug: artifact.slug }
-                        : undefined
-                    }
-                    servedAsk={servedAsk}
-                    version={latestVersion}
-                  />
-                </>
-              )}
-            </ApprovalDocumentFloor>
-          </div>
+          failed ? undefined : (
+            <div data-inbox-approval-content="">
+              <ApprovalDocumentFloor per={ask.id} settled={drawn}>
+                {opening ? (
+                  <div className="min-h-[calc(24rem+3.5rem)]">
+                    <LoadingSkeleton label={`Opening ${approval.name}`} />
+                  </div>
+                ) : (
+                  <>
+                    <MarkingLine
+                      approved={approval.approved}
+                      marked={marked}
+                      name={approval.name}
+                      onNextChange={marked > 0 ? nextChange : undefined}
+                      version={latestVersion}
+                    />
+                    <VersionView
+                      artifactId={artifact.id}
+                      asks={[]}
+                      changeBaseline={changeBaseline}
+                      createdAt={
+                        (artifact.versions ?? []).find(
+                          (version) => version.number === latestVersion
+                        )?.created_at
+                      }
+                      definePlace={documentPlace(artifact)}
+                      highlight={undefined}
+                      issueKey={artifact.issue_key}
+                      keyScope="inbox"
+                      owner={
+                        artifact.issue_key === null
+                          ? { project: artifact.project, slug: artifact.slug }
+                          : undefined
+                      }
+                      servedAsk={servedAsk}
+                      version={latestVersion}
+                    />
+                  </>
+                )}
+              </ApprovalDocumentFloor>
+            </div>
+          )
         }
         head={{
           ...head,

@@ -879,7 +879,7 @@ export function useAskAnswerForm({
   const askedBack = useRef(false);
   askedBack.current = !shown.choice && backLanded;
   const pressFailure =
-    mutation.error === null || isSpecFormRefusal(mutation.error)
+    mutation.error === null || mutation.variables === undefined || isSpecFormRefusal(mutation.error)
       ? null
       : answerFailure({ error: mutation.error, method: mutation.method });
   const keptFailure =

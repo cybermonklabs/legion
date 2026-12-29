@@ -1084,18 +1084,21 @@ export function AskBody({
       )}
     </form>
   );
-  const heldForm =
-    framed && holdsFoot ? (
-      <div
-        className="sticky bottom-0 z-10 mt-3 py-3 before:absolute before:inset-y-0 before:right-[calc(var(--ask-card-pad,16px)*-1)] before:left-[calc(var(--ask-card-pad,16px)*-1)] before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-['']"
-        data-ask-pinned-answer=""
-        key="answer"
-      >
-        {answerForm}
-      </div>
-    ) : (
-      answerForm
-    );
+  const heldForm = framed ? (
+    <div
+      className={
+        holdsFoot
+          ? "sticky bottom-0 z-10 mt-3 py-3 before:absolute before:inset-y-0 before:right-[calc(var(--ask-card-pad,16px)*-1)] before:left-[calc(var(--ask-card-pad,16px)*-1)] before:-z-10 before:border-page-hair before:border-t before:bg-page-pane before:content-['']"
+          : undefined
+      }
+      data-ask-pinned-answer={holdsFoot ? "" : undefined}
+      key="answer"
+    >
+      {answerForm}
+    </div>
+  ) : (
+    answerForm
+  );
   const threadBlock =
     thread === undefined ? null : (
       <div
