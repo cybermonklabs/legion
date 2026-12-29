@@ -20,9 +20,12 @@ describe("an image listed on a message or a tool result", () => {
     expect(readAgentStreamImages([...list, picture])).toBeUndefined();
   });
 
-  test("refuses the whole list when one image lacks its type, size or cursor", () => {
+  test("refuses the whole list when one image lacks its type, size or cursor, or has a type past the type limit", () => {
+    const longest = "i".repeat(AGENT_STREAM_LIMITS.imageTypeChars);
+    expect(readAgentStreamImages([{ ...picture, mimeType: longest }])).toHaveLength(1);
     for (const broken of [
       { ...picture, mimeType: "" },
+      { ...picture, mimeType: `${longest}g` },
       { ...picture, bytes: -1 },
       { ...picture, bytes: 1.5 },
       { ...picture, cursor: "" },

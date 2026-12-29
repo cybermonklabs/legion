@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as nodeCrypto from "node:crypto";
 import { randomBytes } from "node:crypto";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -13,6 +14,7 @@ import {
 } from "@legion/contracts";
 import { assistant, materializedHistory, older, SESSION } from "../test/history-pages";
 import { AgentStreamPublisher } from "./agent-stream";
+import { LOOP_SLICE_MS, LoopSlice } from "./loop-slice";
 
 const SUBJECT = `agentstream.${SESSION}.frames`;
 const encoder = new TextEncoder();
@@ -313,5 +315,60 @@ describe("an image in an Oh My Pi conversation", () => {
     expect(await stream.history(SESSION, cursor)).toBeDefined();
     advance(AGENT_STREAM_WATCH_TTL_MS);
     expect(await stream.history(SESSION, cursor)).toBeUndefined();
+  });
+
+  test("a picture is decoded and hashed once however many replays and reads name it, and its old cursor answers nothing once its data changes", async () => {
+    const { stream } = harness();
+    attached(stream);
+    const part = image(png(3_000));
+    const first = part.data;
+    stream.record(SUBJECT, readResult(10, "read-1", part), false);
+    const decoded = spyOn(Buffer, "from");
+    const hashed = spyOn(nodeCrypto, "createHash");
+    const decodes = () =>
+      decoded.mock.calls.filter((call) => (call as unknown[])[1] === "base64").length;
+    try {
+      stream.replay(SESSION);
+      const [listedOnce] = listed(stream.replay(SESSION).frames);
+      expect((await joined(stream, listedOnce?.cursor ?? "")).data).toBe(first);
+      expect([decodes(), hashed.mock.calls.length]).toEqual([0, 0]);
+
+      part.data = png(3_000);
+      const [listedAgain] = listed(stream.replay(SESSION).frames);
+      expect(listedAgain?.cursor).not.toBe(listedOnce?.cursor);
+      expect(await stream.history(SESSION, listedOnce?.cursor ?? "")).toBeUndefined();
+      expect((await joined(stream, listedAgain?.cursor ?? "")).data).toBe(part.data);
+      expect([decodes(), hashed.mock.calls.length]).toEqual([1, 1]);
+    } finally {
+      decoded.mockRestore();
+      hashed.mockRestore();
+    }
+  });
+
+  test("the first read of an older picture hashes the transcript's rows in slices, not in one pass", async () => {
+    const { stream } = harness();
+    const data = png(40);
+    const rows = 40;
+    const transcript = [
+      readResult(1, "read-1", image(data)),
+      ...Array.from({ length: rows - 1 }, (_, at) => assistant(2 + at, "seen")),
+    ];
+    stream.attachHistory(SESSION, { read: () => materializedHistory(transcript) }, () => true);
+    stream.noteViewer();
+    stream.record(SUBJECT, assistant(1_000, "next"), false);
+    const [picture] = listed((await older(stream, stream.replay(SESSION).earlier)).frames);
+    let clock = 0;
+    const now = spyOn(performance, "now").mockImplementation(() => {
+      clock += LOOP_SLICE_MS;
+      return clock;
+    });
+    const yielded = spyOn(LoopSlice.prototype, "next");
+    try {
+      expect(await stream.history(SESSION, picture?.cursor ?? "")).toBeDefined();
+      expect(yielded.mock.calls.length).toBeGreaterThanOrEqual(rows - 1);
+    } finally {
+      now.mockRestore();
+      yielded.mockRestore();
+    }
   });
 });

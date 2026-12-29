@@ -72,9 +72,11 @@ This file owns the interface between those two plugins and the rules both follow
   The cursor names the row by its history tie, which has a fixed length however long the tool call's id is, and the picture by its content part and a digest of its bytes.
   The history request finds the row in the ring or the transcript and answers with the bytes of the part that match the digest, in pieces within the page budget; each piece names the cursor of the next.
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
-  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a type longer than the wire carries, data that is not base64, or no attached history.
+  A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
   Base64 without padding or with line breaks is listed and sent padded.
-  Two kinds of row list no picture and count none, so each keeps its `[image]` text: a picture part with no data, which is how Claude Code passes a picture (Codex passes `[image]` as text), and every event row, such as an Envoy card, a collaborator's prompt, an attached image, an `@file` mention, `!command` and Python output, developer and hook context, generated input and Legion turns.
+  A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
+  Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
+  Every event row keeps its `[image]` text and counts no picture: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
 
 - The walk that arms the agent stream after a restore of part of the transcript, at the first watch or at a branch move a viewer watches, reads the whole transcript in slices of the event loop, and so does the history page index (`src/agent-stream.ts`).
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
