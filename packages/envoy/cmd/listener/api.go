@@ -247,12 +247,8 @@ func writeBusUnavailable(w http.ResponseWriter, err error) int {
 		prefix = notSentPrefix
 	}
 	if !stored && !full && !inProcess {
-		if !errors.Is(err, bus.ErrRefused) {
-			w.Header().Set("Retry-After", "1")
-		}
 		return writeNATSError(w, err, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", prefix, err))
 	}
-	w.Header().Set("Retry-After", "1")
 	answer := listenerwire.APIError{Error: fmt.Sprintf("%s: %s", prefix, err)}
 	if stored || inProcess {
 		answer.Code = listenerwire.CodeMaybeStored
