@@ -262,9 +262,10 @@ A load balancer that takes longer than 5 seconds to stop sending requests to a s
 ## Frames and the page policy
 
 Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and one Content-Security-Policy, which the browser enforces, and every file it serves carries `nosniff`.
-The policy allows Dispatch's own scripts alone: the files of the web app's build, below `/assets/`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
+The policy allows Dispatch's own scripts alone: the files of the web app's build, below `/assets/`, `/push-label.js`, which push notifications load, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
 A worker starts from a file below `/assets/` or from `/sw.js`, the service worker of push notifications, and from no other.
 So a file that somebody uploads to Dispatch runs neither as a script nor as a worker, even from a copy that a browser stored.
+A form may lead only to Dispatch, also through a redirect, so Dispatch answers Connect GitHub in Settings with a page that goes on to GitHub.
 Images come from Dispatch's own origin and from `data:` addresses alone: the browser requests no image that Markdown names on another site, and shows it as a broken image.
 
 A worker follows the policy that its own script came with, so every file below `/assets/` and `/sw.js` carries the policy too.

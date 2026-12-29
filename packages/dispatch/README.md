@@ -325,6 +325,7 @@ Tabs share account-change hints through `BroadcastChannel` and confirm the accou
 
 Settings shows the linked login and Connect GitHub, Reconnect GitHub or Disconnect GitHub as the account state requires.
 Connect and Reconnect submit an ordinary form to `/auth/github/start` at the page's current origin.
+Dispatch answers with a page that goes on to GitHub and not with a redirect, which the page policy's `form-action 'self'` would refuse.
 A browser without `principal_key` receives the verified sign-in link, `/auth/start?next=%2Fsettings`.
 Disconnect uses the keyed `DELETE /api/v2/me/github-account` path.
 It ends only that principal's connection, proofs and link flows in progress, and the server revokes that connection's access token alone at GitHub.

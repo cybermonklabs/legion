@@ -19,9 +19,9 @@ const (
 	pageTransportSecurity = "max-age=31536000; includeSubDomains"
 	maxPageScripts        = 64
 
-	serviceWorkerPath       = "/sw.js"
-	serviceWorkerImportPath = "/push-label.js"
-	compileWebAssembly      = "'wasm-unsafe-eval'"
+	serviceWorkerPath  = "/sw.js"
+	pushLabelPath      = "/push-label.js"
+	compileWebAssembly = "'wasm-unsafe-eval'"
 )
 
 var conversationPagePath = regexp.MustCompile(`^/issues/[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*/conversation$`)
@@ -67,7 +67,7 @@ func contentPolicy(host, scripts string) string {
 	if scripts != "" {
 		scripts += " "
 	}
-	return "default-src 'self'; script-src " + scripts + assets +
+	return "default-src 'self'; script-src " + scripts + assets + " " + servedFile(host, pushLabelPath) +
 		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
 		"; worker-src " + assets + " " + servedFile(host, serviceWorkerPath) +
 		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri " + cspReportsRoute
@@ -89,7 +89,7 @@ func setWorkerPolicy(h http.Header, host, path string) {
 	case isReservedPath(path, assetRoots):
 		h.Set("Content-Security-Policy", contentPolicy(host, compileWebAssembly))
 	case path == serviceWorkerPath:
-		h.Set("Content-Security-Policy", contentPolicy(host, servedFile(host, serviceWorkerImportPath)))
+		h.Set("Content-Security-Policy", contentPolicy(host, ""))
 	}
 }
 

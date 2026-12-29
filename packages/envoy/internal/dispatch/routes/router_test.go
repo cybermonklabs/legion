@@ -1891,10 +1891,11 @@ func scriptSources(scripts ...string) string {
 }
 
 // policyAt is the policy of an answer of the server at host, as the spec writes it: scripts from
-// the sources scripts names and the build's assets, workers from those assets and the service
-// worker's file alone, no other origin for anything, and the report route named by report-uri alone.
+// the sources scripts names, the build's assets and push-label.js, which a page and the service
+// worker both load, workers from those assets and the service worker's file alone, no other origin
+// for anything, and the report route named by report-uri alone.
 func policyAt(host, scripts string) string {
-	return "default-src 'self'; script-src" + scripts + " " + host + "/assets/" +
+	return "default-src 'self'; script-src" + scripts + " " + host + "/assets/ " + host + "/push-label.js" +
 		"; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'" +
 		"; worker-src " + host + "/assets/ " + host + "/sw.js" +
 		"; object-src 'none'; base-uri 'none'; form-action 'self'; report-uri /api/csp-reports"
@@ -2082,7 +2083,7 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 		"a.example; script-src *", "a.example,b.example", "*.example", "'unsafe-inline'", "a.example/uploads", "",
 	} {
 		policy := served(host)
-		for name, want := range map[string]string{"script-src": "script-src 'self'", "worker-src": "worker-src 'self' 'self'"} {
+		for name, want := range map[string]string{"script-src": "script-src 'self' 'self'", "worker-src": "worker-src 'self' 'self'"} {
 			if got := policyDirective(policy, name); got != want {
 				t.Errorf("at %q the policy's %s is %q, want %q", host, name, got, want)
 			}
@@ -2092,8 +2093,8 @@ func TestAPolicyNamesTheAddressItsPageWasAskedAt(t *testing.T) {
 
 // A worker follows the policy of its own script and not that of its page, so every file it can
 // start from carries one: each of the build's assets, one that only the asset store still holds
-// too, lets WebAssembly compile, which colours Go, C++ and Markdown code, and the service worker's
-// file lets it import push-label.js, the one script it loads. No page's policy admits either.
+// too, lets WebAssembly compile, which colours Go, C++ and Markdown code and which no page's policy
+// allows, and the service worker's file lets it import push-label.js, the one script it loads.
 func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 	t.Parallel()
 	webDist := t.TempDir()
@@ -2114,7 +2115,7 @@ func TestTheFilesAWorkerStartsFromCarryThePolicy(t *testing.T) {
 		{"/assets/app.worker.js", "", asset},
 		{"/assets/app.worker.js", "br", asset},
 		{"/assets/previous-build.worker.js", "", asset},
-		{"/sw.js", "", policyAt(host, " "+host+"/push-label.js")},
+		{"/sw.js", "", policyAt(host, "")},
 	} {
 		request := httptest.NewRequest(http.MethodGet, "https://"+host+file.path, nil)
 		request.Header.Set("Accept-Encoding", file.encoding)
@@ -2155,12 +2156,12 @@ func TestThePagePolicyFollowsTheBuildItServes(t *testing.T) {
 	}
 
 	write(before)
-	if got, want := scriptSrc(), "script-src"+scriptSources(before)+" dispatch.test/assets/"; got != want {
+	if got, want := scriptSrc(), "script-src"+scriptSources(before)+" dispatch.test/assets/ dispatch.test/push-label.js"; got != want {
 		t.Fatalf("the first build's page: script-src %q, want %q", got, want)
 	}
 	write(after)
 	got := scriptSrc()
-	if want := "script-src" + scriptSources(after) + " dispatch.test/assets/"; got != want {
+	if want := "script-src" + scriptSources(after) + " dispatch.test/assets/ dispatch.test/push-label.js"; got != want {
 		t.Errorf("the rewritten page: script-src %q, want %q", got, want)
 	}
 	if strings.Contains(got, scriptSources(before)) {

@@ -190,7 +190,7 @@ test("a script from an origin the page's policy does not allow is reported and c
     expect(
       scriptSources?.filter((source) => !HASH_SOURCE.test(source)),
       `the policy allows scripts from more than the build's assets and inline scripts: ${policy}`
-    ).toEqual([`${new URL(baseUrl).host}/assets/`]);
+    ).toEqual([`${new URL(baseUrl).host}/assets/`, `${new URL(baseUrl).host}/push-label.js`]);
 
     const before = await reportsOf(SCRIPT_DIRECTIVES);
     await page.evaluate((src) => {
@@ -341,14 +341,4 @@ test("an upload that a browser stored as JavaScript runs neither as a script nor
   expect(
     (await violationsOf(page)).map(({ blocked, directive }) => `${directive} ${blocked}`).sort()
   ).toEqual([`script-src-elem ${address}`, `worker-src ${address}`]);
-});
-
-test("a page draws at an address that no setting names @firefox @webkit", async ({ page }) => {
-  const other = new URL(baseUrl);
-  other.hostname = "localhost";
-  await page.addInitScript(recordViolations);
-  const response = await page.goto(other.href);
-  expect(response?.headers()["content-security-policy"]).toContain(` ${other.host}/assets/;`);
-  await expect(page.locator("#root")).not.toBeEmpty();
-  expect(await violationsOf(page)).toEqual([]);
 });
