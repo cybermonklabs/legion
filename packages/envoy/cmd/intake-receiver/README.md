@@ -42,6 +42,7 @@ The public listener accepts HTTP/1.1 and cleartext HTTP/2 (h2c, with prior knowl
 
 - `POST /webhook/github`: raw HMAC-SHA256 verification, then durable storage; at most 25 MiB and seven seconds.
 - `POST /webhook/slack`: Slack v0 verification with a timestamp within five minutes, then durable storage; at most 1 MiB and two seconds.
+- A verified Slack `url_verification` request returns its JSON challenge and stores nothing. The answer histogram counts it, but the delivery counter does not call it stored.
 - A delivery whose stored message, its header block and its content together, would take more than 1 MiB (1,048,576 bytes), the delivery stream's largest message, gets 503 `store_error` before any object is put.
 
 Before startup, use [`envoy-infra topology apply`](../../infra/README.md#envoy-infra-topology)
@@ -90,6 +91,11 @@ All logs are JSON through `slog`, including dependency logs bridged from the sta
 Each refusal that the receiver counts writes `intake refused` with `sender_id`, `route`, `hook`, `reason` and `time`.
 Before its signature checks, a GitHub refusal's `sender_id` holds at most the first 128 bytes of `X-GitHub-Delivery`.
 Each stored or duplicate GitHub delivery writes `intake stored` with `sender_id`, `outcome`, `time`, `X-GitHub-Hook-ID`, `X-GitHub-Hook-Installation-Target-Type` and `X-GitHub-Hook-Installation-Target-ID` exactly as received.
+The metric/stored-delivery hook label is the bare `X-GitHub-Hook-ID`, never an App id or a target-type prefix.
+An unverified request uses only `unverified`, not its supplied hook headers.
+An HTTP/1 answer net/http writes before either route runs (`headers_too_large` or `malformed`) counts with the hook `unverified` under the route its connection's first request line names, where the receiver read that line whole.
+It counts under `none` for any other path, and for every later request on a kept-alive connection: the receiver reads no later request line, because the bytes read after an answer can begin anywhere in a request net/http has already buffered.
+Go's native HTTP/2 400 and 431 run before the receiver handler and do not enter these application records.
 For a Cloud Run deployment, read `run.googleapis.com/requests` and `run.googleapis.com/request_count` on the deployed revision and by response code.
 Before traffic, match each answered refusal to the request log of the component that answers. A frontend refusal does not increment the container count. Check the independent 401 in the platform records and the application counter.
 For missing-ID Slack objects and signed invalid or non-object JSON, refusal logs use the raw body's receipt token in `sender_id`.

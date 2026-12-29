@@ -28,6 +28,19 @@ revision:
 | `abandoned` | the retired candidates whose create may still have been in flight when Step 0 or a retry retired them, each with the time until which its client still waits for it: the retirement and the operation's `create_within`, no longer than the retirer's own `Config.CreateBound` |
 | `restore` | a rollback in progress |
 
+## The protocol (`Names`)
+
+- **Step 0, first in every call:** an open operation is settled. A published replace of the key's
+  fixed name whose delete the server has not confirmed (its candidate already the current) deletes
+  that fixed name first, before anything else, and only then closes; a delete that fails is the
+  call's error and keeps the replace open. Otherwise its candidate, if the server holds it, is
+  published (adopted). If not, once the operation is 2 s old (`Config.SettleAge`), the candidate is
+  retired and a fresh one is created at the saved start. A call that creates nothing (`Resolve`,
+  `Select` with no create, `Delete`, `Cleanup`) retires the candidate and closes the operation
+  instead, but closes a convert's replace of the fixed name only once that name is gone: with a
+  saved start it deletes the fixed name first, a failed delete being the call's error with the
+  replace kept open; with no saved start it leaves the replace open for a call that creates.
+
 ## The two modes
 
 Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exactly

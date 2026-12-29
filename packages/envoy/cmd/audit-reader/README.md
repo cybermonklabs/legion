@@ -133,11 +133,26 @@ Otherwise the reader subtracts taken and queued messages from that connection's 
 An empty status drain preserves the episode state; a drain of at least ten events is incomplete until a later nonempty, shorter drain ends active.
 Every undecided minute since the last successful sample receives a positive drop count when that bound rises.
 
+Before closing a minute, the reader accounts for each connection that was current during it, also one that delivered no event.
+For the connection that is still current, it sends a new PING after the minute's end and waits at most 2 seconds for the matching PONG, then reads the finite snapshot of queued events and the cumulative drop count.
+A PONG that came later, but that is there when the reader looks, may still count: the subscription stands, so the client has delivered or counted each message before it.
+Until the reader starts to retire the current connection, a replacement owes no coverage proof, but its available events and drops still contribute to accounting.
+A connection that the reader retires stops its subscription and has 2 seconds, from just before that stop, in which the reader has to see a matching PONG; it then accounts its queued events and drops.
+A later PONG proves nothing: after 10 seconds, the client removes a stopped subscription even if its events still wait unread, and it counts no drop for them.
+If the terminal proof fails, it closes local delivery and accounts the residual queue and final drops before disposing of the connection.
+
 A terminal flush that times out or loses its connection before that matching PONG fails, whoever closed the connection; the failure stands for each minute until the reader has accounted the connection's events and closed it, and retirement writes no disconnect gap.
 When the hub or the client closes the current connection before retirement starts, the reader writes its disconnect gap and still writes the heartbeat, with any gap part that starts before the minute's end written before the heartbeat.
 A live flush that finds such an independent close follows the same rule, and an earlier gap does not excuse a failed flush of the connection that is current at the minute's end.
 A replacement owes this proof from just before the reader stops the retired connection's subscription, also for a minute that ends before the replacement becomes the current connection.
 One that becomes current because the other connection closed on its own owes none for a minute that had ended by then: the gap line shows that loss, and accounting still discovers any backdated losses it delivered.
+
+If the fence fails, a zero-read or dropped-event heartbeat still reports its actual counts.
+Only a heartbeat that would claim positive, zero-drop coverage is withheld.
+The reader logs the affected minute, connection and failed fence on stderr and clears readiness.
+A terminal diagnostic names no minute that ended before its connection became current.
+Quiet traffic alone creates neither a disconnect nor a dropped event.
+Readiness returns after a subsequent whole reading minute has successful fence evidence, actual events and no drops.
 
 Both replicas can withhold the same minute, even when the hub is healthy.
 The stop alert can therefore mean that coverage is not established, rather than that a reader stopped.
