@@ -144,9 +144,7 @@ var positionQuery = `
 	left join lateral (
 		select e.created_at as uncursored
 		from event_delivery_published d
-		cross join lateral (
-			select e.* from event_delivery e where e.id = d.id offset 0
-		) e
+		join event_delivery e on e.id = d.id
 		where not exists (select from event_recipients_catch_up)
 		  and ` + personWords + `
 		  and d.published_at is not null and e.id <= $1
