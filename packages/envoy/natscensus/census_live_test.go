@@ -69,6 +69,7 @@ type member struct {
 	port, routePort int
 	config          string
 	srv             *server.Server
+	stop            func()
 }
 
 func (m *member) url() string { return "nats://" + net.JoinHostPort(m.host, strconv.Itoa(m.port)) }
@@ -113,17 +114,9 @@ func (c *cluster) start(t *testing.T, m *member) {
 	opts, err := server.ProcessConfigFile(path)
 	require.NoError(t, err)
 	opts.NoSigs = true
-	srv, err := server.NewServer(opts)
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(untilGiveUp(t)), "%s did not start", m.name)
-	m.srv = srv
-	m.port = srv.Addr().(*net.TCPAddr).Port
-	m.routePort = srv.ClusterAddr().Port
+	m.srv, m.stop = testnats.StartOptions(t, opts)
+	m.port = m.srv.Addr().(*net.TCPAddr).Port
+	m.routePort = m.srv.ClusterAddr().Port
 }
 
 func listenAt(host string, port int) string {
@@ -133,26 +126,16 @@ func listenAt(host string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-func untilGiveUp(t *testing.T) time.Duration {
-	end, bounded := testwait.GiveUpAt(t)
-	if !bounded {
-		return time.Duration(1 << 62)
-	}
-	return time.Until(end)
-}
-
 func (c *cluster) stop(t *testing.T, m *member) {
 	t.Helper()
-	m.srv.Shutdown()
-	m.srv.WaitForShutdown()
+	m.stop()
 	m.srv = nil
 	c.awaitMesh(t)
 }
 
 func (c *cluster) restart(t *testing.T, m *member, config string) {
 	t.Helper()
-	m.srv.Shutdown()
-	m.srv.WaitForShutdown()
+	m.stop()
 	if config != "" {
 		m.config = config
 	}
@@ -873,19 +856,12 @@ func forge(t *testing.T, c *censusCluster, subject, asked string, from *member, 
 func TestNoDeclaredServerRefuses(t *testing.T) {
 	t.Parallel()
 	lone := &member{name: "lone", host: testport.LoopbackIP().String()}
-	srv, err := server.NewServer(&server.Options{Host: lone.host, Port: server.RANDOM_PORT, NoLog: true, NoSigs: true})
-	require.NoError(t, err)
-	go srv.Start()
-	t.Cleanup(func() {
-		srv.Shutdown()
-		srv.WaitForShutdown()
-	})
-	require.True(t, srv.ReadyForConnections(untilGiveUp(t)), "%s did not start", lone.name)
-	lone.srv, lone.port = srv, srv.Addr().(*net.TCPAddr).Port
+	lone.srv, _ = testnats.StartOptions(t, &server.Options{Host: lone.host, Port: server.RANDOM_PORT, NoLog: true, NoSigs: true})
+	lone.port = lone.srv.Addr().(*net.TCPAddr).Port
 	reader := connect(t, lone, nats.Name("reader"))
 	watcher := connect(t, lone, nats.Name("watcher"))
 	seen := make(chan *nats.Msg, 16)
-	_, err = watcher.ChanSubscribe(">", seen)
+	_, err := watcher.ChanSubscribe(">", seen)
 	require.NoError(t, err)
 	require.NoError(t, watcher.Flush())
 	census, err := natscensus.Read(testwait.Context(t), reader, natscensus.Options{Accounts: []string{alpha, beta}, Wait: wait})
