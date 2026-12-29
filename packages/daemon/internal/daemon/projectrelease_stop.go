@@ -127,7 +127,10 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 	if held.Locator != nil {
 		return w.bootStore.BindTaskProcess(ctx, launch, held.Generation)
 	}
-	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, w.bootStore.ClearUnstartedTaskProcess); settled || err != nil {
+	clearLaunch := func(ctx context.Context, _ claim.Token, generation uint64) error {
+		return w.bootStore.ClearUnstartedTaskProcess(ctx, launch, generation)
+	}
+	if settled, err := machine.SettleCutStart(ctx, launch.ProcessGeneration, clearLaunch); settled || err != nil {
 		return err
 	}
 	if !held.UnfinishedLaunch() && held.State != supervise.StateFailed {
