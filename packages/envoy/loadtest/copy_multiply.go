@@ -43,29 +43,29 @@ const copyProgressDDL = `create table if not exists public.loadtest_copy_progres
 )`
 
 const (
-	copyStepCensus     = "census"
-	copyStepScrub      = "scrub"
-	copyStepMaps       = "maps"
-	copyStepShift      = "shift"
-	copyStepTitleCheck = "title-check"
-	copyStepDropIndex  = "dropindex"
-	copyStepTexts      = "texts"
-	copyStepPause      = "pause triggers"
-	copyStepResume     = "resume triggers"
-	copyStepReplicate  = "replicate"
-	copyStepBulk       = "bulk"
-	copyStepRooms      = "rooms"
-	copyStepRoomShard  = "rooms shard"
-	copyStepBuildIndex = "buildindex"
-	copyStepNumbers    = "numbers"
-	copyStepRebuild    = "rebuild"
-	copyStepChecks     = "checks"
-	copyStepSearch     = "search-items"
-	copyStepCoverage   = "coverage"
-	copyStepOwed       = "owed"
-	copyStepSeed       = "seed"
-	copyStepTrees      = "trees"
-	copyStepVacuum     = "vacuum"
+	copyStepCensus      = "census"
+	copyStepScrub       = "scrub"
+	copyStepMaps        = "maps"
+	copyStepShift       = "shift"
+	copyStepTitleCheck  = "title-check"
+	copyStepDropIndex   = "dropindex"
+	copyStepTexts       = "texts"
+	copyStepPause       = "pause triggers"
+	copyStepResume      = "resume triggers"
+	copyStepReplicate   = "replicate"
+	copyStepBulk        = "bulk"
+	copyStepRooms       = "rooms"
+	copyStepRoomShard   = "rooms shard"
+	copyStepBuildIndex  = "buildindex"
+	copyStepNumbers     = "numbers"
+	copyStepRebuild     = "rebuild"
+	copyStepConstraints = "constraints"
+	copyStepSearch      = "search-items"
+	copyStepCoverage    = "coverage"
+	copyStepOwed        = "owed"
+	copyStepSeed        = "seed"
+	copyStepTrees       = "trees"
+	copyStepVacuum      = "vacuum"
 )
 
 var errCopyStopped = errors.New("copy stopped by StopAfterSteps")
@@ -787,7 +787,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 	if err := mp.rebuild(ctx); err != nil {
 		return err
 	}
-	if err := mp.restoreChecks(ctx); err != nil {
+	if err := mp.restoreConstraints(ctx); err != nil {
 		return err
 	}
 	if err := mp.writeTrees(ctx, logger); err != nil {
@@ -880,7 +880,7 @@ func (mp *copyMultiplier) maps(ctx context.Context, tables []string) error {
 				return fmt.Errorf("copy maps (%s): %w", firstLine(stmt), err)
 			}
 		}
-		if err := dropUnvalidatedChecks(ctx, tx); err != nil {
+		if err := setConstraintsAside(ctx, tx); err != nil {
 			return err
 		}
 		for _, table := range tables {

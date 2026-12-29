@@ -588,10 +588,12 @@ func TestTheCopyWritesTheSearchItemsTheServersFillWrites(t *testing.T) {
 	requireServersSearchItems(t, ctx, database, searchItemRows(t, ctx, database.Pool))
 }
 
-// TestCopyMultipliesARowThatAnUnvalidatedCheckRefuses: production adds some checks NOT VALID over rows
+// TestCopyMultipliesRowsThatAConstraintWouldRefuse: production adds some checks NOT VALID over rows
 // that break them, and Postgres refuses each later update of such a row and each insert of its
-// replicas. The copy shifts and multiplies the row, and ends with the check as the clone held it.
-func TestCopyMultipliesARowThatAnUnvalidatedCheckRefuses(t *testing.T) {
+// replicas. And a comment may answer one that another connection writes: here each comment of a pair
+// names the other, 500 rows away, in shards of one block. The copy shifts and multiplies the rows,
+// and ends with every check and foreign key as the clone held it.
+func TestCopyMultipliesRowsThatAConstraintWouldRefuse(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -603,9 +605,17 @@ func TestCopyMultipliesARowThatAnUnvalidatedCheckRefuses(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `alter table comments add constraint loadtest_refuses check (body not like '%before the check') not valid`); err != nil {
 		t.Fatal(err)
 	}
+	const pairs = 500
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body, reply_to, answers)
+		select md5('pair ' || n)::uuid, 'RES-1', '{"kind":"user","id":"alice"}', 'Item ' || n || ' of a pair.',
+			case when n >= $1 then md5('pair ' || n - $1)::uuid end, case when n < $1 then md5('pair ' || n + $1)::uuid end
+		from generate_series(0, 2 * $1::integer - 1) n order by n`, pairs); err != nil {
+		t.Fatalf("write the comments that name each other: %v", err)
+	}
 	checks := func() (found string) {
-		if err := database.Pool.QueryRow(ctx, `select string_agg(conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid), e'\n' order by conrelid::regclass::text, conname)
-			from pg_constraint where contype = 'c' and connamespace = 'public'::regnamespace and conrelid <> coalesce(to_regclass('public.loadtest_copy_progress'), 0)`).Scan(&found); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select string_agg(conrelid::regclass || ' ' || conname || ' ' || pg_get_constraintdef(oid) || ' ' || convalidated, e'\n' order by conrelid::regclass::text, conname)
+			from pg_constraint where contype in ('c', 'f') and connamespace = 'public'::regnamespace and conrelid <> coalesce(to_regclass('public.loadtest_copy_progress'), 0)`).Scan(&found); err != nil {
 			t.Fatal(err)
 		}
 		return found
@@ -615,16 +625,20 @@ func TestCopyMultipliesARowThatAnUnvalidatedCheckRefuses(t *testing.T) {
 		t.Fatalf("the source holds no unvalidated check:\n%s", before)
 	}
 	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{
-		CopyID: "unvalidated", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(),
+		CopyID: "refused", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC(), RowShardBlocks: 1,
 	}); err != nil {
 		t.Fatalf("copyDatabase: %v", err)
 	}
 	if after := checks(); after != before {
-		t.Errorf("the copy holds the checks\n%s\nwant\n%s", after, before)
+		t.Errorf("the copy holds the constraints\n%s\nwant\n%s", after, before)
 	}
 	var rows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from comments where body = $1`, refused).Scan(&rows); err != nil || rows != copyTestMultiple {
 		t.Errorf("the copy holds the refused row %d times, %v, want %d", rows, err, copyTestMultiple)
+	}
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comments c join comments o on o.id = coalesce(c.reply_to, c.answers) and coalesce(o.reply_to, o.answers) = c.id and o.issue_key = c.issue_key
+		where c.body like '% of a pair.'`).Scan(&rows); err != nil || rows != copyTestMultiple*2*pairs {
+		t.Errorf("%d comments of the copy name the one that names them, on their own issue, %v, want %d", rows, err, copyTestMultiple*2*pairs)
 	}
 }
 
