@@ -18,22 +18,23 @@ import (
 )
 
 const (
-	pickStatus   = "status"
-	pickAssignee = "assignee"
-	pickLabel    = "label"
-	pickWhen     = "when"
-	pickSpan     = "span"
-	pickGroup    = "group"
-	pickShape    = "shape"
-	pickItems    = "items"
-	pickAgent    = "agent"
-	priorityAsk  = "priority:"
-	listedMax    = 50
-	childrenRead = 250
-	everSince    = "1970-01-01T00:00:00Z"
-	countColumn  = "issues"
-	asksColumn   = "asks"
-	monthsBack   = 12
+	pickStatus    = "status"
+	pickAssignee  = "assignee"
+	pickLabel     = "label"
+	pickWhen      = "when"
+	pickSpan      = "span"
+	pickGroup     = "group"
+	pickShape     = "shape"
+	pickItems     = "items"
+	pickAgent     = "agent"
+	pickWaitingOn = "waiting_on"
+	priorityAsk   = "priority:"
+	listedMax     = 50
+	childrenRead  = 250
+	everSince     = "1970-01-01T00:00:00Z"
+	countColumn   = "issues"
+	asksColumn    = "asks"
+	monthsBack    = 12
 )
 
 const (
@@ -146,6 +147,9 @@ func (a *answer) listingQuestions(rows []map[string]any, asks bool) map[string]a
 	if asks {
 		questions[pickStatus] = choice(map[string]string{"any": "every ask, answered or not", "open": "only open asks", "answered": "only answered or closed asks"},
 			"Which asks does `request` ask about?")
+		if waiters := a.askWaiters(rows); len(waiters) > 1 {
+			questions[pickWaitingOn] = choice(waiters, "Which one person does `request` limit the asks to, by the person each ask waits on? `you` in the state is the person who asks, so mine, my asks and waiting on me mean that person. Choose any when it names none, or when it groups by that person.")
+		}
 		return questions
 	}
 	states := map[string]string{"any": "every issue, the closed ones included", "open": "only open issues, of any status but done", "done": "only closed or done issues"}
@@ -283,6 +287,13 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			filter(going.Transform{Op: going.TransformFilter, Field: "state", In: []going.Operand{"answered", "resolved"}}, "answered")
 			filter(going.Transform{Op: going.TransformFilter, Field: "resolution.kind", IsNot: new(going.Operand("retracted"))}, "")
 			l.countable = false
+		}
+		switch person := found.pick(pickWaitingOn); person {
+		case "", "any":
+		default:
+			filter(going.Transform{Op: going.TransformFilter, Field: "waiting_on_person", Is: new(going.Operand(person))}, "")
+			l.countable = false
+			noun += " that wait on " + person
 		}
 	} else {
 		switch status := found.pick(pickStatus); status {
@@ -514,6 +525,19 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
 	return nil
+}
+
+func (a *answer) askWaiters(rows []map[string]any) map[string]string {
+	waiters := map[string]string{"any": "no limit by the person an ask waits on"}
+	for _, row := range rows {
+		if person, isText := row["waiting_on_person"].(string); isText && person != "" {
+			waiters[person] = "only asks that wait on " + person
+		}
+	}
+	if a.me != "" {
+		waiters[a.me] = "only asks that wait on " + a.person() + ", the person who asks"
+	}
+	return waiters
 }
 
 const sessionRoute = "session:"
