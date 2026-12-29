@@ -1,37 +1,42 @@
 import { describe, expect, test } from "bun:test";
+import type { HeartbeatMail, SessionList, SessionListResult } from "@legion/contracts/envoy-native";
 import {
   change,
   endSent,
   type Follows,
   firstPage,
   gapSaved,
-  heartbeat,
-  type ListAnswer,
   type ListCall,
   newFollows,
   nextList,
   reconnect,
   retryList,
-  type StoredList,
   saveNews,
   signIn,
   startList,
   type TopicChange,
-  takeAnswer,
+  heartbeat as takeHeartbeat,
+  takeAnswer as takeListAnswer,
   wholeList,
 } from "../native/follows";
 
 const follow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "follow" });
 const unfollow = (id: string, topic = id): TopicChange => ({ id, topic, kind: "unfollow" });
-const list = (seq = 10, topics: readonly string[] = [], log_id = "l1"): StoredList => ({
+type ListAnswer = SessionListResult | "list_too_large";
+const list = (seq = 10, topics: readonly string[] = [], log_id = "l1"): SessionList => ({
   log_id,
   list_seq: BigInt(seq),
   list_id: `list-${seq}`,
   topics,
   leaves_out: [],
-  taken_off: [],
+  taken_off: new Map(),
 });
-const stored = (value = list()): ListAnswer => ({ status: "stored", list: value, refused: [] });
+const stored = (value = list()): ListAnswer => ({
+  status: "stored",
+  list: value,
+  refused: [],
+  added: [],
+});
 function send(state: Follows, now = 0): { state: Follows; call: ListCall } {
   const sent = startList(state, now);
   if (sent === undefined) throw new Error("no list is due");
@@ -39,7 +44,7 @@ function send(state: Follows, now = 0): { state: Follows; call: ListCall } {
 }
 function answer(state: Follows, word: ListAnswer, now = 0): Follows {
   const sent = send(state, now);
-  return takeAnswer(sent.state, sent.call, word);
+  return takeListAnswer(sent.state, sent.call, word, now, () => 0);
 }
 function saved(state: Follows): Follows {
   const pending = state.news[0];
@@ -48,6 +53,28 @@ function saved(state: Follows): Follows {
 }
 function signed(changes: readonly TopicChange[] = [], isNew = false): Follows {
   return saved(answer(newFollows({ changes, isNew }), stored()));
+}
+
+function takeAnswer(state: Follows, call: ListCall, word: ListAnswer): Follows {
+  return takeListAnswer(state, call, word, 0, () => 0);
+}
+
+type KnownMail = Extract<HeartbeatMail, { readonly state: "known" }>;
+function heartbeat(
+  state: Follows,
+  fence: number,
+  word: Pick<KnownMail, "log_id" | "list_seq"> & Partial<KnownMail>
+): Follows {
+  return takeHeartbeat(state, fence, {
+    state: "known",
+    mailbox_id: "m1",
+    newest: new Map(),
+    taken_off: new Map(),
+    gaps: false,
+    given_again: false,
+    replaces_wanted: false,
+    ...word,
+  });
 }
 
 describe("sign-in and recovery", () => {
@@ -165,12 +192,11 @@ describe("sign-in and recovery", () => {
     const fence = state.listAnswers;
     state = change(state, [follow("a")]);
     state = saved(answer(state, stored(list(20, ["a"]))));
-    expect(heartbeat(state, fence, { log_id: "l1", list_seq: null, taken_off: [] })).toBe(state);
-    expect(heartbeat(state, fence, { log_id: "l1", list_seq: 2n, taken_off: [] })).toBe(state);
+    expect(heartbeat(state, fence, { log_id: "l1", list_seq: null })).toBe(state);
+    expect(heartbeat(state, fence, { log_id: "l1", list_seq: 2n })).toBe(state);
     const current = heartbeat(state, state.listAnswers, {
       log_id: "l1",
       list_seq: 2n,
-      taken_off: [],
     });
     expect(current.firstList?.list_seq).toBe(10n);
     expect(nextList(current, 0)?.base).toEqual({ log_id: "l1", list_seq: 20n });
@@ -180,7 +206,6 @@ describe("sign-in and recovery", () => {
     state = heartbeat(state, state.listAnswers, {
       log_id: "l1",
       list_seq: 10n,
-      taken_off: [],
       replaces_wanted: true,
     });
     expect(nextList(state, 0)).toMatchObject({ start: true, add: [] });
@@ -189,7 +214,6 @@ describe("sign-in and recovery", () => {
       heartbeat(state, state.listAnswers - 1, {
         log_id: "l1",
         list_seq: 10n,
-        taken_off: [],
         replaces_wanted: true,
       })
     ).toBe(state);
@@ -238,7 +262,8 @@ describe("a wish and its own answer", () => {
       status: "stored",
       list: list(11, ["B"]),
       refused: [],
-      later: { topics: ["A"], until: 30000 },
+      added: [],
+      later: { topics: ["A"], retry_after_ms: 30000 },
     });
     expect(state.news[0]?.news.answered).toEqual(["b"]);
     expect(Object.hasOwn(state.news[0]?.news ?? {}, "later")).toBe(false);
@@ -259,7 +284,8 @@ describe("a wish and its own answer", () => {
       status: "stored",
       list: list(11, ["B"]),
       refused: [],
-      later: { topics: ["A"], until: 30000 },
+      added: [],
+      later: { topics: ["A"], retry_after_ms: 30000 },
     });
     expect(state.firstList).toEqual({ log_id: "l1", list_seq: 11n });
     expect(state.changes.get("A")?.id).toBe("a");
@@ -275,7 +301,8 @@ describe("a wish and its own answer", () => {
         status: "stored",
         list: list(11),
         refused: [],
-        later: { topics: ["X"], until: 30000 },
+        added: [],
+        later: { topics: ["X"], retry_after_ms: 30000 },
       })
     );
     expect(nextList(state, 0)?.remove).toEqual(["X"]);
@@ -290,13 +317,13 @@ describe("service words and size", () => {
       follow("b", "B"),
       follow("c", "C"),
     ]);
-    state = answer(state, { status: "list_too_large" });
+    state = answer(state, "list_too_large");
     expect(nextList(state, 0)).toMatchObject({ add: [], remove: ["old"] });
     state = saved(answer(state, stored(list(11))));
     expect(nextList(state, 0)?.add).toEqual(["A"]);
     state = saved(answer(state, stored(list(12, ["A"]))));
     expect(nextList(state, 0)?.add).toEqual(["B"]);
-    state = answer(state, { status: "list_too_large" });
+    state = answer(state, "list_too_large");
     expect(state.news[0]?.news.refused).toEqual([{ topic: "B", reason: "list_too_large" }]);
     expect(state.news[0]?.news.answered).toEqual(["b"]);
     state = saved(state);
@@ -314,6 +341,7 @@ describe("service words and size", () => {
       status: "stored",
       list: value,
       refused: [{ topic: "B", reason: "list_full", instead: "other" }],
+      added: [],
     });
     expect(state.news[0]?.news).toMatchObject({
       answered: ["a", "b"],
@@ -327,10 +355,10 @@ describe("service words and size", () => {
     const word = {
       log_id: "l1",
       list_seq: 10n,
-      taken_off: [{ topic: "A", reason: "future_reason" }],
+      taken_off: new Map([["future_reason", ["A"]]]),
     };
     state = heartbeat(state, state.listAnswers, word);
-    expect(state.news[0]?.news.takenOff).toEqual(word.taken_off);
+    expect(state.news[0]?.news.takenOff).toEqual([{ topic: "A", reason: "future_reason" }]);
     expect(state.saved.size).toBe(0);
     state = heartbeat(state, state.listAnswers, word);
     expect(state.news).toHaveLength(1);
@@ -346,7 +374,6 @@ describe("service words and size", () => {
     state = heartbeat(state, state.listAnswers, {
       log_id: "l2",
       list_seq: null,
-      taken_off: [],
       replaces_wanted: true,
     });
     expect(nextList(state, 0)).toBeUndefined();
@@ -358,7 +385,7 @@ test("FO12: an unsaved taken-off notice holds back no unrelated change", () => {
   state = heartbeat(state, state.listAnswers, {
     log_id: "l1",
     list_seq: 10n,
-    taken_off: [{ topic: "A", reason: "closed" }],
+    taken_off: new Map([["closed", ["A"]]]),
   });
   state = change(state, [follow("b", "B")]);
   expect(nextList(state, 0)?.add).toEqual(["B"]);
@@ -369,7 +396,6 @@ test("FO9: a nameless heartbeat cannot abandon the sign-in already under way", (
   const state = heartbeat(first.state, first.state.listAnswers, {
     log_id: "l1",
     list_seq: null,
-    taken_off: [],
   });
   expect(takeAnswer(state, first.call, stored()).isNew).toBe(false);
 });
@@ -414,7 +440,6 @@ test("FO9: an ordinary change's answer does not settle a sign-in requested while
   let state = heartbeat(pending.state, pending.state.listAnswers, {
     log_id: "l1",
     list_seq: 10n,
-    taken_off: [],
     replaces_wanted: true,
   });
   state = saved(takeAnswer(state, pending.call, stored(list(11, ["a"]))));
@@ -434,12 +459,14 @@ test("FO11: the refusal of a repeated request reaches the host only once", () =>
       status: "stored",
       list: list(11),
       refused: [{ topic: "a", reason: "unknown_reason" }],
+      added: [],
     })
   );
   state = takeAnswer(state, second.call, {
     status: "stored",
     list: list(11),
     refused: [{ topic: "a", reason: "unknown_reason" }],
+    added: [],
   });
   expect(state.news).toEqual([]);
 });
@@ -450,6 +477,7 @@ test("FO11: a refused follow is replayed after a crash before saving and never a
     status: "stored",
     list: list(11),
     refused: [{ topic: "A", reason: "future_refusal", instead: "B" }],
+    added: [],
   });
   expect(state.news[0]?.news.refused).toEqual([
     { topic: "A", reason: "future_refusal", instead: "B" },
@@ -480,8 +508,8 @@ test("FO5: a second whole-list request starts a new first-page decision", () => 
 test("FO7: a repeated single-follow size refusal is reported only once", () => {
   const first = send(signed([follow("a")]));
   const second = send(retryList(first.state));
-  let state = saved(takeAnswer(second.state, first.call, { status: "list_too_large" }));
-  state = takeAnswer(state, second.call, { status: "list_too_large" });
+  let state = saved(takeAnswer(second.state, first.call, "list_too_large"));
+  state = takeAnswer(state, second.call, "list_too_large");
   expect(state.news).toEqual([]);
 });
 
@@ -516,7 +544,6 @@ test("rule 13: a lower heartbeat recovers a followed topic lost from both stores
   state = heartbeat(state, state.listAnswers, {
     log_id: "l1",
     list_seq: 9n,
-    taken_off: [],
   });
   expect(state.base?.list_seq).toBe(10n);
   expect(state.firstList?.list_seq).toBe(10n);
@@ -539,7 +566,6 @@ test("rule 13: a lower heartbeat checks the own list number with only unanswered
   state = heartbeat(state, state.listAnswers, {
     log_id: "l1",
     list_seq: 7n,
-    taken_off: [],
   });
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 10n },
@@ -591,7 +617,7 @@ test("rule 14: no late list answer counts after the end has gone out", () => {
     stored(list(20, ["a"])),
     { status: "changed", list: list(21, ["other"]) },
     { status: "no_list" },
-    { status: "list_too_large" },
+    "list_too_large",
   ];
   for (const answer of answers) {
     expect(takeAnswer(state, pending.call, answer)).toBe(state);
@@ -603,9 +629,8 @@ test("rule 13: a size refusal does not answer the lower-heartbeat list check", (
   let state = heartbeat(change(signed(), [follow("a")]), 1, {
     log_id: "l1",
     list_seq: 9n,
-    taken_off: [],
   });
-  state = saved(answer(state, { status: "list_too_large" }));
+  state = saved(answer(state, "list_too_large"));
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 10n },
     add: [],
@@ -621,7 +646,6 @@ test("rule 13: a higher heartbeat recovers a list missing from both stores", () 
   state = heartbeat(state, state.listAnswers, {
     log_id: "l1",
     list_seq: 20n,
-    taken_off: [],
   });
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 10n },
@@ -646,7 +670,6 @@ test("rule 13: a higher heartbeat adopts a standing list without losing another 
   state = heartbeat(state, state.listAnswers, {
     log_id: "l1",
     list_seq: 20n,
-    taken_off: [],
   });
   expect(nextList(state, 0)).toMatchObject({
     base: { log_id: "l1", list_seq: 10n },
@@ -667,7 +690,7 @@ test("rule 13: a higher heartbeat adopts a standing list without losing another 
 test("FO6: heartbeats during whole-list recovery neither restart it nor ask the host twice", () => {
   let state = answer(newFollows({ changes: [], isNew: false }), { status: "no_list" });
   const fence = state.listAnswers;
-  const during = { log_id: "l1", list_seq: 20n, taken_off: [], replaces_wanted: true };
+  const during = { log_id: "l1", list_seq: 20n, replaces_wanted: true };
   state = heartbeat(state, fence, during);
   expect(state.whole).toBe("wanted");
   expect(state.due).toBe("whole");
@@ -787,7 +810,7 @@ test("FO12: a topic that the service took off is not told again as changed elsew
   state = heartbeat(state, state.listAnswers, {
     log_id: "l1",
     list_seq: 10n,
-    taken_off: [{ topic: "T1", reason: "private_project" }],
+    taken_off: new Map([["private_project", ["T1"]]]),
   });
   const unsaved = answer(change(state, [follow("t3", "T3")]), stored(list(11, ["T2", "T3"])));
   expect(unsaved.news.flatMap((entry) => entry.news.takenOff)).toEqual([
@@ -959,11 +982,65 @@ test("rule 13: heartbeats cannot restart known-base recovery while its whole is 
   state = heartbeat(whole.state, whole.state.listAnswers, {
     log_id: "l1",
     list_seq: 20n,
-    taken_off: [],
     replaces_wanted: true,
   });
   expect(state.open).toBe(whole.call);
   expect(state.otherList).toBeUndefined();
   state = saved(takeAnswer(state, whole.call, stored(list(21, ["T"]))));
   expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("rule 13: a known-base whole changed in another log asks the host anew without adopting it", () => {
+  let state = answer(
+    newFollows({
+      changes: [follow("v", "V")],
+      isNew: false,
+      savedList: { at: { logId: "l1", listSeq: 10n }, topics: ["T", "U"] },
+    }),
+    { status: "no_list" }
+  );
+  const whole = send(state);
+  state = takeAnswer(whole.state, whole.call, { status: "changed", list: list(3, ["U"], "l2") });
+  expect(state.whole).toBe("wanted");
+  expect(state.base).toBeUndefined();
+  expect(state.list).toBeUndefined();
+  expect(state.news).toEqual([]);
+  expect(nextList(state, 0)).toBeUndefined();
+  state = wholeList(state, [follow("t", "T"), follow("u", "U")]);
+  expect(nextList(state, 0)).toMatchObject({ base: null, whole: true, add: ["T", "U", "V"] });
+  state = saved(answer(state, { status: "changed", list: list(4, ["remote"], "l2") }));
+  state = saved(answer(state, stored(list(5, ["remote"], "l2"))));
+  expect(nextList(state, 0)?.add).toEqual(["T", "U", "V"]);
+});
+
+test("RI1: new-rights sign-in repeats on changed without a host change until stored", () => {
+  let state = signIn(signed(), "rights");
+  state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+  expect(nextList(state, 0)).toMatchObject({
+    signIn: true,
+    start: false,
+    whole: false,
+    base: { log_id: "l1", list_seq: 20n },
+    add: [],
+    remove: [],
+  });
+  state = saved(answer(state, stored(list(21, ["remote"]))));
+  expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("FO9: a heartbeat-only list check ends at changed without a repeat", () => {
+  let state = heartbeat(signed(), 1, { log_id: "l1", list_seq: 20n });
+  state = saved(answer(state, { status: "changed", list: list(20, ["remote"]) }));
+  expect(nextList(state, 0)).toBeUndefined();
+});
+
+test("rule 7: a word about the session's last move reaches the host without any other news", () => {
+  const state = answer(signIn(signed(), "start"), {
+    status: "stored",
+    list: list(),
+    refused: [],
+    added: [],
+    path_change_saved: "move-7",
+  });
+  expect(state.news.map(({ news }) => news.pathChangeSaved)).toEqual(["move-7"]);
 });

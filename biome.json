@@ -152,8 +152,10 @@
         "packages/envoy-client/src/native/lease.ts",
         "packages/envoy-client/src/native/mailbox.ts",
         "packages/envoy-client/src/native/read-copy.ts",
+        "packages/envoy-client/src/native/read-session-copy.ts",
         "packages/envoy-client/src/native/role.ts",
         "packages/envoy-client/src/native/row.ts",
+        "packages/envoy-client/src/native/session.ts",
         "packages/envoy-client/src/native/standstill.ts",
         "packages/envoy-client/src/native/wait.ts"
       ],
@@ -193,8 +195,12 @@
                       "!@legion/contracts",
                       "!@legion/contracts/envoy-native",
                       "!./hand-over",
+                      "!./follows",
                       "!./host",
                       "!./lease",
+                      "!./mailbox",
+                      "!./read-copy",
+                      "!./read-session-copy",
                       "!./wait",
                       "!./row",
                       "!./standstill"

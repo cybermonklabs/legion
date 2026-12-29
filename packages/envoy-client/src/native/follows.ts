@@ -1,18 +1,18 @@
+import type {
+  HeartbeatMail,
+  SessionList,
+  SessionListBase,
+  SessionListChange,
+  SessionListResult,
+  SessionTopicGap,
+  SessionTopicRefusal,
+} from "@legion/contracts/envoy-native";
+import { pause } from "./wait";
+
 export interface TopicChange {
   readonly id: string;
   readonly topic: string;
   readonly kind: "follow" | "unfollow";
-}
-
-export interface LeftOut {
-  readonly topic: string;
-  readonly what: readonly string[];
-}
-
-export interface TopicRefusal {
-  readonly topic: string;
-  readonly reason: string;
-  readonly instead?: string;
 }
 
 export interface TakenOff {
@@ -29,10 +29,10 @@ export interface SessionNews {
   readonly answered: readonly string[];
   readonly list?: {
     readonly topics: readonly string[];
-    readonly leavesOut: readonly LeftOut[];
+    readonly leavesOut: readonly SessionTopicGap[];
     readonly at: ListAt;
   };
-  readonly refused: readonly TopicRefusal[];
+  readonly refused: readonly SessionTopicRefusal[];
   readonly takenOff: readonly TakenOff[];
   readonly takenOn: readonly {
     readonly topic: string;
@@ -51,46 +51,18 @@ export interface SessionMailOptions {
   readonly isNew: boolean;
 }
 
-export interface StoredList {
-  readonly log_id: string;
-  readonly list_seq: bigint;
-  readonly list_id: string;
-  readonly topics: readonly string[];
-  readonly leaves_out: readonly LeftOut[];
-  readonly taken_off: readonly TakenOff[];
-}
-
 export interface PendingChange extends TopicChange {
   readonly until?: number;
   readonly before: readonly { readonly id: string; readonly kind: TopicChange["kind"] }[];
 }
 
-export interface ListCall {
+export interface ListCall extends Omit<SessionListChange, "request_id"> {
   readonly call: number;
   readonly version: number;
   readonly signIn: boolean;
-  readonly start: boolean;
-  readonly whole: boolean;
-  readonly base: { readonly log_id: string; readonly list_seq: bigint } | null;
   readonly topics: readonly string[];
-  readonly new_session: boolean;
-  readonly add: readonly string[];
-  readonly remove: readonly string[];
-  readonly saved: readonly string[];
   readonly changes: readonly PendingChange[];
 }
-
-export type ListAnswer =
-  | {
-      readonly status: "stored";
-      readonly list: StoredList;
-      readonly refused: readonly TopicRefusal[];
-      readonly added?: readonly string[];
-      readonly later?: { readonly topics: readonly string[]; readonly until: number };
-    }
-  | { readonly status: "changed"; readonly list: StoredList }
-  | { readonly status: "no_list" }
-  | { readonly status: "list_too_large" };
 
 interface NewsEntry {
   readonly id: number;
@@ -98,8 +70,8 @@ interface NewsEntry {
 }
 
 export interface Follows {
-  readonly base?: { readonly log_id: string; readonly list_seq: bigint; readonly list_id?: string };
-  readonly firstList?: { readonly log_id: string; readonly list_seq: bigint };
+  readonly base?: SessionListBase & { readonly list_id?: string };
+  readonly firstList?: SessionListBase;
   readonly due?: "start" | "whole" | "rights";
   readonly changes: ReadonlyMap<string, PendingChange>;
   readonly saved: ReadonlySet<string>;
@@ -112,7 +84,7 @@ export interface Follows {
   readonly otherList?: { readonly list_seq: bigint; readonly after: number };
   readonly news: readonly NewsEntry[];
   readonly newsCount: number;
-  readonly list?: StoredList;
+  readonly list?: SessionList;
   readonly savedList?: SessionMailOptions["savedList"];
   readonly whole:
     | "none"
@@ -255,21 +227,27 @@ export function startList(
     : { state: { ...state, calls: call.call, open: call }, call };
 }
 
-export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): Follows {
+export function takeAnswer(
+  state: Follows,
+  call: ListCall,
+  answer: SessionListResult | "list_too_large",
+  now: number,
+  random: () => number
+): Follows {
+  if (answer !== "list_too_large" && answer.status === "ended") return state;
   if (state.endIsOut || call.version !== state.version || call.call <= state.answeredCall)
     return state;
   const { open, otherList, ...rest } = state;
   let next: Follows = {
     ...rest,
     ...(open !== undefined && open.call > call.call ? { open } : {}),
-    ...(otherList !== undefined &&
-    (answer.status === "list_too_large" || call.call <= otherList.after)
+    ...(otherList !== undefined && (answer === "list_too_large" || call.call <= otherList.after)
       ? { otherList }
       : {}),
     answeredCall: call.call,
     listAnswers: state.listAnswers + 1,
   };
-  if (answer.status === "no_list") {
+  if (answer !== "list_too_large" && answer.status === "no_list") {
     if (call.base !== null) {
       return {
         ...next,
@@ -283,7 +261,7 @@ export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): 
     const { base, ...withoutBase } = next;
     return { ...withoutBase, due: "whole", whole: "wanted" };
   }
-  if (answer.status === "list_too_large") {
+  if (answer === "list_too_large") {
     if (call.changes.length === 1 && call.changes[0]?.kind === "follow") {
       const word = call.changes[0];
       const current = state.changes.get(word.topic);
@@ -307,6 +285,10 @@ export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): 
   const { list } = answer;
   let firstList = state.firstList;
   const restored = call.whole && call.base !== null;
+  if (restored && answer.status === "changed" && list.log_id !== call.base?.log_id) {
+    const { base, firstList, list, ...withoutList } = next;
+    return { ...withoutList, due: "whole", whole: "wanted" };
+  }
   if (
     (answer.status === "stored" || restored) &&
     (firstList === undefined || firstList.log_id !== list.log_id)
@@ -334,7 +316,7 @@ export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): 
           at: { logId: list.log_id, listSeq: list.list_seq },
         },
       };
-  const takenOff = [...unseenTakenOff(next, list.taken_off)];
+  const takenOff = [...unseenTakenOff(next, topicRemovals(list.taken_off))];
   const takenOn: SessionNews["takenOn"][number][] = [];
   const before =
     [...state.news].reverse().find((entry) => entry.news.list !== undefined)?.news.list?.topics ??
@@ -398,7 +380,10 @@ export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): 
     if (answer.later?.topics.includes(word.topic)) {
       const current = changes.get(word.topic);
       if (current?.id === word.id)
-        changes.set(word.topic, { ...current, until: answer.later.until });
+        changes.set(word.topic, {
+          ...current,
+          until: pause(answer.later.retry_after_ms, now, random).until,
+        });
     } else {
       const current = state.changes.get(word.topic);
       for (const id of [...word.before.map((older) => older.id), word.id]) {
@@ -428,6 +413,9 @@ export function takeAnswer(state: Follows, call: ListCall, answer: ListAnswer): 
       takenOff,
       takenOn,
       ...listNews,
+      ...(answer.path_change_saved === undefined
+        ? {}
+        : { pathChangeSaved: answer.path_change_saved }),
     }
   );
 }
@@ -509,12 +497,7 @@ export function saveNews(state: Follows, id: number): Follows {
 export function heartbeat(
   state: Follows,
   listAnswers: number,
-  word: {
-    readonly log_id: string;
-    readonly list_seq: bigint | null;
-    readonly taken_off: readonly TakenOff[];
-    readonly replaces_wanted?: boolean;
-  }
+  word: Extract<HeartbeatMail, { readonly state: "known" }>
 ): Follows {
   if (state.endIsOut || listAnswers !== state.listAnswers) return state;
   let next = state;
@@ -532,7 +515,7 @@ export function heartbeat(
   return queueNews(next, {
     answered: [],
     refused: [],
-    takenOff: unseenTakenOff(next, word.taken_off),
+    takenOff: unseenTakenOff(next, topicRemovals(word.taken_off)),
     takenOn: [],
   });
 }
@@ -573,6 +556,7 @@ function queueNews(state: Follows, news: SessionNews): Follows {
     news.takenOff.length === 0 &&
     news.takenOn.length === 0 &&
     news.list === undefined &&
+    news.pathChangeSaved === undefined &&
     !news.followsGone &&
     !news.listAskIsOver
   )
@@ -591,7 +575,7 @@ function unseenTakenOff(state: Follows, words: readonly TakenOff[]): readonly Ta
   );
 }
 
-function sameList(a: StoredList | undefined, b: StoredList): boolean {
+function sameList(a: SessionList | undefined, b: SessionList): boolean {
   return (
     a !== undefined &&
     a.log_id === b.log_id &&
@@ -609,4 +593,10 @@ function sameList(a: StoredList | undefined, b: StoredList): boolean {
       );
     })
   );
+}
+
+function topicRemovals(words: ReadonlyMap<string, readonly string[]>): readonly TakenOff[] {
+  const removed: TakenOff[] = [];
+  for (const [reason, topics] of words) for (const topic of topics) removed.push({ topic, reason });
+  return removed;
 }

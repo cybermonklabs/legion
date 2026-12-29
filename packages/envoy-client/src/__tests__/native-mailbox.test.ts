@@ -1,23 +1,26 @@
 import { describe, expect, test } from "bun:test";
+import type {
+  SessionCopyId,
+  SessionMailCopy,
+  SessionMailGap,
+  SessionPlace,
+} from "@legion/contracts/envoy-native";
 import {
   acknowledge,
-  type Copy,
   complete,
+  newMailbox as createMailbox,
   cut,
   handled,
-  isNext,
   isSafe,
-  type LiveCopy,
   type Mailbox,
-  newMailbox,
   otherMailbox,
   place,
-  readWanted,
   reread,
-  type SessionGap,
   type Spot,
   saveGap,
-  takePage,
+  takePage as takeContractPage,
+  isNext as takeLive,
+  readWanted as wanted,
 } from "../native/mailbox";
 
 const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
@@ -25,11 +28,112 @@ const spot = (seq: number, log_seq = seq * 10, log_id = "l1"): Spot => ({
   log_seq: BigInt(log_seq),
   log_id,
 });
-const copy = (seq: number, id = `m${seq}`, log_id = "l1") => ({
+type Copy = SessionCopyId;
+type SessionGap = SessionMailGap;
+const copy = (seq: number, id = `m${seq}`, log_id = "l1"): Copy => ({
   ...spot(seq, seq * 10, log_id),
-  id,
+  session: "s",
+  message_id: id,
 });
 const gap: SessionGap = { kind: "lost", session: "s", mailbox_id: "m1", since: 10 };
+const newMailbox = () => createMailbox("s");
+const mail = (
+  copy: Copy,
+  kind = "message",
+  before = copy.seq - 1n,
+  list_seq = 9n
+): SessionMailCopy =>
+  ({
+    ...copy,
+    before,
+    list_seq,
+    first_at: 0,
+    publication_digest: "a".repeat(64),
+    publisher: "publisher",
+    mention_dedupe_keys: new Map(),
+    origin_subject: "notifications.topic",
+    origin_project: "project",
+    body: "{}",
+    ...(kind === "message" || kind === "too_large"
+      ? { kind }
+      : { kind: "newer_format", word: kind }),
+  }) as SessionMailCopy;
+interface LiveCopy extends Copy {
+  readonly own: boolean;
+  readonly mailbox_id: string;
+  readonly before: bigint;
+  readonly list_seq: bigint;
+  readonly kind: string;
+}
+function isNext(
+  state: Mailbox,
+  live: LiveCopy | { own: boolean; mailbox_id: string; seq: bigint; headers: "unreadable" },
+  gate: {
+    firstList: { log_id: string; list_seq: bigint } | undefined;
+    isFree: boolean;
+    isKnown: boolean;
+    hasWaiting: boolean;
+  }
+) {
+  const value =
+    "headers" in live
+      ? { mailbox_id: live.mailbox_id, copy: { seq: live.seq }, headers: live.headers }
+      : {
+          mailbox_id: live.mailbox_id,
+          copy:
+            live.kind === "gap"
+              ? { kind: "gap" as const, seq: live.seq }
+              : mail(live, live.kind, live.before, live.list_seq),
+        };
+  return takeLive(state, value, { ...gate, isOwn: live.own });
+}
+function takePage(
+  state: Mailbox,
+  after: { version: number; store?: string; after?: bigint; reach?: bigint; otherStore?: string },
+  page: {
+    mailbox_id: string;
+    through: SessionPlace | undefined;
+    copies: readonly Copy[];
+    gaps: readonly SessionMailGap[];
+    more: boolean;
+    until?: number;
+  },
+  keep: ReadonlySet<string>
+) {
+  return takeContractPage(
+    state,
+    {
+      version: after.version,
+      mailbox_id: after.store,
+      after: new Map(after.after === undefined ? [] : [["s", after.after]]),
+      reach: after.reach,
+      otherStore: after.otherStore,
+    },
+    {
+      ...page,
+      log_id: "l1",
+      through: new Map(page.through === undefined ? [] : [["s", page.through]]),
+      copies: page.copies.map((copy) => mail(copy)),
+      given_again: [],
+      retry_after_ms: page.until,
+    },
+    keep,
+    0,
+    () => 0
+  );
+}
+function readWanted(state: Mailbox, options: Parameters<typeof wanted>[1]) {
+  const read = wanted(state, options);
+  if (read === undefined) return undefined;
+  const after = read.after.get("s");
+  return {
+    version: read.version,
+    ...(read.mailbox_id === undefined ? {} : { store: read.mailbox_id }),
+    ...(after === undefined ? {} : { after }),
+    ...(read.reach === undefined ? {} : { reach: read.reach }),
+    ...(read.otherStore === undefined ? {} : { otherStore: read.otherStore }),
+  };
+}
 const ready = (): Mailbox =>
   takePage(
     newMailbox(),
@@ -489,7 +593,13 @@ test("RD12: a numbered page sent before a reset cannot finish the new reading", 
     [2, 3, 4, 5, 6].map((n) => copy(n)),
     6
   );
-  expect(reset.state.copies.map(({ id }) => id)).toEqual(["m2", "m3", "m4", "m5", "m6"]);
+  expect(reset.state.copies.map(({ message_id }) => message_id)).toEqual([
+    "m2",
+    "m3",
+    "m4",
+    "m5",
+    "m6",
+  ]);
 });
 
 test("RC6: an open retained copy beyond the reading cannot invent a place below itself", () => {
@@ -568,7 +678,7 @@ test("RC2, RC15: page output omits held, done and just-confirmed ids and gives a
   let state = page(newMailbox(), [copy(1), copy(2)], 2).state;
   state = complete(state, "m1", true);
   const next = page(cut(state), [copy(1), copy(2), copy(3, "x"), copy(4, "x")], 4, new Set(["m2"]));
-  expect(next.copies.map(({ id }) => id)).toEqual(["x"]);
+  expect(next.copies.map(({ message_id }) => message_id)).toEqual(["x"]);
   const confirmed = acknowledge(next.state, spot(4), [], true, "m1");
   expect(
     takePage(
@@ -669,8 +779,47 @@ test("LO1: a late word of the service about a left store asks for one read and s
 test("rule 4: a page from the place that brings an unhandled copy below the answered place counts", () => {
   let state = acknowledge(page(newMailbox(), [], 9).state, spot(9), [], false, "m1");
   const next = page(cut(state), [copy(7)], 9);
-  expect(next.copies).toEqual([copy(7)]);
+  expect(next.copies).toEqual([mail(copy(7))]);
   expect(place(next.state)).toBeUndefined();
   state = complete(next.state, "m7", true);
   expect(place(state)).toEqual(spot(9));
+});
+
+test("GP3: the session that got the mail is a part of a gap's name", () => {
+  const wentTo = { ...gap, kind: "went_to", to: "s2" };
+  const state = saveGap(ready(), wentTo);
+  const next = page(state, [], 40);
+  expect(next.gaps).toEqual([]);
+  const other = takePage(
+    state,
+    { version: state.version, store: "m1", after: 40n },
+    {
+      mailbox_id: "m1",
+      through: spot(40),
+      copies: [],
+      gaps: [{ ...wentTo, to: "s3" }],
+      more: false,
+    },
+    new Set()
+  );
+  expect(other.gaps).toEqual([{ ...wentTo, to: "s3" }]);
+});
+
+test("LV14: a live copy with a bad list number or kind is read and not refused, and a bad body goes on", () => {
+  const named = {
+    ...copy(41),
+    before: 40n,
+    list_seq: 9n,
+    kind: "unreadable",
+    fault: "bad",
+  } as const;
+  const { list_seq, ...withoutList } = named;
+  for (const [copy, kind, number] of [
+    [{ ...withoutList, word: "message" }, "read", 40n],
+    [named, "read", 40n],
+    [{ ...named, word: "message" }, "give", 41n],
+  ] as const) {
+    const next = takeLive(ready(), { mailbox_id: "m1", copy }, { ...gate, isOwn: true });
+    expect([next.kind, next.state.number.seq]).toEqual([kind, number]);
+  }
 });

@@ -1,67 +1,45 @@
-export interface Spot {
-  readonly seq: bigint;
-  readonly log_seq: bigint;
-  readonly log_id: string;
-}
+import type {
+  SessionCopyId,
+  SessionListBase,
+  SessionLiveCopy,
+  SessionMailCopy,
+  SessionMailGap,
+  SessionMailPage,
+  SessionMailRequest,
+  SessionPlace,
+} from "@legion/contracts/envoy-native";
+import { pause } from "./wait";
 
-export interface Copy extends Spot {
-  readonly id: string;
-}
-
-export interface SessionGap {
-  readonly kind: string;
-  readonly session: string;
-  readonly mailbox_id: string;
-  readonly last_lost?: bigint;
-  readonly since: number;
-}
+export type Spot = SessionPlace;
 
 export interface Mailbox {
+  readonly session: string;
   readonly store?: string;
   readonly leftStores: ReadonlySet<string>;
   readonly otherStore?: string;
   readonly reading: "none" | "stands" | "again";
   readonly version: number;
   readonly number: Spot;
-  readonly copies: readonly Copy[];
+  readonly copies: readonly SessionCopyId[];
   readonly done: ReadonlyMap<string, { readonly byHost: boolean; readonly highest: bigint }>;
-  readonly savedGaps: readonly SessionGap[];
+  readonly savedGaps: readonly SessionMailGap[];
   readonly reach: bigint;
   readonly rest: "none" | "more" | { readonly until: number };
   readonly answered?: Spot;
-  readonly confirmedInRead: readonly SessionGap[];
-}
-
-export interface LiveCopy extends Copy {
-  readonly own: boolean;
-  readonly mailbox_id: string;
-  readonly before: bigint;
-  readonly list_seq: bigint;
-  readonly kind: string;
+  readonly confirmedInRead: readonly SessionMailGap[];
 }
 
 export interface LiveGate {
-  readonly firstList: { readonly log_id: string; readonly list_seq: bigint } | undefined;
+  readonly firstList: SessionListBase | undefined;
+  readonly isOwn: boolean;
   readonly isFree: boolean;
   readonly isKnown: boolean;
   readonly hasWaiting: boolean;
 }
 
-export interface ReadCall {
+export interface ReadCall extends Omit<SessionMailRequest, "request_id"> {
   readonly version: number;
-  readonly store?: string;
-  readonly after?: bigint;
-  readonly reach?: bigint;
   readonly otherStore?: string;
-}
-
-export interface MailPage {
-  readonly mailbox_id: string;
-  readonly through: Spot | undefined;
-  readonly copies: readonly Copy[];
-  readonly gaps: readonly SessionGap[];
-  readonly more: boolean;
-  readonly until?: number;
 }
 
 export interface Unfinished {
@@ -69,8 +47,9 @@ export interface Unfinished {
   readonly spot: Spot;
 }
 
-export function newMailbox(): Mailbox {
+export function newMailbox(session: string): Mailbox {
   return {
+    session,
     leftStores: new Set(),
     reading: "none",
     version: 0,
@@ -113,7 +92,7 @@ export function otherMailbox(state: Mailbox, store: string): Mailbox {
 
 function move(state: Mailbox, store: string): Mailbox {
   return {
-    ...newMailbox(),
+    ...newMailbox(state.session),
     store,
     leftStores: new Set(
       [...state.leftStores, ...(state.store === undefined ? [] : [state.store])].filter(
@@ -129,11 +108,10 @@ function move(state: Mailbox, store: string): Mailbox {
 export function isNext(
   state: Mailbox,
   live:
-    | LiveCopy
+    | SessionLiveCopy
     | {
-        readonly own: boolean;
         readonly mailbox_id: string;
-        readonly seq: bigint;
+        readonly copy: { readonly seq: bigint };
         readonly headers: "unreadable";
       },
   gate: LiveGate
@@ -141,7 +119,8 @@ export function isNext(
   readonly state: Mailbox;
   readonly kind: "give" | "known" | "read" | "list" | "mailbox" | "drop";
 } {
-  if (!live.own) return { state, kind: "drop" };
+  if (!gate.isOwn) return { state, kind: "drop" };
+  const { copy } = live;
   if (state.store !== live.mailbox_id && state.leftStores.has(live.mailbox_id)) {
     return {
       state: state.otherStore === undefined ? { ...state, otherStore: live.mailbox_id } : state,
@@ -150,41 +129,40 @@ export function isNext(
   }
   if (state.store !== live.mailbox_id) {
     if (state.store === undefined) {
-      return { state: { ...state, store: live.mailbox_id, reach: live.seq }, kind: "read" };
+      return { state: { ...state, store: live.mailbox_id, reach: copy.seq }, kind: "read" };
     }
     return { state: otherMailbox(state, live.mailbox_id), kind: "mailbox" };
   }
-  const heard = { ...state, reach: live.seq > state.reach ? live.seq : state.reach };
-  if ("headers" in live) return { state: heard, kind: "read" };
-  if (gate.firstList !== undefined && live.log_id !== gate.firstList.log_id) {
+  const heard = { ...state, reach: copy.seq > state.reach ? copy.seq : state.reach };
+  if ("headers" in live || !("log_id" in copy)) return { state: heard, kind: "read" };
+  if (copy.kind === "unreadable" && (copy.list_seq === undefined || copy.word === undefined))
+    return { state: heard, kind: "read" };
+  if (gate.firstList !== undefined && copy.log_id !== gate.firstList.log_id) {
     return { state: heard, kind: "list" };
   }
   if (
     state.reading !== "stands" ||
     gate.firstList === undefined ||
-    live.list_seq < gate.firstList.list_seq ||
-    live.before !== state.number.seq ||
+    copy.list_seq === undefined ||
+    copy.list_seq < gate.firstList.list_seq ||
+    copy.before !== state.number.seq ||
     state.rest !== "none" ||
     gate.hasWaiting ||
-    !gate.isFree ||
-    live.kind === "gap"
+    !gate.isFree
   )
     return { state: heard, kind: "read" };
   const done = new Map(state.done);
-  const known = done.get(live.id);
-  if (known !== undefined && live.seq > known.highest) {
-    done.set(live.id, { ...known, highest: live.seq });
+  const known = done.get(copy.message_id);
+  if (known !== undefined && copy.seq > known.highest) {
+    done.set(copy.message_id, { ...known, highest: copy.seq });
   }
   return {
     kind: gate.isKnown || known !== undefined ? "known" : "give",
     state: {
       ...heard,
-      reach: heard.reach > live.seq ? heard.reach : 0n,
-      number: { seq: live.seq, log_seq: live.log_seq, log_id: live.log_id },
-      copies: [
-        ...state.copies,
-        { id: live.id, seq: live.seq, log_seq: live.log_seq, log_id: live.log_id },
-      ],
+      reach: heard.reach > copy.seq ? heard.reach : 0n,
+      number: { seq: copy.seq, log_seq: copy.log_seq, log_id: copy.log_id },
+      copies: [...state.copies, identity(copy)],
       done,
     },
   };
@@ -213,9 +191,9 @@ export function readWanted(
     version: state.version,
     ...(checkingStore ? { otherStore: state.otherStore } : {}),
     ...(!checkingStore && state.store !== undefined && (!fromPlace || state.reach > 0n)
-      ? { store: state.store }
+      ? { mailbox_id: state.store }
       : {}),
-    ...(!fromPlace ? { after: state.number.seq } : {}),
+    after: new Map(fromPlace ? [] : [[state.session, state.number.seq]]),
     ...(!checkingStore && state.reach > 0n ? { reach: state.reach } : {}),
   };
 }
@@ -223,29 +201,35 @@ export function readWanted(
 export function takePage(
   state: Mailbox,
   after: ReadCall,
-  page: MailPage,
-  keep: ReadonlySet<string>
+  page: SessionMailPage,
+  keep: ReadonlySet<string>,
+  now: number,
+  random: () => number
 ): {
   readonly kind: "page" | "stale" | "unreadable";
   readonly state: Mailbox;
-  readonly gaps: readonly SessionGap[];
-  readonly copies: readonly Copy[];
+  readonly gaps: readonly SessionMailGap[];
+  readonly copies: readonly SessionMailCopy[];
 } {
   if (
     after.version !== state.version ||
-    (after.store !== undefined && after.store !== page.mailbox_id)
+    (after.mailbox_id !== undefined && after.mailbox_id !== page.mailbox_id)
   ) {
     return { kind: "stale", state, gaps: [], copies: [] };
   }
+  const through = page.through.get(state.session);
+  const from = after.after.get(state.session);
   if (
-    (page.through === undefined && !page.more && page.until === undefined) ||
-    (page.more && (page.through === undefined || page.through.seq <= (after.after ?? 0n)))
+    (through === undefined && !page.more && page.retry_after_ms === undefined) ||
+    (page.more && (through === undefined || through.seq <= (from ?? 0n)))
   )
     return { kind: "unreadable", state, gaps: [], copies: [] };
-  if (page.through === undefined) {
+  const until =
+    page.retry_after_ms === undefined ? undefined : pause(page.retry_after_ms, now, random).until;
+  if (through === undefined) {
     return {
       kind: "page",
-      state: { ...state, rest: { until: page.until ?? 0 } },
+      state: { ...state, rest: { until: until ?? now } },
       gaps: page.gaps.filter((gap) => !state.savedGaps.some((saved) => sameGap(saved, gap))),
       copies: [],
     };
@@ -255,37 +239,33 @@ export function takePage(
       ? move(state, page.mailbox_id)
       : state;
   if (
-    after.after === undefined &&
+    from === undefined &&
     current.answered !== undefined &&
     page.copies.some(
-      (copy) => copy.seq <= (current.answered?.seq ?? 0n) && !current.done.has(copy.id)
+      (copy) => copy.seq <= (current.answered?.seq ?? 0n) && !current.done.has(copy.message_id)
     )
   ) {
     const { answered, ...unanswered } = current;
     current = unanswered;
   }
-  const number =
-    page.through !== undefined &&
-    (after.after === undefined || page.through.seq > current.number.seq)
-      ? page.through
-      : current.number;
+  const number = from === undefined || through.seq > current.number.seq ? through : current.number;
   const copies =
-    after.after === undefined
-      ? current.copies.filter(({ id }) => keep.has(id))
+    from === undefined
+      ? current.copies.filter(({ message_id }) => keep.has(message_id))
       : [...current.copies];
   const done = new Map(current.done);
-  const fresh: Copy[] = [];
+  const fresh: SessionMailCopy[] = [];
   const knownIds = new Set(keep);
   for (const copy of page.copies) {
-    const known = done.get(copy.id);
+    const known = done.get(copy.message_id);
     if (known !== undefined && copy.seq > known.highest)
-      done.set(copy.id, { ...known, highest: copy.seq });
+      done.set(copy.message_id, { ...known, highest: copy.seq });
     if (current.answered !== undefined && copy.seq <= current.answered.seq) continue;
-    if (!knownIds.has(copy.id) && !done.has(copy.id)) {
+    if (!knownIds.has(copy.message_id) && !done.has(copy.message_id)) {
       fresh.push(copy);
-      knownIds.add(copy.id);
+      knownIds.add(copy.message_id);
     }
-    if (!copies.some((old) => old.seq === copy.seq)) copies.push(copy);
+    if (!copies.some((old) => old.seq === copy.seq)) copies.push(identity(copy));
   }
   copies.sort((a, b) => (a.seq < b.seq ? -1 : a.seq > b.seq ? 1 : 0));
   const { otherStore, ...reading } = current;
@@ -299,12 +279,7 @@ export function takePage(
     copies,
     done,
     confirmedInRead: [],
-    rest:
-      page.until !== undefined
-        ? { until: page.until }
-        : page.more
-          ? ("more" as const)
-          : ("none" as const),
+    rest: until !== undefined ? { until } : page.more ? ("more" as const) : ("none" as const),
   };
   return {
     kind: "page",
@@ -322,7 +297,8 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
   const done = new Map(state.done);
   const before = done.get(id);
   let highest = before?.highest ?? 0n;
-  for (const copy of state.copies) if (copy.id === id && copy.seq > highest) highest = copy.seq;
+  for (const copy of state.copies)
+    if (copy.message_id === id && copy.seq > highest) highest = copy.seq;
   done.set(id, { byHost: byHost || (before?.byHost ?? false), highest });
   return { ...state, done };
 }
@@ -332,7 +308,7 @@ export function place(state: Mailbox): Spot | undefined {
   let previous: Spot | undefined;
   for (const copy of state.copies) {
     if (copy.seq > state.number.seq) break;
-    if (!state.done.has(copy.id)) {
+    if (!state.done.has(copy.message_id)) {
       return previous !== undefined &&
         (state.answered === undefined || previous.seq > state.answered.seq)
         ? previous
@@ -345,10 +321,10 @@ export function place(state: Mailbox): Spot | undefined {
     : undefined;
 }
 
-export function handled(state: Mailbox, log: string): Copy | null {
-  let highest: Copy | null = null;
+export function handled(state: Mailbox, log: string): SessionCopyId | null {
+  let highest: SessionCopyId | null = null;
   for (const copy of state.copies) {
-    if (!state.done.get(copy.id)?.byHost) continue;
+    if (!state.done.get(copy.message_id)?.byHost) continue;
     if (
       highest === null ||
       (copy.log_id === highest.log_id ? copy.log_seq > highest.log_seq : copy.log_id === log)
@@ -374,7 +350,7 @@ export function isSafe(
   if (own === undefined || own.log_seq !== candidate.log_seq || own.log_id !== candidate.log_id)
     return false;
   for (const copy of state.copies)
-    if (copy.seq <= candidate.seq && !state.done.has(copy.id)) return false;
+    if (copy.seq <= candidate.seq && !state.done.has(copy.message_id)) return false;
   for (const unfinished of row)
     if (unfinished.store === state.store && unfinished.spot.seq <= candidate.seq) return false;
   for (const unfinished of refusals.values())
@@ -382,7 +358,7 @@ export function isSafe(
   return true;
 }
 
-export function saveGap(state: Mailbox, gap: SessionGap): Mailbox {
+export function saveGap(state: Mailbox, gap: SessionMailGap): Mailbox {
   return state.savedGaps.some((saved) => sameGap(saved, gap))
     ? state
     : { ...state, savedGaps: [...state.savedGaps, gap] };
@@ -391,7 +367,7 @@ export function saveGap(state: Mailbox, gap: SessionGap): Mailbox {
 export function acknowledge(
   state: Mailbox,
   answered: Spot,
-  gaps: readonly SessionGap[],
+  gaps: readonly SessionMailGap[],
   readOpen: boolean,
   store: string
 ): Mailbox {
@@ -418,12 +394,17 @@ function retire(state: Mailbox): Mailbox {
   };
 }
 
-function sameGap(a: SessionGap, b: SessionGap): boolean {
+function sameGap(a: SessionMailGap, b: SessionMailGap): boolean {
   return (
     a.kind === b.kind &&
     a.session === b.session &&
     a.mailbox_id === b.mailbox_id &&
     a.last_lost === b.last_lost &&
-    a.since === b.since
+    a.since === b.since &&
+    a.to === b.to
   );
+}
+
+function identity({ session, seq, log_seq, log_id, message_id }: SessionCopyId): SessionCopyId {
+  return { session, seq, log_seq, log_id, message_id };
 }
