@@ -165,6 +165,7 @@ type AppContextOptions struct {
 	SearchAddedIssues            bool
 	SearchItemsWorkerRuns        bool
 	MeaningVectors               *api.MeaningVectorResidency
+	MeaningVectorArms            bool
 	Files                        files.Store
 	PodView                      api.PodReader
 	LargeFileStorage             string
@@ -306,6 +307,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		SearchAddedIssues:            opts.SearchAddedIssues,
 		SearchItemsWorkerRuns:        opts.SearchItemsWorkerRuns,
 		MeaningVectors:               opts.MeaningVectors,
+		MeaningVectorArms:            opts.MeaningVectorArms,
 		Files:                        opts.Files,
 		PodView:                      opts.PodView,
 		LargeFileStorage:             opts.LargeFileStorage,

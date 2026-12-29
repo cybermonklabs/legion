@@ -1592,6 +1592,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
+	parameters.vectorArms = parameters.versions == nil && r.Header.Get(meaningVectorArmsHeader) == "on"
 	ctx := r.Context()
 	span := s.searchSpan(ctx)
 	parameters, err := s.startSearch(ctx, parameters)
@@ -1780,7 +1781,7 @@ func answersByKeywords(ctx context.Context, err error) bool {
 }
 
 func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters searchParameters, embedding *queryEmbedding) (displaymodel.SearchResponse, error) {
-	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 {
+	if _, atCut := asof.CutFrom(ctx); !atCut && s.deps.SearchHedgeAfter > 0 && !parameters.vectorArms {
 		return s.runHedgedMeaningSearch(ctx, parameters, embedding)
 	}
 	started := time.Now()
@@ -2001,7 +2002,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
 	fills := searchReads{pool: s.deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
-	fill := s.meaningVectorArmsFill(ctx, fills)
+	fill := s.meaningVectorArmsFill(ctx, fills, parameters.vectorArms)
 	queueArms := meaningQueueArms(parameters, fill != fillNotDone)
 	var marks []context.Context
 	if len(queueArms) > 0 {

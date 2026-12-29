@@ -305,10 +305,15 @@ type Deps struct {
 	// MeaningVectors is which meaning_vectors partitions this process has read into the database's
 	// shared buffers (cmd/dispatch runs RunMeaningVectorPrewarm on it). A search of the present reads
 	// a small project's copies exactly and walks the graph of a large project's warm partition for
-	// its document and comment arms (meaningVectorReachIn); nil, as every server a test builds leaves
-	// it unless it says otherwise, runs neither arm, and documents and comments are ranked by their
-	// keyword arms and the meaning of their own windows.
+	// its document and comment arms (meaningVectorReachIn), where MeaningVectorArms is on or the
+	// search asks for the arms; nil, as every server a test builds leaves it unless it says
+	// otherwise, runs neither arm, and documents and comments are ranked by their keyword arms and
+	// the meaning of their own windows.
 	MeaningVectors *MeaningVectorResidency
+	// MeaningVectorArms runs the meaning arms of every search and related-item check over
+	// meaning_vectors once its fill is done (cmd/dispatch: DISPATCH_MEANING_VECTOR_ARMS). Off, only
+	// a search of the present whose request asks for them runs them.
+	MeaningVectorArms bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -743,6 +748,8 @@ type DepsInput struct {
 	SearchItemsWorkerRuns bool
 	// MeaningVectors is the process's meaning vector residency. See Deps.MeaningVectors.
 	MeaningVectors *MeaningVectorResidency
+	// MeaningVectorArms is DISPATCH_MEANING_VECTOR_ARMS. See Deps.MeaningVectorArms.
+	MeaningVectorArms bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files files.Store
 
@@ -965,6 +972,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchAddedIssues:            input.SearchAddedIssues,
 		SearchItemsWorkerRuns:        input.SearchItemsWorkerRuns,
 		MeaningVectors:               input.MeaningVectors,
+		MeaningVectorArms:            input.MeaningVectorArms,
 		Files:                        input.Files,
 		PodView:                      input.PodView,
 		LargeFileStorage:             input.LargeFileStorage,
