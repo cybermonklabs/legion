@@ -485,3 +485,34 @@ func TestTheCopyFlagAcceptsNamedColumnsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestTitleCheckRefusesAnEmptySampleHalfAfterAnInterruptedShift(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	writeTitleCheckSource(t, database, copySourceDump)
+	ctx := t.Context()
+	progress := copyProgress{pool: database.Pool, copyID: titleCheckCopyID}
+	if err := progress.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	record := &copyRecord{CopyID: titleCheckCopyID, Source: copySource{Kind: copySourceDump}}
+	logger := log.New(io.Discard, "", 0)
+	first, err := startCopyTitleCheck(ctx, database.Pool, progress, record, logger)
+	if err != nil || first == nil || len(first.sample.titles) == 0 || len(first.sample.directories) == 0 {
+		t.Fatalf("initial sample: %+v, %v", first, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update events set actor = actor - 'origin'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.mark(ctx, database.Pool, copyStepShift, "events", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := startCopyTitleCheck(ctx, database.Pool, progress, record, logger)
+	if err == nil && resumed != nil {
+		err = resumed.run(ctx, database.Pool, []string{"session_titles.title"})
+	}
+	if err == nil || !strings.Contains(err.Error(), "origin directories") {
+		t.Errorf("interrupted shift passed with its directory half gone: %v", err)
+	}
+	requireNoPlantedValueInRecords(t, database, t.TempDir())
+}

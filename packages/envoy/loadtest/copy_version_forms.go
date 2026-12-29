@@ -12,7 +12,7 @@ import (
 )
 
 var copyDeltaSearchSQL = `
-create or replace function pg_temp.loadtest_delta_search(ids uuid[]) returns void
+create or replace function pg_temp.loadtest_delta_search(ids uuid[], clear_unreadable boolean default false) returns void
 language plpgsql as $f$
 declare
 	v uuid;
@@ -22,7 +22,9 @@ begin
 			update public.artifact_versions t set ` + versions.SetSearch(`search_vector('', search_document_text(`+versions.TextOf("t")+`))`) + `
 			 where t.id = v;
 		exception when data_corrupted or character_not_in_repertoire then
-			null;
+			if clear_unreadable then
+				update public.artifact_versions t set ` + versions.SetSearch(`''::tsvector`) + ` where t.id = v;
+			end if;
 		end;
 	end loop;
 end
@@ -49,7 +51,11 @@ func rebuildPrivateDeltaSearch(ctx context.Context, pool *store.Pool, privatePro
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	if err := rebuildDeltaSearch(ctx, tx, where, privateProjects); err != nil {
+	if _, err := tx.Exec(ctx, copyDeltaSearchSQL); err != nil {
+		return fmt.Errorf("make the rebuild of private delta search vectors: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `select pg_temp.loadtest_delta_search(array(select t.id from public.artifact_versions t
+		where `+versions.IsDocument("t")+` and not `+versions.IsWhole("t")+` and (`+where+`)), true)`, privateProjects); err != nil {
 		return fmt.Errorf("private documents: %w", err)
 	}
 	return tx.Commit(ctx)
@@ -129,4 +135,46 @@ func checkReplicaDeltaVersions(ctx context.Context, pool *store.Pool, multiple i
 	}
 	return fmt.Errorf("the server's read refuses %d replica delta %s whose source it reads, as the multiply rewrote a reference in a text the replica's delta is built from: %s%s",
 		total, versionsWord, strings.Join(named, "; "), more)
+}
+
+func countUnreadableDeltaVersions(ctx context.Context, pool *store.Pool, privateProjects []string) (map[string]int64, error) {
+	where, err := scrubWhereClause(copyRules["artifact_versions"])
+	if err != nil {
+		return nil, err
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `create function pg_temp.loadtest_count_unreadable_delta(private_projects text[])
+		returns table (private_count bigint, public_count bigint) language plpgsql as $f$
+		declare
+			version record;
+		begin
+			private_count := 0;
+			public_count := 0;
+			for version in select t.id, (`+strings.ReplaceAll(where, "$1", "private_projects")+`) as private
+				from public.artifact_versions t where `+versions.IsDocument("t")+` and not `+versions.IsWhole("t")+`
+			loop
+				begin
+					perform `+versions.TextOf("t")+` from public.artifact_versions t where t.id = version.id;
+				exception when data_corrupted or character_not_in_repertoire then
+					if version.private then
+						private_count := private_count + 1;
+					else
+						public_count := public_count + 1;
+					end if;
+				end;
+			end loop;
+			return next;
+		end
+		$f$`); err != nil {
+		return nil, fmt.Errorf("make the count of unreadable delta versions: %w", err)
+	}
+	var private, public int64
+	if err := tx.QueryRow(ctx, `select private_count, public_count from pg_temp.loadtest_count_unreadable_delta($1)`, privateProjects).Scan(&private, &public); err != nil {
+		return nil, fmt.Errorf("count unreadable delta versions: %w", err)
+	}
+	return map[string]int64{"private": private, "public": public}, nil
 }

@@ -70,6 +70,7 @@ type copyRecord struct {
 	ReadyAt           *time.Time            `json:"ready_at,omitempty"`
 	OneSourceSeed     *copyOneSourceSeed    `json:"one_source_seed,omitempty"`
 	TitleCheck        *copyTitleCheckResult `json:"title_check,omitempty"`
+	UnreadableDeltas  map[string]int64      `json:"unreadable_delta_versions,omitempty"`
 }
 
 type copyOneSourceSeed struct {

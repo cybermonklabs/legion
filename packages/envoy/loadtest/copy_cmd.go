@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/loadtest/signin"
@@ -164,6 +162,15 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if progress.copyID == "" {
 		progress.copyID = copyIDFor(source.SnapshotTime, opts.Multiple)
 	}
+	if !opts.ImageMigrated {
+		failures, err := copyCatalogRuleFailures(ctx, database.Pool, false)
+		if err != nil {
+			return nil, err
+		}
+		if len(failures) > 0 {
+			return nil, fmt.Errorf("copy schema refused before writing:\n%s", strings.Join(failures, "\n"))
+		}
+	}
 	if opts.ImageMigrated {
 		if err := checkImageMigratedCopyRun(ctx, progress, opts); err != nil {
 			return nil, err
@@ -236,12 +243,12 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 	if err := setServerRoleLimit(ctx, database.Pool); err != nil {
 		return nil, err
 	}
-	unruled, err := copyTablesWithNoRule(ctx, database.Pool)
+	failures, err := copyCatalogRuleFailures(ctx, database.Pool, false)
 	if err != nil {
 		return nil, err
 	}
-	if len(unruled) > 0 {
-		return nil, fmt.Errorf("no copy rule names %s: the copy keeps, multiplies or empties a table only as its rule says (copyRules), so it copies nothing until each has one", strings.Join(unruled, ", "))
+	if len(failures) > 0 {
+		return nil, fmt.Errorf("copy schema refused:\n%s", strings.Join(failures, "\n"))
 	}
 
 	scrubbed, err := progress.done(ctx, copyStepScrub, "", 0)
@@ -264,6 +271,14 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (*co
 		}
 		if _, _, err := scrubPrivateData(ctx, database, opts.PrivateProjects, seed, checkpoint); err != nil {
 			return nil, fmt.Errorf("scrub private text: %w", err)
+		}
+		rec.UnreadableDeltas, err = countUnreadableDeltaVersions(ctx, database.Pool, rec.PrivateProjects)
+		if err != nil {
+			return nil, err
+		}
+		logger.Printf("unreadable delta versions: private=%d public=%d", rec.UnreadableDeltas["private"], rec.UnreadableDeltas["public"])
+		if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, rec); err != nil {
+			return nil, err
 		}
 		if err := checkpoint.complete(ctx); err != nil {
 			return nil, err
@@ -353,32 +368,6 @@ func setServerRoleLimit(ctx context.Context, pool *store.Pool) error {
 }
 
 var copyOwnTables = []string{"loadtest_copy_progress", "loadtest_doc_update_commits", "loadtest_event_commits", "loadtest_mix_edit_sources", "loadtest_replay_anchors", "loadtest_replay_ids"}
-
-func copyTablesWithNoRule(ctx context.Context, pool *store.Pool) ([]string, error) {
-	rows, err := pool.Query(ctx, `
-		select c.relname::text, coalesce(root.relname::text, '')
-		from pg_class c
-		join pg_namespace n on n.oid = c.relnamespace
-		left join pg_class root on c.relispartition and root.oid = pg_partition_root(c.oid)
-		where n.nspname = 'public' and c.relkind in ('r', 'p') and c.relname <> all($1::text[])
-		order by 1`, copyOwnTables)
-	if err != nil {
-		return nil, fmt.Errorf("list the tables of public: %w", err)
-	}
-	var unruled []string
-	var table, root string
-	if _, err := pgx.ForEachRow(rows, []any{&table, &root}, func() error {
-		_, own := copyRules[table]
-		_, inherited := copyRules[root]
-		if !own && !inherited {
-			unruled = append(unruled, table)
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("list the tables of public: %w", err)
-	}
-	return unruled, nil
-}
 
 func runCopyProbeProjects(ctx context.Context, database *store.Store, opts copyOptions, logger *log.Logger) (*copyRecord, error) {
 	rec, err := loadOrNewCopyRecord(opts.OutDir)
