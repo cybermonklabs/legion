@@ -3,6 +3,9 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -311,16 +314,17 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 				t.Fatalf("notification stream holds %v; want one body-free reference then one receipt", receipts)
 			}
 			raw, reference, receipt := copies[0], receipts[0], receipts[1]
-			const namespace = "envoy-ci-publish-id\x00"
 			for _, msg := range []*nats.RawStreamMsg{raw, reference, receipt} {
 				if got := msg.Header.Get("Nats-TTL"); got != "" {
 					t.Errorf("%s has Nats-TTL %q", msg.Subject, got)
 				}
 				item := envelopeOf(t, msg)
-				digest := strings.TrimPrefix(githubSign("s", []byte(namespace+item.DedupeKey)), "sha256=")
-				want := "ci-webhook." + digest + ":" + msg.Subject
+				want := ciNotificationMsgIDOf("s", item.DedupeKey, msg.Subject)
+				if msg == raw {
+					want = ciCopyMsgIDOf("s", item.DedupeKey, msg.Subject)
+				}
 				if got := msg.Header.Get(nats.MsgIdHdr); got != want {
-					t.Errorf("%s broker ID = %q; want ID scoped to the private webhook key and record", msg.Subject, got)
+					t.Errorf("%s broker ID = %q; want %q, the ID of the private webhook key and record", msg.Subject, got, want)
 				}
 			}
 			if payload := envelopeOf(t, raw).Payload; !oversize {
@@ -348,6 +352,93 @@ func TestCICopyAndReceiptUseSeparateAgeRetainedStreams(t *testing.T) {
 					bus.MessageBytes(&nats.Msg{Subject: msg.Subject, Data: msg.Data, Header: msg.Header}))
 			}
 		})
+	}
+}
+
+// ciCopyMsgIDOf is the Nats-Msg-Id the copy of key on subject takes on ENVOY_CI_COPIES under the
+// webhook's secret: the first 128 bits of the HMAC-SHA256 under the secret over the key and the
+// subject, as 22 base64url characters.
+func ciCopyMsgIDOf(secret, key, subject string) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("envoy-ci-publish-id\x00" + key + "\x00" + subject))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil)[:16])
+}
+
+// ciNotificationMsgIDOf is the Nats-Msg-Id a CI reference or receipt of key takes on subject in
+// ENVOY_NOTIFICATIONS: ci-webhook., the hex HMAC-SHA256 under the webhook's secret over the key, a
+// colon and the subject.
+func ciNotificationMsgIDOf(secret, key, subject string) string {
+	return "ci-webhook." + strings.TrimPrefix(githubSign(secret, []byte("envoy-ci-publish-id\x00"+key)), "sha256=") + ":" + subject
+}
+
+// The copy is stored on ENVOY_CI_COPIES under a Nats-Msg-Id of 22 characters, which the stream
+// keeps for its duplicate window: the first 128 bits of the HMAC-SHA256 under the webhook's secret
+// over the copy's key and subject. A resend of the delivery takes the same id and stores no second
+// copy. The same key on another subject, another key on the same subject, and the same key and
+// subject under another secret each take an id of their own and store their own copy.
+// Mutants: the subject left out of the HMAC (the copy on another subject is taken for a duplicate;
+// fails); a SHA-256 of the key and subject with no secret (the copy under another secret is taken
+// for a duplicate; fails); the id kept at 64 hex digits (fails); a colon and the subject appended
+// to the id again (fails).
+func TestTheCICopyIDIs22CharactersOfAnHMACOverItsKeyAndSubject(t *testing.T) {
+	t.Parallel()
+	const copyStream = "ENVOY_CI_COPIES"
+	const subjectPrefix = "envoy.ci.copies.scrubbed-login-2.Hello-World.workflow_job."
+	rig := newCILaneRig(t, nil)
+	epoch := addCopyStream(t, rig.js, 12*time.Hour)
+	handlers := map[string]http.Handler{}
+	post := func(secret, delivery, action string) {
+		t.Helper()
+		handler := handlers[secret]
+		if handler == nil {
+			handler = GitHubHandler(secret, "@legion", "", rig.client, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+			handlers[secret] = handler
+		}
+		body := recordedJob(t, action)
+		req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-GitHub-Event", "workflow_job")
+		req.Header.Set("X-Hub-Signature-256", githubSign(secret, body))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("the %s job of delivery %s under the secret %q was answered HTTP %d: %s", action, delivery, secret, rec.Code, rec.Body.String())
+		}
+	}
+	first, second := uuid.NewString(), uuid.NewString()
+	want := []struct{ secret, delivery, action string }{
+		{"s", first, "completed"},
+		{"s", first, "queued"},
+		{"s", second, "completed"},
+		{"another secret", first, "completed"},
+	}
+	post("s", first, "completed")
+	post("s", first, "completed")
+	for _, row := range want[1:] {
+		post(row.secret, row.delivery, row.action)
+	}
+	held := rig.streamMessages(t, copyStream)
+	if len(held) != len(want) {
+		t.Fatalf("%s holds %d copies; want %d: one for the delivery and its resend, and one each for another subject, another key and another secret",
+			copyStream, len(held), len(want))
+	}
+	ids := map[string]int{}
+	for i, msg := range held {
+		row := want[i]
+		key := contracts.GithubCICopyDedupeKey(row.delivery)
+		if item := envelopeOf(t, msg); msg.Subject != subjectPrefix+row.action || item.DedupeKey != key {
+			t.Fatalf("copy %d is on %s under the key %s; want %s%s under %s", i, msg.Subject, item.DedupeKey, subjectPrefix, row.action, key)
+		}
+		got := msg.Header.Get(nats.MsgIdHdr)
+		if wantID := ciCopyMsgIDOf(row.secret, key, msg.Subject); got != wantID {
+			t.Errorf("copy %d (%s under the secret %q) is stored under the id %q, %d characters; want the 22-character %q",
+				i, msg.Subject, row.secret, got, len(got), wantID)
+		}
+		if earlier, taken := ids[got]; taken {
+			t.Errorf("copies %d and %d are stored under the one id %q", earlier, i, got)
+		}
+		ids[got] = i
 	}
 }
 
@@ -636,7 +727,7 @@ func TestEachCIDeliveryIsStoredOnceOnItsGitHubLaneCISubject(t *testing.T) {
 				item := envelopeOf(t, msg)
 				if item.Payload != string(row.body) || item.Topic != topic || item.Source != "github" ||
 					item.SourceEventID != delivery || item.DedupeKey != "github-ci."+delivery ||
-					!strings.HasPrefix(msg.Header.Get(nats.MsgIdHdr), "ci-webhook.") || msg.Header.Get("Nats-TTL") != "" {
+					msg.Header.Get(nats.MsgIdHdr) != ciCopyMsgIDOf("s", item.DedupeKey, topic) || msg.Header.Get("Nats-TTL") != "" {
 					t.Fatalf("invalid stored copy on %s: %s", msg.Subject, msg.Header)
 				}
 			}
@@ -1049,10 +1140,16 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 				switch msg.Subject {
 				case referenceSubject:
 					references++
+					if got, want := msg.Header.Get(nats.MsgIdHdr), ciNotificationMsgIDOf("s", contracts.GithubCICopyDedupeKey(delivery), msg.Subject); got != want {
+						t.Errorf("the reference is stored under the id %q; want %q", got, want)
+					}
 				case "notifications.github.acme.previous.ci.workflow_job.completed":
 					former++
 					if item := envelopeOf(t, msg); item.Source != "envoy" || !strings.Contains(item.Payload, `"raw_stream":"ENVOY_CI_COPIES"`) {
 						t.Errorf("former name did not receive a body-free reference: %+v", item)
+					}
+					if got, want := msg.Header.Get(nats.MsgIdHdr), ciNotificationMsgIDOf("s", contracts.GithubCICopyDedupeKey(delivery), msg.Subject); got != want {
+						t.Errorf("the reference under the former name is stored under the id %q; want %q", got, want)
 					}
 				case receiptSubject:
 					if receipt != nil {
@@ -1085,11 +1182,11 @@ func TestCICopyReferenceAlsoUsesTheFormerRepositorySubject(t *testing.T) {
 			if raw.Time.After(receipt.Time) {
 				t.Fatalf("raw copy %d at %v did not precede receipt %d at %v", raw.Sequence, raw.Time, receipt.Sequence, receipt.Time)
 			}
-			if msgID := raw.Header.Get(nats.MsgIdHdr); !strings.HasSuffix(msgID, ":"+rawSubject) || strings.Contains(msgID, delivery) {
-				t.Errorf("raw message ID does not bind its subject privately: %q", msgID)
+			if got, want := raw.Header.Get(nats.MsgIdHdr), ciCopyMsgIDOf("s", contracts.GithubCICopyDedupeKey(delivery), rawSubject); got != want {
+				t.Errorf("raw message ID = %q; want %q, the 22-character HMAC of its key and subject", got, want)
 			}
-			if msgID := receipt.Header.Get(nats.MsgIdHdr); !strings.HasSuffix(msgID, ":"+receiptSubject) || strings.Contains(msgID, delivery) {
-				t.Errorf("receipt message ID does not bind its subject privately: %q", msgID)
+			if got, want := receipt.Header.Get(nats.MsgIdHdr), ciNotificationMsgIDOf("s", contracts.GitHubCIReceiptDedupeKey(delivery), receiptSubject); got != want {
+				t.Errorf("receipt message ID = %q; want %q, the ID of the private webhook key and its subject", got, want)
 			}
 			if item := envelopeOf(t, receipt); item.Source != "envoy" || item.SourceEventID != delivery {
 				t.Fatalf("receipt source = %q/%q, want envoy/%s", item.Source, item.SourceEventID, delivery)
