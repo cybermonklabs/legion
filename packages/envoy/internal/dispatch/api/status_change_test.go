@@ -78,7 +78,7 @@ func awaitNoSettlementOwedOn(t *testing.T, database *store.Store, documentClock 
 	t.Helper()
 	var owed []string
 	settled := false
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if !settled {
 			t.Logf("the settlements owed at the last read: %v", owed)
 		}
