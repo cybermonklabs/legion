@@ -17,14 +17,15 @@ import (
 )
 
 // A later build stores a direct post as a comment with no issue and no document, which this build
-// holds as no message. A session that takes such a post as its turn, or answers it, by a message
-// route of this build is answered 503 RECOVERY_UNREADABLE on a connection that closes, which names
-// nothing of the post and is kept under no key: the same request under the same key runs anew, and
-// a server that holds the post's message answers it. Every other caller, id and message route gets
-// exactly the answer that an id no row has gets, and a request that finds its message reads nothing
-// more for the rule. A session whose credential lists its projects is refused outside the handler
-// once some project is private, so each row runs before a project is private and after. From then on
-// no message is in the shared token's sight, so a session that it names is answered as for no row.
+// holds as no message. A session that takes such a post as its turn, answers it, or reports its row
+// written, by a message route of this build is answered 503 RECOVERY_UNREADABLE on a connection
+// that closes, which names nothing of the post and is kept under no key: the same request under the
+// same key runs anew, and a server that holds the post's message answers it. Every other caller, id
+// and message route gets exactly the answer that an id no row has gets, and a request that finds its
+// message reads nothing more for the rule. A session whose credential lists its projects is refused
+// outside the handler once some project is private, so each row runs before a project is private
+// and after. From then on no message is in the shared token's sight, so a session that it names is
+// answered as for no row.
 func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementArgsRecorder{}
@@ -32,9 +33,10 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	issue := rig.issue(t, brokerTestProject, "The issue of a comment", nil)
 	laterBuildComments(t, rig.database)
 	const (
-		words   = "A post of a later build."
-		answers = `select count(*) from messages where in_reply_to = $1`
-		takes   = `select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1::uuid::text`
+		words    = "A post of a later build."
+		answers  = `select count(*) from messages where in_reply_to = $1`
+		takes    = `select count(*) from events where type = 'message.accepted' and payload ->> 'message_id' = $1::uuid::text`
+		receipts = `select count(*) from events where type = 'message.written' and payload ->> 'message_id' = $1::uuid::text`
 	)
 
 	type write struct {
@@ -49,6 +51,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		{http.MethodPost, "/api/v1/messages/{id}/deliveries/{attempt}/accept", map[string]any{}, http.StatusOK, takes},
 		{http.MethodPost, "/api/v2/messages/{id}/replies", reply, http.StatusCreated, answers},
 		{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", map[string]any{"state": "accepted"}, http.StatusOK, takes},
+		{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", map[string]any{"state": "written"}, http.StatusOK, receipts},
 	}
 	type caller struct {
 		name    string
@@ -196,9 +199,10 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 					select 'message', id::text, 'message', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, array['person:alice', 'session:' || $3::text]
 					from message
 				)
-				insert into message_deliveries (message_id, attempt, session_id, delivery, state, requested_by)
-				select id, 1, $3, 'steer', 'sent', '{"kind":"user","id":"alice"}' from message
-			`, id, words, brokerTestSession)
+				insert into message_deliveries (message_id, attempt, session_id, delivery, state, requested_by, accepted_at, accepted_as)
+				select id, 1, $3, 'steer', 'sent', '{"kind":"user","id":"alice"}', case when $4 then now() end, case when $4 then 'user_turn' end
+				from message
+			`, id, words, brokerTestSession, w.stored == receipts)
 			read := len(statements.Matching(rule...))
 			taken := send(who, w.method, w.pattern, id, w.body, key)
 			if taken.Code != w.taken || replayed(taken) || taken.Header().Get("Connection") != "" {
@@ -229,9 +233,10 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 	}
 	// The later build answered the first request and stored that answer under its key, and the client
-	// lost the response, so its repeat reaches this build. A repeat of a take replays the stored
-	// answer, which holds all of it. A repeat of an answer would read the reply's message, which this
-	// build holds once the message is here, and is sent on until then with the key as it was.
+	// lost the response, so its repeat reaches this build. A repeat of a take or of a receipt replays
+	// the stored answer, which holds all of it. A repeat of an answer would read the reply's message,
+	// which this build holds once the message is here, and is sent on until then with the key as it
+	// was.
 	keyedByTheLaterBuild := func() {
 		for _, w := range writes {
 			what := "the later build stored its answer of " + w.method + " " + w.pattern
@@ -257,7 +262,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			}
 			before := keyRow()
 			repeat := send(callers[0], w.method, w.pattern, id, w.body, key)
-			if w.stored == takes {
+			if w.stored != answers {
 				if repeat.Code != w.taken || !replayed(repeat) || repeat.Body.String() != kept {
 					t.Errorf("%s: a repeat answered status=%d header=%v body=%s, want the stored answer replayed",
 						what, repeat.Code, repeat.Header(), repeat.Body.String())
@@ -271,7 +276,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			if after := keyRow(); after != before {
 				t.Errorf("%s: a repeat changed the key from %s to %s", what, before, after)
 			}
-			if w.stored == takes {
+			if w.stored != answers {
 				continue
 			}
 			seedExec(t, rig.database, "the two messages that a server which holds the post has", `

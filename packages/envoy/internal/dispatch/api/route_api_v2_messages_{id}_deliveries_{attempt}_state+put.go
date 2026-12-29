@@ -39,7 +39,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"whether or not the accept promised it, appends message.written, and answers as the accept does; again once " +
 			"written, 200 the same and writes nothing. A receipt for an attempt no session accepted is 409 " +
 			"WRITE_RECEIPT_UNACCEPTED, and one from another session 403 ACCEPT_FORBIDDEN; a build that predates receipts " +
-			"answers it 400 STATE_INVALID. 400 STATE_INVALID " +
+			"answers it 400 STATE_INVALID. A session's receipt for a direct post which a later server wrote is answered " +
+			"as its accept is, below. 400 STATE_INVALID " +
 			"for any other state, 404 MESSAGE_NOT_FOUND, 404 DELIVERY_NOT_FOUND for an attempt the message does not have, " +
 			"and so for one that is not a whole number from 1 to 2147483647 (the largest attempt the store holds). " +
 			laterPostDescription,
