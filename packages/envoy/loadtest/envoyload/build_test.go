@@ -68,8 +68,10 @@ func TestABuildKeepsItsCommitAndControlsWhateverItsGeneratorWrites(t *testing.T)
 	module := filepath.Join(repo.dir, "packages", "envoy")
 	writeBuildTestFile(t, filepath.Join(repo.dir, ".gitignore"), []byte("generated.go\n"))
 	writeBuildTestFile(t, filepath.Join(module, "go.mod"), []byte("module example.test/envoy\n\ngo 1.27\n"))
-	writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nvar buildFlag = \"unset\"\nvar buildLabel = \"unset\"\nfunc main() { print(tracked, \" \", generated, \" \", buildFlag, \" \", buildLabel) }\n"))
+	writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nimport \"example.test/envoy/internal/window\"\nvar buildFlag = \"unset\"\nvar buildLabel = \"unset\"\nfunc main() { print(tracked, \" \", generated, \" \", buildFlag, \" \", buildLabel, \" \", window.Value()) }\n"))
 	writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "tracked.go"), []byte("package main\nconst tracked = \"committed\"\n"))
+	writeBuildTestFile(t, filepath.Join(module, "internal", "window", "window.go"), []byte("package window\n\nvar maxWindowBuild = \"unset\"\nfunc Value() string { return maxWindowBuild }\n"))
+	writeBuildTestFile(t, filepath.Join(module, "cmd", "envoy-probe", "main.go"), []byte("package main\n\nimport \"example.test/envoy/internal/window\"\nvar buildFlag = \"unset\"\nvar buildLabel = \"unset\"\nfunc main() { print(\"probe \", buildFlag, \" \", buildLabel, \" \", window.Value()) }\n"))
 	commit := repo.commit("the program")
 	control := filepath.Join(t.TempDir(), "control.patch")
 	writeBuildTestFile(t, control, []byte(`--- a/packages/envoy/cmd/listener/tracked.go
@@ -82,12 +84,13 @@ func TestABuildKeepsItsCommitAndControlsWhateverItsGeneratorWrites(t *testing.T)
 	environment := append(gitFixtureEnv(), "GIT_CONFIG_COUNT=0", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
 		"GOWORK=off", "GOENV=off", "GOFLAGS=", "GOTOOLCHAIN=local", "CGO_ENABLED=0")
 	for _, row := range []struct {
-		name              string
+		name, program     string
 		controls          []string
 		printed, modified string
 	}{
-		{"the commit alone", nil, "committed generated flag linked", "false"},
-		{"a control", []string{control}, "controlled generated flag linked", "true"},
+		{"the commit alone", programListener, nil, "committed generated flag linked cross", "false"},
+		{"a control", programListener, []string{control}, "controlled generated flag linked cross", "true"},
+		{"the probe entry point", programProbe, nil, "probe flag linked cross", "false"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			run := func(_ context.Context, dir string, args ...string) error {
@@ -102,11 +105,11 @@ func TestABuildKeepsItsCommitAndControlsWhateverItsGeneratorWrites(t *testing.T)
 				return nil
 			}
 			builder := GitBuild{Repo: repo.dir, WorkDir: t.TempDir(), Run: run}
-			out := filepath.Join(t.TempDir(), programListener)
+			out := filepath.Join(t.TempDir(), row.program)
 			if err := builder.Build(t.Context(), BuildSpec{
-				Program: programListener, Commit: commit, Controls: row.controls,
+				Program: row.program, Commit: commit, Controls: row.controls,
 				Tags: []string{"buildfixture"}, LDFlags: []string{"-X main.buildLabel=linked"},
-				Flags: map[string]string{"buildFlag": "flag"},
+				Flags: map[string]string{"buildFlag": "flag", "maxWindowBuild": "cross"},
 			}, out); err != nil {
 				t.Fatal(err)
 			}
