@@ -22,11 +22,7 @@ import {
   storeId,
   word,
 } from "./envoy-native-session-call";
-import {
-  AGENT_INPUT_REFUSED,
-  type AgentInputRefusalCase,
-  isNativeSessionId,
-} from "./envoy-native-subjects";
+import { AGENT_INPUT_REFUSED, isNativeSessionId } from "./envoy-native-subjects";
 import {
   checked,
   DIGEST_HEX_LENGTH,
