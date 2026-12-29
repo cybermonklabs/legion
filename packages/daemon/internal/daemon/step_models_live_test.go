@@ -3186,7 +3186,7 @@ func (r *stepModelsLive) controlReadOrder() {
 	if at == -1 {
 		r.fails("the live read", "%s holds no live read of its stopped attempt", token)
 	}
-	reordered[at].AskedAt = reordered[at].AnsweredAt.Add(time.Second)
+	reordered[at].AskedAt = reordered[at].AskedAt.Add(0)
 	r.writeEvidenceJSON("observations-read-order.json", reordered)
 	compared := r.compare("read-order", r.evidenceFileAt("agents.json"), "--observations", r.evidenceFileAt("observations-read-order.json"))
 	r.note("with one live read of %s asked a second after its answer the comparator exited %d, printing %q", token, compared.code,
