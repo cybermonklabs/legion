@@ -1361,6 +1361,18 @@ const LINE_ITEMS = {
   urgency: "[data-inbox-urgency]",
 } as const;
 
+const CARD_LINE_ITEMS = {
+  ...LINE_ITEMS,
+  mark: CARD_MARK,
+  priority: "[data-ask-head-priority]",
+  urgency: "[data-ask-head-urgency]",
+} as const;
+
+const CARD_HEAD_PARTS: Partial<Record<MarkRenderer, readonly string[]>> = {
+  "ask card": ["priority", "urgency"],
+  "thread card": ["priority"],
+};
+
 function boxWords(box: Box): string {
   const at = (n: number) => Math.round(n * 10) / 10;
   return `x ${at(box.left)}..${at(box.right)}, y ${at(box.top)}..${at(box.bottom)}`;
@@ -1393,7 +1405,10 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
       const text = element instanceof HTMLElement ? element.innerText : element.textContent;
       return { items, row: boxOf(element), text: (text ?? "").replace(/\s+/g, " ") };
     },
-    { key: row.key, selectors: { ...LINE_ITEMS, mark: markSelector(row.renderer) } }
+    {
+      key: row.key,
+      selectors: markSelector(row.renderer) === CARD_MARK ? CARD_LINE_ITEMS : LINE_ITEMS,
+    }
   );
   expect(read, `${row.renderer} ${row.id}: the row draws its mark and its key ${row.key}`).not.toBe(
     null
@@ -1403,6 +1418,13 @@ async function expectLineItemsApart(page: Page, row: PlacedMark): Promise<void> 
     `${row.renderer} ${row.id} "${row.words}" of ${row.key}: row ${boxWords(read.row)}, reading "${read.text}"`,
     ...read.items.map((item) => `  ${item.part}: ${boxWords(item.box)}`),
   ].join("\n");
+  const missing = (CARD_HEAD_PARTS[row.renderer] ?? []).filter(
+    (part) => !read.items.some((item) => item.part === part)
+  );
+  expect(
+    missing,
+    `${row.renderer} ${row.id}: the check reads each part of the card's head that must stand apart from the others:\n${report}`
+  ).toEqual([]);
   const overlaps: string[] = [];
   for (const [index, first] of read.items.entries()) {
     for (const second of read.items.slice(index + 1)) {

@@ -1272,8 +1272,11 @@ test("over a decided suggestion's thread, a document's own text and a decision b
   await expect(frame).toBeVisible();
   await selectWords(frame.locator("[data-proof-block-content]"), "flip audit");
   await expectNoQuoteReply(page);
-  // The Inbox card draws the decision's options above the document; the block in the document
-  // draws its question and its options as its own text, with no ask card in it.
+  await selectWords(
+    inboxPane(page).locator(`[data-ask-card="${block.askId}"] fieldset`),
+    "Run it first"
+  );
+  expect(await barActions(page)).toEqual(["Quote replyq", "Defined"]);
   await selectWords(frame.locator("[data-proof-block-content] li").first(), "Run it first");
   await expectNoQuoteReply(page);
 });
