@@ -362,7 +362,7 @@ type graphQLLimitEvidence struct {
 }
 
 func readGraphQLLimitEvidence(status int, body []byte) graphQLLimitEvidence {
-	keepWording := status/100 == 2
+	keepWording := false
 	if !bytes.Contains(body, []byte(githubrate.GraphQLRateLimitedType)) && !githubrate.NamesSecondaryLimit(body) && !bytes.Contains(body, []byte(`\u`)) {
 		return graphQLLimitEvidence{}
 	}
