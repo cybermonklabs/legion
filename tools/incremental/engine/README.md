@@ -208,6 +208,7 @@ Not where the link leads into another output of the same unit, which comes back 
 A link that leads nowhere when the unit ends is no output: the unit fails, `it says that it made <path>, which is not there`.
 Whoever reads through a link has a question of its own about the path that it read by.
 A record of an engine before this one has the content behind such a link: while the link leads to that content the unit is kept, and where it does not the unit runs, and nothing is put over the link.
+A host that puts links into its own cache in place of outputs names that cache's directories (`checkouts` in the Python module's `settle`): such a link is the host's copy of a content and no result of a unit, so a `ran` line's output that is one is kept as the content it leads to, and an output that is not in its place is put back over it.
 
 Before you write the `ran` line of a unit with a `path` output, wait until the clock of each output's file system has moved past the unit's last write.
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.

@@ -1990,11 +1990,12 @@ impl<'a> Engine<'a> {
 
     /// Why a unit that [`Engine::hold`] said to restore runs, where its record has a file or a directory for an output that
     /// is not in its place, and a symbolic link stands there now: a record of an engine that kept a link as what it led to,
-    /// or somebody's link. Nobody can tell which, so nothing is put over the link.
+    /// or somebody's link. Nobody can tell which, so nothing is put over the link. A link that the host's checkout put there
+    /// ([`World::checking_out`]) is its copy of a content, over which the output is put back.
     fn link_in_place(&self, name: &str, path: &Below, content: &str) -> Option<String> {
         let why =
             || format!("its output {name} is a symbolic link now, and the record has a file or a directory there");
-        (world::kind_of(content).0 != world::Kind::Link && self.world.is_link(path)).then(why)
+        (world::kind_of(content).0 != world::Kind::Link && self.world.is_link_of_no_checkout(path)).then(why)
     }
 
     /// How the outputs of a unit that [`Engine::hold`] said to restore are put in their places, as the run puts them there
@@ -2632,7 +2633,13 @@ impl<'a> Engine<'a> {
         if !places.is_below(path) {
             return Ok(Err(format!("it says that it made {:?}, which is no path below the project", path.path)));
         }
-        let content = match self.store.put(&at, search) {
+        // A link of the host's checkout is its copy of a content, kept as that content, as a copy or a hard link would be.
+        let put = if self.world.leads_into_checkout(&at) {
+            self.store.put_through(&at, search)
+        } else {
+            self.store.put(&at, search)
+        };
+        let content = match put {
             Ok(content) => content,
             // Where the output itself can't be read, only its unit fails. Any other error is the store's.
             Err(error) => {
