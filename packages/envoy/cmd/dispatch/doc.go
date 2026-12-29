@@ -578,6 +578,10 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 4 min, SearchIndexStepTimeout: a step that joins segments of a bm25 index
+//     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
+//     measured bound: a concurrent index build of any table waits for a running step, and gives up
+//     after pgmigrate.IndexBuildLockTimeout, five minutes.
 //   - 80 s, coverageRecountTimeout: the deadline of embedqueue's coverage counts recount. The
 //     coverage scale test holds four times the longest whole recount at its scale within it.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
@@ -733,7 +737,8 @@
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition), the write counts' triggers install its own 500 ms
+// (guardedDropTextTreePartition), a search index compaction step its own 40 s lock_timeout
+// (store.SearchIndexStepLockTimeout), the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers) and the search upkeep counts fill a
 // lock_timeout of 80 s (upkeep's inputsLockTimeout): only settings, which take no snapshot, precede
 // its input tables' lock, so the lock comes before its repeatable-read snapshot (upkeep's
