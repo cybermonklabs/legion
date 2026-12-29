@@ -1,6 +1,5 @@
 import * as roleCalls from "../src/envoy-native-role-calls";
 import {
-  ROLE_AUTHORITY_HEADER,
   ROLE_CALL_PROTOCOL,
   ROLE_CATCHUP_RESULTS,
   ROLE_CLAIM_MODES,
@@ -25,7 +24,6 @@ const WORDS = {
 } as const;
 
 const VALUES = {
-  ROLE_AUTHORITY_HEADER: ["RoleAuthorityHeader", JSON.stringify(ROLE_AUTHORITY_HEADER)],
   ROLE_CALL_PROTOCOL: ["RoleCallProtocol", ROLE_CALL_PROTOCOL],
   ROLE_PAGE_MAX_COPIES: ["RolePageMaxCopies", ROLE_PAGE_MAX_COPIES],
   ROLE_PAGE_METADATA_MAX_BYTES: ["RolePageMetadataMaxBytes", ROLE_PAGE_METADATA_MAX_BYTES],
