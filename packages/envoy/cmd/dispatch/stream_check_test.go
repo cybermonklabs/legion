@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -265,6 +266,10 @@ func TestAnEventAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	bustest.TakeSubjectsInto(t, conn, other, []string{"notifications.dispatch.issue.>"})
 	key, _ := p.createIssue(t)
 	issue := waitForStreamCheckBackoff(t, database, key, "expected stream "+strconv.Quote(bus.Stream))
+	testwait.Until(t, "the event that stays pending to show its age on /metrics", func() (float64, bool) {
+		age := metricSample(t, scrapeMetrics(t, p), outbox.OldestUnsentMetric)
+		return age, age > 0
+	})
 	info, err := js.StreamInfo(other)
 	if err != nil || info.State.Msgs != 0 {
 		t.Fatalf("read %s after the refused publish: %+v, %v; want no message stored", other, info, err)
