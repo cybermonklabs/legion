@@ -1,4 +1,4 @@
-//go:build (multiprocess || twobuild) && testhooks
+//go:build testhooks
 
 package main
 
