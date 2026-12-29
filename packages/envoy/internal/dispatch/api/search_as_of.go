@@ -355,10 +355,22 @@ page as (
 )`
 
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfQuery(versions, ranksFirst, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfQuery(versions, ranksFirst, kinds)
+	}
 	return searchAsOfKeywordQuery(versions, ranksFirst, kinds, false)
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	case zzBefore:
+		return zzBefore_searchAsOfKeywordQuery(versions, ranksFirst, kinds, inline)
+	}
 	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
@@ -372,6 +384,12 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMain_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	case zzBefore:
+		return zzBefore_searchAsOfMeaningQueryWalking(versions, ranksFirst, scope, kinds)
+	}
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
@@ -444,6 +462,14 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
                where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
                order by x.embedding <=> $9::vector
               offset 0`
+	if scope == meaningOneProject {
+		switch zzForm.Load() {
+		case zzListed:
+			windows = "\n with near as materialized (" + windows + ")\n select near.id, near.covers, near.distance from near"
+		case zzPlain:
+			windows = strings.Replace(windows, "order by x.embedding <=> $9::vector\n", "order by (x.embedding <=> $9::vector) + 0\n", 1)
+		}
+	}
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
