@@ -1148,6 +1148,150 @@ func TestAConfirmedSuccessorsReadOfADirectPostNamesTheSessionItReplaced(t *testi
 	}
 }
 
+// TestAReplyThatNamesNobodyTakesTheModeOfTheNewestDeliveryToItsThreadsTarget: a person's reply at
+// POST /issues/{key}/messages that names no target goes to the party its thread's first post was
+// written to, in the mode of the newest attempt of the thread that went to that party: one at that
+// target, or, where it is a session, one that reached the session. The rows are the cases of the web
+// composer's newestDelivery (features/conversation/composer-model.test.ts), so the two stay equal,
+// and its order of two attempts of one time. A read of the newest attempt to anybody takes the mode
+// of another party's.
+func TestAReplyThatNamesNobodyTakesTheModeOfTheNewestDeliveryToItsThreadsTarget(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRouteRig(t)
+	const other = "s-other"
+	session, role := "session:"+directSession, "role:"+directRole
+	type sent struct {
+		post                 int
+		mode, target, holder string
+		at                   time.Duration
+	}
+	thread := []sent{
+		{0, "steer", session, directSession, 0},
+		{0, "aside", role, "s-holder", time.Second},
+		{1, "btw", session, directSession, 2 * time.Minute},
+		{2, "aside", session, directSession, time.Minute},
+		{3, "steer", "session:" + other, other, 3 * time.Minute},
+	}
+	for _, row := range []struct {
+		name, target string
+		sends        []sent
+		mode         string
+	}{
+		{"the newest of the thread, whichever post made it", session, thread, "btw"},
+		{"the newest at the role the thread is with", role, thread, "aside"},
+		{"a Send where nothing went to it yet", "session:" + successorSession, thread, "steer"},
+		{"a role's attempt that reached the session", session, []sent{{0, "aside", role, directSession, 0}, {1, "btw", role, other, time.Minute}}, "aside"},
+		{"the later post's of two of one time", session, []sent{{1, "aside", session, directSession, 0}, {0, "btw", session, directSession, 0}}, "aside"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			began := time.Now().Add(-time.Hour)
+			posts := make([]string, 4)
+			for index := range posts {
+				posts[index] = uuid.NewString()
+				var root *string
+				if index > 0 {
+					root = &posts[0]
+				}
+				seedExec(t, rig.database, "write a post of the thread", `
+					insert into comments (id, issue_key, author, body, created_at, reply_to, answers)
+					values ($1, $2, '{"kind":"user","id":"alice"}', 'A post of the thread.', $3, $4, $4)`,
+					posts[index], rig.issue, began.Add(time.Duration(index)*time.Millisecond), root)
+			}
+			seedExec(t, rig.database, "write whom the thread is with",
+				`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, posts[0], row.target)
+			for _, send := range row.sends {
+				seedExec(t, rig.database, "write an attempt of the thread", `
+					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+					values ($1, $2, 1, $3, $4, 'sent', $5)`, posts[send.post], send.target, send.mode, send.holder, began.Add(send.at))
+			}
+			response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+				map[string]any{"body": directText("A reply that names nobody"), "in_reply_to": posts[2]}, "alice")
+			if response.Code != http.StatusCreated {
+				t.Fatalf("alice's reply: status=%d body=%s, want 201", response.Code, response.Body.String())
+			}
+			reply := decodeBody[model.Message](t, response)
+			if reply.Target == nil || *reply.Target != row.target || len(reply.Deliveries) != 1 || reply.Deliveries[0].Delivery != row.mode {
+				t.Errorf("the reply went as %s, want one attempt to %s in mode %s", response.Body.String(), row.target, row.mode)
+			}
+		})
+	}
+}
+
+// TestASessionsAnswerNamesThePartyOfThePostItAnswers: at the message routes a session's answer to an
+// attempt names the target of that attempt, as the release before stored it: the reply's own answer,
+// a repeat of it, under its key or with none, and a follow-up do, on a post to a session and on one
+// to a role, and so does the answer as its thread lists it and as an edit answers it. A person's
+// Retry of the answer opens its attempt 1 at that target. A session's own post in the thread, which
+// answers no attempt, names nobody. The comment route says who the answer mentions: nobody, until
+// the Retry.
+func TestASessionsAnswerNamesThePartyOfThePostItAnswers(t *testing.T) {
+	t.Parallel()
+	rig := newMessageRouteRig(t)
+	for _, version := range []string{"v1", "v2"} {
+		reply, edit := "/api/v1/messages/%s/reply", "/api/v1/messages/%s"
+		if version == "v2" {
+			reply, edit = "/api/v2/messages/%s/replies", "/api/v2/messages/%s"
+		}
+		for _, target := range []string{"session:" + directSession, "role:" + directRole} {
+			t.Run(version+" "+target, func(t *testing.T) {
+				root := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
+					"body": directText("A message to " + target), "target": target, "delivery": "steer",
+				}, "alice")
+				awaitIntentsSettled(t, rig.database, root.ID)
+				requireTarget := func(what string, response *httptest.ResponseRecorder, status int, want string) string {
+					t.Helper()
+					if response.Code != status {
+						t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
+					}
+					message := decodeBody[model.Message](t, response)
+					if deref(message.Target) != want {
+						t.Errorf("%s names the target %q, want %q", what, deref(message.Target), want)
+					}
+					return message.ID
+				}
+				first, key := sessionAnswerOf(directSession, "The answer."), uuid.NewString()
+				keyed := func() *httptest.ResponseRecorder {
+					return rig.sendUnderKey(t, rig.sessionToken(directSession, false), http.MethodPost, fmt.Sprintf(reply, root.ID), key, first)
+				}
+				answer := requireTarget("S's answer", keyed(), http.StatusCreated, target)
+				requireTarget("S's repeat under its key", keyed(), http.StatusCreated, target)
+				requireTarget("S's repeat", bearerRequest(t, rig.handler, http.MethodPost, fmt.Sprintf(reply, root.ID), first), http.StatusOK, target)
+				more := requireTarget("S's follow-up", bearerRequest(t, rig.handler, http.MethodPost, fmt.Sprintf(reply, root.ID)+"?follow_up=true",
+					sessionAnswerOf(directSession, "And more.")), http.StatusCreated, target)
+				plain := requireTarget("S's own post", bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/messages",
+					map[string]any{"body": "A post of its own.", "in_reply_to": root.ID, "actor": sessionActorOf(directSession)}), http.StatusCreated, "")
+				requireTarget("S's edit of its answer", bearerRequest(t, rig.handler, http.MethodPatch, fmt.Sprintf(edit, answer),
+					map[string]any{"body": "The better answer.", "actor": sessionActorOf(directSession)}), http.StatusOK, target)
+				listed := decodeBody[messageRead](t, dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/messages/"+answer, nil, "alice"))
+				got := map[string]string{}
+				for _, reply := range listed.Replies {
+					got[reply.ID] = deref(reply.Target)
+				}
+				if want := map[string]string{answer: target, more: target, plain: ""}; !maps.Equal(got, want) {
+					t.Errorf("the thread's replies name the targets %v, want %v", got, want)
+				}
+				mentions := func() int {
+					mentioned, _ := member(decodedAnswer(t, "the answer's comment",
+						dispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/comments/"+answer, nil, "alice")), "comment", "mentions").([]any)
+					return len(mentioned)
+				}
+				if held := mentions(); held != 0 {
+					t.Errorf("the answer's comment mentions %d parties before the Retry, want none", held)
+				}
+				retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/"+version+"/messages/"+answer+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
+				if retried.Code != http.StatusCreated {
+					t.Fatalf("alice's Retry of the answer: status=%d body=%s, want 201", retried.Code, retried.Body.String())
+				}
+				requireAttemptOf(t, "the Retry of the answer", decodedAnswer(t, "the Retry", retried), answer, 1, "aside")
+				awaitIntentsSettled(t, rig.database, answer)
+				if held := mentions(); held != 1 {
+					t.Errorf("the answer's comment mentions %d parties after the Retry, want the one it went to", held)
+				}
+			})
+		}
+	}
+}
+
 // A queued issue message and its same-mode Retry reach the session's consumer once the session
 // registers, each attempt as an envelope of its own, in their order, and nothing else before a marker
 // published after them. Production change that fails it: the relay ignoring the stored queue mark

@@ -36,7 +36,7 @@ func intentAddressee(target string) string {
 }
 
 func committedIntentNamesSession(ctx context.Context, tx pgx.Tx, attempt model.CommentDelivery, session string) (bool, error) {
-	if attempt.SessionID != nil || attempt.State != model.DeliveryStatePending {
+	if attempt.SessionID != nil || attempt.State != model.DeliveryStatePending || attempt.Target != "session:"+session {
 		return false, nil
 	}
 	var named bool

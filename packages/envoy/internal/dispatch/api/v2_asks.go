@@ -502,7 +502,7 @@ func askSource(source string) (kind, id string, err error) {
 }
 
 func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -521,7 +521,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		whole, ok := s.questionSourceID(w, r, actor, kind, id, human)
+		whole, ok := s.questionSourceID(w, r, actor, kind, id)
 		if !ok {
 			return
 		}

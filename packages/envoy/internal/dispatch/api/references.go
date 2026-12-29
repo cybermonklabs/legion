@@ -50,7 +50,7 @@ func (s *server) queueAskParts(
 const referencesSinceWait = time.Second
 
 func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -74,7 +74,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 	if nodeOnly {
 		noteReadShape(r.Context(), readShape{members: []readShapeMember{{"view", "node"}}})
 	}
-	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human, nodeOnly)
+	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, nodeOnly)
 	if !ok {
 		return
 	}
@@ -82,7 +82,7 @@ func (s *server) getReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readReferences(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, nodeOnly bool,
 ) (graphReferencesRead, bool) {
 	r = requestWithViewer(r, caller)
 	who, err := s.graphReader(r.Context(), caller)
@@ -91,7 +91,7 @@ func (s *server) readReferences(
 		return graphReferencesRead{}, false
 	}
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, human)
+		resolved, ok := s.wholeReference(w, r, ref, who)
 		if !ok {
 			return graphReferencesRead{}, false
 		}
@@ -363,7 +363,7 @@ func graphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBloc
 	return refs.DocumentBlock{}, false
 }
 
-func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
+func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
@@ -374,7 +374,8 @@ func (s *server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.writeHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true}
+	person, _ := refs.DirectPostReader(who)
+	viewer := refs.Viewer{Human: person, Origins: s.deps.Origins, Projects: projects, Documents: true}
 	whole, err := s.wholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
@@ -409,7 +410,7 @@ const sourceQuestionsCacheControl = "private, max-age=60"
 const sourceQuestionsVary = "Cookie"
 
 func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.admittedCaller(w, r)
+	actor, _, ok := s.admittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -451,7 +452,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id)
 	if !ok {
 		return
 	}
@@ -468,10 +469,10 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readQuestionMapWithTag(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string,
 ) (referenceQuestions, *questionMapTagState, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
-	id, ok := s.questionSourceID(w, r, caller, kind, id, human)
+	id, ok := s.questionSourceID(w, r, caller, kind, id)
 	if !ok {
 		return referenceQuestions{}, nil, false
 	}
@@ -491,7 +492,7 @@ func (s *server) readQuestionMapWithTag(
 	return answer, questionMapTag(kind, scope, mapMeta), true
 }
 
-func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
+func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string) (string, bool) {
 	if !mentions.IsIDPrefix(id) {
 		return id, true
 	}
@@ -501,7 +502,8 @@ func (s *server) questionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.writeHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.wholeID(r, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.deps.Origins, Projects: projects, Documents: true})
+	person, _ := refs.DirectPostReader(caller)
+	whole, err := s.wholeID(r, kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: person, Origins: s.deps.Origins, Projects: projects, Documents: true})
 	if err != nil {
 		s.writeIDPrefixError(w, r, err)
 		return "", false

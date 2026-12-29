@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -446,41 +445,132 @@ func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 	}
 }
 
-// TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone: the comment and the message reply
-// routes keep an answer under the key of the session's person, so another session of that person
-// that sends the same request finds it. S gets its own answer again; T gets 403 REPLY_FORBIDDEN
-// with neither text, for a stored reply and for a stored error report, whether the body names S or
-// no one. Without the check of the stored answer, T is answered S's.
+// TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone: every keyed route of a comment's or
+// a message's id that a direct post's rule lets succeed (directPostRoutes) gives another session of
+// the same person none of the stored answer's text: session S sends its answer, its error report,
+// its take or its Retry under an Idempotency-Key, and session T, whose token proves the same person,
+// sends the same request under that key, the body naming S or no one. S gets its own answer again. T
+// gets the refusal of an answer or of a take, with neither text. A route the table keys and no check
+// of the stored answer holds answers T with S's.
 func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
-	for _, route := range []string{"/api/v1/comments/%s/reply", "/api/v2/comments/%s/replies", "/api/v1/messages/%s/reply"} {
-		for _, kind := range []string{"body", "error"} {
+	refusals := map[directPostRule]string{ruleReply: "REPLY_FORBIDDEN", ruleTake: "ACCEPT_FORBIDDEN"}
+	for _, route := range rig.served.routes() {
+		name := route.Method + " " + route.Pattern
+		row, listed := directPostRoutes[name]
+		if !listed || !keyedMethod(route) || row.rule == ruleRefusedWrite {
+			continue
+		}
+		kinds := []string{"the request"}
+		if row.rule == ruleReply {
+			kinds = []string{"body", "error"}
+		}
+		for _, kind := range kinds {
 			for _, named := range []string{directSession, ""} {
-				t.Run(strings.Trim(strings.ReplaceAll(route, "/", "."), ".")+" "+kind+" naming "+cmp.Or(named, "no one"), func(t *testing.T) {
+				t.Run(strings.ReplaceAll(name, "/", ".")+" "+kind+" naming "+cmp.Or(named, "no one"), func(t *testing.T) {
 					text, answer, key := directText("A direct post to S"), directText("S's answer"), uuid.NewString()
-					path := fmt.Sprintf(route, rig.post(t, "v1", directSession, text))
+					path := directPath(route.Pattern, rig.post(t, "v1", directSession, text), rig.issue)
 					send := func(session string) *httptest.ResponseRecorder {
-						body := map[string]any{"attempt": 1, kind: answer}
+						body := row.body(answer)
+						if kind == "error" {
+							delete(body, "body")
+							body["error"] = answer
+						}
 						if named != "" {
 							body["actor"] = sessionActorOf(named)
 						}
-						return rig.sendUnderKey(t, rig.sessionToken(session, false), http.MethodPost, path, key, body)
+						return rig.sendUnderKey(t, rig.sessionToken(session, false), route.Method, path, key, body)
 					}
 					first := send(directSession)
 					if first.Code < 200 || first.Code > 299 {
-						t.Fatalf("S's answer: status=%d body=%s, want it stored", first.Code, first.Body.String())
+						t.Fatalf("S's request: status=%d body=%s, want it stored", first.Code, first.Body.String())
 					}
 					if again := send(directSession); again.Code != first.Code || !replayed(again) {
 						t.Errorf("S's repeat: status=%d replayed=%t body=%s, want its %d again", again.Code, replayed(again), again.Body.String(), first.Code)
 					}
 					other := send(strangerSession)
-					requireDirectRefusal(t, "T's same request", other, http.StatusForbidden, "REPLY_FORBIDDEN", answer)
-					if strings.Contains(other.Body.String(), text) {
-						t.Errorf("T's refusal holds the post's text: %s", other.Body.String())
+					for _, secret := range []string{text, answer} {
+						if strings.Contains(other.Body.String(), secret) {
+							t.Errorf("T's same request: status=%d body=%s, which holds %q", other.Code, other.Body.String(), secret)
+						}
+					}
+					want := refusals[row.rule]
+					if route.SessionOwnsKey && named != "" {
+						want = "ACTOR_SESSION_MISMATCH"
+					}
+					if want != "" {
+						requireDirectRefusal(t, "T's same request", other, http.StatusForbidden, want, "")
 					}
 				})
 			}
+		}
+	}
+}
+
+// TestAReplyOnAnIssueThatNamesADirectPostNamesTheCommandToItsSession: a comment on an issue or a
+// document whose reply_to names a direct post is refused 400 INVALID_COMMENT and stores nothing.
+// The session of the conversation, by its own token or named in actor, and a session that wrote in it
+// are told the command that answers the post; every other caller, a session of the same person, a
+// person at a browser and a session the listener cannot answer for among them, is told what an id no
+// comment holds is. A refusal that names the command to anyone tells a stranger that the post exists.
+func TestAReplyOnAnIssueThatNamesADirectPostNamesTheCommandToItsSession(t *testing.T) {
+	t.Parallel()
+	rig := newDirectPostRig(t)
+	const writer = "s-delta"
+	post := rig.post(t, "v1", directSession, directText("A direct post answered on an issue"))
+	rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{successors: []string{writer}})
+	if answered := rig.directAnswer(t, "v1", post, writer, map[string]any{"attempt": 1, "body": "W answers."}); answered.Code != http.StatusCreated {
+		t.Fatalf("W's answer in the conversation: status=%d body=%s, want 201", answered.Code, answered.Body.String())
+	}
+	rig.listener.nameSuccessors(directSession, readAsBeforeSuccessors{unavailable: true})
+	document := createProjectDocument(t, rig.handler, "REL", "Reply notes", "# Reply notes\n").ID
+	byToken := func(session string) func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+		return func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+			return rig.asSession(t, rig.sessionToken(session, false), http.MethodPost, path, body)
+		}
+	}
+	named := func(session string) func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+		return func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+			body["actor"] = sessionActorOf(session)
+			return bearerRequest(t, rig.handler, http.MethodPost, path, body)
+		}
+	}
+	const unknown = "reply_to must identify a comment on this owner"
+	for _, place := range []struct{ noun, path string }{
+		{"issue", "/api/v1/issues/" + rig.issue + "/comments"},
+		{"issue", "/api/v2/issues/" + rig.issue + "/comments"},
+		{"document", "/api/v1/artifacts/" + document + "/comments"},
+	} {
+		command := post + " is a direct post to your session, not a comment on this " + place.noun +
+			": answer it with dispatch message --in-reply-to " + post + " --body ..."
+		for _, row := range []struct {
+			name    string
+			send    func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder
+			replyTo string
+			want    string
+		}{
+			{"S by its own token", byToken(directSession), post, command},
+			{"S as the shared agent token names it", named(directSession), post, command},
+			{"W, which wrote in the conversation", named(writer), post, command},
+			{"T, a session of the same person", byToken(strangerSession), post, unknown},
+			{"T as the shared agent token names it", named(strangerSession), post, unknown},
+			{"alice at a browser", func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
+				return dispatchRequest(t, rig.handler, http.MethodPost, path, body, "alice")
+			}, post, unknown},
+			{"S naming an id no comment has", byToken(directSession), uuid.NewString(), unknown},
+		} {
+			t.Run(strings.ReplaceAll(place.path[:7], "/", ".")+" "+place.noun+" "+row.name, func(t *testing.T) {
+				before := directPostCount(t, rig)
+				response := row.send(t, place.path, map[string]any{"body": "An answer.", "reply_to": row.replyTo})
+				requireDirectRefusal(t, "a reply_to of "+row.name, response, http.StatusBadRequest, "INVALID_COMMENT", "")
+				if got := refusalMessage(response); got != row.want {
+					t.Errorf("the refusal says %q, want %q", got, row.want)
+				}
+				if after := directPostCount(t, rig); after != before {
+					t.Errorf("the refused comment stored rows: %s, then %s", before, after)
+				}
+			})
 		}
 	}
 }

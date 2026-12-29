@@ -31,11 +31,11 @@ func directPostCount(t *testing.T, rig *directPostRig) string {
 	return count
 }
 
-// TestADirectPostDeliversOnlyToItsSession: a direct post's one mention is its session. A create
-// that names another session or a role among its mentions is refused 400 MENTION_INPUT and stores
-// nothing, and a session the body names is a plain reference: the post mentions S alone, opens
-// attempts to S alone, and no send of it reaches T. A create that wrote the mentions it was sent,
-// or read the body's parties as mentions, fails a row.
+// TestADirectPostDeliversOnlyToItsSession: a direct post goes to its session, and the request names
+// nobody. A create whose mentions list names anybody, the session itself among them, is refused 400
+// MENTION_INPUT and stores nothing; one whose list is empty is stored. A session the body names is a
+// plain reference: the post mentions S alone, opens attempts to S alone, and no send of it reaches T.
+// A create that wrote the mentions it was sent, or read the body's parties as mentions, fails a row.
 func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 	t.Parallel()
 	rig := newDirectPostRig(t)
@@ -43,6 +43,8 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 		{"session:" + strangerSession},
 		{"role:" + directRole},
 		{"session:" + directSession, "session:" + strangerSession},
+		{"session:" + directSession},
+		{"session:" + directSession, "session:" + directSession},
 	} {
 		before := directPostCount(t, rig)
 		named := make([]map[string]any, len(mentions))
@@ -56,6 +58,10 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 		if after := directPostCount(t, rig); after != before {
 			t.Errorf("the refused direct post mentioning %v stored rows: %s, then %s", mentions, before, after)
 		}
+	}
+	if response := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/agents/"+directSession+"/comments",
+		map[string]any{"body": directText("A direct post naming nobody"), "mentions": []any{}}, "alice"); response.Code != http.StatusCreated {
+		t.Errorf("a direct post with an empty mentions list: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
 	text := directText("A direct post. Ask [@Beta](dispatch://agent/" + strangerSession + ") too.")

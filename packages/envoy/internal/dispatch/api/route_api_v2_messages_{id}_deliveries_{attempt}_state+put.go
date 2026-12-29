@@ -37,7 +37,7 @@ var _ = declareRow(func(s *server) routeRow {
 		}},
 		Shape: routeShape{Status: http.StatusOK, Response: acceptedDelivery{}},
 		Scope: scopeSession,
-		IDs:   v2MessageIDs(),
+		IDs:   v2MessageIDs(), AuthorizeStoredSuccess: s.admitsStoredTake,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, messageMissingRefusal, deliveryMissingRefusal,
 			{Condition: apicode.AcceptNotTheRecipient, Code: apicode.AcceptForbidden},

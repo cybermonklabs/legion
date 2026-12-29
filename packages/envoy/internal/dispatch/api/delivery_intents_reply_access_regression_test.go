@@ -371,7 +371,7 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 
 // The session named in a mention intent may answer before its relay runs. A role
 // mention instead names the holder its relay reached; an unrelated session may
-// answer neither attempt.
+// answer neither attempt, also one whose id is the role's name.
 func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_intent_addressed", "ses_intent_other"
@@ -400,6 +400,42 @@ func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
 		response := rig.replyComment(t, comment, addressed, map[string]any{"body": "the holder's answer"})
 		if response.Code != http.StatusCreated {
 			t.Fatalf("reached role holder's reply: %d %s, want 201", response.Code, response.Body.String())
+		}
+	})
+	t.Run("session of the role's name before the relay", func(t *testing.T) {
+		const name = "intent-reply-name"
+		rig := newRoleRouteRepliesPending(t)
+		rig.listener.claim(name, addressed, true)
+		comment := rig.pendingMention(t, "role:"+name, "Please answer the role.")
+		message := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
+			"body": "A message to the role.", "target": "role:" + name, "delivery": "steer",
+		}, "alice")
+		for _, kind := range []string{"body", "error"} {
+			replyRefused(t, "the namesake's "+kind+" on the mention", rig.replyComment(t, comment, name, map[string]any{kind: "not mine"}))
+			replyRefused(t, "the namesake's "+kind+" on the message", rig.replyMessage(t, message, name, map[string]any{kind: "not mine"}, false))
+		}
+		for path, body := range map[string]map[string]any{
+			"/api/v2/comments/" + comment.ID + "/deliveries/1/state": {"state": "accepted"},
+			"/api/v2/messages/" + message.ID + "/deliveries/1/state": {"state": "accepted"},
+		} {
+			body["actor"] = map[string]any{"kind": "session", "id": name}
+			if take := bearerRequest(t, rig.handler, http.MethodPut, path, body); take.Code != http.StatusForbidden || responseCode(t, take) != "ACCEPT_FORBIDDEN" {
+				t.Errorf("the namesake's take at %s: %d %s, want 403 ACCEPT_FORBIDDEN", path, take.Code, take.Body.String())
+			}
+		}
+		if session, state, reply := rig.commentAttempt(t, comment); session != nil || state != "pending" || reply != nil {
+			t.Errorf("the role's mention after the refusals = session %v state %q reply %v, want it pending with no session", session, state, reply)
+		}
+		if session, state, reply := rig.messageAttempt(t, message); session != "" || state != "pending" || reply != nil {
+			t.Errorf("the role's message after the refusals = session %q state %q reply %v, want it pending with no session", session, state, reply)
+		}
+		own := rig.pendingMention(t, "session:"+name, "Please answer yourself.")
+		if response := rig.replyComment(t, own, name, map[string]any{"body": "my answer"}); response.Code != http.StatusCreated {
+			t.Errorf("the session's answer to its own mention: %d %s, want 201", response.Code, response.Body.String())
+		}
+		turn := rig.pendingDirect(t, name, "Take this yourself.")
+		if response := acceptDelivery(t, rig.handler, turn.ID, 1, name); response.Code != http.StatusOK {
+			t.Errorf("the session's take of its own message: %d %s, want 200", response.Code, response.Body.String())
 		}
 	})
 }

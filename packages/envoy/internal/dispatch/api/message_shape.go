@@ -174,9 +174,13 @@ func messageTargetOfComment(comment model.Comment) *string {
 }
 
 // messageMentionOf is the mention a message of comment's goes to: the party it was written to,
-// whichever mentions an edit adds, as an edit never gave a message a target.
+// whichever mentions an edit adds, as an edit never gave a message a target; and for a session's
+// answer, which its comment writes to nobody, the party of the attempt it answers.
 func messageMentionOf(comment model.Comment) *string {
-	return comment.WrittenTo()
+	if written := comment.WrittenTo(); written != nil {
+		return written
+	}
+	return comment.AnswerTarget
 }
 
 // messageMention is messageMentionOf of the post id names, nil where no post has that id.

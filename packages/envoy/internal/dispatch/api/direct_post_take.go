@@ -35,6 +35,8 @@ type commentTakeInput struct {
 // that clock past the wait to make an accept find no record.
 const DirectSendReceiptWait = 750 * time.Millisecond
 
+const acceptForbiddenSession = "session may accept only its own delivery"
+
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
 }
@@ -219,7 +221,7 @@ func (s *server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	ownsAttempt := attemptIsFor(session, actor.ID) || intentNamesActor
 	switch {
 	case !ownsAttempt:
-		writeError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
+		writeError(w, r, apicode.AcceptForbidden, acceptForbiddenSession)
 		return
 	case !direct:
 		writeError(w, r, apicode.AcceptNotDirect,

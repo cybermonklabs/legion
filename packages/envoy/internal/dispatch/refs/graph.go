@@ -1883,15 +1883,14 @@ var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(ite
 //
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 //
-// A comment of no issue and no document, a post of a direct conversation or a carried post to a
-// role, is kept by its owner row, not by the parties its node stores, which a base process writes
-// with none: by the access of its conversation (access.CommentClause), as every comment is by the
-// access of its owner, and by its party rule (directPostParty), whose confirmed successors ctx
-// carries (WithConfirmedSuccessorOf).
+// A comment of no issue and no document, a post of a direct conversation, is kept by its owner row,
+// not by the parties its node stores, which a base process writes with none: by the access of its
+// conversation (access.CommentClause), as every comment is by the access of its owner, and by its
+// party rule (directPostParty), whose confirmed successors ctx carries (WithConfirmedSuccessorOf).
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
 	scopesWith, nodeScope, parentScope := listedCommentScopes(scopes)
-	person, session := directPostReader(who)
+	person, session := DirectPostReader(who)
 	args := []any{itemIDs(ids), VisibilityArg(who), person, session, confirmedSuccessorsOf(ctx)}
 	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {

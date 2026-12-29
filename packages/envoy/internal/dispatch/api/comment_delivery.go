@@ -363,6 +363,15 @@ func (s *server) claimCommentDeliveryAttempt(
 		return claimedCommentDelivery{}, deletedPostError(refs.ItemComment)
 	}
 	claimed := claimedCommentDelivery{comment: stored}
+	if comment.AnswerTarget != nil {
+		mention := mentionForTarget(target.Target, target.Delivery)
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+			values ($1, $2, $3, $4) on conflict (comment_id, target) do nothing
+		`, stored.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+			return claimedCommentDelivery{}, err
+		}
+	}
 	if err := lockCommentMention(ctx, tx, stored.ID, target.Target); err != nil {
 		return claimedCommentDelivery{}, err
 	}
@@ -759,6 +768,14 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 		return
 	}
 	comment.Mentions = mentions[comment.ID]
+	if onMessageRoute(r.Context()) {
+		answered := []model.Comment{comment}
+		if err := loadAnswerTargets(r.Context(), s.deps.Store.Pool, answered); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		comment = answered[0]
+	}
 	target, err := retryTargetOf(r, comment, input.Target)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -802,6 +819,7 @@ func retryTargetOf(r *http.Request, comment model.Comment, target *string) (stri
 		if target = messageMentionOf(comment); target == nil {
 			return "", errorf(apicode.CommentNotFound, "the message names no target")
 		}
+		return *target, nil
 	}
 	switch {
 	case len(comment.Mentions) == 0:
@@ -1144,6 +1162,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			reply.AnswerTarget = &attempt.Target
 			answerPost(w, r, http.StatusOK, commentReplyRead{Comment: reply, Duplicate: true})
 			return
 		}
@@ -1317,6 +1336,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.publish(r.Context(), event)
 	s.storeBodyDisplayTrees(r.Context(), reply.ID, reply.Body)
+	reply.AnswerTarget = &attempt.Target
 	answerPost(w, r, http.StatusCreated, commentWriteResponse{shapedComment: newShapedComment(reply, wantsDisplayTrees(r)), AskWaitingOn: waitingOn})
 }
 

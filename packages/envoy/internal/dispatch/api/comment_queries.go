@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -513,6 +514,8 @@ func (s *server) loadComment(ctx context.Context, q queryer, id string) (model.C
 	`, id))
 }
 
+var errReplyOutsideOwner = errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
+
 func (s *server) loadOwnedComment(
 	ctx context.Context, tx pgx.Tx, owner owner, id string,
 ) (model.Comment, error) {
@@ -523,7 +526,7 @@ func (s *server) loadOwnedComment(
 	}
 	comment, err := s.loadComment(ctx, tx, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
-		return model.Comment{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
+		return model.Comment{}, errReplyOutsideOwner
 	}
 	if err != nil {
 		return model.Comment{}, err
@@ -605,7 +608,40 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 	if err != nil {
 		return nil, nil, err
 	}
+	if onMessageRoute(ctx) {
+		if err := loadAnswerTargets(ctx, q, comments); err != nil {
+			return nil, nil, err
+		}
+	}
 	return comments, scopes, nil
+}
+
+func loadAnswerTargets(ctx context.Context, q queryer, comments []model.Comment) error {
+	answers := map[string]*model.Comment{}
+	for index := range comments {
+		if comment := &comments[index]; comment.Author.Kind == "session" && comment.Answers != nil {
+			answers[comment.ID] = comment
+		}
+	}
+	if len(answers) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		select post.id::text, d.target
+		from comments post
+		join comments answer on answer.id in (post.id, post.answers)
+		 and answer.author->>'kind' = 'session' and answer.author->>'id' = post.author->>'id'
+		join comment_deliveries d on d.comment_id = answer.answers and d.reply_id = answer.id
+		where post.id = any($1::uuid[])`, slices.Collect(maps.Keys(answers)))
+	if err != nil {
+		return fmt.Errorf("read whom the posts that sessions' answers answer were written to: %w", err)
+	}
+	var id, target string
+	_, err = pgx.ForEachRow(rows, []any{&id, &target}, func() error {
+		answers[id].AnswerTarget = new(target)
+		return nil
+	})
+	return err
 }
 
 func projectStatusComments(ctx context.Context, comments []model.Comment) {

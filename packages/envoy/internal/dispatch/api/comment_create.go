@@ -380,7 +380,7 @@ func (s *server) threadHeadFrom(
 			return commentThreadTarget{ReplyTo: &root.ID, ReplyRoot: &root}, nil
 		}
 		if depth >= parentDepthCap {
-			return commentThreadTarget{}, errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
+			return commentThreadTarget{}, errReplyOutsideOwner
 		}
 		next, err := s.loadOwnedComment(ctx, tx, owner, *root.ReplyTo)
 		if err != nil {
@@ -669,6 +669,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
 	threadTarget, err := s.normalizeCommentThreadTarget(r.Context(), tx, ledger, actor, owner, input)
+	if errors.Is(err, errReplyOutsideOwner) {
+		_ = tx.Rollback(r.Context())
+		err = s.replyOutsideOwner(r, owner, actor, *input.ReplyTo)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

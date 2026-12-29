@@ -892,12 +892,6 @@ var traceSections = []struct {
 	{"thread", []string{"section", "kind", "id", "is_comment", "author", "created_at", "resolved", "resolved_by", "resolved_at", "ask_state"}},
 }
 
-// trace.sql, run as `envoy-dispatch delivery-audit trace` runs it (deliveryaudit.Run), writes its
-// five results one after the other, each with its header, as psql does: a result with no row is
-// its header alone, and every row stands under the header of its own section. Over the history
-// the comments test reads, the person's reply that reopened its thread shows its transaction, the
-// claimant it was owed to and its thread, and the refused mention shows its mention and both of
-// its refused attempts.
 func TestCommentsSQLLeavesOutAPersonsDirectPosts(t *testing.T) {
 	r := newRig(t)
 	from := time.Now().Add(-time.Minute)
@@ -916,6 +910,12 @@ func TestCommentsSQLLeavesOutAPersonsDirectPosts(t *testing.T) {
 	}
 }
 
+// trace.sql, run as `envoy-dispatch delivery-audit trace` runs it (deliveryaudit.Run), writes its
+// five results one after the other, each with its header, as psql does: a result with no row is
+// its header alone, and every row stands under the header of its own section. Over the history
+// the comments test reads, the person's reply that reopened its thread shows its transaction, the
+// claimant it was owed to and its thread, and the refused mention shows its mention and both of
+// its refused attempts.
 func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 	r, h := seedHistory(t)
 	trace := func(t *testing.T, comment string) map[string][]map[string]string {
@@ -989,6 +989,25 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 		}
 		if got, want := column(sections["thread"], "kind", "author", "is_comment"), []string{"root user:alice true"}; !slices.Equal(got, want) {
 			t.Errorf("thread = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("a direct post's failed attempt shows its state and no error text", func(t *testing.T) {
+		var direct string
+		if err := r.database.Pool.QueryRow(context.Background(), `
+			with post as (
+			    insert into comments (direct_session_id, author, body) values ('s-direct', '{"kind":"user","id":"alice"}', 'To the session.')
+			    returning id
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, resolve_error)
+			select id, 'session:s-direct', 1, 'steer', 's-direct', 'failed', 'words the session reported', 'words of the lookup' from post
+			returning comment_id::text
+		`).Scan(&direct); err != nil {
+			t.Fatalf("write a direct post whose attempt failed: %v", err)
+		}
+		sections := trace(t, direct)
+		if got, want := column(sections["comment_deliveries"], "target", "attempt", "state", "error", "resolve_error"), []string{"session:s-direct 1 failed  "}; !slices.Equal(got, want) {
+			t.Errorf("comment_deliveries = %q, want %q", got, want)
 		}
 	})
 }
