@@ -2352,10 +2352,14 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 		vector[dimension] = 1
 		embedder.vectors[kind.word] = vector
 	}
+	opened := time.Now()
 	database := storetest.OpenFilled(t, storetest.Filled{Key: searchResultsTemplate, Fill: func(_ context.Context, database *store.Store) error {
+		filled := time.Now()
 		writeSearchResultsCorpus(t, database, embedder)
+		t.Logf("TIMING template fill %.3fs", time.Since(filled).Seconds())
 		return nil
 	}})
+	t.Logf("TIMING OpenFilled %.3fs", time.Since(opened).Seconds())
 	fixture := searchResultsFixture{
 		database: database, embedder: embedder, projects: searchResultsProjects,
 		since: searchResultsBase.Add(searchResultsItems/2*time.Minute + 30*time.Second),
@@ -2650,6 +2654,9 @@ func readStatementAnswerOf(ctx context.Context, database *store.Store, statement
 	return answer, err
 }
 
+var measureExplained sync.Map
+var measureQueryTook, measureQueries atomic.Int64
+
 // readStatementIn is runSearchStatementIn, reading each row into answer and answering its error.
 func readStatementIn(ctx context.Context, tx pgx.Tx, statement string, arguments []any, settings []string, answer *statementAnswer) error {
 	for _, setting := range settings {
@@ -2657,6 +2664,46 @@ func readStatementIn(ctx context.Context, tx pgx.Tx, statement string, arguments
 			return fmt.Errorf("%s: %w", setting, err)
 		}
 	}
+	key := fmt.Sprintf("%d:%.40q", len(statement), strings.Join(strings.Fields(statement), " "))
+	if n, _ := measureExplained.LoadOrStore(key, new(atomic.Int64)); n.(*atomic.Int64).Add(1) <= 2 {
+		var plan []byte
+		began := time.Now()
+		if _, err := tx.Exec(ctx, "savepoint measure"); err != nil {
+			return fmt.Errorf("savepoint measure: %w", err)
+		}
+		err := tx.QueryRow(ctx, "explain (analyze, summary, format json) "+statement, arguments...).Scan(&plan)
+		var available bool
+		var setting, above string
+		if err == nil {
+			_ = tx.QueryRow(ctx, "select pg_jit_available(), current_setting('jit'), current_setting('jit_above_cost')").Scan(&available, &setting, &above)
+		}
+		if _, rollbackErr := tx.Exec(ctx, "rollback to savepoint measure"); rollbackErr != nil {
+			return fmt.Errorf("rollback to savepoint measure: %w", rollbackErr)
+		}
+		if err == nil {
+			text := string(plan)
+			pick := func(field string) string {
+				at := strings.Index(text, `"`+field+`": `)
+				if at < 0 {
+					return "?"
+				}
+				rest := text[at+len(field)+4:]
+				if end := strings.IndexAny(rest, ",}\n"); end >= 0 {
+					return rest[:end]
+				}
+				return rest
+			}
+			jit := "none"
+			if at := strings.Index(text, `"JIT": `); at >= 0 {
+				jit = strings.Join(strings.Fields(text[at:min(len(text), at+600)]), " ")
+			}
+			fmt.Printf("MEASURE explain %s plan=%sms exec=%sms wall=%.1fms jit_available=%v jit=%s jit_above_cost=%s JIT: %s\n", key, pick("Planning Time"), pick("Execution Time"), float64(time.Since(began).Microseconds())/1000, available, setting, above, jit)
+		} else {
+			fmt.Printf("MEASURE explain %s error %v\n", key, err)
+		}
+	}
+	queried := time.Now()
+	defer func() { measureQueryTook.Add(int64(time.Since(queried))); measureQueries.Add(1) }()
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
 		return fmt.Errorf("run the statement: %w", err)
@@ -2767,6 +2814,19 @@ func searchAnswersMains(t *testing.T) {
 		t.Fatalf("%s is no part of %s", t.Name(), searchAnswersMainsCase)
 	}
 	ctx := context.Background()
+	caseBegan := time.Now()
+	stamp := func(what string) { t.Logf("TIMING %s at %.3fs", what, time.Since(caseBegan).Seconds()) }
+	var readTook sync.Map
+	addTook := func(what string, began time.Time) {
+		d := time.Since(began)
+		for {
+			old, _ := readTook.LoadOrStore(what, [2]int64{})
+			v := old.([2]int64)
+			if readTook.CompareAndSwap(what, old, [2]int64{v[0] + int64(d), v[1] + 1}) {
+				return
+			}
+		}
+	}
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != searchIndexedKinds[bit] {
 			t.Fatalf("kind %d of the fixture is %q, but main's bit %d names %q and this build's %q", bit, kind.kind, bit, mainAt4975KindNames[bit], searchIndexedKinds[bit])
@@ -2790,13 +2850,18 @@ func searchAnswersMains(t *testing.T) {
 		{"meaningJoined", true, []string{every, one}, true,
 			func(s *searchStatements) string { return s.meaningJoined }},
 	}
+	stamp("begin")
 	fixture := newSearchResultsFixture(t)
+	stamp("fixture")
 	drainSearchItems(t, ctx, fixture.database)
+	stamp("fixture drain")
 	// Main's statements, the oracle, read a second clone of the same corpus. A read of main's meaning
 	// statements drops the approximate indexes and deletes windows in its transaction, which locks
 	// the windows' table until it rolls back; on its own clone it holds no read of this build's.
 	oracle := newSearchResultsFixture(t).database
+	stamp("oracle")
 	drainSearchItems(t, ctx, oracle)
+	stamp("oracle drain")
 	vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 	if err != nil {
 		t.Fatalf("embed %q: %v", kind.word, err)
@@ -2908,9 +2973,23 @@ func searchAnswersMains(t *testing.T) {
 	var phases sync.WaitGroup
 	phases.Go(func() {
 		searchReadEach(len(pages), func(at int) {
+			began := time.Now()
 			bm25Reads[at], bm25Errs[at] = readBM25Answered(ctx, fixture.database, parametersAt(pages[at]))
+			addTook(fmt.Sprintf("bm25 %d pages", len(pages)), began)
 		})
+		stamp("phase1 bm25 done")
 		searchReadEach(len(lives), func(at int) {
+			began := time.Now()
+			defer func() {
+				kind := "keyword"
+				if statements[lives[at].key.statement].meaning {
+					kind = "meaning"
+				}
+				if lives[at].page.offset < 0 {
+					kind += " whole"
+				}
+				addTook("live "+kind, began)
+			}()
 			live, answer := lives[at], &answers[at]
 			read := slices.Index(pages, live.page)
 			if answer.bm25 = bm25Errs[read]; answer.bm25 != nil {
@@ -2922,11 +3001,15 @@ func searchAnswersMains(t *testing.T) {
 				searchBM25StatementArguments(bindOf(live.key.statement)(parameters), bm25Reads[read], true),
 				settingsOf(live.key.statement, live.key.project))
 		})
+		stamp("phase1 lives done")
 	})
 	phases.Go(func() {
 		searchReadEach(len(forms), func(at int) {
+			began := time.Now()
 			candidates[at], candidateErrs[at] = searchKeywordCandidates(ctx, oracle, parametersOf(forms[at].project, forms[at].filter))
+			addTook(fmt.Sprintf("oracle candidates %d forms", len(forms)), began)
 		})
+		stamp("phase2 candidates done")
 		keptOf := func(at form) ([]string, error) {
 			read := slices.Index(forms, at)
 			if candidateErrs[read] != nil {
@@ -2969,7 +3052,9 @@ func searchAnswersMains(t *testing.T) {
 					settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 				})
 			}
+			began := time.Now()
 			answered, err := readMeaningReferences(ctx, oracle, kept, reads)
+			addTook(fmt.Sprintf("oracle meaning group of %d", len(reads)), began)
 			for at, other := range group {
 				if err != nil {
 					meaningErrs[other] = err
@@ -2978,8 +3063,16 @@ func searchAnswersMains(t *testing.T) {
 				meaning[other] = answered[at]
 			}
 		}
+		stamp("phase2 meaning done")
 	})
 	phases.Wait()
+	stamp("phases")
+	t.Logf("TIMING process-wide readStatementIn so far: %.3fs over %d queries", time.Duration(measureQueryTook.Load()).Seconds(), measureQueries.Load())
+	readTook.Range(func(k, v any) bool {
+		p := v.([2]int64)
+		t.Logf("TIMING sum %s: %.3fs over %d reads", k, time.Duration(p[0]).Seconds(), p[1])
+		return true
+	})
 
 	reference := func(t *testing.T, key referenceKey) statementAnswer {
 		t.Helper()
@@ -3068,6 +3161,7 @@ func searchAnswersMains(t *testing.T) {
 			})
 		}
 	}
+	stamp("subtests")
 	if next != len(lives) {
 		t.Fatalf("the subtests checked %d of the %d reads of this build's statements", next, len(lives))
 	}
