@@ -59,7 +59,15 @@ class RoutingTest(unittest.TestCase):
 
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
-        self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
+        self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
+
+    def test_web_and_non_envoy_packages(self):
+        self.assert_parts(layout=LAYOUT, web=[WEB], other=['//packages/envoy-client:client_test'])
+        self.assert_parts(
+            layout=LAYOUT + DASHBOARD,
+            web=[WEB],
+            other=['//:ci_required_test', '//scripts:consumer_lag_judge_fixtures_part_6_test'],
+        )
 
     def test_dashboard_shares_layout_but_not_the_previous_release_build(self):
         remaining = sorted([WEB, '//packages/dispatch:e2e_multiprocess_two_builds_1_assets'])

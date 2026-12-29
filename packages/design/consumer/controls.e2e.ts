@@ -452,6 +452,20 @@ test("a refused button keeps its label and focus", async ({ page }) => {
   );
 });
 
+test("Enter held on a button presses it once, and Space once when it goes up", async ({ page }) => {
+  await open(page, 1440);
+  const presses = page.getByRole("status");
+  await page.getByRole("button", { name: "Accept" }).focus();
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(presses).toHaveText("Presses: 1");
+  for (const _ of [1, 2, 3]) await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await expect(presses).toHaveText("Presses: 2");
+  await page.keyboard.press("Enter");
+  await expect(presses).toHaveText("Presses: 3");
+});
+
 test("a wrapped text button shows its whole label on more lines, beside its sibling", async ({
   page,
 }) => {

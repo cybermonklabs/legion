@@ -31,6 +31,8 @@ def plan(packages):
 
     dispatch = PROGRAMS + '/dispatch' in packages
     if WEB in packages and not touches(ENVOY):
+        if any(not inside(package, WEB) for package in packages):
+            return ['layout', 'web', 'other']
         return ['layout', 'other']
     plugins = {'packages/pi-envoy', 'packages/claude-envoy'} <= packages
     mixed_scripts = 'scripts' in packages and (dispatch or (plugins and {'packages/daemon', ENVOY} <= packages))

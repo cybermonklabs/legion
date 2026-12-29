@@ -193,6 +193,15 @@
         "vite": "^5",
       },
     },
+    "packages/dispatch-client": {
+      "name": "@legion/dispatch-client",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@legion/envoy-client": "workspace:*",
+        "@types/bun": "1.4.2",
+        "typescript": "^5.3.0",
+      },
+    },
     "packages/dispatch/e2e": {
       "name": "@legion/dispatch-e2e",
       "version": "0.1.0",
@@ -379,6 +388,7 @@
       "name": "@sjawhar/pi-dispatch",
       "version": "0.0.0",
       "devDependencies": {
+        "@legion/dispatch-client": "workspace:*",
         "@legion/envoy-client": "workspace:*",
         "@legion/pi-shared": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
@@ -827,6 +837,8 @@
     "@legion/contracts": ["@legion/contracts@workspace:packages/contracts"],
 
     "@legion/design": ["@legion/design@workspace:packages/design"],
+
+    "@legion/dispatch-client": ["@legion/dispatch-client@workspace:packages/dispatch-client"],
 
     "@legion/dispatch-e2e": ["@legion/dispatch-e2e@workspace:packages/dispatch/e2e"],
 
