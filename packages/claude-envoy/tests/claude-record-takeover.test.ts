@@ -9,6 +9,7 @@ import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/
 import { decideCommand } from "@legion/envoy-client/host/legacy-takeover"
 import type { HostRecord, RowReference } from "@legion/envoy-client/host/records"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { unreadRowPrompt } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability } from "../src/claude-keeper"
 import {
@@ -26,6 +27,13 @@ const temp = temporaryDirectories("claude-takeover-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
 const binding = { sessionId, journalId: sessionId }
 const message = "44444444-4444-4444-8444-444444444444"
+const SHOWN = { row: "shown-row", message_id: message }
+const SHOWN_AT = Date.parse("2026-12-24T00:00:00Z")
+const inputLine = (uuid: string, at: number, fields: object = {}): string => {
+  const message = { role: "user", content: "Look at the tests." }
+  const timestamp = new Date(at).toISOString()
+  return `${JSON.stringify({ type: "user", sessionId, uuid, timestamp, message, ...fields })}\n`
+}
 async function setup() {
   const configDir = temp()
   const stateDirectory = temp()
@@ -55,9 +63,10 @@ test("a Retry of a message that an earlier release showed is a repeat for 72 hou
   const shownAt = Date.parse("2026-12-24T00:00:00Z")
   await writeFile(
     userTurnStateFile(f.stateDirectory, sessionId),
-    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [] }),
+    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [SHOWN] }),
   )
   await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  await writeFile(f.transcriptPath, inputLine(SHOWN.row, SHOWN_AT))
   const marker = join(takenMessagesDirectory(f.stateDirectory, sessionId), takenMarkerName(message))
   await utimes(marker, new Date(shownAt), new Date(shownAt))
   const result = await takeOverClaudeRecords({ ...f, now: () => shownAt + 48 * hour })
@@ -86,10 +95,11 @@ test("an older list's id is handled whether its repeat comes as a message or as 
     JSON.stringify({
       handled: [`${message}#1`],
       commands: [[`${command}#1`, "started"]],
-      rows: [],
+      rows: [SHOWN],
     }),
   )
   await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  await writeFile(f.transcriptPath, inputLine(SHOWN.row, SHOWN_AT))
   const marker = join(takenMessagesDirectory(f.stateDirectory, sessionId), takenMarkerName(message))
   await utimes(marker, new Date(shownAt), new Date(shownAt))
   const result = await takeOverClaudeRecords({ ...f, now: () => shownAt })
@@ -143,7 +153,11 @@ test.each([
     "handled",
     { attempt: 1, waits: true, isStored: true },
   ],
-  ["was handed over, in the form without `waiting`", "handled", { attempt: 1, takenHoursAgo: 1 }],
+  [
+    "was handed over, in the form without `waiting`",
+    "handled",
+    { attempt: 1, isStored: true, takenHoursAgo: 1 },
+  ],
 ] as const)(
   "at the upgrade, a message that %s is %s",
   async (_, kind, at: {
@@ -183,6 +197,77 @@ test.each([
     expect(result.value.attempts.size > 0).toBe(kind === "unseen")
   },
 )
+
+const WORDLESS = { type: "attachment", message: undefined, attachment: { type: "queued_command" } }
+const quotingLine = (messageId: string): string => {
+  const quoted = { kind: "person", text: "Look at the tests.", messageId, attempt: 1 } as const
+  const row = { sessionId, uuid: "prompt", text: unreadRowPrompt([quoted]), at: SHOWN_AT + 1 }
+  return `${JSON.stringify(storedRow("2.1.358", "prompt", row))}\n`
+}
+const LISTED = {
+  type: "attachment",
+  message: undefined,
+  attachment: { type: "hook_additional_context", content: ["Look at the tests."] },
+}
+const COPIES = [
+  [1, "steer"],
+  [2, "steer"],
+  [2, "aside"],
+] as const
+const BEFORE = inputLine("before", SHOWN_AT - HOUR)
+const NOTED = { row: "noted", message_id: message }
+const ANOTHER = { row: "other", message_id: "55555555-5555-4555-8555-555555555555" }
+
+test.each([
+  ["no line came", "unseen", "", []],
+  ["the last input is from an hour before", "unseen", BEFORE, []],
+  ["only another message's line came", "unseen", inputLine("other", SHOWN_AT + 1), [ANOTHER]],
+  ["only a note came", "unseen", inputLine("note", SHOWN_AT + 1, { isMeta: true }), []],
+  ["a start listed what people wrote", "unseen", inputLine("list", SHOWN_AT + 1, LISTED), []],
+  ["its line is noted and never came", "unseen", BEFORE, [NOTED]],
+  ["a wordless input came long before", "unseen", inputLine("old", SHOWN_AT - HOUR, WORDLESS), []],
+  ["its line is noted", "handled", inputLine("noted", SHOWN_AT + 1), [NOTED]],
+  ["a prompt of the plugin quotes it", "handled", quotingLine(message), []],
+  ["a prompt of the plugin quotes another one", "unseen", quotingLine(ANOTHER.message_id), []],
+  ["a line came that nobody noted", "handled", inputLine("open", SHOWN_AT + 1), []],
+  ["such a line stands just before the mark", "handled", inputLine("open", SHOWN_AT - 1_000), []],
+  ["an input came without its words", "handled", inputLine("open", SHOWN_AT + 1, WORDLESS), []],
+  ["the last line is torn", "handled", `${BEFORE}{"type":"user"`, []],
+  ["a line cannot be parsed", "handled", `{"type":\n${BEFORE}`, []],
+] as const)(
+  "where an earlier release marked a message as taken and %s, its copies and Retries are %s",
+  async (_, kind, transcript, rows) => {
+    const f = await setup()
+    await writeFile(f.transcriptPath, transcript)
+    await writeFile(
+      userTurnStateFile(f.stateDirectory, sessionId),
+      JSON.stringify({ handled: [`${message}#1`], commands: [], rows }),
+    )
+    await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+    const takes = takenMessagesDirectory(f.stateDirectory, sessionId)
+    await utimes(join(takes, takenMarkerName(message)), new Date(SHOWN_AT), new Date(SHOWN_AT))
+    const result = await takeOverClaudeRecords({ ...f, now: () => SHOWN_AT + HOUR })
+    if (result.kind !== "found") throw new Error(JSON.stringify(result))
+    const { value } = result
+    const kinds = COPIES.map(([attempt, mode]) => {
+      const identity = personIdentity(binding, message, attempt, mode)
+      return decideDelivery(value, identity, undefined, SHOWN_AT + 2 * HOUR).kind
+    })
+    expect(kinds).toEqual([kind, kind, kind])
+  },
+)
+
+test("a takeover waits while the transcript that has to show a taken message cannot be read", async () => {
+  const f = await setup()
+  await writeFile(
+    userTurnStateFile(f.stateDirectory, sessionId),
+    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [] }),
+  )
+  await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  await rm(f.transcriptPath)
+  await mkdir(f.transcriptPath)
+  expect((await takeOverClaudeRecords(f)).kind).toBe("unavailable")
+})
 
 const PLUGIN = { kind: "plugin", name: "claude-envoy" }
 const GITHUB_CARD = "envoy:\n  from: github\n  id: evt-github\n  summary: the build is green"
@@ -350,9 +435,10 @@ test("a journal file that is empty at a later start costs no saved record", asyn
   const f = await setup()
   await writeFile(
     userTurnStateFile(f.stateDirectory, sessionId),
-    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [] }),
+    JSON.stringify({ handled: [`${message}#1`], commands: [], rows: [SHOWN] }),
   )
   await recordTakenMessage(f.stateDirectory, { sessionId, messageId: message })
+  await writeFile(f.transcriptPath, inputLine(SHOWN.row, SHOWN_AT))
   expect((await takeOverClaudeRecords({ ...f, now: () => 100 })).kind).toBe("found")
   const saved = await readFile(f.recordsFile, "utf8")
 

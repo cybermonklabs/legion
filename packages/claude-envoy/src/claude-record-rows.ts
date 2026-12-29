@@ -38,6 +38,8 @@ export interface ParsedClaudeRecordRow {
   readonly at?: number
   readonly noteAt?: number
   readonly isPost?: true
+  /** An input that can be a person's words: no card, no note and no prompt that quotes a message. */
+  readonly mayBePost?: true
   readonly quotes?: readonly QuotedMessage[]
   readonly isHeld?: true
 }
@@ -85,6 +87,8 @@ export function parseClaudeRecordRow(
   const isOwnNote = isOwn && written.isNote && Number.isFinite(at)
   const isPost = postWords !== undefined || (isOwn && isAsUser)
   const quotes = isOwn && content !== text ? quotedMessages(content) : []
+  const isNamed = identity !== undefined || marks !== undefined || quotes.length > 0
+  const mayBePost = isPost || !(written.isNote || isNamed)
   return {
     uuid,
     inputUuid,
@@ -94,6 +98,7 @@ export function parseClaudeRecordRow(
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(isPost ? { isPost } : {}),
+    ...(mayBePost ? { mayBePost } : {}),
     ...(quotes.length === 0 ? {} : { quotes }),
     ...(written.isHeld ? { isHeld: true } : {}),
   }
@@ -107,6 +112,14 @@ function isAnswer(value: unknown, sessionId: string): boolean {
     value["isSidechain"] !== true &&
     value["agentId"] === undefined
   )
+}
+
+function wordlessInputTime(value: unknown, sessionId: string): number | undefined {
+  if (!object(value) || value["sessionId"] !== sessionId) return undefined
+  const { attachment, timestamp } = value
+  if (!object(attachment) || attachment["type"] !== "queued_command") return undefined
+  const at = typeof timestamp === "string" ? Date.parse(timestamp) : Number.NaN
+  return Number.isFinite(at) ? at : Infinity
 }
 
 export interface ClaudeRecordRow extends ParsedClaudeRecordRow {
@@ -128,6 +141,8 @@ export interface ClaudeRecordSnapshot {
   readonly held: readonly ClaudeRecordRow[]
   /** Whether a resumed session still has the row. */
   readonly holds: (row: ClaudeRecordRow) => boolean
+  /** The times of the inputs whose words are not known. A line that cannot be read has no end. */
+  readonly unread: readonly number[]
 }
 export interface ClaudeRecordRows {
   read(): Promise<HostRead<ClaudeRecordSnapshot>>
@@ -154,6 +169,7 @@ interface Cached {
   readonly held: ReadonlyMap<string, ClaudeRecordRow>
   readonly conversation: ClaudeConversation
   readonly complete: number
+  readonly unread: readonly number[]
   readonly tail: Buffer
   readonly hash: Hash
   readonly anchors: readonly Anchor[]
@@ -381,6 +397,7 @@ export function createClaudeRecordRows(options: {
           ? previous.conversation
           : claudeConversation(binding.sessionId)
         let complete = incremental ? previous.complete : 0
+        const unread = incremental ? [...previous.unread] : []
         let tail: Buffer
         if (unchanged && incremental) tail = previous.tail
         else {
@@ -399,9 +416,12 @@ export function createClaudeRecordRows(options: {
               parsed = JSON.parse(body.toString("utf8"))
             } catch {
               parsed = undefined
+              unread.push(Infinity)
             }
             if (object(parsed)) conversation.add(parsed)
             const written = parseClaudeRecordRow(parsed, binding.sessionId)
+            const wordlessAt = wordlessInputTime(parsed, binding.sessionId)
+            if (written === undefined && wordlessAt !== undefined) unread.push(wordlessAt)
             if (written !== undefined) {
               const row: ClaudeRecordRow = {
                 ...written,
@@ -479,6 +499,7 @@ export function createClaudeRecordRows(options: {
           held,
           conversation,
           complete,
+          unread,
           tail,
           hash,
           anchors,
@@ -490,6 +511,7 @@ export function createClaudeRecordRows(options: {
             journal,
             fileId,
             rows,
+            unread: tail.length === 0 ? unread : [...unread, Infinity],
             held: [...held.values()],
             holds: ({ uuid }) => conversation.holds(uuid),
           },

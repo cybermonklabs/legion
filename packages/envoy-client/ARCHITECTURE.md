@@ -89,6 +89,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So a build that adds an outcome, a mode or a follow operation gives that record the next `format`, and `required: false` where an older build may go on without it.
   The older build then keeps the record's bytes and knows nothing of it: it can show that message again.
   `computeLegacyTakeover` makes the records of completed legacy effects and replaces the follows at each detected older-writer takeover, and its records have new ids each time.
+  What an earlier release noted as taken hides a Retry only where the message's own line stands in the transcript, or where one could stand: a part that cannot be read, or an input near that note which nothing ties to another message.
   An `owed` record keeps what the host still has to do for a message that nobody brings back whole: a card whose frame is already answered, or an answer on its way to Dispatch.
   It makes no message handled, and a completion of the message ends it.
   Every other save of the follows holds one process's own changes, since the server and a hook of one session each know only their own.

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   type CodexInboxItem,
@@ -94,6 +94,40 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
     command: "done",
   })
 })
+
+const HOOKED = "The words that the hook got."
+const PEOPLE_WROTE = `[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\nmessage ${TAKEN}, alice:\n${HOOKED}`
+const hookRow = (dispatchMessageId: string) =>
+  hookContextRow(inboxContext([{ content: HOOKED, dispatchMessageId }]))
+
+test.each([
+  ["no line came", "queued", () => [], ""],
+  ["only another message's label came", "queued", () => [hookRow(ACCEPTED)], ""],
+  ["a start listed what people wrote", "queued", () => [hookContextRow(PEOPLE_WROTE)], ""],
+  ["its label came", "done", () => [hookRow(TAKEN)], ""],
+  ["an input came that no run names", "done", () => inputRows(HOOKED), ""],
+  ["the last line is torn", "done", () => [], '{"type":"response_item"'],
+] as const)(
+  "where an earlier release's hook marked a message as taken and %s, its copies and Retries are %s",
+  async (_, fate, rows, torn) => {
+    for (const again of [{}, { attempt: 2 }, { attempt: 2, mode: "aside" }] as const) {
+      const run = open(THREAD)
+      const journal = run.rollout({ made: 1 })
+      mkdirSync(join(run.state, "turns"))
+      writeFileSync(
+        userTurnStateFile(run.state, THREAD),
+        JSON.stringify({ handled: [`${TAKEN}#1`], commands: [], rows: [] }),
+      )
+      await recordTakenMessage(run.state, { sessionId: THREAD, messageId: TAKEN })
+      journal.append(...rows())
+      if (torn !== "") appendFileSync(journal.path, torn)
+
+      await run.start(journal)
+      expect(await run.fates({ again: run.person(TAKEN, HOOKED, again) })).toEqual({ again: fate })
+      await run.kill()
+    }
+  },
+)
 
 test("Codex takes over a direct post that an earlier release queued, and one that its hook showed", async () => {
   const run = open(THREAD)
