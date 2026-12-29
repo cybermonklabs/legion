@@ -261,18 +261,40 @@ describe("Codex dispatch tool subcommand classification", () => {
     ).toContain("prints this machine's live Envoy credential")
   })
 
-  test("no allowed spec command exposes a flag that writes to a caller-named host path", () => {
+  // Allowed commands outside the generated specs declare their actual flags here so the
+  // host-write and credential audits cover them without requiring a DispatchToolSpec entry.
+  // agent and start-task take no flags. declare-wait takes --body, --waiting-on, --wake-at,
+  // --own-job and --no-own-job, none of which write to a caller-named host path or pick a
+  // credential or session.
+  const NON_SPEC_COMMAND_FLAGS: Readonly<Record<string, readonly string[]>> = {
+    agent: [],
+    "start-task": [],
+    "declare-wait": ["--body", "--waiting-on", "--wake-at", "--own-job", "--no-own-job"],
+  }
+
+  function flagsForCommand(name: string): readonly string[] | undefined {
+    const tool = toolForCommand(name)
+    if (tool !== undefined) return commandFlags(tool)
+    return Object.hasOwn(NON_SPEC_COMMAND_FLAGS, name) ? NON_SPEC_COMMAND_FLAGS[name] : undefined
+  }
+
+  test("no allowed command exposes a flag that writes to a caller-named host path", () => {
     const hostWriteFlagPattern =
       /^--(output|out|save|download|dest|destination|write|export|target-file|to-file)(?:-|$)/
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
+      const flags = flagsForCommand(name)
+      expect({ command: name, hasFlags: flags !== undefined }).toEqual({
+        command: name,
+        hasFlags: true,
+      })
+      if (flags === undefined) continue
       const tool = toolForCommand(name)
-      expect(tool).toBeDefined()
-      if (tool === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const suspicious = commandFlags(tool)
+      const suspicious = flags
         .filter((flag) => hostWriteFlagPattern.test(flag) && !refused.has(flag))
         .filter((flag) => {
+          if (tool === undefined) return true
           const input = "/test-only/dispatch-input"
           const paths: string[] = []
           parseCommand([...name.split(" "), flag, input], {
@@ -288,18 +310,21 @@ describe("Codex dispatch tool subcommand classification", () => {
   })
 
   // If this test fails because it is brittle, delete it.
-  test("no allowed spec command takes an unreviewed flag that could pick its credential or session", () => {
+  test("no allowed command takes an unreviewed flag that could pick its credential or session", () => {
     const identityFlagPattern = /token|credential|session|actor|bearer|identity|author|impersonat/i
     const reviewed: Readonly<Record<string, readonly string[]>> = {
       "send-to-agent": ["--session", "--session-file"],
     }
     for (const [name, entry] of Object.entries(DISPATCH_TOOL_COMMANDS)) {
       if (!dispatchCommandAllowed(entry)) continue
-      const tool = toolForCommand(name)
-      expect(tool).toBeDefined()
-      if (tool === undefined) continue
+      const flags = flagsForCommand(name)
+      expect({ command: name, hasFlags: flags !== undefined }).toEqual({
+        command: name,
+        hasFlags: true,
+      })
+      if (flags === undefined) continue
       const refused = new Set(Object.keys(entry.refusedOptions ?? {}))
-      const unreviewed = commandFlags(tool).filter(
+      const unreviewed = flags.filter(
         (flag) =>
           identityFlagPattern.test(flag) &&
           !refused.has(flag) &&
@@ -390,9 +415,9 @@ describe("dispatchToolRefusal and dispatchCommandEnv", () => {
     )
     expect(dispatchToolRefusal(["login", "--device"])).toContain('"login"')
     expect(dispatchToolRefusal(["resend", "/tmp/saved/key.json"])).toContain('"resend"')
-    expect(dispatchToolRefusal(["agent"])).toContain('"agent"')
-    expect(dispatchToolRefusal(["start-task"])).toContain('"start-task"')
-    expect(dispatchToolRefusal(["declare-wait", "my-key"])).toContain('"declare-wait"')
+    expect(dispatchToolRefusal(["agent"])).toBeUndefined()
+    expect(dispatchToolRefusal(["start-task"])).toBeUndefined()
+    expect(dispatchToolRefusal(["declare-wait", "my-key"])).toBeUndefined()
     expect(dispatchToolRefusal(["logout"])).toContain('"logout"')
     expect(dispatchToolRefusal(["exec", "sh"])).toContain('"exec"')
     expect(dispatchToolRefusal(["constructor"])).toContain('"constructor"')
@@ -882,15 +907,23 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(result.text).toContain('"resend"')
   })
 
-  test("refuses launcher-socket commands (agent, start-task, declare-wait) and runs no child", async () => {
-    const results = []
+  test("allows launcher-socket commands (agent, start-task, declare-wait) and spawns a child", async () => {
     for (const subcommand of ["agent", "start-task", "declare-wait"]) {
-      results.push({ result: await dispatchAnswer(server?.client, [subcommand]), subcommand })
-    }
-    expect(await readChildRuns(runsFile)).toEqual([])
-    for (const { result, subcommand } of results) {
-      expect(result.isError).toBe(true)
-      expect(result.text).toContain(JSON.stringify(subcommand))
+      await rm(runsFile, { force: true })
+      const result = await dispatchAnswer(server?.client, [subcommand])
+      const runs = await readChildRuns(runsFile)
+      expect({ subcommand, childSpawned: runs.length > 0 }).toEqual({
+        subcommand,
+        childSpawned: true,
+      })
+      expect(runs[0]?.args[0]).toBe(subcommand)
+      // The child may fail at runtime because ENVOY_LAUNCHER_SOCKET is not set in the
+      // test environment. The test verifies the Codex tool allows the command and spawns
+      // the child rather than refusing it.
+      expect({ subcommand, toolRefused: result.text.includes("not supported by Codex") }).toEqual({
+        subcommand,
+        toolRefused: false,
+      })
     }
   })
 
