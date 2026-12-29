@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { KINDS, PROJECT_KEY } from "./config.ts";
 import { markedEntry } from "./entry-format.ts";
 import { asObject } from "./json.ts";
 
@@ -53,6 +54,7 @@ const proxyTypes = [
   "shadow_report",
   "handled",
   "event_wait",
+  "cover_cutoff",
 ];
 const registered = new Map<string, (entry: ProxyEntry) => Record<string, unknown> | undefined>();
 const ulid = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -103,6 +105,23 @@ export function parseEntry(value: unknown): ProxyEntry {
   if (raw.project !== undefined) text(raw.project, "project");
   if (raw.arrived !== undefined) utcTime(raw.arrived, "arrived");
   if (raw.state !== undefined) text(raw.state, "state");
+  if (type === "cover_cutoff") {
+    if (!KINDS.some((candidate) => candidate === kind))
+      throw new Error("entry.kind needs a manual cover kind");
+    if (actor !== "manual_cover") throw new Error("entry.actor needs manual_cover");
+    if (raw.item !== undefined) throw new Error("cover_cutoff must have no entry.item");
+    if (typeof raw.project === "string" && !PROJECT_KEY.test(raw.project))
+      throw new Error("entry.project needs a Dispatch project key");
+    const retained = raw.retained_projects;
+    if (
+      retained !== undefined &&
+      (raw.project !== undefined ||
+        !Array.isArray(retained) ||
+        !retained.every((key) => typeof key === "string" && PROJECT_KEY.test(key)))
+    ) {
+      throw new Error("entry.retained_projects needs a list of Dispatch project keys at owner scope");
+    }
+  }
   if (itemType || raw.item !== undefined) {
     const item = text(raw.item, "item");
     if (!/^dispatch:\/\/|^https:\/\/github\.com\//i.test(item))
