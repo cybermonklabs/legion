@@ -1,0 +1,14 @@
+# nats-people-resolution-cuts-kept-project: a named holder is cut although the current project still names them.
+# package: ./internal/login/people/
+# must fail: TestLossResolutionUsesAdmittedAuthority/other-person-P-kept
+--- a/packages/envoy/internal/login/people/cuts.go
++++ b/packages/envoy/internal/login/people/cuts.go
+@@ -150,7 +150,7 @@
+ 			subject.Granted, subject.Member = []string{project}, rights.MemberUnknown
+-			return (rights.View{}).Losses(r.state.Source.Rights, subject).Any()
++			return true
+ 		case KindContact:
+ 			return current == nil && !oldPath || current != nil && r.state.Source.Rights.Dependent(current.Subject)
+ 		default:
+ 			if current != nil {
+ 				return (rights.View{}).Losses(r.state.Source.Rights, current.Subject).Any()
