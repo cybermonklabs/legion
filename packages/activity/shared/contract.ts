@@ -42,6 +42,8 @@ export const eventReplicaStatusSources: readonly string[] = [
 
 export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
 
+export const issueTimelineVisibilitySource = "issue timeline visibility";
+
 const sessionTranscriptTables = [
   "transcripts.loads",
   "transcripts.resets",

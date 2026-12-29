@@ -680,9 +680,21 @@ export function createSources(
       const decode = decoder("marker", marker);
       const params = parameters(cut);
       const changes = since(cut, params.observedAt);
+      const includePulls = cut.includePullMarks !== false;
       if (changes.previous > 0)
-        yield* read(queries.changedMarkers, { ...params, ...changes }, decode, signal);
-      else yield* read(queries.markers, params, decode, signal);
+        yield* read(
+          includePulls ? queries.changedMarkers : queries.changedDispatchMarkers,
+          { ...params, ...changes },
+          decode,
+          signal
+        );
+      else
+        yield* read(
+          includePulls ? queries.markers : queries.dispatchMarkers,
+          params,
+          decode,
+          signal
+        );
       if (cut.sessions === undefined) {
         yield* read(queries.allCompactions, parameters(cut), decode, signal);
       } else {

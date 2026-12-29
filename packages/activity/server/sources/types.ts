@@ -8,6 +8,7 @@ export interface ReadCut {
   previousTo?: number;
   sessions?: readonly SessionKey[];
   issueKeys?: readonly string[];
+  includePullMarks?: false;
 }
 
 /**
@@ -189,6 +190,26 @@ export interface MarkerRecord {
   sessionId?: string;
 }
 
+export interface IssueTimelineCheckpoint {
+  visibilityGeneration: string;
+  cursor: string;
+  observedAt: number;
+}
+
+export type IssueTimelineMark = Pick<MarkerRecord, "id" | "at" | "kind" | "label" | "href">;
+
+export interface IssueTimelineRead {
+  /** A full answer has no base. A delta replaces the complete history of each named key. */
+  base: string | null;
+  checkpoint: IssueTimelineCheckpoint;
+  replacements: readonly {
+    project: string;
+    issueKey: string;
+    version: string;
+    marks: readonly IssueTimelineMark[];
+  }[];
+}
+
 export interface CoverageRecord {
   source: string;
   host: string | null;
@@ -313,6 +334,12 @@ export interface Sources {
     signal: AbortSignal
   ): AsyncIterable<RecoverableWorkProof>;
   markers(cut: ReadCut, signal: AbortSignal): AsyncIterable<MarkerRecord>;
+  /** A single certified answer at `cut.observedAt`, or null when that cut cannot be proved. */
+  issueTimeline?(
+    cut: ReadCut,
+    previous: IssueTimelineCheckpoint | null,
+    signal: AbortSignal
+  ): Promise<IssueTimelineRead | null>;
   /**
    * The stage visit marks of one project's issues. Stage marks are marks, not measures: a writer
    * publishes without a project's stage marks when this read fails, and says so.

@@ -412,6 +412,18 @@ const experimentReadRefusals: Migration = {
   ) WITHOUT ROWID, STRICT;`,
 };
 
+const issueTimeline: Migration = {
+  id: "core.034",
+  sql: `CREATE TABLE issue_timeline_checkpoint (
+    singleton INTEGER PRIMARY KEY CHECK (singleton = 1), generation_id TEXT NOT NULL,
+    visibility_generation TEXT NOT NULL, cursor TEXT NOT NULL, observed_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE TABLE issue_timeline_versions (
+    project TEXT NOT NULL, issue_key TEXT NOT NULL, version TEXT NOT NULL, marks TEXT NOT NULL,
+    PRIMARY KEY (project, issue_key)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -448,6 +460,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaReadCheckpoint,
     experimentCutNotes,
     experimentReadRefusals,
+    issueTimeline,
     ...migrations,
   ];
   const ids = new Set<string>();

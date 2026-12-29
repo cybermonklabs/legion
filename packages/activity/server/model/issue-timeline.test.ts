@@ -1,0 +1,175 @@
+import { expect, spyOn, test } from "bun:test";
+import { withSelection } from "../selection";
+import type { MarkerRecord, ReadCut, Sources } from "../sources/types";
+import { TimelineRead } from "../surfaces/timeline/read";
+import { type Model, openModel } from "./index";
+
+const signal = () => new AbortController().signal;
+const first = { from: 0, to: 100, observedAt: 200 };
+const second = { from: 10, to: 130, observedAt: 300 };
+const stage = { id: "stage-history", at: 20, kind: "stage.testing", label: "pass", href: null };
+const pull = { id: "pull-old-opened", at: 30, kind: "pull.opened", label: "opened", href: null };
+const future = { id: "pull-new-opened", at: 110, kind: "pull.opened", label: "opened", href: null };
+const old = { project: "DEMO", issueKey: "DEMO-1", version: "only", marks: [stage, pull, future] };
+const empty = { project: "DEMO", issueKey: "DEMO-1", version: "empty", marks: [] };
+const marks = (model: Model) =>
+  model.db.query("SELECT id FROM markers ORDER BY id").values().flat();
+const checkpoint = (model: Model) =>
+  model.db.query("SELECT cursor, observed_at FROM issue_timeline_checkpoint").get();
+
+test("the writer replaces both mark sets and the checkpoint only after a certified read", async () => {
+  const model = openModel(":memory:");
+  const cold = openModel(":memory:");
+  const errors = spyOn(console, "error").mockImplementation(() => undefined);
+  let mode: "initial" | "unchanged" | "stale" | "missing" | "empty" | "hide" = "initial";
+  const reads: Array<string | null> = [];
+  const fixture = {
+    async *issues() {
+      yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    },
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers(cut: ReadCut): AsyncIterable<MarkerRecord> {
+      if (cut.includePullMarks !== false) yield { ...pull, issueKey: "DEMO-1" };
+    },
+    async *stageMarkers() {
+      yield { ...stage, issueKey: "DEMO-1" };
+    },
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+    async issueTimeline(cut: ReadCut, previous: { cursor: string } | null) {
+      const base = previous?.cursor ?? null;
+      reads.push(base);
+      if (mode === "missing") return null;
+      if (cut.observedAt === undefined) throw new Error("The writer omitted the observation.");
+      return {
+        base: mode === "hide" ? null : base,
+        checkpoint: {
+          cursor: mode === "hide" ? "hidden" : mode === "empty" ? "cleared" : "kept",
+          visibilityGeneration: mode === "hide" ? "changed" : "same",
+          observedAt: mode === "stale" ? first.observedAt : cut.observedAt,
+        },
+        replacements: mode === "hide" ? [] : mode === "empty" ? [empty] : base ? [] : [old],
+      };
+    },
+  } satisfies Sources;
+  const receipt = () =>
+    withSelection(
+      model,
+      {
+        scope: { kind: "all" },
+        window: { from: new Date(first.from).toISOString(), to: new Date(first.to).toISOString() },
+      },
+      ({ receipt }) => receipt
+    );
+  const visibility = () =>
+    receipt().coverage.find(({ source }) => source === "issue timeline visibility");
+  try {
+    await model.refresh({ ...fixture, issueTimeline: undefined }, first, signal());
+    expect(marks(model)).toEqual(["pull-old-opened", "stage-history"]);
+    expect(visibility()).toMatchObject({
+      state: "unknown",
+      through: null,
+      detail: expect.any(String),
+    });
+    expect(checkpoint(model)).toBeNull();
+    await model.refresh(fixture, first, signal());
+    expect(reads).toEqual([null]);
+    expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 200 });
+    expect(visibility()).toBeUndefined();
+
+    mode = "unchanged";
+    const kept = await model.refresh(fixture, second, signal());
+    expect(reads).toEqual([null, "kept"]);
+    expect(marks(model)).toEqual(["pull-new-opened", "pull-old-opened", "stage-history"]);
+    mode = "stale";
+    await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is stale/i);
+    expect(model.current()?.id).toBe(kept.id);
+    expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 300 });
+    expect(marks(model)).toEqual(["pull-new-opened", "pull-old-opened", "stage-history"]);
+    mode = "missing";
+    await expect(model.refresh(fixture, second, signal())).rejects.toThrow(/receipt is missing/i);
+    expect(model.current()?.id).toBe(kept.id);
+    expect(checkpoint(model)).toEqual({ cursor: "kept", observed_at: 300 });
+    expect(receipt().refreshError).toMatch(/visibility.*receipt/i);
+
+    mode = "empty";
+    await model.refresh(fixture, second, signal());
+    await cold.refresh(fixture, second, signal());
+    expect(checkpoint(model)).toEqual({ cursor: "cleared", observed_at: 300 });
+    expect(marks(model)).toEqual([]);
+    expect(marks(model)).toEqual(marks(cold));
+
+    mode = "hide";
+    await model.refresh(fixture, second, signal());
+    expect(checkpoint(model)).toEqual({ cursor: "hidden", observed_at: 300 });
+    expect(model.db.query("SELECT issue_key FROM issue_timeline_versions").all()).toEqual([]);
+  } finally {
+    errors.mockRestore();
+    cold.close();
+    model.close();
+  }
+});
+
+test("public history after an issue moves projects keeps one rendered mark per ID", async () => {
+  const model = openModel(":memory:");
+  const data: Sources = {
+    async *issues() {
+      yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
+    },
+    async *memberships() {},
+    async *activity() {},
+    async *intervals() {},
+    async *markers() {},
+    async coverage() {
+      return [];
+    },
+    async transcript() {
+      return [];
+    },
+    async issueTimeline() {
+      return {
+        base: null,
+        checkpoint: {
+          cursor: "first",
+          visibilityGeneration: "shown",
+          observedAt: first.observedAt,
+        },
+        replacements: [
+          old,
+          {
+            project: "FORMER",
+            issueKey: "DEMO-1",
+            version: "former",
+            marks: [
+              { ...stage, label: "former copy" },
+              { ...pull, at: 35 },
+            ],
+          },
+        ],
+      };
+    },
+  };
+  try {
+    await model.refresh(data, first, signal());
+    const shown = withSelection(
+      model,
+      {
+        scope: { kind: "all" },
+        window: { from: new Date(first.from).toISOString(), to: new Date(first.to).toISOString() },
+      },
+      (selection) => new TimelineRead(model, selection).markers("DEMO-1", null, null, null, 50)
+    );
+    expect(shown.map(({ id, at, label }) => [id, at, label])).toEqual([
+      ["stage-history", 20, "pass"],
+      ["pull-old-opened", 35, "opened"],
+    ]);
+  } finally {
+    model.close();
+  }
+});

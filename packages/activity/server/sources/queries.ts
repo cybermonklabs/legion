@@ -376,7 +376,7 @@ function recoverableWork(withIntervals: boolean) {
 /** The start of the ID of a Dispatch event's mark. */
 export const dispatchMarkerId = "dispatch-";
 
-function markers(changedOnly: boolean) {
+function markers(changedOnly: boolean, includePulls = true) {
   return `WITH markers AS (
     SELECT issue_key AS issueKey, concat('${dispatchMarkerId}', toString(event_id)) AS id, issued_at AS ts,
       toString(type) AS kind, substringUTF8(coalesce(nullIf(JSONExtractString(payload, 'body'), ''),
@@ -402,13 +402,17 @@ function markers(changedOnly: boolean) {
       AND type IN ('issue.created', 'issue.closed', 'issue.claimed', 'issue.released', 'issue.unclaimed', 'comment.created',
                    'artifact.created', 'ask.opened', 'ask.answered', 'ask.resolved', 'issue.updated')
       AND (type != 'issue.updated' OR has(JSONExtract(payload, 'changed', 'Array(String)'), 'status'))
-    UNION ALL
+    ${
+      includePulls
+        ? `UNION ALL
     SELECT issue_key, concat('pull-', repo, '-', toString(number), '-', step.1), assumeNotNull(step.2),
       concat('pull.', step.1), concat('#', toString(number), ' ', step.1),
       concat('https://github.com/', repo, '/pull/', toString(number)), assumeNotNull(step.2)
     FROM events.issue_pull_requests_public
     ARRAY JOIN [('opened', opened_at), ('merged', merged_at), ('closed', closed_at)] AS step
-    WHERE step.2 >= ${lower} AND step.2 < ${upper} AND ${issueFilter}
+    WHERE step.2 >= ${lower} AND step.2 < ${upper} AND ${issueFilter}`
+        : ""
+    }
   )
   SELECT issueKey, id, toUnixTimestamp64Milli(row.1) AS at, row.2 AS kind, row.3 AS label, row.4 AS href
   FROM (
@@ -695,6 +699,8 @@ export const queries = {
    * write time, so every read takes the window's.
    */
   changedMarkers: markers(true),
+  dispatchMarkers: markers(false, false),
+  changedDispatchMarkers: markers(true, false),
   // Stage visits, read one project at a time, in parts of the project's issue keys. The view
   // keeps its rows under FINAL in a table keyed by project and issue, so both predicates inside
   // reach that key; a read of a whole project passes the store's per-query memory limit, because

@@ -1,5 +1,9 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { replicaStatusUnavailable, sessionsBeingAddedSource } from "../../shared/contract";
+import {
+  issueTimelineVisibilitySource,
+  replicaStatusUnavailable,
+  sessionsBeingAddedSource,
+} from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
@@ -49,6 +53,12 @@ import {
   type SliceLimits,
 } from "./activity-index";
 import { recordExperimentRefusal } from "./experiment-refusals";
+import {
+  IssueTimelineReadError,
+  issueTimelineCheckpoint,
+  issueTimelineRefusal,
+  stageIssueTimeline,
+} from "./issue-timeline";
 import { type Migration, migrate, rawWorkTables, tableColumns, tables } from "./schema";
 import {
   createSpanStager,
@@ -268,6 +278,7 @@ const refreshFailure = "The activity data refresh failed.";
 const hostRefusal = "The transcript store did not prove ";
 const receiptError = `CASE WHEN refresh_error IS NULL THEN NULL
   WHEN substr(refresh_error, 1, ${hostRefusal.length}) = '${hostRefusal}' THEN refresh_error
+  WHEN substr(refresh_error, 1, ${issueTimelineRefusal.length}) = '${issueTimelineRefusal}' THEN refresh_error
   WHEN refresh_error = '${replicaRefreshFailure}' THEN refresh_error
   ELSE '${refreshFailure}' END AS refreshError`;
 
@@ -2237,9 +2248,24 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           });
         }
+        let writeIssueTimeline: WriteGeneration | undefined;
+        const lastTimeline = issueTimelineCheckpoint(db);
+        if (sources.issueTimeline) {
+          operation = stage("reading certified issue timeline marks");
+          const base = sameProjectsVisible ? lastTimeline : null;
+          const answer = await sources.issueTimeline(cut, base, signal);
+          signal.throwIfAborted();
+          writeIssueTimeline = stageIssueTimeline(db, cut, base, answer);
+        } else if (lastTimeline) {
+          throw new IssueTimelineReadError("missing");
+        }
+        const markerCut = dispatchDelta ? sessionCut : { ...sessionCut, previous: null };
         operation = stage("reading markers");
         for await (const row of staged.read(
-          sources.markers(dispatchDelta ? sessionCut : { ...sessionCut, previous: null }, signal)
+          sources.markers(
+            writeIssueTimeline ? { ...markerCut, includePullMarks: false } : markerCut,
+            signal
+          )
         )) {
           signal.throwIfAborted();
           if (
@@ -2277,7 +2303,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           { since: number; cause: string; unread?: { issues: number; of: number } }
         >();
         const publishedWithout: string[] = [];
-        if (sources.stageMarkers) {
+        if (sources.stageMarkers && !writeIssueTimeline) {
           operation = stage("reading stage marks");
           const projects = new Set(knownProjects.all().map(({ project }) => project));
           for (const { issue_key: key } of memberIssueKeys.all()) {
@@ -2386,6 +2412,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             });
           }
         }
+        if (sources.stageMarkers && !writeIssueTimeline)
+          coverage.run(
+            issueTimelineVisibilitySource,
+            null,
+            null,
+            "unknown",
+            "Visibility of stage visits and historical pull openings is unknown at this observation. The store supplies current visibility.",
+            null
+          );
         for (const [project, { since, cause, unread }] of stageGaps)
           coverage.run(
             "stage marks",
@@ -2801,7 +2836,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         const apply: WriteGeneration[] = [];
         // The gaps take effect with the generation: a project that reads again loses its row.
-        if (sources.stageMarkers)
+        if (writeIssueTimeline) apply.push(writeIssueTimeline);
+        else if (sources.stageMarkers)
           apply.push((written) => {
             written.run("DELETE FROM stage_marks_missing");
             const keep = written.query("INSERT INTO stage_marks_missing VALUES (?, ?)");
@@ -2903,7 +2939,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               ? error.reason === "replication status is unreadable"
                 ? replicaRefreshFailure
                 : `${replicaRefreshFailure} The replica check reported ${error.reason}.`
-              : `Activity refresh failed while ${operation}${code}.`;
+              : error instanceof IssueTimelineReadError
+                ? error.message
+                : `Activity refresh failed while ${operation}${code}.`;
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.
         db.transaction(() => {
