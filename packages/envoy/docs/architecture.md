@@ -2925,13 +2925,16 @@ It ends in one of three ways:
 - The listener ends.
   The stop tries what is kept again at once, within its 10 s for the HTTP server (`stopHTTPGrace`) and before the NATS client drains.
 
-The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1 KiB.
+The keeper holds at most 10,000 reports and 32 MiB of them (`keptReportsMax`, `keptReportBytesMax`), counted as each report's whole message, the texts kept beside it and 1.5 KiB.
+A report holds copies of its own for those texts, and of a failed try at most 256 bytes of the error (`keptFailureBytes`), so it holds what it counts, but for the allocator rounding each text up.
 The smallest listener that the infrastructure components build has 512 MiB, of which webhook bodies may take 64 MiB.
 
 A report that NATS refused, that found no room, or that was left at the end logs one line with its `kind`, `report_topic`, `dedupe_key`, `cause` and `attempts`, and counts in `envoy_listener_reports_dropped_total`.
-The line is ERROR `listener exception publish failed` for an exception and WARN `legion wake report not published` for a wake, or ERROR where the wake found no room.
+The line is ERROR `listener exception publish failed` for an exception and ERROR `legion wake report not published` for a wake, or WARN for a wake that was left at the end.
 The stop waits for that line within its 10 s, also where NATS refused the report just then.
 A report made after that is tried once, and the listener waits for its end after the drain.
+There it first waits for each delivery that still runs, for the role forwards that one started and for the `listener_ready` loop, since each can raise a report and a drain without a connection waits for no delivery.
+It begins no other then, and all of these waits share what is left of the 10 s.
 A fan-out refusal whose exception is dropped so also clears the attempt record that the refusal wrote, and no later one of the same key, so an identical redelivery decides the refusal again and makes a new exception, where it would otherwise be skipped as already attempted.
 An exception that is kept leaves that record.
 

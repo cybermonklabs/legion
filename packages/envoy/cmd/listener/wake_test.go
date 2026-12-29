@@ -264,8 +264,8 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	if errText, _ := refused["error"].(string); !strings.Contains(errText, `bus: NATS denied the publish to "`+bus.LegionWakeTopic) {
 		t.Fatalf("the refused report's log names no refusal:\n%s", output)
 	}
-	if refused["attempts"] != float64(1) || refused["cause"] != reportDroppedRefused || refused["session"] != "session-denied" {
-		t.Fatalf("the refused report's line is %v, want one that names it, refused after 1 attempt:\n%s", refused, output)
+	if refused["level"] != "ERROR" || refused["attempts"] != float64(1) || refused["cause"] != reportDroppedRefused || refused["session"] != "session-denied" {
+		t.Fatalf("the refused report's line is %v, want an ERROR that names it, refused after 1 attempt:\n%s", refused, output)
 	}
 }
 
