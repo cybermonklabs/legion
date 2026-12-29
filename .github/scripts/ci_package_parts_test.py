@@ -71,6 +71,19 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(ROUTER['plan']({listener + '-old', client, infra}), [])
         self.assertEqual(ROUTER['plan']({listener, client, 'packages/envoy/infrastructure'}), [])
 
+    def test_listener_with_both_plugins_and_client(self):
+        listener = 'packages/envoy/cmd/listener'
+        client = 'packages/envoy-client'
+        claude = 'packages/claude-envoy'
+        pi = 'packages/pi-envoy'
+        self.assert_parts(client=[f'//{client}:bun_test'], programs=[f'//{listener}:test'],
+                          plugins=[f'//{claude}:relay', f'//{pi}:handbacks'],
+                          other=['//packages/envoy/internal/store:test', '//packages/envoy:go_vet_linux'])
+        packages = {listener, client, claude, pi}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
     def test_web_only(self):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=['//packages/dispatch/e2e:test', WEB])
