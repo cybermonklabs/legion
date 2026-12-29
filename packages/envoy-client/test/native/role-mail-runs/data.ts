@@ -111,6 +111,9 @@ export function readRuns(): Runs {
       if (faultsAt(runs, call).length === 0) throw new Error(`no fault is for ${call} of ${name}`);
     }
   }
+  for (const name of runs.words.faults) {
+    if (!runs.faults.some((fault) => fault.name === name)) throw new Error(`no fault is ${name}`);
+  }
   return runs;
 }
 

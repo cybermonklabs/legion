@@ -62,7 +62,8 @@ It does not ask how long the waits are, but for the first one of a pending role,
 `native-role-mail-runs.test.ts` plays the scripts and faults of `packages/contracts/fixtures/envoy-native/role-mail-runs.json`, which the Go library plays too, on a model of the role service (`test/native/role-mail-runs/`).
 It judges a run by what the host is called with, what goes out and what is left in the mailbox.
 It also plays the host's words for one role in every order, as the block `words` of that file says.
-`LEGION_TEST_EVERY_CALL=1` has the runs play each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
+`LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
+The Bazel target does not pass that variable on, since the full set takes longer than a small test may.
 The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
 `RoleWire` is the one way out to the services.
 What stands behind it, the connection with its rights, is not written here yet.

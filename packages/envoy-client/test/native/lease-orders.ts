@@ -104,6 +104,7 @@ export interface LeaseWorld {
   readonly mode: "release" | "hand_back";
   readonly isRefused: boolean;
   readonly told: Told | undefined;
+  readonly lostTo: string | undefined;
   readonly faults: readonly string[];
 }
 
@@ -136,6 +137,7 @@ function newLeaseWorld(library: LeaseLibrary): LeaseWorld {
     mode: "release",
     isRefused: false,
     told: undefined,
+    lostTo: undefined,
     faults: [],
   };
 }
@@ -184,7 +186,8 @@ function changed(world: LeaseWorld, change: LeaseChange): LeaseWorld {
       next = { ...next, word: { ...next.word, wasHeld: true } };
     }
     const holder = notice.kind === "lost" ? notice.holder : undefined;
-    next = { ...next, told: { kind: notice.kind, ...(holder === undefined ? {} : { holder }) } };
+    const told: Told = { kind: notice.kind, ...(holder === undefined ? {} : { holder }) };
+    next = { ...next, told, lostTo: holder };
   }
   return next;
 }
@@ -376,7 +379,9 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
       other !== undefined
     );
     const holder = other?.session;
+    const isNews = isOfWish || world.lostTo !== holder;
     return isWish(world.word) &&
+      isNews &&
       !world.word?.isEnded &&
       holder !== undefined &&
       holder !== ME.session &&
@@ -393,7 +398,8 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
     const known = {
       ...next,
       heardHold: next.heardHold || isMine,
-      ...(read.result === "not_allowed" ? REFUSED : {}),
+      ...(read.result === "not_allowed" ? { isRefused: true } : {}),
+      ...(read.result === "not_allowed" && isWish(world.word) ? REFUSED : {}),
       lostEpoch: read.result === "no_lease" ? numberOf(lease.epoch) : next.lostEpoch,
       namedEpoch: isMine ? Number(read.holder_epoch) : undefined,
     };
