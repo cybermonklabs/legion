@@ -483,8 +483,10 @@ Therefore the pool marks each connection that `Acquire`, `AcquireFunc` or `Acqui
 Another borrower may have it again.
 Such a loan costs the pool up to one new connection, so take none on the path of a request: `AcquireJudged` gives one connection for several statements and judges each, and the pool keeps it.
 A new connection was never lent, so a begin always finds one, even where the whole pool was lent.
-A text setting can be wrong on new connections too, in a pool that was opened without the store's session settings, so there the pool gives up with `TextSettingError` once it has closed as many connections as it may hold.
+A text setting can be wrong on new connections too, in a pool that was opened without the store's session settings, so there the pool gives up with `TextSettingError` once it has closed one connection more than it may hold.
 The pool and a transaction refuse a SQL `PREPARE` under a name that `pgx` gives its own statements; under any other name it stays allowed.
+They refuse every `DO` block: the store cannot read what the block runs, and a statement that it prepares outlives even the rollback of its transaction.
+A test that needs one sends it on a raw loan (`storetest.RunScript`).
 
 A one-trip batch at a cut keeps no prepared statement (`SendTxBatchUnnamed`), so Postgres parses it text by text.
 It goes only in a transaction that began read-only, where Postgres refuses a write that a text hides, and such a transaction refuses a `SET` of its modes, which could make it writable before its first read.

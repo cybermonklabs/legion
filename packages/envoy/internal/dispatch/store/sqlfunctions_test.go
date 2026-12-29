@@ -74,7 +74,7 @@ func TestAFunctionMadeByAnExecuteDiffersFromTheList(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(t.Context())
-			if _, err := tx.Exec(t.Context(), fixture); err != nil {
+			if _, err := pgxConnOf(tx).Exec(t.Context(), fixture); err != nil {
 				t.Fatal(err)
 			}
 			if got := functionListDifferences(t, tx, migrationFunctions(t, fixture)); !slices.Equal(got, []string{row.want}) {

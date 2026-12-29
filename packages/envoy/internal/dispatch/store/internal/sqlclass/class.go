@@ -80,7 +80,8 @@ func IsBookkeepingTable(name string) bool { return slices.Contains(bookkeepingTa
 // none. SetsUnbound is whether a RESET or a SET of the text names what a Snapshot keeps: those modes, the
 // snapshot that it reads or transaction_isolation, or a setting whose name the reader does not decode.
 // PreparesForPgx is whether a PREPARE of the text takes a name that pgx gives its own statements
-// (stmtcache_ and stmt_), so that pgx would run it for another text.
+// (stmtcache_ and stmt_), so that pgx would run it for another text. RunsBlock is whether the text runs a DO
+// block, whose own statements Inspect does not read.
 type Result struct {
 	Class                    Class
 	SelectInto               bool
@@ -88,6 +89,7 @@ type Result struct {
 	SetsModes                bool
 	SetsUnbound              bool
 	PreparesForPgx           bool
+	RunsBlock                bool
 }
 
 // SentClass is the class of r's text as Postgres reads it in SQL.
@@ -270,6 +272,9 @@ func (r *reader) statement(depth int) {
 		if !read || strings.HasPrefix(name, "stmtcache_") || strings.HasPrefix(name, "stmt_") {
 			r.result.PreparesForPgx = true
 		}
+	case r.word(head, "do"):
+		r.wrote = true
+		r.result.RunsBlock = true
 	case r.word(head, "lock"):
 		r.locked = true
 	case r.word(head, "declare"):

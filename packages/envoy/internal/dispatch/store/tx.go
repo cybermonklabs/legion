@@ -409,6 +409,9 @@ func admittedClass(sql string, args []any) (Class, error) {
 	if class.forPgx {
 		return class.class, &RefusedMethodError{Method: "a PREPARE under a name that pgx gives its own statements"}
 	}
+	if class.runsBlock {
+		return class.class, &RefusedMethodError{Method: "a DO block"}
+	}
 	for _, arg := range args {
 		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
 			return class.class, &RefusedMethodError{Method: "a pgx.QueryRewriter"}

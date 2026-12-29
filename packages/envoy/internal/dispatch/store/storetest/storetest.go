@@ -285,7 +285,7 @@ func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, 
 // runTemplateSteps runs each of templateSteps on database, in order.
 func runTemplateSteps(ctx context.Context, database *store.Store) error {
 	for _, step := range templateSteps {
-		if _, err := database.Pool.Exec(ctx, step); err != nil {
+		if err := RunScript(ctx, database.Pool, step); err != nil {
 			return fmt.Errorf("run the template step %q: %w", step, err)
 		}
 	}

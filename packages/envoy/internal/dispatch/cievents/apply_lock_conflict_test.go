@@ -28,7 +28,7 @@ var lockConflicts = []struct{ name, code string }{
 
 func raising(code string) func(context.Context, pgx.Tx) error {
 	return func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+		_, err := store.ConnForTest(tx).Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 		return err
 	}
 }
