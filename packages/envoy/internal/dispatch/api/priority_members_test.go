@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"maps"
 	"net/http"
 	"regexp"
@@ -11,10 +10,10 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -59,8 +58,9 @@ type schemaFunction struct {
 // priorityMembersKeepingFunctions exactly, so a new one fails here by name. Each is held to
 // security definer, to proconfig exactly keepingFunctionSearchPath, to granting EXECUTE to no
 // PUBLIC, and to naming each table of the schema it reads or writes with the schema. Then it reads
-// both forms of the priorities read (readPriorities) and holds that no statement either form sends
-// names a function of the schema that runs as its owner, so the read itself runs as its caller.
+// both forms of the priorities read (readPriorities) and holds that no statement either form sends,
+// the two that set the full form's bounds among them, names a function of the schema that runs as its
+// owner, so the read itself runs as its caller.
 //
 // Negative controls: 20261218171509 without the revoke of one keeping function fails naming it
 // ("grants EXECUTE to PUBLIC"); one keeping function altered to security invoker there fails
@@ -200,23 +200,25 @@ func TestThePriorityMembersKeepingFunctionsRunAsTheirOwner(t *testing.T) {
 			}
 		}
 	}
-	trace := &speedTrace{}
-	readStore := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = trace
-	})
-	readCtx := context.WithValue(ctx, countedRead{}, true)
-	server := directServer(Deps{Store: readStore})
+	counter := &statementCounter{}
+	server := directServer(Deps{Store: storetest.TracedStore(t, database, counter)})
 	for _, form := range []struct {
 		name    string
 		summary bool
-		text    string
-	}{{"full", false, priorityReadQuery}, {"summary", true, prioritySummaryQuery}} {
-		if _, _, err := server.readPriorities(readCtx, []string{}, form.summary); err != nil {
+		ends    []string
+	}{
+		{"full", false, []string{store.ReadOnlyConfig, store.StatementTimeoutConfig(priorityReadStatementTimeout), priorityReadQuery}},
+		{"summary", true, []string{prioritySummaryQuery}},
+	} {
+		since := counter.mark()
+		if _, _, err := server.readPriorities(ctx, []string{}, form.summary); err != nil {
 			t.Fatalf("read the %s priorities: %v", form.name, err)
 		}
-		sent, _ := trace.take()
-		if len(sent) == 0 || sent[len(sent)-1].sql != form.text {
-			t.Fatalf("the %s priorities read did not end with its statement over the stored membership, of the %d the trace saw", form.name, len(sent))
+		counter.mu.Lock()
+		sent := slices.Clone(counter.sent[since:])
+		counter.mu.Unlock()
+		if last := sent[max(len(sent)-len(form.ends), 0):]; !slices.EqualFunc(last, form.ends, func(s sentStatement, want string) bool { return s.sql == want }) {
+			t.Fatalf("the %s priorities read ends with %v, want its settings and its statement over the stored membership: %q", form.name, last, form.ends)
 		}
 		for i, statement := range sent {
 			for _, run := range ownerRuns {
@@ -281,7 +283,7 @@ func TestThePriorityMembersCarryTheirMemberIssuesProject(t *testing.T) {
 		t.Helper()
 		requireOpenLeafCounted(t, openLeafCounted)
 		prioritytest.CheckStoredMembers(t, database.Pool)
-		report, err := graphcensus.CensusPriorityMembers(t.Context(), database)
+		report, err := graphcensus.CensusPriorityMembers(t.Context(), database.Pool)
 		if err != nil {
 			t.Fatalf("take the census of priority_members: %v", err)
 		}
