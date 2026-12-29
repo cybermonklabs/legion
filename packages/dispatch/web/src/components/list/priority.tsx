@@ -18,6 +18,7 @@ import { inheritedPriorityWords, type PriorityView } from "../../features/issue/
 import { type IssuePriorityWrite, useIssuePriority } from "../../features/issue/useIssuePriority";
 import { ReferenceLink } from "../../features/refs/ReferenceLink";
 import { buildDispatchReference } from "../../features/refs/routes";
+import { KeptWriteNotice } from "../../features/writes/KeptWriteNotice";
 import { dsStrokePaper, pageLabelChip, pagePaneBg, priorityBadge } from "../../theme/classes";
 import {
   pageInkText,
@@ -121,13 +122,19 @@ export function PriorityEditor({
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
-  const refusal = write.failed ? (
-    <QueryError
-      message={write.stopped ?? `Could not update the priority of ${issueKey}.`}
+  const message = write.stopped ?? `Could not update the priority of ${issueKey}.`;
+  const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
+    <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
+  ) : (
+    <KeptWriteNotice
+      alert
+      message={message}
+      oneLine
+      onDiscard={write.discard}
       onRetry={write.retry}
       retrying={write.pending}
     />
-  ) : null;
+  );
   return (
     <>
       <span

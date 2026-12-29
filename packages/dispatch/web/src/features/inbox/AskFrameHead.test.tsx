@@ -9,6 +9,7 @@ import { ApiError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { DISCARD_LABEL } from "../writes/write-words";
 import { AskCard } from "./AskCard";
 import { installAskCardApiMocks, openAsk, renderCard, thread } from "./ask-card-fixture";
 import { AskSnoozeWritesProvider } from "./useAskSnooze";
@@ -34,8 +35,18 @@ function headCard(ask: Ask): ReactNode {
 
 function drawnHeadParts(head: HTMLElement): number {
   return [...head.children].filter(
-    (part) => (part.textContent ?? "") !== "" || part.childElementCount > 0
+    (part) =>
+      !part.hasAttribute("data-ask-head-refusal") &&
+      ((part.textContent ?? "") !== "" || part.childElementCount > 0)
   ).length;
+}
+
+function expectNoteOverHead(head: HTMLElement, alert: HTMLElement): void {
+  const note = head.querySelector<HTMLElement>(":scope > [data-ask-head-refusal]");
+  if (note === null) throw new Error("the card head drew no note over its band");
+  expect(note).toContainElement(alert);
+  expect(note).toHaveClass("absolute");
+  expect(within(note).getByRole("button", { name: DISCARD_LABEL })).toBeTruthy();
 }
 
 function openHead() {
@@ -60,6 +71,7 @@ test("a Snooze Dispatch refuses says so with Retry and adds no row to the card h
     expect(alert).toHaveTextContent("Dispatch refused this snooze.");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(drawnHeadParts(head)).toBe(parts);
+    expectNoteOverHead(head, alert);
   } finally {
     view.unmount();
     snoozeAsk.mockRestore();
@@ -83,6 +95,7 @@ test("a priority pick Dispatch refuses says so with Retry and adds no row to the
     expect(alert).toHaveTextContent("Could not update the priority of CORE-1.");
     expect(within(alert).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(drawnHeadParts(head)).toBe(parts);
+    expectNoteOverHead(head, alert);
   } finally {
     view.unmount();
     patchIssue.mockRestore();

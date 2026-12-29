@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useState } from "react";
+import { type ReactNode, useContext, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
@@ -20,6 +20,7 @@ import {
 } from "../inbox/AskFrameHead";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { DismissControl } from "../inbox/DismissControl";
+import { useHeadNote } from "../inbox/head-note";
 import type { InboxListRow } from "../inbox/list-row";
 import { ThreadMarkCheckbox } from "../inbox/MarkCheckbox";
 import { PaneItemHead, usePaneItemHead } from "../inbox/pane-item-nav";
@@ -89,6 +90,8 @@ export function ThreadHead({
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
   const [refusalHost, setRefusalHost] = useState<HTMLSpanElement | null>(null);
+  const frame = useRef<HTMLDivElement>(null);
+  useHeadNote(frame, refusalHost);
   const settled = ask === undefined || ask.state === "open" ? undefined : askSettledState(ask);
   const sessionAuthor =
     session === undefined
@@ -214,8 +217,8 @@ export function ThreadHead({
   );
   const refusalPart = (
     <span
-      // biome-ignore lint/plugin/literal-style: the thread head's lasting notes keep main's page-menu layer (pageMenu, z-30), and stand at the head's right edge, sized to their words, so they cover no question and no answer control; main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp) stand at z-40 and z-50, so --layer-popup (400) would draw this note over them
-      className={`absolute top-full right-0 z-30 mt-1 w-max max-w-full rounded-md border p-2 empty:hidden ${pageHairBorder} ${pagePaperBg}`}
+      // biome-ignore lint/plugin/literal-style: the head's lasting notes lie over the head band's issue line (useHeadNote places them), never below it and never in flow, so nothing moves and they cover no words under the head; z-20 keeps them over the head's words and under main's page menus (pageMenu, z-30), so the open More menu paints over them and takes the presses
+      className={`absolute z-20 flex flex-col overflow-y-auto rounded-md border px-2 *:my-auto empty:hidden ${pageHairBorder} ${pagePaperBg}`}
       data-ask-head-refusal=""
       ref={setRefusalHost}
     />
@@ -226,6 +229,7 @@ export function ThreadHead({
       <PaneItemHead
         controls={controlsPart}
         copy={copy}
+        frame={frame}
         issue={issuePart}
         kind={kindPart}
         refusal={refusalPart}
@@ -235,7 +239,7 @@ export function ThreadHead({
   return (
     <div className="relative @container/askhead">
       <div
-        className={`grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${
+        className={`relative grid items-center gap-x-2 rounded-t-lg px-4 py-2 max-md:px-3 ${
           showOwner
             ? "grid-cols-[minmax(0,1fr)_auto_auto] @max-[44rem]/askhead:grid-cols-[minmax(0,1fr)_auto] @max-[44rem]/askhead:gap-y-1"
             : "grid-cols-[minmax(0,1fr)_auto]"
@@ -243,12 +247,13 @@ export function ThreadHead({
         data-ask-card-actions=""
         data-ask-card-head=""
         data-ask-copy={copy}
+        ref={frame}
       >
         {issuePart}
         {controlsPart}
         {kindPart}
+        {refusalPart}
       </div>
-      {refusalPart}
     </div>
   );
 }

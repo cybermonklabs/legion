@@ -41,6 +41,7 @@ const SAVING: AssignShown = {
 };
 
 export interface AskAssignWrite extends AssignShown {
+  readonly discard: (() => void) | undefined;
   readonly retry: (() => void) | undefined;
   readonly submit: (viewer: string) => void;
 }
@@ -142,6 +143,7 @@ export function AskAssignWritesProvider({ children }: { children: ReactNode }): 
         const shown = entries.get(askId)?.shown ?? NOTHING_SAVED;
         return {
           ...shown,
+          discard: shown.failed ? () => writeOf(askId).discard?.() : undefined,
           retry: shown.retryable
             ? () => {
                 const retry = writeOf(askId).retry;

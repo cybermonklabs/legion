@@ -12,10 +12,12 @@ import {
   withOpenedAsk,
 } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { expectNoteOverTheHead } from "./head-note";
 import { dragDividerTo, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
+import { settledState } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 
 const INBOX = "/?assignee=everyone";
@@ -180,22 +182,37 @@ test("the card head names the issue first, then priority, urgency, status and ac
   }
 });
 
-// SLOW(>=2s): one question seeded, its snooze refused, and the refusal read at 1440 and at 1024.
-test("a refused snooze offers Retry and Discard under the head, over no question and no answer control", async ({
-  page,
-}) => {
-  const { id, key } = await seedQuestion();
-  const reason = "snoozed_until must be in the future, and this deployment refuses a past moment";
-  await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
-    route.fulfill({
-      body: JSON.stringify({ code: "INVALID_SNOOZE", error: reason }),
-      contentType: "application/json",
-      status: 400,
-    })
-  );
-  for (const width of [1440, 1024]) {
+async function questionAndFirstControl(
+  card: Locator,
+  at: string
+): Promise<{ box: Box; part: Locator; what: string }[]> {
+  const parts = [
+    ["the question", card.locator("[data-ask-question]")],
+    ["the first answer control", card.locator("[data-ask-option]").first()],
+  ] as const;
+  const drawn: { box: Box; part: Locator; what: string }[] = [];
+  for (const [what, part] of parts)
+    drawn.push({ box: await boxOf(part, `${at} ${what}`), part, what });
+  return drawn;
+}
+
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one question seeded, its snooze refused, and the refusal read with More opened over it.
+  test(`at ${width} px a refused snooze lies over the head band with Retry and Discard, moves nothing and leaves More's Copy reference to the press`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    const reason = "snoozed_until must be in the future, and this deployment refuses a past moment";
+    await page.route(`**/api/v1/me/asks/${id}/snooze`, (route: Route) =>
+      route.fulfill({
+        body: JSON.stringify({ code: "INVALID_SNOOZE", error: reason }),
+        contentType: "application/json",
+        status: 400,
+      })
+    );
     const at = `at ${width} px`;
     const card = await openCard(page, width, id);
+    const still = await questionAndFirstControl(card, at);
     await pickFromList(listTrigger(card, new RegExp(`^Snooze ${key}\\b`)), "Tomorrow");
 
     const note = card.locator("[data-ask-head-refusal]");
@@ -206,74 +223,52 @@ test("a refused snooze offers Retry and Discard under the head, over no question
     ).toBeVisible();
     await expect(discard, `${at} Discard`).toBeVisible();
     await expect(note, `${at} the refusal names its reason`).toContainText("snoozed_until");
-
-    const box = await boxOf(note, `${at} the refusal`);
-    const line = await boxOf(card.locator("[data-pane-head-line]"), `${at} the head's first line`);
-    expect(box.top, `${at} the refusal stands under the head`).toBeGreaterThanOrEqual(
-      line.bottom - 1
-    );
-    expect(box.right, `${at} the refusal keeps the head's right edge`).toBeLessThanOrEqual(
-      line.right + 1
-    );
-    expect(line.right - box.right, `${at} the refusal stands at the right`).toBeLessThanOrEqual(24);
-    for (const [what, part] of [
-      ["the question", card.locator("[data-ask-question]")],
-      ["the first answer control", card.locator("[data-ask-option]").first()],
-    ] as const) {
-      const under = await boxOf(part, `${at} ${what}`);
-      const covered =
-        box.left < under.right &&
-        box.right > under.left &&
-        box.top < under.bottom &&
-        box.bottom > under.top;
-      expect(covered, `${at} the refusal covers ${what}`).toBe(false);
-    }
+    await expectNoteOverTheHead(page, card, at, still);
 
     await discard.click();
-    await expect(
-      note.getByRole("button", { exact: true, name: "Discard" }),
-      `${at} Discard clears the refusal`
-    ).toHaveCount(0);
-  }
-});
-
-// SLOW(>=2s): one question seeded on an issue nobody holds, and its assign write refused once.
-test("a refused Assign to me stands under the head, over no question and no answer control", async ({
-  page,
-}) => {
-  const { id, key } = await seedQuestion();
-  await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
-  const reason = "the issue holds another assignee already, so this write stands down";
-  let refused = false;
-  await page.route(`**/api/v1/issues/${key}`, async (route: Route) => {
-    if (route.request().method() !== "PATCH" || refused) return route.fallback();
-    refused = true;
-    await route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 });
+    await expect(discard, `${at} Discard clears the refusal`).toHaveCount(0);
   });
-  const card = await openCard(page, 1440, id);
-  await card.getByRole("button", { exact: true, name: `Assign ${key} to me` }).click();
+}
 
-  const note = card.locator("[data-ask-head-refusal]");
-  await expect(note, "the refusal names its reason").toContainText("another assignee");
-  await expect(note.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
-  expect(refused).toBe(true);
-  const box = await boxOf(note, "the refusal");
-  const line = await boxOf(card.locator("[data-pane-head-line]"), "the head's first line");
-  expect(box.top, "the refusal stands under the head").toBeGreaterThanOrEqual(line.bottom - 1);
-  expect(box.right, "the refusal keeps the head's right edge").toBeLessThanOrEqual(line.right + 1);
-  for (const [what, part] of [
-    ["the question", card.locator("[data-ask-question]")],
-    ["the first answer control", card.locator("[data-ask-option]").first()],
-  ] as const) {
-    const under = await boxOf(part, what);
-    const covered =
-      box.left < under.right &&
-      box.right > under.left &&
-      box.top < under.bottom &&
-      box.bottom > under.top;
-    expect(covered, `the refusal covers ${what}`).toBe(false);
-  }
-});
+for (const width of [1440, 1024, 390]) {
+  // SLOW(>=2s): one question seeded on an issue nobody holds, its assign write refused once, and More opened over the refusal.
+  test(`at ${width} px a refused Assign to me lies over the head band, moves nothing and leaves More's Copy reference to the press`, async ({
+    page,
+  }) => {
+    const { id, key } = await seedQuestion();
+    await sql(`UPDATE issues SET assignee = '' WHERE key = ${sqlLiteral(key)}`);
+    const reason = "the issue holds another assignee already, so this write stands down";
+    let refused = false;
+    await page.route(`**/api/v1/issues/${key}`, async (route: Route) => {
+      if (route.request().method() !== "PATCH" || refused) return route.fallback();
+      refused = true;
+      await route.fulfill({ json: { code: "CONFLICT", error: reason }, status: 409 });
+    });
+    const at = `at ${width} px`;
+    const card = await openCard(page, width, id);
+    const still = await questionAndFirstControl(card, at);
+    const name = `Assign ${key} to me`;
+    const more = card.locator("[data-ask-card-head] [data-ask-more]").first();
+    if (width < 768) {
+      await more.click();
+      await card.getByRole("menuitem", { exact: true, name }).click();
+    } else await card.getByRole("button", { exact: true, name }).click();
+
+    const note = card.locator("[data-ask-head-refusal]");
+    await expect(note, `${at} the refusal names its reason`).toContainText("another assignee");
+    await expect(note.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
+    expect(refused).toBe(true);
+    const menu = await settledState(`${at} More after Assign to me`, [
+      ["open", card.locator("[data-ask-card-head] [data-ask-more-menu]").first()],
+      ["shut", card.locator('[data-ask-card-head] [data-ask-more][aria-expanded="false"]').first()],
+    ]);
+    if (menu === "open") {
+      await page.keyboard.press("Escape");
+      await expect(more, `${at} Escape closes More`).toHaveAttribute("aria-expanded", "false");
+    }
+    await expectNoteOverTheHead(page, card, at, still);
+  });
+}
 
 // SLOW(>=2s): one question seeded, its card read at first sight and once the page is idle.
 test("the question and its first option stay where they are first drawn once the page's reads land", async ({

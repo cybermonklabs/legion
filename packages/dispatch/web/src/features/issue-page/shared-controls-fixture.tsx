@@ -429,6 +429,7 @@ export function proofDocument(): ReactNode {
 }
 
 export const idlePriorityWrite: IssuePriorityWrite = {
+  discard: undefined,
   failed: false,
   pending: false,
   retry: () => undefined,
