@@ -39,7 +39,7 @@ func TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes(t *testing.T) {
 	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), laterMigrationsStart); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", laterMigrationsStart, err)
 	}
-	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff (docs/testing/bazel-test-services.md), "+
+	t.Logf("this test applies every migration from %d on: when its whole target takes more than 20 s on a calm machine, move laterMigrationsStart to a prepared state with a later cutoff, "+
 		"once no open pull request holds a migration below it, since no test would apply that file over stored rows", laterMigrationsStart)
 	store.GrantReaders(t)
 	store.StartReader(t)

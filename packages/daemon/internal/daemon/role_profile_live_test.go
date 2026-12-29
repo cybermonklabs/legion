@@ -241,7 +241,7 @@ func newRoleProfileRun(t *testing.T, copies ...roleProfileCopy) *roleProfileRun 
 	}
 	fmt.Printf("   runtime %s; services at %s; issues on %s at %s (%s); evidence %s\n", kind, r.host, r.repo, r.branch, r.head, r.evidence)
 	if r.control != "" {
-		fmt.Printf("   negative control %q: this run must fail where that control says (scripts/e2e/docs/role-profile-tmux.md)\n", r.control)
+		fmt.Printf("   negative control %q\n", r.control)
 	}
 
 	r.dsn = testDSN(t)

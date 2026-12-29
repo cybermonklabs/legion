@@ -140,7 +140,7 @@ func newRegistrationRefusals(met *metrics.Registry) *registrationRefusals {
 		causes[i] = string(cause)
 	}
 	return &registrationRefusals{refused: met.NewFixedCounter(registrationsRefusedMetric,
-		"Registrations (POST /v1/interests/subscribe) refused, once each where the refusal is written, by its cause: each cause of docs/architecture.md's Registration refusals, and other for one outside that list",
+		"Registrations (POST /v1/interests/subscribe) refused, once each where the refusal is written, by its cause, or other",
 		metrics.Label{Name: "cause", Values: causes})}
 }
 

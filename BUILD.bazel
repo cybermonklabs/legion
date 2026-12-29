@@ -972,7 +972,6 @@ filegroup(
         "AGENTS.md",
         "CONTRIBUTING.md",
         "docs/kubernetes.md",
-        "docs/testing.md",
     ] + glob([
         "docs/kubernetes/*.md",
         "docs/rollbacks/*.md",
@@ -1014,7 +1013,7 @@ workspace_sources(
 
 filegroup(
     name = "testing_guides",
-    srcs = ["docs/testing.md"] + glob(["docs/testing/*.md"]),
+    srcs = glob(["docs/testing/*.md"]),
     visibility = ["//visibility:public"],
 )
 

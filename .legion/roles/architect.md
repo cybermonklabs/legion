@@ -28,7 +28,6 @@
     If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.
 
 - **Live proof:** Use a `scripts/e2e/` script that exercises the launch, pod or daemon behavior.
-  See its requirements in `scripts/e2e/docs/`.
 
 - **Public repository:** Use placeholders for private deployment infrastructure in specs and plans.
 

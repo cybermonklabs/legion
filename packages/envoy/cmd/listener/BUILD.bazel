@@ -629,7 +629,6 @@ _LISTENER_TEST_DATA = glob(
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    "//packages/envoy:docs/architecture.md",
 ]
 
 go_test(

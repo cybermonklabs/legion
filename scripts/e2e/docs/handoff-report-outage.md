@@ -10,7 +10,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   bash scripts/e2e/handoff-report-outage.sh
 ```
 
-Use the [live rig prerequisites](lib/live-rig.md), including a private loopback PostgreSQL with the extensions and privileges scratch Dispatch uses.
+Use the live rig prerequisites, including a private loopback PostgreSQL with the extensions and privileges scratch Dispatch uses.
 The rig needs Git and jj for the worker's local workspace and origin, plus Bun with the checkout's dependencies installed.
 The default run needs no model key.
 Neither run uses a deployed Dispatch.
@@ -53,7 +53,7 @@ bash scripts/e2e/handoff-report-outage.sh --gateway
 
 Use the Job's isolated `LEGION_TEST_PG_DSN`.
 The remote runner's `--omp` provides `LEGION_TEST_OMP`; set `LEGION_OMP_PATH` to that executable.
-If using a prebuilt kit, follow the [live rig's prebuilt route](live-rig-smoke.md#live-rig-smokesh).
+If using a prebuilt kit, follow the live rig's prebuilt route.
 If a runner already has an approved model credential file, set `LEGION_E2E_MODEL_KEY_FILE` to that path and unset `LEGION_E2E_MODEL_KEY_COMMAND` instead.
 Do not run the token command on its own or print the contents of a credential file.
 A Job with no authorized route cannot run the gateway proof; do not substitute the stand-in.

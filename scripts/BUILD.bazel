@@ -637,7 +637,6 @@ bun_test(
     srcs = ["semantic-line-breaks.guides.test.ts"],
     bun_args = ["scripts/semantic-line-breaks.guides.test.ts"],
     data = [
-        "e2e/README.md",
         "markdown-tree.ts",
         "semantic-line-breaks.ts",
         ":architecture_guides",
@@ -661,7 +660,6 @@ bun_test(
         "scripts/e2e-guide-links.test.ts",
     ],
     data = [
-        "e2e/README.md",
         "markdown-tree.ts",
         ":e2e_files",
         "//scripts/e2e/lib:all_files",

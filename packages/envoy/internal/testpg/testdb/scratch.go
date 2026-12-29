@@ -66,7 +66,7 @@ func (s Scratch) GoString() string { return s.Name }
 // CreateScratch makes a database of its own on the server serverURL names, which may name any
 // database of that server: a copy of template's files, or of template1's where template is ""
 // (createStatement, as DatabaseOn makes its databases), with JIT off (WithoutJIT), as each template
-// the store's tests migrate is made (docs/testing/a-database-a-go-test-creates.md), so a migration
+// the store's tests migrate is made, so a migration
 // on it runs as theirs does. Its name is prefix and random hex (NewDatabaseName). A database it
 // made and could not turn JIT off on, it drops again. The caller drops it with Drop.
 func CreateScratch(ctx context.Context, serverURL, template, prefix string) (Scratch, error) {
