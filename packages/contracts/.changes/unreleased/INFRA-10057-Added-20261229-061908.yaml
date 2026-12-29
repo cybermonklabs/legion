@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `commentDeliveryFields` declares `write_receipt` (`WRITE_RECEIPTS`: `pending` or `written`) and
+  `write_receipt_at`, both optional and nullable; null or absent means no receipt was promised and
+  says nothing of whether the session has the post. The event `comment.written` and its payload,
+  `CommentWrittenEventPayloadSchema`, carry an attempt's new receipt. The OpenAPI documents describe
+  the take's `write_receipt: "required"` promise, the `written` state of
+  `PUT /api/v1|v2/comments/{id}/deliveries/{attempt}/state`, and the codes `WRITE_RECEIPT_INPUT`
+  and `WRITE_RECEIPT_UNACCEPTED`. A field the documents mark nullable that has an enum now lists
+  null in its enum.
+time: 2026-12-29T06:19:08Z
+custom:
+    Issue: INFRA-10057
