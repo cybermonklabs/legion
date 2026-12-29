@@ -14,6 +14,28 @@ const OwnerLockProtocol = 1
 
 const OwnerLockLegacyWindow = 10 * time.Minute
 
+const deploymentDeliveryEvidenceLock = `hashtext('dispatch-delivery-evidence-deployment'), 0`
+
+// LockDeliveryEvidenceForAdmission excludes concurrent evidence writes through the admission
+// commit. Acquire it after the existing graph lock and before taking issue owner locks.
+func LockDeliveryEvidenceForAdmission(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+		return fmt.Errorf("lock delivery evidence for checked admission: %w", err)
+	}
+	return nil
+}
+
+// LockDeliveryEvidence lets evidence writers run together and excludes checked admission until
+// their writes commit. Take it before repository, pull request or owner locks, and before the
+// transaction's first write, so that the wait itself adds no transaction id. A transaction
+// that already takes the graph lock exclusively has the required hold.
+func LockDeliveryEvidence(ctx context.Context, tx pgx.Tx) error {
+	if err := ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+deploymentDeliveryEvidenceLock+`)`); err != nil {
+		return fmt.Errorf("lock delivery evidence for write: %w", err)
+	}
+	return nil
+}
+
 type OwnerKind string
 
 const (
@@ -185,6 +207,8 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 	return err
 }
 
+// QueueLockOwner waits for nothing where its transaction already holds the owner's lock exclusive,
+// because PostgreSQL grants a transaction again at once an advisory lock that it holds.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
 	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }

@@ -18,6 +18,14 @@ _NOTICE_PINS = {
     "YQ_VERSION": "4.54.1",
 }
 
+_JSDELIVR_SOURCES = (
+    ("astral-sh/uv", "LICENSE-APACHE"),
+    ("bazelbuild/bazel", "LICENSE"),
+    ("github/gh-stack", "go.mod"),
+    ("kubernetes/kubernetes", "LICENSE"),
+    ("oven-sh/bun", "LICENSE.md"),
+)
+
 def _github_pin(pin):
     repo, _, version = pin.removeprefix("github:").partition("@")
     if not repo or not version:
@@ -122,9 +130,12 @@ def _worker_notice_sources_impl(ctx):
             url = "https://raw.githubusercontent.com/%s/%s/%s" % (repo, ref, path)
             if len(sha256) != 64:
                 fail("worker notice source requires a SHA-256: " + url)
+            urls = [url]
+            if (repo, path) in _JSDELIVR_SOURCES:
+                urls.append("https://cdn.jsdelivr.net/gh/%s@%s/%s" % (repo, ref, path))
             files.append(output)
             ctx.download(
-                url = url,
+                url = urls,
                 output = output,
                 sha256 = sha256,
                 # A new ref must prove its bytes even when the old ref used the same digest.

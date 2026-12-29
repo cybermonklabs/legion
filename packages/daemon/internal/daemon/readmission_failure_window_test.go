@@ -505,7 +505,7 @@ func TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothin
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	token := mustClaimToken(t, doorChild, claim.RoleArchitect)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	architect := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.boot(doorChild, claim.RolePlanner, "ses-child-planner")

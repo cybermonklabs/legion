@@ -1276,6 +1276,7 @@ type StreamState struct {
 	FirstSeq   uint64
 	LastSeq    uint64
 	Msgs       uint64
+	LastTime   time.Time
 	Created    time.Time
 	MaxAge     time.Duration
 	FromLeader bool
@@ -1283,7 +1284,7 @@ type StreamState struct {
 
 func (s StreamState) Unchanged(other StreamState) bool {
 	return s.Created.Equal(other.Created) && s.FirstSeq == other.FirstSeq &&
-		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs
+		s.LastSeq == other.LastSeq && s.Msgs == other.Msgs && s.LastTime.Equal(other.LastTime)
 }
 
 func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
@@ -1308,6 +1309,7 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		FirstSeq:   info.State.FirstSeq,
 		LastSeq:    info.State.LastSeq,
 		Msgs:       info.State.Msgs,
+		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
 		FromLeader: answeredByLeader(info.Cluster) == nil,

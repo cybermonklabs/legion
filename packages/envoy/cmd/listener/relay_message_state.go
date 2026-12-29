@@ -414,6 +414,15 @@ func (m *sessionRelays) removedLocked(record *relayRecord, identity *relayIdenti
 	return false
 }
 
+func (m *sessionRelays) owesRoleReceipt(frame *relayFrame) bool {
+	m.framesMu.Lock()
+	defer m.framesMu.Unlock()
+	if frame.identity == nil {
+		return frame.receipt != nil && frame.wholeDone && !frame.folded
+	}
+	return frame.identity.role == relayRoleOwed
+}
+
 func (m *sessionRelays) receiptInFrameLocked(frame *relayFrame) *relayRoleReceipt {
 	if frame.identity == nil {
 		if frame.receipt != nil && frame.wholeDone && !frame.folded {

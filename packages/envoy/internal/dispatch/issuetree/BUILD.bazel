@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -25,6 +26,7 @@ go_test(
     name = "issuetree_test",
     size = "small",
     srcs = [
+        "block_text_reads_test.go",
         "fixtures_test.go",
         "page_test.go",
         "source_plan_test.go",
@@ -39,9 +41,11 @@ go_test(
         "cpu:16",
         "exclusive-if-local",
     ],  # keep
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
     ],
