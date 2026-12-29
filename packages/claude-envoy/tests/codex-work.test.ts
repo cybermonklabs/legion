@@ -28,6 +28,7 @@ const RUSSELL = "01a2be8d-dfab-7392-9596-572e0c72c03b"
 const CHECKER = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
 const FAILING = "01a2befc-5624-7361-8b04-fcd052a1b7b6"
 const PEIRCE = "01a2bf21-d1b6-7a42-9ab2-8f0567157811"
+const CARSON = "01a2bf4b-b8e0-7cf3-aea8-78fa5789b0b1"
 
 interface Shown {
   readonly plan: readonly AgentStreamPlanEntry[]
@@ -415,6 +416,38 @@ test("resume_agent alone changes nothing, and send_input runs the child again an
   expect(view.last().subagents).toMatchObject([
     { id: PEIRCE, startedAt: 1_798_502_997_382, state: "completed", title: "Peirce" },
   ])
+})
+
+test("send_input to a finished v1 child that was not closed runs it again, in the same turn and in a later one, unless the child is gone", () => {
+  const fed = lines("work-0.174.0-multi-agent-v1-send-input.jsonl")
+  const upTo = (word: string): number => fed.indexOf(only(fed, word)) + 1
+  const states = (): string[][] =>
+    view.last().subagents.map(({ id, state, title }) => [id, state, title])
+  const view = watching(BEFORE_LINES)
+  const carson = (state: string): string[][] => [[CARSON, state, "Carson"]]
+  view.feed(fed.slice(0, upTo('"id":"wait_1"')))
+  expect(states()).toEqual(carson("completed"))
+  view.feed(fed.slice(upTo('"id":"wait_1"'), upTo('"id":"send_1"')))
+  expect(only(fed, '"id":"send_1"')).toContain(
+    '"agents_states":{"01a2bf4b-b8e0-7cf3-aea8-78fa5789b0b1":{"completed"',
+  )
+  expect(states()).toEqual(carson("running"))
+  view.feed(fed.slice(upTo('"id":"send_1"'), upTo('"id":"wait_2"')))
+  expect(states()).toEqual(carson("completed"))
+  view.feed(fed.slice(upTo('"id":"wait_2"'), upTo('"id":"send_2"')))
+  expect(states()).toEqual(carson("running"))
+  view.feed(fed.slice(upTo('"id":"send_2"')))
+  expect(states()).toEqual(carson("completed"))
+  for (const status of ["not_found", "shutdown"]) {
+    const gone = watching(BEFORE_LINES)
+    gone.feed(fed.slice(0, upTo('"id":"wait_1"')))
+    gone.line(
+      edited(only(fed, '"id":"send_1"'), "23:59:59.000", (entry) => {
+        collabItem(entry)["agents_states"] = { [CARSON]: status }
+      }),
+    )
+    expect(gone.last().subagents.map(({ state }) => state)).toEqual(["completed"])
+  }
 })
 
 const ERRORED =
