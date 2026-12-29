@@ -548,6 +548,7 @@ type linkedPull struct {
 
 type listingThenHook struct {
 	*droppingDispatch
+	dispatch.TaskIssueClient
 	after func()
 }
 
@@ -558,6 +559,17 @@ func (d *listingThenHook) ListIssues(ctx context.Context, project string, labels
 		after()
 	}
 	return listed, err
+}
+
+func (d *listingThenHook) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	row, err := d.IssueRow(ctx, key)
+	if err != nil {
+		return dispatch.WorkflowSnapshot{}, err
+	}
+	return dispatch.WorkflowSnapshot{
+		Issue: row.Key, Project: row.Project, Revision: row.LastSeq,
+		Status: row.Status, Open: row.Status != record.DoneStatus, Labeled: row.HandedOver,
+	}, nil
 }
 
 func (d *droppingDispatch) showPriority(key string, level int) int64 {
@@ -593,8 +605,8 @@ func recordedPriorities(t *testing.T, rig *issueReconcileRig, after string, want
 func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.T) {
 	t.Parallel()
 	rig := newIssueReconcileRig(t)
-	rig.w.taskIssues = &taskIssueQueue{}
 	hooked := &listingThenHook{droppingDispatch: rig.client}
+	rig.w.taskIssues = &taskIssueQueue{work: rig.w, client: hooked}
 	rig.w.dispatch = hooked
 	rig.client.showPriority(reconcileRunning, 1)
 	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
