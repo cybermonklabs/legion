@@ -32,13 +32,14 @@ The three share one module, which pins their dependency versions, and one image;
   After a repository's first run, it reads pull request facts from the event store alone.
 
 - The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
+  It also writes one for each other request that the hub answers with "stream not found", with the store and who asked for it, since a server that asks once for a store that nobody made says nothing more; a `STREAM.MSG.GET` and an answer with no subject give none.
   The hub keeps no audit event, so an event published while the reader is away is lost.
   From its first whole minute of reading on, a span in which a running reader did not read shows in a gap line, a heartbeat that counts nothing, or an omitted coverage heartbeat whose failed connection fence is logged, within the two limits its README names:
   seconds at a gap's start, after a new subscription or at a handover for a running reader, and at most the 10 seconds at the end of a killed or stopped reader's last counted minute.
   Before that minute, in the minute in which a reader dies and while no process runs, a span shows only as missing heartbeats.
   Three losses inside the hub show in no line and lie outside both limits: the events that a broken route between two servers hides, one that a route or a server's publication queue still holds when the reader's subscription ends, unless another of its subscriptions receives it, and one that is lost with that route or server.
-  Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, and a change of a key changes the name.
-  `internal/jsaudit` says which audit events answer a write of a stream, for any reader of those events.
+  Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, a change of a kind's keys changes the name, and a new kind keeps it, so whoever reads the lines selects by kind.
+  `internal/jsaudit` says which audit events answer a write of a stream and which name a stream that the hub lacks, for any reader of those events.
   Its harness links nats-server and stays out of the image.
 
 - A coverage heartbeat accounts the messages that preceded a PONG of the current connection, asked for after the minute, and those of a connection that a handover retired; an independent close before retirement writes its genuine gap instead, before the heartbeat where that gap starts before the minute ends.
@@ -73,6 +74,10 @@ The three share one module, which pins their dependency versions, and one image;
   A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
   The keyword fill and the BM25 counts fill run in `api`, where the latency they pause on is measured.
 
+- Each module's dependency fields, server state and test fixtures live in files its component note claims, so changes of different modules edit different files.
+  The shared assembly (`NewDeps`, `register` and `buildTestServer`) calls each module's part at its place in one sequence, which fixes the order of initialization and log lines.
+  A field that several modules read stays in the shared struct.
+
 - An issue-close or reopen notification makes each document process read current state; it carries no transition identity.
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
@@ -98,7 +103,7 @@ The three share one module, which pins their dependency versions, and one image;
   Where a process keeps the rows of a comment list for several readers, a build for another reader first reads again each kept row whose documents can differ by reader: without that read, the row would show one reader the documents of another.
   One exception is `receivingBodies` (`internal/dispatch/api/request_key_received.go`), state a later request reads from one process's memory alone: the count of each keyed request body that process is reading, which `GET /api/v2/request-keys/{key}/received` answers to the caller the key belongs to.
   It is safe there because only the process reading a body can answer how much of it has arrived, no request needs that answer, and every other process answers 404, which tells a client nothing, so the client keeps the silence bound it had.
-  A process also keeps its boot's keyword ranking in memory, so two processes can rank differently during a move to BM25.
+  A process also keeps its boot's keyword ranking in memory, so a process that started before its database held `pg_textsearch` ranks differently from one that started after.
   Each process reads the database's state again at boot, so a restart loses no state another request needs.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
@@ -159,11 +164,25 @@ The three share one module, which pins their dependency versions, and one image;
 - A finished one-time fill leaves the server before a later release drops its progress table, because earlier builds still read that table during a roll.
   Versioned or fingerprint-driven fills that can become owed again keep their runtime code.
 
+- A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes, in the statement that announces the change: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
+  A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
+  A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
+  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
+
+- No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take `pg_advisory_xact_lock` in their own transaction, and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
+  The lock key is `hashtext` of the room, the key the build before takes, so the writers of both builds exclude each other.
+  A transaction lock passes on at the commit, so a writer's versions are in flight on its room's cursor across the commit, and a decision under the document's lock waits until every recording lands or drops; each recording keeps the cursor that received it, including one transferred from a load.
+  A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   `internal/dispatch/app` composes the API from its module list.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+
+- A write that changes a comment, a message, an ask or a check result answers a row its caller may not read as it answers an id no row holds, and a token held to one project with that project's refusal.
+  The route declares `HidesRow`, which the gates before the handler and the kept answer of an `Idempotency-Key` read.
+  The handler asks for itself whether its caller reads the row (`requireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
 
 - Remove a route in the release after its last caller stops using it.
   Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
@@ -182,12 +201,26 @@ The three share one module, which pins their dependency versions, and one image;
   The keyed layer owns original-byte hashing, bounded reads and the decision never to execute a repeat already observed in flight.
   Such a repeat discards file payloads through a private Go-derived multipart reader paired with one metadata-only standard count parser, retaining or spooling no file payload; ordinary uploads retain the standard parser and its temporary-file lifecycle (`internal/dispatch/api/artifact_upload_multipart.md`).
 
+- The source issue owns task custody, confirmation, release, reports and failure rounds. A write that needs current authority from a different executing issue locks both owners in key order.
+  A plan edit that changes the wait graph acquires the existing dependency lock before reading the plans or taking the affected issue locks.
+  A take binds its saved request and readiness revision to one immutable attempt and that attempt's input edges.
+  The first confirmed launch fixes its location and checkout revision, and a worker proves that launch again before receiving work.
+  A release closes the task before the team inspects its launches and opens it only with the closed task's end proof.
+
+- The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
+  When a check fails, the write records which confirmed checks still owe a report and joins overlapping rounds before returning the named work.
+  The snapshot, take and confirmation read only the stored issue facts.
+
+- Before enabling qualified plan references from the daemon, the deployment owner confirms that compatible Dispatch processes are ready and verifies the departure of every incompatible serving process. The database records the confirmation under the dependency lock, which the plan and relationship writers share. The registration floor survives deletion of the last cross-issue need. The [server process guide](../../docs/site/src/content/docs/dispatch/server/processes.md) describes the resulting rollout behavior.
+
 - A Legion launch has one initial report receipt.
   A correction names its returned predecessor and has its own receipt.
-  Repeating either submission returns that receipt, even after it was returned or an HTTP request key expired.
-  An issue's transaction orders launch retirement and report acceptance; cancellation after acceptance keeps the receipt without allowing it to advance work.
+  An exact retry returns its original receipt in its current disposition after retirement or expiry of an HTTP request key.
   A proven worker session may submit its bound report while its daemon is unavailable.
-  Accepting a report does not approve or certify its work; an older daemon and plugin keep using the legacy handoff and step records.
+  A correctly bound late report from a closed task or retired task launch creates a historical receipt without advancing the plan.
+  For a late tester report, Dispatch uses the applicable results at its tested revision once. If they are inconclusive, it tells the architect and does not decide the report later.
+  Accepting a report does not certify its work.
+  Older daemons and plugins keep using the legacy handoff and step records.
 
 - `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
@@ -202,6 +235,11 @@ The three share one module, which pins their dependency versions, and one image;
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
+
+- The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
+  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read.
+  GitHub reads finish before Dispatch opens the transaction that stores a default branch and its finalized-event corrections.
+  The repository lock and correction writes share that transaction's 15-second deadline.
 
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
@@ -224,8 +262,8 @@ The three share one module, which pins their dependency versions, and one image;
   The store creates the extension itself, since a recorded migration never runs again, and leaves the statement out of the landed files in memory, so the files keep their checksums.
   In the same way it lets a login that may not update the extension `vector` pass the one migration that updates it, since every query runs on the older version.
   A database that holds the extension on a server that lost its library is refused before any migration: every read and write of a table with a `bm25` index fails there.
-  A boot that takes the built-in ranking records it in `search_builtin_ranking`, and only that record starts a move, in which a process answers from the built-in read until every search index is built.
-  Without the record, a database that has always ranked with BM25 would leave it for a whole index build whenever one index was missing.
+  A boot that finds the extension, or creates it, ranks with BM25 at once, and an answer is marked `indexes_building` while a search index is not built, unless the question holds stop words alone or the answer's meaning half already marked it.
+  So a database moves from one ranking to the other with no state of its own: the mark says what an answer can miss, as in every other index build.
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
@@ -292,6 +330,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Which `before_merge` checks of an issue apply to a pull request is one function, `internal/dispatch/checkapply`'s `ChecksForPR`, which the results read, the check states settler and the merge bot's gate call.
   A check that names branches applies to the pull requests on them, and one that names none to the pull requests on branches no check names.
+  The settler publishes the applicable check IDs for each pull at its current and retained heads, with its branch and the selected Verification version.
+  A generated merger, tester judgment and repair use that scope, not the union of checks at a shared commit.
+  Missing or stale scope holds a merge. An explicitly empty scope adds no check gate.
+  Each of these writes leaves a database mark until a publisher records the new scope: a pull request's head, former heads, fork claim and window fact, a merge-window repository, an issue's link to a pull request, an issue's repository, parent or project, a project's default repository or approval requirement, a new Verification version, and an approval decision on a Verification document.
+  A writer that only updates verdicts cannot clear that mark, and an older publisher that does not record scope cannot clear it either.
 
 - A check state is published from an answer, never from a failure to get one.
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
@@ -551,6 +594,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+  `dispatchwire/report` defines the public Go types for plan records, task workflow requests and snapshots, and report receipts.
+  Dispatch keeps the storage and settlement of those records in `internal/dispatch/workflowstore`.
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
@@ -565,6 +610,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Neither is internal, since an owner is another program.
   An owner may read its own keys alone, so it cannot ask a store's leader whether a key is missing.
   It judges each value that it finds by its own durable record of the agent (`marks.Agent`), and no process of an owner relies on a key that it remembers: a reader that two processes share proves nothing by what it does not bring.
+  Until its second look, a process remembers that a first one found nothing or an older value, or that the store refused a write, and until its next pass the number of the mark that it wrote last: losing one of them delays an act by a pass and changes none.
   Each record names the store of marks in which its mark was set, so a record that cannot be read leaves the marks of the owner's other agents right.
   After a loss of that store, an owner writes `complete` once each of its records allows it.
   `mark.<owner>.<session>` says that the agent is suspended, or that its suspend has ended, and `complete.<owner>` names the store in which all marks of that owner are right.
@@ -710,7 +756,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Decisions
 
-- Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
+- Dispatch decides which tasks are ready, who holds each attempt and which evidence counts.
+  The daemon reconciles those decisions, and the Envoy listener moves events to the right session.
 
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.

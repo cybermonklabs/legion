@@ -11,6 +11,6 @@ restore_approvals_test.go 4 pending
 settings_decisions_step_test.go 2 pending
 stream_owner_multiprocess_test.go 1 pending
 twobuild_nodes_test.go 1 pending
-twobuild_owner_lock_test.go 1 pending
 twobuild_previous_cli_test.go 3 pending
+twobuild_queued_backend_test.go 1 pending
 twobuild_transition_test.go 2 pending

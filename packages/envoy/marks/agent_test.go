@@ -49,6 +49,7 @@ func answerOf(t *testing.T, state, id string, revision uint64) marks.Found {
 }
 
 func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
+	t.Parallel()
 	stands, ended := markOf(t, native.MarkStateStands, own), markOf(t, native.MarkStateEnded, own)
 	otherStands, otherEnded := markOf(t, native.MarkStateStands, older), markOf(t, native.MarkStateEnded, older)
 	type row struct {
@@ -103,6 +104,7 @@ func TestTheOwnerJudgesItsMarkByItsRecord(t *testing.T) {
 }
 
 func TestCompleteMayNameAStoreOnceNoAgentSleepsWithoutAMarkInIt(t *testing.T) {
+	t.Parallel()
 	for _, state := range []marks.AgentState{marks.AgentSuspending, marks.AgentSuspended, marks.AgentStarting} {
 		require.True(t, marks.Agent{State: state, MarkID: own, MarkStore: here}.AllowsComplete(here))
 		require.False(t, marks.Agent{State: state, MarkID: own, MarkStore: "the store that was lost"}.AllowsComplete(here))
@@ -114,6 +116,7 @@ func TestCompleteMayNameAStoreOnceNoAgentSleepsWithoutAMarkInIt(t *testing.T) {
 }
 
 func TestAnOwedEndIsOverOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
+	t.Parallel()
 	stands, otherEnded := markOf(t, native.MarkStateStands, own), markOf(t, native.MarkStateEnded, older)
 	laterEnd := otherEnded
 	laterEnd.Revision++
@@ -126,6 +129,7 @@ func TestAnOwedEndIsOverOnceTwoLooksFindNoMarkThatStands(t *testing.T) {
 }
 
 func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
+	t.Parallel()
 	working := marks.Agent{}
 	require.True(t, working.IsAtRest())
 	suspending := working.Suspend()
@@ -159,7 +163,22 @@ func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
 	}
 }
 
+func TestTheSecondAnswerThatIsKeptFreezesTheAgent(t *testing.T) {
+	t.Parallel()
+	mail, roles := answerOf(t, native.AnswerStateNone, own, 10), answerOf(t, native.AnswerStateNone, own, 20)
+	suspending := marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here}
+	frozen := marks.Agent{State: marks.AgentSuspended, MarkID: own, MarkStore: here, Mail: mail, Roles: roles}
+	afterMail, afterRoles := suspending.Keep(native.MarkKindMail, mail), suspending.Keep(native.MarkKindRoles, roles)
+	require.Equal(t, marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here, Mail: mail}, afterMail)
+	require.Equal(t, marks.Agent{State: marks.AgentSuspending, MarkID: own, MarkStore: here, Roles: roles}, afterRoles)
+	require.Equal(t, frozen, afterMail.Keep(native.MarkKindRoles, roles))
+	require.Equal(t, frozen, afterRoles.Keep(native.MarkKindMail, mail))
+	starting := frozen.Start()
+	require.Equal(t, marks.AgentStarting, starting.Keep(native.MarkKindMail, mail).State)
+}
+
 func TestTheOwnerStartsAnAgentWhoseMissingMarkTheStoreRefusesAgain(t *testing.T) {
+	t.Parallel()
 	deleted := marks.Found{Revision: 8}
 	stands := markOf(t, native.MarkStateStands, own)
 	otherStands := markOf(t, native.MarkStateStands, older)
@@ -172,6 +191,7 @@ func TestTheOwnerStartsAnAgentWhoseMissingMarkTheStoreRefusesAgain(t *testing.T)
 }
 
 func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
+	t.Parallel()
 	none := answerOf(t, native.AnswerStateNone, own, 20)
 	kept := answerOf(t, native.AnswerStateNone, own, 10)
 	waits := answerOf(t, native.AnswerStateWaits, own, 11)
@@ -227,6 +247,7 @@ func TestTheOwnerJudgesAnAnswerByItsRecord(t *testing.T) {
 }
 
 func TestACompleteKeyNamesItsStore(t *testing.T) {
+	t.Parallel()
 	complete, err := native.EncodeComplete(native.Complete{Store: "identity-a"})
 	require.NoError(t, err)
 	require.True(t, marks.IsCompleteIn("identity-a", complete))
@@ -236,6 +257,7 @@ func TestACompleteKeyNamesItsStore(t *testing.T) {
 }
 
 func TestARecordKeepsAnAgentAsWords(t *testing.T) {
+	t.Parallel()
 	const suspended = `{"state":"suspended","mark_id":"11111111111111111111111111111111","mark_store":"identity-a",` +
 		`"suspended_at":"2026-12-28T12:00:00Z","mail":{"data":"bWFpbA==","revision":7},"roles":{"data":"cm9sZXM=","revision":9}}`
 	records := map[string]marks.Agent{

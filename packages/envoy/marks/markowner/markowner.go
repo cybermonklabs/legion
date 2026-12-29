@@ -15,9 +15,10 @@
 //  2. It looks at the mark of each agent that is not at rest. A mark that the record has from another store is lost:
 //     the loop writes it again under a new id, and the agent is started.
 //  3. Where the complete key does not name the store, it reads every record, and writes the key once each one allows
-//     it (marks.Agent.AllowsComplete). A mark that cannot be written, or a row that cannot be read, holds back
-//     this key alone, also where only the key was lost. Until it is there, a missing mark of any session counts as
-//     standing, so roles are held longer and never less.
+//     it (marks.Agent.AllowsComplete). A row that cannot be read holds back this key alone, and so does a mark
+//     that cannot be written in another store than the one in its record. A mark that nobody can read holds it back for
+//     one pass, and then its agent is started without it. Until the key is there, a missing mark of any session counts
+//     as standing, so roles are held longer and never less.
 //  4. It looks at both answers of each agent that is not at rest.
 //  5. It has its reader bring every mark from the first one again, and ends those that no record expects.
 //
@@ -25,8 +26,9 @@
 // record, and then does what marks.Agent says about the two: with the other order, a paused process of the
 // owner could end a mark that its successor has set since.
 //
-// A value that a server could not give in time says nothing, and after two such looks in a row a pass leaves the
-// other keys of that store to the next one, which begins where this one stopped.
+// A value that a server could not give in time says nothing, and neither does a row that the record could not give in
+// time. After two in a row a pass leaves the other keys of that kind to the next one, which begins where this one
+// stopped.
 //
 // # Side by side
 //
@@ -49,8 +51,14 @@ import (
 // judges what it had found by the new record.
 var ErrChanged = errors.New("the owner's record has changed since it was read")
 
-// Records is the owner's durable record. Its methods are called from many goroutines at once, up to 32 for a pass
-// and as many for what each reader brings.
+// Records is the owner's durable record. Its methods are called from many goroutines at once: up to 32 for a pass, 32
+// for what each of the three readers brings, 32 for the second looks at each of the three kinds of key, and one for
+// each call of Loop.Look.
+//
+// Each call, and each Save of a Row, has a deadline of 5 seconds and must return once its context ends. One that runs
+// out of time counts as no answer, and can have landed all the same: the loop reads the row again before it decides.
+// After two in a row a pass leaves the other rows to the next one, as it does with a store that gives no answer. What a
+// reader has brought is worked on to its end.
 //
 // Each answer shows every save that ended before the call began: no cache, no read replica and no snapshot from
 // before the call. An older answer can show an agent that sleeps as one that works, and complete would be written

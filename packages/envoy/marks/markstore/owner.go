@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/topology"
@@ -96,14 +97,15 @@ func (o *Owner) Look(ctx context.Context, kind, session string) (Look, error) {
 // Changes waits for what the owner's reader brings next in the store that holds the keys of kind, and returns
 // nothing where wait passes first. It makes a wake fast, and no more: a value can come late, go to another
 // process of the owner, or stay behind one that the server cannot read. So what it does not bring says
-// nothing, and the owner looks at the keys of each agent that does not run in each of its passes.
+// nothing, and the owner looks at the keys of each agent that does not run in each of its passes. An owner that
+// may not ask its reader is Refused: without that, each wake would wait for a pass and nobody would know why.
 func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([]Look, error) {
 	op := fmt.Sprintf("read the changes of the %s keys under %s", kind, o.name)
 	bucket, err := o.bucket(kind)
 	if err != nil {
 		return nil, &Refused{Op: op, Err: err}
 	}
-	at := connectionOf(o.conn)
+	at, before := connectionOf(o.conn), o.conn.LastError()
 	reader, err := o.reader(ctx, bucket)
 	if err != nil {
 		return nil, &Outage{Op: op, Err: err}
@@ -116,7 +118,10 @@ func (o *Owner) Changes(ctx context.Context, kind string, wait time.Duration) ([
 	}
 	looks, err := looksOf(batch, bucket, at)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		err = nil
+		next := "$JS.API.CONSUMER.MSG.NEXT.KV_" + bucket + "." + topology.OwnerReaderName(o.name)
+		if err = kvpublish.GrantRefusal(o.conn, before, next); err != nil {
+			return nil, &Refused{Op: op, Err: err}
+		}
 	}
 	if err == nil && len(looks) > 0 {
 		if batch, err = reader.FetchNoWait(readerBatch); err == nil {
@@ -171,7 +176,7 @@ func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64,
 	if store == "" {
 		return 0, &Refused{Op: op, Err: ErrNoStore}
 	}
-	write, err := completeWrite(o.conn, o.name, store)
+	_, write, err := completeWrite(o.conn, o.name, store)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -179,7 +184,7 @@ func (o *Owner) SetComplete(ctx context.Context, store string, at Look) (uint64,
 }
 
 func (o *Owner) put(ctx context.Context, op string, at Look, mark native.Mark) (uint64, error) {
-	write, err := markWrite(o.conn, o.name, at.Key.Session, mark, o.endTTL)
+	_, write, err := markWrite(o.conn, o.name, at.Key.Session, mark, o.endTTL)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}

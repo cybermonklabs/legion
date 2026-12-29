@@ -100,8 +100,9 @@ func (l *keepingListener) copies() []bus.StoredMessage {
 // delivery of the comment (publishForRole), and the attempt reads queued under the kept copy's
 // envelope, naming no session. When that keep ends with no holder, the listener's expiry notice
 // settles the attempt failed through the kept delivery's expiry settlement
-// (settleKeptDelivery), clearing its envelope and appending the comment.delivery receipt, so the
-// person who wrote the comment sees it failed and can retry it. With the kept form taken away,
+// (settleKeptDelivery), clearing its envelope, appending the comment.delivery receipt and telling
+// of the end in one comment on the issue, so the person who wrote the comment sees it failed and
+// can retry it. With the kept form taken away,
 // the attempt fails at once with the listener's no-holder answer and nothing is published; with
 // the settlement taken away, the attempt stays queued.
 func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T) {
@@ -122,7 +123,7 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
 			RoleClaims: holders, Sessions: holders, KeptLanes: client,
-			Intents: served.background().RelayIntent,
+			Intents: served.background().RelayIntent, QueueUndelivered: served.background().QueueUndelivered,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {
@@ -178,5 +179,8 @@ func TestAnUnheldRoleMentionWhoseKeepEndsWithNoHolderSettlesFailed(t *testing.T)
 	}
 	if receipts != 1 {
 		t.Fatalf("comment %s has %d failed comment.delivery receipts, want the settlement's one", comment.ID, receipts)
+	}
+	if comments := undeliveredComments(t, database); len(comments) != 1 || !strings.Contains(comments[0], role) {
+		t.Fatalf("the undelivered comments are %q, want one that names %s", comments, role)
 	}
 }

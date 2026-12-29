@@ -5,9 +5,11 @@ package markstore_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -254,6 +256,34 @@ func TestALookThatNobodyAnswersIsAnOutage(t *testing.T) {
 	require.ErrorAs(t, err, &outage, "no store")
 }
 
+func TestAReaderThatTheOwnerMayNotAskIsRefused(t *testing.T) {
+	t.Parallel()
+	r := startOwners(t, 0)
+	seed, public := testnats.User(t)
+	user := testnats.GrantedUser{Public: public, Grant: ownerRights()}
+	user.Grant.Publish.Allow = slices.DeleteFunc(user.Grant.Publish.Allow, func(subject string) bool {
+		return strings.HasPrefix(subject, "$JS.API.CONSUMER.MSG.NEXT.") && !strings.Contains(subject, roleAnswersBucket)
+	})
+	r.server.Regrant(t, user)
+	conn, err := testnats.ConnectSeed(t, r.server.URL(), seed, nats.ReconnectBufSize(-1), nats.MaxReconnects(-1), nats.ReconnectWait(10*time.Millisecond))
+	require.NoError(t, err)
+	side := sideOf(t, conn)
+	set(t, side, "ses_a", first)
+
+	for kind, bucket := range map[string]string{native.MarkKindMark: native.MarksBucket, native.MarkKindMail: native.FanoutBucket} {
+		for range 2 {
+			refused := testwait.Until(t, "the refusal arrives while Changes waits", func() (refused *markstore.Refused, isRefused bool) {
+				brought, err := side.Changes(testwait.Context(t), kind, 300*time.Millisecond)
+				require.Empty(t, brought)
+				return refused, errors.As(err, &refused)
+			})
+			require.ErrorContains(t, refused, "$JS.API.CONSUMER.MSG.NEXT.KV_"+bucket+"."+topology.OwnerReaderName(owner))
+		}
+	}
+	_, err = side.Changes(testwait.Context(t), native.MarkKindRoles, 300*time.Millisecond)
+	require.NoError(t, err, "a violation from before, of another reader")
+}
+
 func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -322,7 +352,11 @@ func TestAnOwnersProcessesOnThreeServers(t *testing.T) {
 		require.Equal(t, marks.ActEnd, marks.Agent{}.JudgeMark("identity-a", older.Found, nil))
 		_, err := follower.End(ctx, older, native.MarkEndResumed, time.Now())
 		require.ErrorIs(t, err, markstore.ErrChanged)
-		require.Equal(t, second, idIn(t, look(t, writer, native.MarkKindMark, "ses_behind")))
+		reading, err := over(t, connect(t, cluster.URL())).Read(ctx, owner, "ses_behind")
+		require.NoError(t, err)
+		standing, mark := reading.Judge(nil)
+		require.Equal(t, marks.Stands, standing)
+		require.Equal(t, second, mark.ID)
 	})
 
 	t.Run("a deleted key is empty, and its next mark is written on the number of the delete", func(t *testing.T) {

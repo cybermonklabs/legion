@@ -111,6 +111,20 @@ func (a Agent) Suspend() Agent {
 	return Agent{State: AgentSuspending}
 }
 
+// Keep is the record of the agent once the owner has kept found, an answer of this kind that says that nothing waits. The
+// second of the two answers freezes the agent in the same change.
+func (a Agent) Keep(kind string, found Found) Agent {
+	if kind == native.MarkKindRoles {
+		a.Roles = found
+	} else {
+		a.Mail = found
+	}
+	if a.State == AgentSuspending && a.Mail.Data != nil && a.Roles.Data != nil {
+		a.State = AgentSuspended
+	}
+	return a
+}
+
 // Start is the record of the agent once it has to work: one that is suspended is started, and one that is still
 // suspending goes on working, as when its owner gives the suspend up.
 func (a Agent) Start() Agent {
@@ -141,8 +155,7 @@ const (
 	ActNone Act = iota
 	// ActLookAgain is a second look at the key after SecondLookAfter, judged with what this one found.
 	ActLookAgain
-	// ActKeep is the answer kept in the record. An owner that has kept both freezes the agent in the same
-	// change.
+	// ActKeep is the answer kept in the record (Agent.Keep).
 	ActKeep
 	// ActMark is the mark written under a new id, on the number that was found. The record of an agent that is
 	// suspending takes the id first, without the answers to the old one, and each other record once the
@@ -186,8 +199,9 @@ func (a Act) String() string {
 // as lost then.
 //
 // before is what the owner found in an earlier look, else nil. For an agent that runs, that is the look at least
-// SecondLookAfter ago for which it was told ActLookAgain. For each other one, it is the look whose write the store
-// refused. Told ActStart then, the owner first tries once more to write the mark of an agent that is not suspending:
+// SecondLookAfter ago for which it was told ActLookAgain. For each other one, it is the look at least SecondLookAfter
+// ago whose write the store refused because the key had changed. No other refusal says anything about the key. Told
+// ActStart then, the owner first tries once more to write the mark of an agent that is not suspending:
 // only a key that holds nothing twice and refuses both writes holds a value that nobody can read, and the owner does
 // without that mark.
 func (a Agent) JudgeMark(store string, found Found, before *Found) Act {
