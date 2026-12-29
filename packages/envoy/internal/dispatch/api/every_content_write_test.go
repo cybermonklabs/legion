@@ -135,6 +135,7 @@ type contentWriteFixture struct {
 func newContentWriteFixture(t *testing.T) *contentWriteFixture {
 	t.Helper()
 	handler, database, deps, broken := newBrokenTestHookServer(t)
+	registerTestDashboard(t, database)
 	const askBlock = ":::ask{#a1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich one?\n:::\n"
 	issue, spec, askID := seedBlockAskNow(t, handler, deps, "Writes at a count of deletes", "a1", askBlock, "Which one?")
 	f := &contentWriteFixture{
@@ -563,6 +564,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
+	registerTestDashboard(t, database)
 	issue := createArtifactIssue(t, handler)
 	document := createIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	markDeletedAndRestored(t, handler, database, document.ID, 1)

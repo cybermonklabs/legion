@@ -58,7 +58,7 @@ export type KeptField =
 
 export type KeptRequest = Pick<
   WriteRequest,
-  "ifMatch" | "messageSource" | "method" | "path" | "underKey"
+  "ifMatch" | "issueComposer" | "messageSource" | "method" | "path" | "underKey"
 > &
   ({ readonly body?: unknown } | { readonly form: readonly KeptField[] });
 
@@ -106,6 +106,7 @@ const keptFieldShape = shape.either(
 
 const keptRequestFields = {
   ifMatch: shape.optional(shape.string),
+  issueComposer: shape.optional(shape.oneOf(true)),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   method: shape.oneOf(...WRITE_METHODS),
   path: shape.string,

@@ -158,6 +158,7 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	t.Parallel()
 	logged, logger := serverLog()
 	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
+	registerTestDashboard(t, database)
 	const filenamePrefix = "private-attachment-name-"
 	const fileText = "private attachment content"
 	const unknownSource = "private unrecognized upload source"
@@ -337,6 +338,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 	testcleanup.Add(t, listener.Close)
 	logged, logger := serverLog()
 	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, logger: logger})
+	registerTestDashboard(t, database)
 	issue := createTestIssue(t, handler, "ACTN", "Conversation action logs")
 	const body = "private reply body"
 	const agentPath = "/api/v1/agents/s1/messages"
