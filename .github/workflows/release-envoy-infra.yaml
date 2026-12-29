@@ -96,7 +96,17 @@ jobs:
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
         run: |
           ref="$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA"
-          skopeo copy --all --preserve-digests "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" "docker://$ref"
+          staging=$(mktemp -d "$RUNNER_TEMP/nats-hub-oci.XXXXXXXX")
+          trap 'rm -rf -- "$staging"' EXIT
+          layout="oci:$staging/layout"
+          skopeo copy --all --preserve-digests --dest-oci-accept-uncompressed-layers --digestfile "$staging/digest" \
+            "oci-archive:$RUNNER_TEMP/nats-hub-oci/nats-hub.oci.tar" "$layout"
+          archived=$(cat "$staging/digest")
+          if [ "$archived" != "$NATS_DIGEST" ]; then
+            printf '::error::NATS archive has digest %s; expected %s.\n' "$archived" "$NATS_DIGEST" >&2
+            exit 1
+          fi
+          skopeo copy --all --preserve-digests "$layout" "docker://$ref"
           stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
           if [ "$stored" != "$NATS_DIGEST" ]; then
             printf '%s holds digest %s; expected %s.\n' "$ref" "$stored" "$NATS_DIGEST" >&2
