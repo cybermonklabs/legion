@@ -29,7 +29,7 @@ func TestAPlanReviewPastItsLimitIsServiceUnavailable(t *testing.T) {
 	const limit = 300 * time.Millisecond
 	err := w.server.withinReviewLimit(context.Background(), limit, func(ctx context.Context) error {
 		_, err := w.server.keepGoingReview(ctx, limit, plan.Run, model.Actor{Kind: "user", ID: commandWitnessAlice}, goingGrant{kind: goingGrantSignIn},
-			goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil})
+			goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version, Rows: nil}, false)
 		return err
 	})
 	hold.Release()
@@ -82,7 +82,7 @@ func TestAPlanReviewWhoseCommitLostItsConnectionIsUnknownOnlyPastItsLimit(t *tes
 		gate.Arm(isCommit, atItsCommit)
 	})
 	_, lost := w.server.keepGoingReview(context.Background(), time.Minute, plan.Run, person, signIn,
-		goingReviewInput{Decision: "reject", Plan: plan.Number, Version: plan.Version})
+		goingReviewInput{Decision: "reject", Plan: plan.Number, Version: plan.Version}, false)
 	var unknown *commitUnknownError
 	if !reached || !errors.As(lost, &unknown) {
 		t.Fatalf("the review whose commit lost its connection = %v (reached its commit: %t), want its result marked unknown", lost, reached)

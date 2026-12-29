@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -92,16 +93,42 @@ func TestAPlanWithoutWordsKeepsNamesAndTakesOutTextAtAnyDepth(t *testing.T) {
 	}
 }
 
-func (w commandWitness) planFromVault(t *testing.T) (string, goingplan.Plan) {
+const fileFromVault = "file an issue for that in " + commandWitnessProject
+
+func filesOneIssue() *scriptedDecisions {
+	return &scriptedDecisions{yes: []string{"op:create"}, picks: map[string]string{"project:$0": commandWitnessProject}}
+}
+
+func closesAndFiles() *scriptedDecisions {
+	return &scriptedDecisions{yes: []string{"op:create", "op:status"},
+		picks: map[string]string{"project:$0": commandWitnessProject, "status:FERRY-1": "done"}}
+}
+
+func (w commandWitness) approveEveryRow(t *testing.T, as http.Handler, path string, plan goingplan.Plan) *httptest.ResponseRecorder {
+	t.Helper()
+	tick := true
+	input := goingReviewInput{Decision: "approve", Plan: plan.Number, Version: plan.Version}
+	for _, row := range plan.Rows {
+		input.Rows = append(input.Rows, goingplan.Tick{Row: row.Number, Tick: &tick})
+	}
+	return dispatchRequest(t, as, http.MethodPut, path+"/plan-review", input, "")
+}
+
+func (w commandWitness) holdWrites(t *testing.T, path string) *lockstep.Hold {
+	t.Helper()
+	return lockstep.HoldRow(t, w.db, &lockstep.Hold{Name: "the run's writes"},
+		`select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, strings.TrimPrefix(path, commandBarRuns+"/"))
+}
+
+func (w commandWitness) planFromVault(t *testing.T, words string, decisions *scriptedDecisions) (string, goingplan.Plan) {
 	t.Helper()
 	createTestIssue(t, w.alice, commandWitnessProject, "Ferry timetable for the winter")
 	createTestIssue(t, w.alice, "VAULT", "Harbour code "+harbourCode+" opens the east gate")
 	c := w.converse(t, w.bob)
 	c.ask(t, "what is VAULT-1 about", harbourAnswer, &scriptedDecisions{})
-	c.script.Store(&scriptedDecisions{yes: []string{"op:create"}, picks: map[string]string{"project:$0": commandWitnessProject}})
+	c.script.Store(decisions)
 	c.writer.say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
-	res := dispatchRequest(t, w.bob, http.MethodPost, commandBarRuns,
-		goingRunInput{Words: "file an issue for that in " + commandWitnessProject, Line: "do", Continues: c.last}, "")
+	res := dispatchRequest(t, w.bob, http.MethodPost, commandBarRuns, goingRunInput{Words: words, Line: "do", Continues: c.last}, "")
 	requireCommandStatus(t, "start a change run", res, http.StatusCreated)
 	path := commandBarRuns + "/" + decodeBody[struct{ ID string }](t, res).ID
 	testwait.Until(t, "the plan to wait for its person", func() (string, bool) {
@@ -118,7 +145,7 @@ func (w commandWitness) planFromVault(t *testing.T) (string, goingplan.Plan) {
 func TestTheReviewOfAPlanAnswersWithoutWordsFromASourceItsReaderLost(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
-	path, plan := w.planFromVault(t)
+	path, plan := w.planFromVault(t, fileFromVault, filesOneIssue())
 	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
 	res := dispatchRequest(t, w.bob, http.MethodPut, path+"/plan-review",
 		goingReviewInput{Decision: "reject", Plan: plan.Number, Version: plan.Version}, "")
@@ -131,7 +158,7 @@ func TestTheReviewOfAPlanAnswersWithoutWordsFromASourceItsReaderLost(t *testing.
 func TestAStoredReviewIsGivenAgainOnlyWhileItsPersonSeesItsSources(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
-	path, plan := w.planFromVault(t)
+	path, plan := w.planFromVault(t, fileFromVault, filesOneIssue())
 	reject := func() (int, string) {
 		t.Helper()
 		req := newDispatchRequest(t, http.MethodPut, path+"/plan-review",
@@ -151,5 +178,85 @@ func TestAStoredReviewIsGivenAgainOnlyWhileItsPersonSeesItsSources(t *testing.T)
 	w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
 	if status, again := reject(); strings.Contains(again, "Change the lock") || status != http.StatusNotFound {
 		t.Errorf("after bob lost VAULT, the same request answers %d %s, want 404 and no title", status, again)
+	}
+}
+
+func TestAPlanIsApprovedOnlyWhileItsPersonSeesWhatItWasMadeFrom(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, words string
+		decisions   *scriptedDecisions
+	}{
+		{"a plan that holds words from it", fileFromVault, filesOneIssue()},
+		{"a plan that holds none", "close FERRY-1", &scriptedDecisions{yes: []string{"op:status"}, picks: map[string]string{"status:FERRY-1": "done"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			path, plan := w.planFromVault(t, tc.words, tc.decisions)
+			w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+			refused := w.approveEveryRow(t, w.bob, path, plan)
+			requireRefused(t, refused, http.StatusForbidden, "GOING_PLAN_SOURCE_LOST")
+			if said := refused.Body.String(); strings.Contains(said, "VAULT") || strings.Contains(said, "lock") || !strings.Contains(said, "no longer see") {
+				t.Errorf("the refusal says %s, want the reason and nothing of what bob lost", said)
+			}
+			read := dispatchRequest(t, w.bob, http.MethodGet, path, nil, "")
+			if run := decodeBody[goingRunWithPlan](t, read); run.State != "waiting" || run.Plan.State != "waiting" {
+				t.Fatalf("after the refusal the run is %s and its plan %s, want both waiting", run.State, run.Plan.State)
+			}
+			w.setVisibility(t, "VAULT", model.ProjectPublic, commandWitnessAlice)
+			requireCommandStatus(t, "approve once bob sees VAULT again", w.approveEveryRow(t, w.bob, path, plan), http.StatusOK)
+			if end := barRunEnds(t, w.bob, strings.TrimPrefix(path, commandBarRuns+"/")); end != "done" {
+				t.Errorf("the approved run ends %q, want done", end)
+			}
+		})
+	}
+}
+
+func TestAnApprovedRowIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *testing.T) {
+	t.Parallel()
+	for name, loses := range map[string]bool{"bob still sees VAULT": false, "bob lost VAULT after he approved": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newCommandWitness(t)
+			path, plan := w.planFromVault(t, "close FERRY-1 and "+fileFromVault, closesAndFiles())
+			if len(plan.Rows) != 2 {
+				t.Fatalf("the plan holds %+v, want a status and a new issue", plan.Rows)
+			}
+			hold := w.holdWrites(t, path)
+			requireCommandStatus(t, "approve the plan", w.approveEveryRow(t, w.bob, path, plan), http.StatusOK)
+			if loses {
+				w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessAlice)
+			}
+			hold.Release()
+			if end := barRunEnds(t, w.bob, strings.TrimPrefix(path, commandBarRuns+"/")); end != "done" {
+				t.Errorf("the run ends %q, want done", end)
+			}
+			closed := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/FERRY-1", nil, "")
+			if status := decodeBody[struct{ Status string }](t, closed).Status; status != "done" {
+				t.Errorf("FERRY-1 is %q, want done: its row carries no word of VAULT", status)
+			}
+			filed := dispatchRequest(t, w.alice, http.MethodGet, "/api/v2/issues/FERRY-2", nil, "")
+			if made := filed.Code == http.StatusOK; made == loses {
+				t.Errorf("the new issue answers %d %s, want it filed: %t", filed.Code, filed.Body, !loses)
+			}
+			read := dispatchRequest(t, w.bob, http.MethodGet, path, nil, "")
+			for _, row := range decodeBody[goingRunWithPlan](t, read).Plan.Rows {
+				want := "done"
+				if loses && row.Tool == "dispatch_issue" {
+					want = "skipped"
+				}
+				if row.State != want || (row.Reason == "") != (want == "done") {
+					t.Errorf("row %d (%s) is %s with the reason %q, want %s", row.Number, row.Tool, row.State, row.Reason, want)
+				}
+			}
+			w.setVisibility(t, "VAULT", model.ProjectPublic, commandWitnessAlice)
+			read = dispatchRequest(t, w.bob, http.MethodGet, path, nil, "")
+			for _, row := range decodeBody[goingRunWithPlan](t, read).Plan.Rows {
+				if row.State == "skipped" && !strings.Contains(row.Reason, "you could no longer see") {
+					t.Errorf("once bob sees VAULT again, row %d gives the reason %q, want why it was not made", row.Number, row.Reason)
+				}
+			}
+		})
 	}
 }

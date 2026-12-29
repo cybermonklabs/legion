@@ -70,11 +70,12 @@ func TestAnApprovedChangeIsMadeWhateverTheAnswerBeforeItRead(t *testing.T) {
 	for _, tc := range []struct {
 		name, words string
 		meanwhile   func(*testing.T, commandWitness, string)
+		approved    func(*testing.T, commandWitness)
 	}{
 		{name: "it read only what was there", words: "why is FERRY-1 still open, and close it"},
 		{name: "it read a word that only looks like an issue", words: "why does FERRY-1 break UTF-8 names, and close it"},
-		{name: "it read a project that the person has lost since", words: "why does FERRY-1 wait for VAULT-1, and close FERRY-1",
-			meanwhile: func(t *testing.T, w commandWitness, _ string) {
+		{name: "it read a project that the person lost after the approval", words: "why does FERRY-1 wait for VAULT-1, and close FERRY-1",
+			approved: func(t *testing.T, w commandWitness) {
 				w.setVisibility(t, "VAULT", model.ProjectPrivate, commandWitnessBob)
 			}},
 		{name: "it read more than 2 MiB", words: "why is FERRY-1 still open, and close it",
@@ -96,7 +97,12 @@ func TestAnApprovedChangeIsMadeWhateverTheAnswerBeforeItRead(t *testing.T) {
 			if tc.meanwhile != nil {
 				tc.meanwhile(t, w, strings.TrimPrefix(path, commandBarRuns+"/"))
 			}
+			hold := w.holdWrites(t, path)
 			w.approve(t, path)
+			if tc.approved != nil {
+				tc.approved(t, w)
+			}
+			hold.Release()
 			end := w.endOf(t, path)
 			var status string
 			if err := w.db.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, issue).Scan(&status); err != nil {

@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Caller: callerRule{Kind: callerSignInApprove}, Versions: onlyV2,
 		Sight:       sightOwn,
-		Description: "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
+		Description: "Approve or reject the displayed version of your run's plan with your current sign-in. Approval needs you to still see everything the plan was made from; rejection does not. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
 		Handler:     s.reviewGoingPlan, Resource: "plan-review", Kind: kindSingleton,
 		Body:                   requestBody{Kind: bodyJSON, Type: goingReviewInput{}},
 		Scope:                  scopeDeployment,
@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound},
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
 			{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged},
+			{Condition: apicode.GoingPlanSourceUnseen, Code: apicode.GoingPlanSourceLost},
 			{Condition: apicode.GoingPlanSignInRequired, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.GoingNoRunWorker, Code: apicode.GoingChangesOff},
 			transactionPastBoundRefusal, commitPastBoundRefusal},
