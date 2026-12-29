@@ -493,6 +493,7 @@ async function bootDirectSession(
     readonly sessionID?: string;
     readonly contextUsage?: () => ContextUsage | undefined;
     readonly hostSessionID?: () => string;
+    readonly setInterval?: SessionContext["setInterval"];
     readonly cwd?: string;
     readonly ensureOnDisk?: () => Promise<void>;
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
@@ -622,6 +623,7 @@ async function bootDirectSession(
       ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
+      ...(options.setInterval !== undefined && { setInterval: options.setInterval }),
       ...(options.sideTurn !== undefined && {
         runEphemeralTurn: async ({ promptText }: { readonly promptText: string }) => ({
           replyText: (await options.sideTurn?.(promptText)) ?? "",
@@ -22086,6 +22088,259 @@ describe("envoy OMP extension", () => {
       });
     });
 
+    const edit = (content: string) => ({
+      type: "custom",
+      customType: "user_todo_edit",
+      data: { phases: [{ name: "Ship", tasks: [{ content, status: "pending" }] }] },
+    });
+    const evalResult = {
+      role: "toolResult",
+      toolCallId: "call-eval",
+      toolName: "eval",
+      content: [{ type: "text", text: "(no output)" }],
+      details: { language: "js" },
+      timestamp: 31,
+    };
+
+    const holdingTimers = <Context extends object>(context: Context) => {
+      const timers: { readonly run: () => void | Promise<void>; readonly delayMs: number }[] = [];
+      return {
+        timers,
+        context: {
+          ...context,
+          setTimeout: (run: () => void | Promise<void>, delayMs: number) =>
+            void timers.push({ run, delayMs }),
+        },
+        elapse: async () => {
+          for (const { run, delayMs } of timers.splice(0)) {
+            expect(delayMs).toBeWithin(50, 251);
+            await run();
+          }
+        },
+      };
+    };
+
+    test("a list changed inside an eval cell reaches the viewer when the cell's result ends", async () => {
+      const branch: unknown[] = [];
+      const booted = await bootDirectSession("work-eval-edit", { branch });
+      const { context, elapse } = holdingTimers(booted.context);
+      const ends = async (message: unknown) => {
+        await booted.fixture.handlers.get("message_end")?.({ message }, context);
+        await elapse();
+      };
+      await watched();
+      branch.push(edit("From a cell"));
+      await ends({ ...evalResult, toolName: "bash" });
+      expect(lastOf("plan")?.entries).toEqual([]);
+      await ends(evalResult);
+      expect(lastOf("plan")?.entries).toEqual([
+        { content: "From a cell", phase: "Ship", status: "pending" },
+      ]);
+
+      const sent = work(natsState.published, "ses_delivery").length;
+      await ends(evalResult);
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
+    });
+
+    test("an eval result that ends beside a todo result does not bring the older list back", async () => {
+      const branch: unknown[] = [edit("Older")];
+      const booted = await bootDirectSession("work-eval-beside-todo", { branch });
+      const { context, elapse } = holdingTimers(booted.context);
+      await watched();
+      const sent = work(natsState.published, "ses_delivery").length;
+      await Promise.all(
+        [todo("in_progress"), evalResult].map((message) =>
+          booted.fixture.handlers.get("message_end")?.({ message }, context)
+        )
+      );
+      branch.push({ type: "message", id: "todo-1", message: todo("in_progress") });
+      await elapse();
+      expect(work(natsState.published, "ses_delivery").slice(sent)).toMatchObject([
+        { entries: [{ content: "Write the publisher", status: "in_progress" }], kind: "plan" },
+      ]);
+    });
+
+    test("a list edited with a typed /todo reaches the viewer without a watch", async () => {
+      const branch: unknown[] = [];
+      const booted = await bootDirectSession("work-typed-todo", { branch });
+      const { context, elapse, timers } = holdingTimers(booted.context);
+      const typed = async (text: string, source = "interactive") =>
+        booted.fixture.handlers.get("input")?.({ source, text }, context);
+      await watched();
+      await typed("/todo");
+      await typed("/todos is another command");
+      await typed("Read the /todo list");
+      expect(timers).toEqual([]);
+
+      for (const [source, text] of [
+        ["interactive", "/todo append In the terminal"],
+        ["rpc", "/todo:append Over RPC"],
+        ["extension", "/todo append From Dispatch"],
+      ] as const) {
+        await typed(text, source);
+        branch.push(edit(text));
+        await elapse();
+        expect(lastOf("plan")?.entries).toEqual([
+          { content: text, phase: "Ship", status: "pending" },
+        ]);
+      }
+    });
+
+    test("a list read again after the session moved is not shown as the new session's", async () => {
+      const branch: unknown[] = [];
+      let host = "ses_delivery";
+      const booted = await bootDirectSession("work-reread-moved", {
+        branch,
+        hostSessionID: () => host,
+      });
+      const { context, elapse } = holdingTimers(booted.context);
+      await watched();
+      const sent = work(natsState.published, "ses_delivery").length;
+      await booted.fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      branch.push(edit("Another session's"));
+      host = "ses_moved";
+      await elapse();
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(sent);
+    });
+
+    test("a viewer that renews its watch while the session moves does not get the next session's list", async () => {
+      const branch: unknown[] = [edit("Of the session left")];
+      let host = "ses_delivery";
+      await bootDirectSession("work-watch-moving", { branch, hostSessionID: () => host });
+      await watched();
+      branch.splice(0, 1, edit("Of the next session"));
+      host = "ses_moved";
+      control("ses_delivery").push(JSON.stringify({ type: "watch", v: 1 }));
+      const { after } = await replay();
+      expect(after).toMatchObject([
+        { entries: [{ content: "Of the session left" }], kind: "plan" },
+        { kind: "subagents", subagents: [] },
+      ]);
+    });
+
+    test("a to-do list or subagents that cannot be sent stop no handler, and are logged once", async () => {
+      const branch: unknown[] = [edit("First")];
+      const { context, fixture } = await bootDirectSession("work-publish-fails", { branch });
+      const warn = spyOn(logger, "warn");
+      const failures = () =>
+        warn.mock.calls.filter(([message]) => message.includes("to-do list and subagents"));
+      const framesAfter = (count: number) =>
+        natsState.published
+          .slice(count)
+          .filter(({ subject }) => subject === "agentstream.ses_delivery.frames")
+          .map(({ data }) => (JSON.parse(decoder.decode(data)) as AgentStreamFrame).kind);
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      natsState.onPublish = (subject) => {
+        const sent = natsState.published.at(-1);
+        if (subject !== "agentstream.ses_delivery.frames") return;
+        const { kind } = JSON.parse(decoder.decode(sent?.data)) as AgentStreamFrame;
+        if (workKinds.has(kind)) throw new Error("CONNECTION_DRAINING");
+      };
+
+      let count = natsState.published.length;
+      branch.push(edit("Second"));
+      await fixture.handlers.get("agent_start")?.({}, context);
+      expect(framesAfter(count)).toEqual(expect.arrayContaining(["turn", "plan"]));
+
+      count = natsState.published.length;
+      await fixture.handlers.get("message_end")?.({ message: todo("completed") }, context);
+      expect(framesAfter(count)).toEqual(expect.arrayContaining(["plan", "tool-result"]));
+
+      count = natsState.published.length;
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      expect(framesAfter(count)).toContain("subagents");
+      expect(natsState.drainStarted).toBeTrue();
+      expect(failures()).toHaveLength(1);
+    });
+
+    test("a branch that cannot be read keeps the last list, stops neither a turn's start nor a replay, and its failed read is logged once", async () => {
+      const branch = [{ id: "known", ...edit("Known") }];
+      const booted = await bootDirectSession("work-branch-unreadable", { branch });
+      const { fixture } = booted;
+      const { context, elapse } = holdingTimers(booted.context);
+      const warn = spyOn(logger, "warn");
+      const failures = () =>
+        warn.mock.calls.filter(([message]) => message.includes("read the session's to-do list"));
+      let readable = true;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          if (!readable) throw new Error("the session store is closed");
+          return branch;
+        },
+        getLeafId: () => branch.at(-1)?.id,
+      });
+      await watched();
+      readable = false;
+      const { after } = await replay();
+      expect(after[0]).toMatchObject({ entries: [{ content: "Known" }], kind: "plan" });
+      await replay();
+      await fixture.handlers.get("agent_start")?.({}, context);
+      await fixture.handlers.get("message_end")?.({ message: evalResult }, context);
+      await elapse();
+      expect(lastOf("plan")?.entries).toMatchObject([{ content: "Known" }]);
+      expect(failures()).toHaveLength(1);
+
+      readable = true;
+      branch.push({ id: "newer", ...edit("Newer") });
+      await replay();
+      expect(lastOf("plan")?.entries).toMatchObject([{ content: "Newer" }]);
+      readable = false;
+      await replay();
+      expect(failures()).toHaveLength(2);
+    });
+
+    test("a rebind whose first read of the branch fails goes on with the last list", async () => {
+      const branch = [{ id: "known", ...edit("Known") }];
+      const { context, fixture } = await bootDirectSession("work-rebind-unreadable", { branch });
+      let failing = 0;
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          if (failing-- > 0) throw new Error("the session store is closed");
+          return branch;
+        },
+        getLeafId: () => branch.at(-1)?.id,
+      });
+      await watched();
+      failing = 1;
+      await fixture.handlers.get("session_branch")?.({}, context);
+      expect(failing).toBeLessThan(0);
+      expect(lastOf("plan")?.entries).toMatchObject([{ content: "Known" }]);
+    });
+
+    test("a session moved to while its branch cannot be read shows neither the list nor the subagents of the session left", async () => {
+      const beats: (() => void)[] = [];
+      let host = "ses_delivery";
+      const { context, fixture } = await bootDirectSession("work-move-unreadable", {
+        branch: [edit("Of the session left")],
+        hostSessionID: () => host,
+        setInterval: (run) => beats.push(run),
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      expect(lastOf("plan")?.entries).toHaveLength(1);
+      Object.assign(context.sessionManager, {
+        getBranch: () => {
+          throw new Error("the session store is closed");
+        },
+      });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+      host = "ses_work_moved";
+      const switched = Promise.resolve(
+        fixture.handlers.get("session_switch")?.({ reason: "resume" }, context)
+      );
+      await expect(switched).rejects.toThrow("the session store is closed");
+      for (const beat of beats) beat();
+      await until("the stream of the session moved to opens", () =>
+        natsState.controls.has("agentstream.ses_work_moved.control")
+      );
+      const { after } = await watched("ses_work_moved");
+      expect(after).toMatchObject([
+        { entries: [], kind: "plan" },
+        { kind: "subagents", subagents: [] },
+      ]);
+    });
+
     test("a fork keeps the subagents that still run, and their later end", async () => {
       const { context, fixture } = await bootDirectSession("work-fork");
       await watched();
@@ -24330,6 +24585,7 @@ describe("envoy OMP extension", () => {
         Object.assign(host.parent.pi, {
           agents: {
             ensureLive: async (id: string) => {
+              if (scout.session !== null) return;
               revived.push(id);
               scout.status = "running";
               scout.session = liveSession("ses_child");
