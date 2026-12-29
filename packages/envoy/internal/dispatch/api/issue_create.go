@@ -845,6 +845,14 @@ func (s *server) respondWithExistingExternalIssue(
 	advice := s.writeAdvice(
 		r.Context(), adviceReadTx, routeName(r.Context()), existingKey, actor, adviceAsks{}, existingStatus, "", false,
 	)
+	check := notRunRelatedCheck(relatedInput{
+		project: project,
+		source:  suggestionSource{kind: "issue", issueKey: existingKey, actor: actor},
+	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	if _, err := adviceReadTx.Exec(r.Context(), relatedCheckInsert, check.insertArgs()...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -853,13 +861,8 @@ func (s *server) respondWithExistingExternalIssue(
 		existing.LastSeq = verified.Seq
 		s.publish(r.Context(), verified)
 	}
-	suggestions := s.relatedCheckNotRun(r.Context(), relatedInput{
-		project: project,
-		source:  suggestionSource{kind: "issue", issueKey: existingKey, actor: actor},
-		record:  true,
-	}, relatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &existing)
-	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, suggestions))
+	WriteJSON(w, http.StatusOK, withSuggestions(existing, advice, check.suggestions))
 }
 
 func isUniqueViolation(err error) bool {

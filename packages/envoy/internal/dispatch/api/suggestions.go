@@ -85,14 +85,18 @@ func (s *server) relatedBounds(ctx context.Context) (context.Context, context.Ca
 }
 
 func (s *server) relatedCheckNotRun(ctx context.Context, input relatedInput, reason, text string) *displaymodel.Suggestions {
-	suggestions := notMadeSuggestions(text)
+	row := notRunRelatedCheck(input, reason, text)
 	if input.record {
-		s.recordRelatedChecks(ctx, relatedCheckRecord{
-			source: input.source, suggestions: suggestions,
-			record: relatedRecord{project: input.project, reason: reason, terms: []string{}},
-		})
+		s.recordRelatedChecks(ctx, row)
 	}
-	return suggestions
+	return row.suggestions
+}
+
+func notRunRelatedCheck(input relatedInput, reason, text string) relatedCheckRecord {
+	return relatedCheckRecord{
+		source: input.source, suggestions: notMadeSuggestions(text),
+		record: relatedRecord{project: input.project, reason: reason, terms: []string{}},
+	}
 }
 
 func notMadeSuggestions(text string) *displaymodel.Suggestions {
@@ -778,6 +782,20 @@ type relatedCheckRecord struct {
 	record      relatedRecord
 }
 
+func (row *relatedCheckRecord) insertArgs() []any {
+	source, record, suggestions := row.source, row.record, row.suggestions
+	artifactID := source.artifactID
+	if source.issueKey != "" {
+		artifactID = ""
+	}
+	return []any{
+		uuid.New(), record.project, source.kind, nullableText(source.issueKey), nullableText(artifactID),
+		nullableText(source.askID), nullableText(source.blockID), source.actor.Kind, source.actor.ID,
+		suggestions.Outcome, nullableText(suggestions.Search), nullableText(record.reason), record.terms,
+		record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
+	}
+}
+
 const relatedCheckInsert = `
 	insert into related_checks
 		(id, project_key, source_kind, source_issue_key, source_artifact_id, source_ask_id, source_block_id,
@@ -798,16 +816,7 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 		if record.project == "" || (source.issueKey == "" && source.artifactID == "") {
 			continue
 		}
-		artifactID := source.artifactID
-		if source.issueKey != "" {
-			artifactID = ""
-		}
-		inserts = append(inserts, []any{
-			uuid.New(), record.project, source.kind, nullableText(source.issueKey), nullableText(artifactID),
-			nullableText(source.askID), nullableText(source.blockID), source.actor.Kind, source.actor.ID,
-			suggestions.Outcome, nullableText(suggestions.Search), nullableText(record.reason), record.terms,
-			record.keywordMS, record.meaningMS, record.totalMS, len(suggestions.Related),
-		})
+		inserts = append(inserts, row.insertArgs())
 	}
 	if len(inserts) == 0 {
 		return
