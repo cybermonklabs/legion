@@ -398,11 +398,19 @@ async function expectCopyFallbackFits(failure: Locator): Promise<void> {
   const fallback = failure.locator("code");
   await expect(fallback).toBeVisible();
   const visibleReference = await fallback.evaluate((element) => {
-    const frame = element
-      .closest("[data-ask-card-head], [data-ask-head-refusal]")
-      ?.getBoundingClientRect();
-    if (frame === undefined)
+    const host = element.closest("[data-ask-card-head], [data-ask-head-refusal]");
+    if (host === null)
       throw new Error("Copy feedback is outside the card head and its refusal row");
+    const drawnFrames = (part: Element): Element[] =>
+      getComputedStyle(part).display === "contents"
+        ? [...part.children].flatMap(drawnFrames)
+        : [part];
+    const boxes = drawnFrames(host).map((part) => part.getBoundingClientRect());
+    if (boxes.length === 0) throw new Error("The card head stands around no drawn part");
+    const frame = {
+      left: Math.min(...boxes.map((box) => box.left)),
+      right: Math.max(...boxes.map((box) => box.right)),
+    };
     const text = document.createRange();
     text.selectNodeContents(element);
     const lines = [...text.getClientRects()];
@@ -461,25 +469,24 @@ for (const host of ["split pane", "drawer"] as const) {
     await expect(status).toBeVisible();
     await expect(kind).toHaveAttribute("data-ask-kind", "question");
     await expect.poll(() => kind.ariaSnapshot()).toBe("- text: Question");
-    const [headBox, markBox, padding] = await Promise.all([
-      head.boundingBox(),
-      kind.boundingBox(),
-      head.evaluate((element) => {
-        const style = getComputedStyle(element);
-        return {
-          right: Number.parseFloat(style.paddingRight),
-          top: Number.parseFloat(style.paddingTop),
-        };
-      }),
-    ]);
-    if (headBox === null || markBox === null)
-      throw new Error("The card head or kind mark has no box");
-    const rightGap = headBox.x + headBox.width - padding.right - (markBox.x + markBox.width);
-    const topGap = markBox.y - headBox.y - padding.top;
-    expect(rightGap).toBeGreaterThanOrEqual(0);
-    expect(rightGap).toBeLessThanOrEqual(8);
-    expect(topGap).toBeGreaterThanOrEqual(0);
-    expect(topGap).toBeLessThanOrEqual(8);
+    const gaps = await head.evaluate((element) => {
+      const mark = element.querySelector("[data-ask-kind]");
+      const line =
+        mark === null ? null : mark.closest("[data-pane-head-line] > *, [data-ask-card-head]");
+      if (mark === null || line === null)
+        throw new Error("The card head draws no line around its kind mark");
+      const style = getComputedStyle(line);
+      const lineBox = line.getBoundingClientRect();
+      const markBox = mark.getBoundingClientRect();
+      return {
+        right: lineBox.right - Number.parseFloat(style.paddingRight) - markBox.right,
+        top: markBox.top - lineBox.top - Number.parseFloat(style.paddingTop),
+      };
+    });
+    expect(gaps.right).toBeGreaterThanOrEqual(0);
+    expect(gaps.right).toBeLessThanOrEqual(8);
+    expect(gaps.top).toBeGreaterThanOrEqual(0);
+    expect(gaps.top).toBeLessThanOrEqual(8);
     const order = await head.evaluate((element) =>
       Array.from(
         element.querySelectorAll("[data-issue-unit], [data-issue-priority], [data-status-glyph]")
