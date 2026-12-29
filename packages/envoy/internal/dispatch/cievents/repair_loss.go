@@ -210,6 +210,11 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 }
 
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
+	if n, err := DiscardSettledReceipts(ctx, s.Pool, time.Now().Add(-96*time.Hour)); err != nil {
+		return err
+	} else if n > 0 {
+		println("DISCARDED before a pass", n)
+	}
 	// A Dispatch of a release before the status-version rule can claim a receipt row that names a
 	// status version, and never settle it, so its claim would keep the row out of every loss scan.
 	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 0, recovery_checked = false

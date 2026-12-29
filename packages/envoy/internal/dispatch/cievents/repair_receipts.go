@@ -30,6 +30,11 @@ const receiptNeed = "11"
 func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 	var applied Applied
 	r := msg.Receipt
+	if tag, err := tx.Exec(ctx, settledReceiptsDelete, 0, 1000000, time.Now().Add(-96*time.Hour)); err != nil {
+		return applied, err
+	} else if tag.RowsAffected() > 0 {
+		println("DISCARDED before a receipt", tag.RowsAffected())
+	}
 	rawStream := r.RawStream
 	if rawStream == "" {
 		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
