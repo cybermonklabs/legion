@@ -251,6 +251,8 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 // A runner whose key's session ended after its first version sends no further statement, so it puts
 // back no view that the runner that took the key after it has replaced: the two insert each version
 // once between them.
+//
+//nolint:paralleltest // it takes the one shared event store, whose tests must run serially.
 func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	client := store.Client(telemetrytest.Schema)
