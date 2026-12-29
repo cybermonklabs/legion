@@ -34,30 +34,28 @@ func (m suspendMarks) Read(ctx context.Context, name rolelease.MarkName) (rolele
 func (m suspendMarks) judged(reading markstore.Reading) rolelease.Mark {
 	switch standing, mark := reading.Judge(m.owners); standing {
 	case marks.Stands:
-		return rolelease.Mark{Stands: rolelease.Yes, ID: mark.ID, SetAt: mark.At}
+		return rolelease.Mark{Stands: rolelease.Yes, ID: mark.ID, SetAt: mark.At, OwnerGone: reading.IsOwnerGone()}
 	case marks.Ended:
-		return rolelease.Mark{Stands: rolelease.No, ID: mark.ID, EndedAt: mark.At}
+		return rolelease.Mark{Stands: rolelease.No, ID: mark.ID, EndedAt: mark.At, By: &reading}
 	case marks.Absent:
-		return rolelease.Mark{Stands: rolelease.No}
+		return rolelease.Mark{Stands: rolelease.No, By: &reading}
 	default:
 		return rolelease.Mark{Spoiled: reading.Mark.IsUnreadable || reading.Mark.Data != nil}
 	}
 }
 
-// All reads which owners are complete before it lists the marks. An owner completes its marks last, so none of
+// All reads what each owner says of its marks before it lists them. An owner completes its marks last, so none of
 // its marks is missing from a list that comes after.
 func (m suspendMarks) All(ctx context.Context) (roleservice.AllMarks, error) {
 	ctx, cancel := context.WithTimeout(ctx, marksLimit)
 	defer cancel()
-	completeIn := map[string]string{}
+	complete := map[string]markstore.Value{}
 	for owner := range m.owners {
 		reading, err := m.reading(ctx, owner, "")
 		if err != nil {
 			return roleservice.AllMarks{}, err
 		}
-		if reading.IsComplete() {
-			completeIn[owner] = reading.Store
-		}
+		complete[owner] = reading.Complete
 	}
 	listed, err := m.store.Since(ctx, markstore.Position{})
 	if err != nil {
@@ -65,7 +63,7 @@ func (m suspendMarks) All(ctx context.Context) (roleservice.AllMarks, error) {
 	}
 	all := roleservice.AllMarks{Marks: make(map[rolelease.MarkName]rolelease.Mark, len(listed.Entries))}
 	for _, owner := range slices.Sorted(maps.Keys(m.owners)) {
-		if completeIn[owner] != listed.Next.Store {
+		if !marks.IsCompleteIn(listed.Next.Store, complete[owner].Data) {
 			all.Incomplete = append(all.Incomplete, owner)
 		}
 	}
@@ -75,7 +73,9 @@ func (m suspendMarks) All(ctx context.Context) (roleservice.AllMarks, error) {
 			delete(all.Marks, name)
 			continue
 		}
-		all.Marks[name] = m.judged(markstore.Reading{Owner: entry.Owner, Session: entry.Session, Store: listed.Next.Store, Mark: entry.Value})
+		all.Marks[name] = m.judged(markstore.Reading{
+			Owner: entry.Owner, Session: entry.Session, Store: listed.Next.Store, Complete: complete[entry.Owner], Mark: entry.Value,
+		})
 	}
 	return all, nil
 }

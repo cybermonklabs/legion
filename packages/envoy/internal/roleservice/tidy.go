@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -42,7 +44,92 @@ func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {
 		return errors.Join(leases, fmt.Errorf("list the links: %w", err))
 	}
 	slices.Sort(links)
-	return errors.Join(leases, e.each(ctx, len(links), func(i int) error { return e.tidyLink(ctx, links[i]) }))
+	return errors.Join(leases, e.each(ctx, len(links), func(i int) error { return e.tidyLink(ctx, links[i]) }), e.tidyAnswers(ctx))
+}
+
+// tidyAnswers deletes the answers without a mark on which nothing rests any more: their session has no role, no key of
+// one, and no link, so no mail can come for it and nobody asks for its chain. An answer is read before what could rest
+// on it, and is deleted at that revision, so one that a pass or a claim has written since stays.
+func (e *Engine) tidyAnswers(ctx context.Context) error {
+	keys, err := e.stores.Links.Keys(ctx, rolelease.AnswerKeys)
+	if err != nil {
+		return fmt.Errorf("list the answers to the suspend marks: %w", err)
+	}
+	type unmarked struct {
+		key, session string
+		revision     uint64
+	}
+	found := make([]unmarked, len(keys))
+	failed := e.each(ctx, len(keys), func(i int) error {
+		name, ok := native.ParseMarkKey(keys[i])
+		if !ok {
+			return nil
+		}
+		answer, revision, err := e.answer(ctx, keys[i])
+		if err == nil && answer != nil && e.mark(ctx, rolelease.MarkName{Owner: name.Owner, Session: name.Session}).Stands == rolelease.No {
+			found[i] = unmarked{keys[i], name.Session, revision}
+		}
+		return err
+	})
+	found = slices.DeleteFunc(found, func(u unmarked) bool { return u.key == "" })
+	if len(found) == 0 {
+		return failed
+	}
+	busy, err := e.sessionsAtRoles(ctx)
+	if err != nil {
+		return errors.Join(failed, err)
+	}
+	return errors.Join(failed, e.each(ctx, len(found), func(i int) error {
+		if busy[found[i].session] {
+			return nil
+		}
+		_, err := e.stores.Links.Delete(ctx, found[i].key, found[i].revision)
+		return err
+	}))
+}
+
+// sessionsAtRoles is every session that a lease, the key of a suspended role or a link names.
+func (e *Engine) sessionsAtRoles(ctx context.Context) (map[string]bool, error) {
+	busy := map[string]bool{}
+	held, err := e.heldLeases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, lease := range held {
+		if lease.Holder != nil {
+			busy[lease.Holder.Session] = true
+		}
+	}
+	var mu sync.Mutex
+	names := func(sessions ...string) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, session := range sessions {
+			busy[session] = true
+		}
+	}
+	suspended, keysErr := e.stores.Links.Keys(ctx, rolelease.SuspendedKeys)
+	links, linksErr := e.stores.Links.Keys(ctx, rolelease.Links)
+	if err := errors.Join(keysErr, linksErr); err != nil {
+		return nil, fmt.Errorf("list the keys of suspended roles and the links: %w", err)
+	}
+	return busy, errors.Join(e.each(ctx, len(suspended), func(i int) error {
+		role, err := rolelease.ParseSuspendedKey(suspended[i])
+		if err != nil {
+			return err
+		}
+		key, _, err := e.suspendedRole(ctx, role)
+		if err == nil && key != nil {
+			names(key.Session)
+		}
+		return err
+	}), e.each(ctx, len(links), func(i int) error {
+		link, _, err := e.link(ctx, links[i])
+		if err == nil && link != nil {
+			names(link.Session, link.Replaced)
+		}
+		return err
+	}))
 }
 
 func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role) error {

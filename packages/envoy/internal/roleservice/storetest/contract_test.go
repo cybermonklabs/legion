@@ -33,7 +33,7 @@ func TestStoreContract(t *testing.T) {
 		TestMarks(t, func(*testing.T) MarkRig {
 			w := world()
 			return MarkRig{Store: w.Stores().Marks, Set: w.Mark, Drop: w.DropMark,
-				Lose: func() { w.LoseMarks(MarkOwner) }, Complete: func() { w.CompleteMarks(MarkOwner) }}
+				Lose: func() { w.LoseMarks(MarkOwner) }, Complete: func() { w.CompleteMarks(MarkOwner) }, Leave: func() { w.Leave(MarkOwner) }}
 		})
 	})
 	t.Run("projects", func(t *testing.T) {

@@ -70,6 +70,12 @@ func connectionOf(conn *nats.Conn) connection {
 	return connection{conn: conn, reconnects: conn.Stats().Reconnects}
 }
 
+// Ends reports whether the reading ends the mark with id (marks.Ends). A service asks this about the mark that it has
+// answered, and removes the answer then.
+func (r Reading) Ends(id string) bool {
+	return !r.Mark.IsUnreadable && marks.Ends(id, r.Store, r.Complete.Data, r.Mark.Data)
+}
+
 // Judge concludes from the reading, by marks.Judge. A mark that the server cannot read is unknown.
 func (r Reading) Judge(owners marks.Owners) (marks.Standing, native.Mark) {
 	if r.Mark.IsUnreadable {
@@ -79,10 +85,10 @@ func (r Reading) Judge(owners marks.Owners) (marks.Standing, native.Mark) {
 }
 
 // IsComplete reports whether the owner has put its marks right in the store that was read.
-func (r Reading) IsComplete() bool {
-	complete, err := native.DecodeComplete(r.Complete.Data)
-	return err == nil && complete.Store == r.Store
-}
+func (r Reading) IsComplete() bool { return marks.IsCompleteIn(r.Store, r.Complete.Data) }
+
+// IsOwnerGone reports whether an operator has written that key for an owner that never comes back.
+func (r Reading) IsOwnerGone() bool { return marks.IsOwnerGoneIn(r.Store, r.Complete.Data) }
 
 // Read reads complete.<owner> and then the mark of session, or complete.<owner> alone where session is
 // empty. A key counts as missing only where the leader's index does not list it.

@@ -13,9 +13,6 @@ const clocksApart = 10 * time.Second
 // AnswerKeys is the filter of the answers to all suspend marks, which stand under native.RolesKey.
 const AnswerKeys = native.MarkKindRoles + ".>"
 
-// AnswersOn is the filter of the answers to the marks of one session, one for each owner.
-func AnswersOn(session string) string { return native.MarkKindRoles + ".*." + session }
-
 // MarkName names a suspend mark: the session, and the owner that writes the mark.
 type MarkName struct{ Owner, Session string }
 
@@ -79,9 +76,14 @@ func (in AnswerInput) doubtful(r MarkedRole) bool {
 // A role that names another owner, or none, is a doubt: its owner alone may learn that mail waits there, and the
 // agent must not sleep beside it. So it ends "nothing waits", whether mail waits there or not.
 //
-// A mark that nobody can read may still have its agent frozen. Mail then goes into the answer that stands,
-// under the id that it names. A spoiled mark starts the agent also without mail, since it would else sleep on
-// beside an old answer.
+// The answer that stands is the proof that its mark once stood, so it stays until that mark is known to be over
+// (Mark.Ends), and its agent counts as asleep: mail goes into it under the id that it names, also beside another
+// mark. That one gets its answer once this one is gone. A spoiled mark starts the agent also without mail, since it
+// would else sleep on beside an old answer. So does a restore beside an answer whose mark is missing: nobody knows
+// whether that mark was set before it.
+//
+// Under an owner that is said to be gone nobody hears that nothing waits. It can be back, and its agent would freeze
+// on an answer that goes as soon as the mark is lost.
 //
 // A call writes the answer that stands once more if it leaves a doubt: a role that a loss of the leases would take
 // from the session, or mail beside a mark that nobody can read. A pass that looked before then loses its write, and
@@ -98,12 +100,12 @@ func (in AnswerInput) answer() (native.Answer, Tidy) {
 	waits, since, kept, foreign := in.mail()
 	id := in.Mark.ID
 	switch {
-	case in.Mark.Stands == No && in.Given != nil:
+	case in.Given != nil && in.Mark.Ends(in.Given.ID):
 		return *in.Given, Delete
-	case in.Mark.Stands != Yes && in.Given == nil:
-		return native.Answer{}, Keep
-	case in.Mark.Stands == Unknown:
+	case in.Given != nil && (in.Given.ID != NoMark || in.Mark.Stands != Yes):
 		id = in.Given.ID
+	case in.Mark.Stands != Yes:
+		return native.Answer{}, Keep
 	}
 	given := in.Given != nil && in.Given.ID == id
 	switch {
@@ -114,7 +116,9 @@ func (in AnswerInput) answer() (native.Answer, Tidy) {
 		since = in.Now
 	case in.Mark.Stands == Yes && in.Mark.SetAt.Before(in.RestoredAt.Add(clocksApart)):
 		since = in.RestoredAt
-	case !given && waits == No && kept && in.Now.Sub(in.LeasesLostAt) >= sessiontiming.LiveWindow:
+	case in.Mark.Stands == No && !in.RestoredAt.IsZero():
+		since = in.Now
+	case !given && !in.Mark.OwnerGone && waits == No && kept && in.Now.Sub(in.LeasesLostAt) >= sessiontiming.LiveWindow:
 		return native.Answer{ID: id, State: native.AnswerStateNone}, Write
 	default:
 		return native.Answer{}, Keep

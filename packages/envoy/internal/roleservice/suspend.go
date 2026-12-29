@@ -22,9 +22,9 @@ func (e *Engine) passSuspended(ctx context.Context, marks map[rolelease.MarkName
 	keys, listErr := twice(func() ([]string, error) { return e.stores.Links.Keys(ctx, rolelease.SuspendedKeys) })
 	holders := map[rolelease.Role]rolelease.Holder{}
 	for _, key := range keys {
-		role, notRole := rolelease.ParseRole(strings.TrimPrefix(key, strings.TrimSuffix(rolelease.SuspendedKeys, ">")))
-		if notRole != nil {
-			listErr = errors.Join(listErr, notRole)
+		role, err := rolelease.ParseSuspendedKey(key)
+		if err != nil {
+			listErr = errors.Join(listErr, err)
 			continue
 		}
 		holders[role] = rolelease.Holder{}

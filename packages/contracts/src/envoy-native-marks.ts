@@ -73,7 +73,10 @@ export const MARK_MAX_BYTES = object(
   member("title", textJson(MARK_TITLE_MAX_BYTES)),
   member("reason", quoted(longest(MARK_END_REASONS)))
 );
-export const COMPLETE_MAX_BYTES = object(member("store", STORE));
+export const COMPLETE_MAX_BYTES = object(
+  member("store", STORE),
+  member("owner_gone", "true".length)
+);
 export const ANSWER_MAX_BYTES = Math.max(
   object(
     member("id", ID),
@@ -106,6 +109,9 @@ export type Mark = {
 export interface Complete {
   /** The identity of the store of marks in which every mark of the owner is right. */
   readonly store: string;
+  /** An operator wrote the key for an owner that never comes back: the answers to its marks go too,
+   *  unless a mark stands or cannot be read. An owner that comes back writes the key without it. */
+  readonly owner_gone?: true;
 }
 
 /** One copy: its number, and a digest of the stores under which the answer holds, in 32 lowercase
@@ -185,11 +191,14 @@ export function encodeMark(mark: Mark): string {
 
 export function decodeComplete(body: string | Uint8Array): Complete {
   const reader = RecordReader.parse("complete", body, COMPLETE_MAX_BYTES);
-  return { store: reader.keys(["store"]).streamIdentity("store") };
+  const store = reader.keys(["store"], ["owner_gone"]).streamIdentity("store");
+  if (!reader.has("owner_gone")) return { store };
+  if (!reader.boolean("owner_gone")) reader.fail("owner_gone is false: leave it out");
+  return { store, owner_gone: true };
 }
 
-export function encodeComplete({ store }: Complete): string {
-  return checked({ store }, decodeComplete);
+export function encodeComplete({ store, owner_gone }: Complete): string {
+  return checked(owner_gone === undefined ? { store } : { store, owner_gone }, decodeComplete);
 }
 
 export function decodeAnswer(body: string | Uint8Array): Answer {

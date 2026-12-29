@@ -88,6 +88,7 @@ func TestStoreContract(t *testing.T) {
 				Drop:     func(name rolelease.MarkName) { r.drop(t, native.MarksBucket, markKey(t, name)) },
 				Lose:     func() { r.lose(t, marksStream) },
 				Complete: func() { owner.Complete(storetest.MarkOwner) },
+				Leave:    func() { owner.Leave(storetest.MarkOwner) },
 				Set: func(name rolelease.MarkName, mark rolelease.Mark) {
 					switch mark.Stands {
 					case rolelease.Yes:

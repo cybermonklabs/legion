@@ -675,8 +675,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `none` rests on five things: each role of the session has a key that would keep it after a loss of the leases, each names the owner of the mark, both groups are on the service's side and not about to leave it, no leases were lost within one live window, and the mark was set at least 10 seconds after the last restore of the mail or the links.
   `waits` rests on the mail of the roles that name this owner alone: the time in it would else tell one owner when mail came for another one's agent.
   So a role that names another owner ends a `none` without a word of mail: nobody else would wake the agent for it.
-  The key of an answer stands before its agent sleeps and until its mark is known to be gone, so after a loss of the marks it is the word that a silent, replaced session may be asleep.
+  The key of an answer stands before its agent sleeps and until the end of the very mark that it names, so it is the proof that this mark once stood.
+  A mark that is missing was perhaps lost while its agent sleeps, and an end or a mark with another id says nothing of it: the answer goes on to take mail, and a silent, replaced session may be asleep.
+  Only an operator's word that the owner is gone (`owner_gone`) ends it too, and under that word no agent hears that nothing waits: the owner can be back, and the answer would go with a lost mark.
   That a key is missing says something only in a store in which a pass has given each mark its key (`rolelease.Answered`): the note names the store and the last restore, since a store that was made again, or a backup, lacks the keys that came later.
+  A pass reads which store it is before it reads the marks, since another replica can answer a later mark in a store that is lost before the note.
 
 - Whoever writes such an answer reads the old one first, then looks for mail, and writes over the revision that it read.
   A send and a claim store their record first and judge the answer again after it.

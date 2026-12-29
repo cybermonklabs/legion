@@ -14,6 +14,7 @@ const (
 	wholePassSeries  = "envoy_role_service_pass_completed_timestamp_seconds"
 	marksReadSeries  = "envoy_role_service_marks_read"
 	unreadableSeries = "envoy_role_service_unreadable_copies"
+	unmarkedSeries   = "envoy_role_service_answers_without_mark"
 	oldestSeries     = "envoy_role_service_oldest_unread_seconds"
 	suspendedSeries  = "envoy_role_service_suspended_oldest_unread_seconds"
 	liveSeries       = "envoy_role_service_live_oldest_unread_seconds"

@@ -5,8 +5,11 @@ body: |-
   session takes a role from it. An agent that comes back as a new process has its roles at once. The
   service tells the owner under `roles.<owner>.<session>`, in the bucket `envoy_role_succession`, whether
   mail waits at a role that names this owner: `none` or `waits`. A mark that cannot be read or decoded any
-  more turns `none` into `waits`. The new series are `envoy_role_service_marks_read` and
-  `envoy_role_service_roles_held_back`.
+  more turns `none` into `waits`. An answer goes only with the end of the mark whose id it names, so an
+  agent whose mark was lost still gets its mail. `owner_gone` in `complete.<owner>` says that an owner never
+  comes back: its answers go without that end, and none of its agents hears `none`. The new series are
+  `envoy_role_service_marks_read`, `envoy_role_service_roles_held_back` and
+  `envoy_role_service_answers_without_mark`.
 
   Make the bucket `envoy_session_marks` with the settings of `topology.SessionMarks` before this release,
   also on a stack without an owner. No command makes it, `envoy-infra topology apply` included. Without

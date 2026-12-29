@@ -113,9 +113,10 @@ func TestTheChainFollowsTheSuspendMarkOfAReplacedSession(t *testing.T) {
 
 func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 	const gone, unresponsive = native.RoleChainStateGone, native.RoleChainStateUnresponsive
+	const noMarkAnswer = `{"id":"` + rolelease.NoMark + `","state":"waits","since":"2026-12-27T12:00:00Z"}`
 	other := rolelease.MarkName{Owner: "owner-2", Session: "ses_a"}
 	ended := func(s *passScene) rolelease.Mark {
-		return rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now().Add(-time.Hour)}
+		return rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: s.world.Now().Add(-time.Hour)}
 	}
 	for _, row := range []struct {
 		what  string
@@ -130,7 +131,17 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 		{"its owner has not, and a mark of another one has ended", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, ended(s)) }, ""},
 		{"its owner has not, and a mark of another one stands", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(other, standing) }, unresponsive},
 		{"its owner has not, but has written this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, standing) }, unresponsive},
-		{"its owner has not, but has ended this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, ended(s)) }, gone},
+		{"its owner has not, but has ended this mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, endOfA(s)) }, gone},
+		{"its owner has not, but has ended another mark", func(s *passScene) { s.world.LoseMarks("owner-1"); s.world.Mark(markOfA, ended(s)) }, ""},
+		{"its owner has not, and only the answer to no mark is there", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			put(s.T, &s.world.Links, answerOfA, noMarkAnswer)
+		}, ""},
+		{"its owner has not, but has ended a mark, and only the answer to no mark is there", func(s *passScene) {
+			s.world.LoseMarks("owner-1")
+			put(s.T, &s.world.Links, answerOfA, noMarkAnswer)
+			s.world.Mark(markOfA, ended(s))
+		}, gone},
 		{"its owner has, with this mark", func(s *passScene) {
 			s.world.LoseMarks("owner-1")
 			s.world.Mark(markOfA, standing)
@@ -141,13 +152,13 @@ func TestTheChainAfterALossOfTheSuspendMarks(t *testing.T) {
 			s.world.LoseMarks("owner-1", "owner-2")
 			s.world.CompleteMarks("owner-1")
 			s.pass()
-			if record(s.T, &s.world.Links, answerOfA).Found {
-				s.Error("the answer to a mark that is gone stands after a pass")
+			if !record(s.T, &s.world.Links, answerOfA).Found {
+				s.Error("the answer to a lost mark is gone after a pass")
 			}
 		}, gone},
 		{"its owner has not, and nobody can list the answers", func(s *passScene) {
 			s.world.LoseMarks("owner-1")
-			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys roles.*.ses_a")))
+			s.engine = s.on(storetest.Around(s.world.Stores(), refuses("Links.Keys roles.>")))
 		}, ""},
 	} {
 		t.Run(row.what, func(t *testing.T) {
@@ -304,21 +315,22 @@ func TestAPassNotesThatEachSuspendMarkHasItsAnswer(t *testing.T) {
 		t.Errorf("three passes write the note %d times, want once", writes)
 	}
 
-	for _, behind := range []string{"Links.Write", "Links.Read"} {
+	for _, behind := range []string{"Marks.All", "Links.Write " + answerOfA, "Links.Read " + answerOfA} {
 		s = newPassScene(t)
 		suspendedAgent(s)
 		written, lost := false, false
 		_ = s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 			err := do()
-			written = written || call.Name+" "+call.Key == "Links.Write "+answerOfA
-			if written && !lost && call.Name+" "+call.Key == behind+" "+answerOfA {
+			at := strings.TrimSpace(call.Name + " " + call.Key)
+			written = written || at == "Marks.All" || at == "Links.Write "+answerOfA
+			if written && !lost && at == behind {
 				lost = true
 				s.world.Links.Lose()
 			}
 			return err
 		})).Pass(t.Context())
 		if got := stands(s); !lost || got != "" && got != first {
-			t.Errorf("a pass whose store was lost behind the %s of its answer notes %q in the new one", behind, got)
+			t.Errorf("a pass whose store was lost behind %s notes %q in the new one", behind, got)
 		}
 	}
 }

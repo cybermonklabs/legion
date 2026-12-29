@@ -47,6 +47,10 @@ func (s *passScene) hears(what, want string) {
 	}
 }
 
+func endOfA(s *passScene) rolelease.Mark {
+	return rolelease.Mark{Stands: rolelease.No, ID: standing.ID, EndedAt: s.world.Now().Add(-time.Hour)}
+}
+
 func (s *passScene) quiet() {
 	s.Helper()
 	suspendedAgent(s)
@@ -155,11 +159,8 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 			s.world.LoseMarks("owner-1")
 			s.stores("reviewer", "m1")
 		}, "waits", false},
-		{"the mark ended after nothing waited", func(s *passScene) {
-			s.quiet()
-			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
-		}, "", false},
-		{"the mark is gone after nothing waited", func(s *passScene) { s.quiet(); s.world.LoseMarks() }, "", false},
+		{"the mark ended after nothing waited", func(s *passScene) { s.quiet(); s.world.Mark(markOfA, endOfA(s)) }, "", false},
+		{"the mark is gone after nothing waited", func(s *passScene) { s.quiet(); s.world.LoseMarks() }, "none", false},
 		{"the message ended meanwhile", func(s *passScene) {
 			suspendedAgent(s)
 			s.stores("reviewer", "m1")
@@ -179,6 +180,197 @@ func TestWhatAPassTellsTheOwnerOfAMark(t *testing.T) {
 			}
 			s.hears(row.what, row.want)
 		})
+	}
+}
+
+// The mark is lost while its agent sleeps, and its owner is down with every mark complete. So nobody writes it again,
+// and mail has to start the owner's clock all the same.
+func TestALostMarkKeepsItsAnswer(t *testing.T) {
+	older := rolelease.Mark{Stands: rolelease.No, ID: strings.Repeat("b", 32), EndedAt: start.Add(-3 * time.Hour)}
+	for what, lose := range map[string]func(s *passScene){
+		"no mark is there":             func(s *passScene) { s.world.LoseMarks() },
+		"the end of an earlier one is": func(s *passScene) { s.world.LoseMarks(); s.world.Mark(markOfA, older) },
+		"another mark of its owner stands": func(s *passScene) {
+			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: older.ID, SetAt: s.world.Now()})
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.registry = metrics.New()
+			s.signals = roleservice.NewSignals(s.registry, "owner-1")
+			s.engine = s.on(s.world.Stores())
+			s.quiet()
+			s.wants(unmarkedSeries, 0)
+			lose(s)
+			s.pass()
+			s.hears("the lost mark", native.AnswerStateNone)
+			s.stores("reviewer", "m1")
+			stored := s.world.Now()
+			s.world.Pass(time.Minute)
+			s.pass()
+			if got := answerAt(t, s.world, answerOfA); got.ID != standing.ID || got.State != native.AnswerStateWaits || !got.Since.Equal(stored.Truncate(time.Millisecond)) {
+				t.Errorf("the owner reads %+v, want waits since %s for %s", got, stored, standing.ID)
+			}
+			s.wants(suspendedSeries, 60)
+			if what != "another mark of its owner stands" {
+				s.wants(unmarkedSeries, 1)
+			}
+			s.world.Mark(markOfA, endOfA(s))
+			s.pass()
+			if record(t, &s.world.Links, answerOfA).Found {
+				t.Error("the answer stands after the end of its mark")
+			}
+			s.wants(unmarkedSeries, 0)
+			s.wants(suspendedSeries, 0)
+		})
+	}
+}
+
+// The owner writes a lost mark again under a new id. The answer that stands goes on to count, with its own time, until
+// its owner ends it.
+func TestANewMarkGetsNoAnswerBesideAnOldOne(t *testing.T) {
+	again := rolelease.Mark{Stands: rolelease.Yes, ID: strings.Repeat("b", 32), SetAt: start.Add(time.Hour)}
+	for what, row := range map[string]struct {
+		waits func(s *passScene)
+		state string
+	}{
+		"nothing waits": {func(*passScene) {}, native.AnswerStateNone},
+		"mail waits":    {func(s *passScene) { s.stores("reviewer", "m1") }, native.AnswerStateWaits},
+		"a group left the service": {func(s *passScene) {
+			s.world.Serve(roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideMoving}})
+		}, native.AnswerStateWaits},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.quiet()
+			row.waits(s)
+			s.world.Pass(time.Minute)
+			s.pass()
+			before := answerAt(t, s.world, answerOfA)
+			if before.State != row.state {
+				t.Fatalf("the owner reads %+v, want %s", before, row.state)
+			}
+			s.world.Pass(55 * time.Minute)
+			s.world.LoseMarks()
+			s.pass()
+			s.world.Mark(markOfA, again)
+			s.pass()
+			if got := answerAt(t, s.world, answerOfA); got != before {
+				t.Errorf("beside the new mark the owner reads %+v, want %+v", got, before)
+			}
+			s.stores("reviewer", "later")
+			s.pass()
+			if got := answerAt(t, s.world, answerOfA); got.ID != standing.ID || got.State != native.AnswerStateWaits || row.state == native.AnswerStateWaits && got != before {
+				t.Errorf("once more mail comes the owner reads %+v, and read %+v", got, before)
+			}
+		})
+	}
+}
+
+func TestAnOwnerGoneEndsOnlyItsAnswers(t *testing.T) {
+	s := newPassScene(t)
+	names := map[string]rolelease.MarkName{
+		"its lost mark":                  {Owner: "owner-1", Session: "ses_a"},
+		"its mark that stands":           {Owner: "owner-1", Session: "ses_b"},
+		"its mark that nobody can read":  {Owner: "owner-1", Session: "ses_c"},
+		"the lost mark of another owner": {Owner: "owner-2", Session: "ses_a"},
+	}
+	key := func(name rolelease.MarkName) string { return "roles." + name.Owner + "." + name.Session }
+	value, err := native.EncodeAnswer(native.Answer{ID: standing.ID, State: native.AnswerStateNone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		put(t, &s.world.Links, key(name), string(value))
+	}
+	link(t, s, "ses_b", "ses_a", "person-1")
+	s.world.Mark(names["its mark that stands"], standing)
+	s.world.Mark(names["its mark that nobody can read"], rolelease.Mark{Spoiled: true})
+	s.world.Leave("owner-1")
+	if err := s.engine.Pass(t.Context()); err == nil {
+		t.Error("a pass beside a mark that nobody can read is whole")
+	}
+	for what, name := range names {
+		if stands := record(t, &s.world.Links, key(name)).Found; stands != (what != "its lost mark") {
+			t.Errorf("the answer to %s stands: %v", what, stands)
+		}
+	}
+}
+
+// An operator can be wrong, and an owner can come back. Its agent stays awake until the owner has said that it is there.
+func TestNothingWaitsIsNotSaidToAnOwnerThatIsGone(t *testing.T) {
+	s := newPassScene(t)
+	s.world.Leave("owner-1")
+	suspendedAgent(s)
+	s.pass()
+	s.pass()
+	if got := answerAt(t, s.world, answerOfA); got.State == native.AnswerStateNone {
+		t.Errorf("the owner reads %+v while it is said to be gone", got)
+	}
+	s.world.CompleteMarks("owner-1")
+	s.pass()
+	s.hears("a session for which nothing waits, once its owner is back", native.AnswerStateNone)
+	s.world.Leave("owner-1")
+	s.pass()
+	s.hears("a session whose owner is said to be gone after nothing waited", native.AnswerStateNone)
+	s.stores("reviewer", "m1")
+	s.pass()
+	s.hears("a session of an owner that is said to be gone, and mail came", native.AnswerStateWaits)
+}
+
+// Nobody ends the answer to a lost mark if its owner is gone too. It stays as long as mail can come for its session or
+// somebody can ask for its chain.
+func TestAnAnswerIsKeptWhileItsSessionHasAReference(t *testing.T) {
+	releases := func(s *passScene) {
+		by := agent("ses_a")
+		if got := s.engine.Claim(t.Context(), agent("ses_b"), native.RoleClaimRequest{
+			Role: "reviewer", Project: "ACME", ClientInstanceID: "p", Mode: native.RoleClaimModeHard,
+		}); got.Result != native.RoleClaimResultHeld {
+			s.Fatalf("the hard claim takes the role from %s: %+v", by.Session, got)
+		}
+	}
+	for _, row := range []struct {
+		what  string
+		rests func(s *passScene)
+		stays bool
+	}{
+		{"nothing", func(s *passScene) { s.world.LoseMarks(); releases(s) }, false},
+		{"its role", func(s *passScene) { s.world.LoseMarks() }, true},
+		{"a link to its session", func(s *passScene) { s.world.LoseMarks(); releases(s); link(t, s, "ses_b", "ses_a", "person-1") }, true},
+		{"a link from its session", func(s *passScene) { s.world.LoseMarks(); releases(s); link(t, s, "ses_a", "ses_c", "person-1") }, true},
+		{"its mark", releases, true},
+		{"a mark that nobody can read", func(s *passScene) { releases(s); s.world.Mark(markOfA, rolelease.Mark{}) }, true},
+		{"a mark whose owner has not completed its marks", func(s *passScene) { releases(s); s.world.LoseMarks("owner-1") }, true},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.quiet()
+			row.rests(s)
+			s.world.Pass(time.Hour)
+			_ = s.engine.Pass(t.Context())
+			if stands := record(t, &s.world.Links, answerOfA).Found; stands != row.stays {
+				t.Errorf("after the clean-up its answer stands: %v, want %v", stands, row.stays)
+			}
+		})
+	}
+
+	s := newPassScene(t)
+	s.quiet()
+	s.world.LoseMarks()
+	releases(s)
+	s.world.Pass(time.Hour)
+	reads := 0
+	_ = s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		err := do()
+		if call.Name == "Held.All" {
+			if reads++; reads == 2 {
+				put(t, &s.world.Links, answerOfA, string(record(t, &s.world.Links, answerOfA).Value))
+			}
+		}
+		return err
+	})).Pass(t.Context())
+	if reads < 2 || !record(t, &s.world.Links, answerOfA).Found {
+		t.Errorf("an answer that was written again after %d reads of the leases is deleted", reads)
 	}
 }
 
@@ -370,7 +562,7 @@ func TestAClaimIsNotHeldWithoutTheKeyThatAMarkMayWant(t *testing.T) {
 // A pass has looked for mail and is about to write that nothing waits, when a call finds what the pass did not see. The
 // call cannot read the mark any more, from its first, second or third read on.
 func TestADoubtBesideAPassStopsItsAnswer(t *testing.T) {
-	older, err := native.EncodeAnswer(native.Answer{ID: randomID("mark-0"), State: native.AnswerStateWaits, Since: start})
+	noMark, err := native.EncodeAnswer(native.Answer{ID: rolelease.NoMark, State: native.AnswerStateWaits, Since: start})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +587,7 @@ func TestADoubtBesideAPassStopsItsAnswer(t *testing.T) {
 		{"a send", sends, 2, native.AnswerStateWaits},
 		{"a send", sends, 3, native.AnswerStateWaits},
 	} {
-		for _, stands := range []string{"", string(older)} {
+		for _, stands := range []string{"", string(noMark)} {
 			t.Run(fmt.Sprintf("%s without read %d, and %q stands", row.what, row.last, stands), func(t *testing.T) {
 				s := newPassScene(t)
 				suspendedAgent(s)
@@ -483,7 +675,7 @@ func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
 			s.stores("tester", "m1")
 			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
 		}, standing.ID, "waits"},
-		"the answer to a later mark": {"Links.Keys " + rolelease.AnswerKeys, func(s *passScene) {
+		"the answer to a later mark": {"Held.All", func(s *passScene) {
 			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
 			s.stores("reviewer", "m1")
 			s.pass()
@@ -491,7 +683,7 @@ func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
 				s.Fatal(err)
 			}
 		}, randomID("mark-2"), "waits"},
-		"a role that is claimed before a later mark": {"Links.Keys " + rolelease.AnswerKeys, func(s *passScene) {
+		"a role that is claimed before a later mark": {"Held.All", func(s *passScene) {
 			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
 			s.claims("tester", "ses_a", native.RoleClaimModeSoft)
 			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
