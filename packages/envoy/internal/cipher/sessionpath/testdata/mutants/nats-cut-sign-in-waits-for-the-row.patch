@@ -6,8 +6,8 @@
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
 @@ -319,6 +319,14 @@
- 		if judged.refused != "" {
- 			return Admission{}, &Refused{Code: judged.refused}, nil
+ 		if cause := l.judgeAccess(access); cause != nil {
+ 			return Admission{}, &Refused{Code: RefusedByAccessList, Cause: cause}, nil
  		}
 +		var open bool
 +		if err := s.Pool.QueryRow(ctx, `select exists (select from `+s.table("session_path_changes")+` c join `+s.table("nats_cuts")+` cut on cut.number = c.cut_number

@@ -3,7 +3,7 @@
 # must fail: TestASessionsAnswerIsHeldToItsDeadlineAfterItsPathAndList/a_path_read_at_the_deadline
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -28,9 +28,6 @@
+@@ -33,9 +33,6 @@
  		}
  		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
  			return Decision{}, err
@@ -12,4 +12,4 @@
 -			return Decision{}, refused
  		}
  	}
- 	labels, err := deps.labels(sessionRecords(valid.answer, admission.Link)...)
+ 	if valid.right == nil && admission.Access != nil {

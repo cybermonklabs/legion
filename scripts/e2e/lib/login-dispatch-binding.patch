@@ -1,0 +1,49 @@
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -78,7 +78,7 @@
+ 
+ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+ 	return sessionPaths{
+-		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks},
++		store: sessionpath.Store{Pool: pool, Schema: schema, Access: followerAccess()}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Access: followerAccess()},
+ 		rules: settings.Rules, text: settings.Install, metrics: metrics,
+ 	}
+ }
+@@ -124,7 +124,7 @@
+ 
+ func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+ 	ended := p.metrics.Reading(ctx, natscallout.ReadProjectList)
+-	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
++	id, differs, err := followerHold(p.lists.Hold(ctx, session, list, lasts))
+ 	ended(natscallout.ReadOK, err)
+ 	return id, differs, err
+ }
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -38,7 +38,7 @@
+ 		return Decision{}, err
+ 	}
+ 	if admission.Path == sessionpath.Native && !admission.TwoSubscribes {
+-		held, err := holdList(ctx, deps, valid.answer, decision.Expires)
++		held, err := holdList(ctx, deps, valid.answer, decision.Expires, admission.Access.Hash)
+ 		if err != nil {
+ 			return Decision{}, err
+ 		}
+@@ -68,13 +68,15 @@
+ 	return admission, nil
+ }
+ 
+-func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time) (string, error) {
++func holdList(ctx context.Context, deps Deps, answer oauthwire.Introspection, ends time.Time, judged string) (string, error) {
+ 	if deps.Lists == nil {
+ 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(errors.New("natscallout: no store of the sessions' lists of projects"))
+ 	}
+ 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
+ 	defer cancel()
+-	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
++	list := sessionlist.Of(answer)
++	list.Judged = judged
++	id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(deps.now()))
+ 	switch {
+ 	case err != nil:
+ 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)

@@ -1,0 +1,14 @@
+# nats-people-size-leaves-the-kind-out: the size check at the start measures a person's login without the label of the kind, so an answer that is too long for the hub passes it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginSizeCountsTheKindOfAPerson
+--- a/packages/envoy/internal/cipher/natscallout/size.go
++++ b/packages/envoy/internal/cipher/natscallout/size.go
+@@ -36,7 +36,7 @@
+ 		Request: measuredID, Credential: measuredID, SignIn: measuredID, Registration: measuredID, Binding: measuredID,
+ 	}}
+ 	member := rights.MemberUnknown
+-	if deps.Member != nil {
++	if false {
+ 		login.Person, login.Service, member = measuredID, "", rights.MemberFull
+ 	}
+ 	return sessionRecords(login, measuredID, member)

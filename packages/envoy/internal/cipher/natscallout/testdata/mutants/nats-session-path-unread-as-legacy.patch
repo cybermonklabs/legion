@@ -3,12 +3,12 @@
 # must fail: TestASessionIsRefusedUnlessItsPathIsKnown/a_path_that_cannot_be_read
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -53,7 +53,7 @@
- 	admission, refused, err := deps.Paths(ctx, sessionpath.LoginOf(answer))
+@@ -80,7 +80,7 @@
+ 	admission, refused, err := deps.Paths(ctx, login)
  	switch {
  	case err != nil:
--		return sessionpath.Admission{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+-		return sessionpath.Admission{}, pathRefusal(valid.answer.Session, sessionpath.RefusedTryAgain).because(err)
 +		return sessionpath.Admission{Path: sessionpath.Legacy}, nil
+ 	case refused != nil && refused.Code == sessionpath.RefusedByAccessList:
+ 		return sessionpath.Admission{}, accessRefusal(valid.answer.Session, refused.Cause)
  	case refused != nil:
- 		return sessionpath.Admission{}, pathRefusal(answer.Session, refused.Code)
- 	}

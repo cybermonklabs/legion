@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// Member is a person's kind as the sign-in classified it. Unknown is a login whose kind was never
-// stored. It counts as full: that alone is no loss, and it loses what the list takes from a full member.
+// Member is a person's kind as the sign-in classified it. Unknown is a session without a person, or a
+// person's login from before kinds were kept: it counts as a full member's, which alone is no loss.
 type Member string
 
 const (

@@ -1,0 +1,73 @@
+package main
+
+import (
+	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+
+	"github.com/sjawhar/envoy/accesswire"
+	"github.com/sjawhar/envoy/internal/login/people"
+)
+
+var followerBinding struct {
+	once    sync.Once
+	access  *people.Access
+	changed atomic.Uint64
+}
+
+func followerAccess() *people.Access {
+	followerBinding.once.Do(func() {
+		encoded := os.Getenv("LEGION_FOLLOWER_PROOF_PUBLIC_KEY")
+		if encoded == "" {
+			return
+		}
+		der, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			panic(err)
+		}
+		parsed, err := x509.ParsePKIXPublicKey(der)
+		if err != nil {
+			panic(err)
+		}
+		public, ok := parsed.(*ecdsa.PublicKey)
+		if !ok {
+			panic("follower proof: the public key is not ECDSA")
+		}
+		keys, err := accesswire.NewKeys(public)
+		if err != nil {
+			panic(err)
+		}
+		followerBinding.access = &people.Access{Keys: keys}
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			panic(err)
+		}
+		go func() {
+			_ = http.Serve(listener, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.Path != "/counts" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]uint64{"list_changed": followerBinding.changed.Load()})
+			}))
+		}()
+		slog.Info("follower proof observer", "addr", listener.Addr().String())
+	})
+	return followerBinding.access
+}
+
+func followerHold(id string, differs []string, err error) (string, []string, error) {
+	if errors.As(err, new(*people.Changed)) {
+		followerBinding.changed.Add(1)
+	}
+	return id, differs, err
+}

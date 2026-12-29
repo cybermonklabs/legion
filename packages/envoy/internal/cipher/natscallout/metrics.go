@@ -31,10 +31,11 @@ type ReadResult string
 // that this release does not take: one that does not read, that does not verify, or that holds a word
 // it does not know.
 const (
-	ReadOK   ReadResult = "ok"
-	NoAnswer ReadResult = "no_answer"
-	NoRow    ReadResult = "no_row"
-	BadRow   ReadResult = "bad_row"
+	ReadOK      ReadResult = "ok"
+	NoAnswer    ReadResult = "no_answer"
+	NoRow       ReadResult = "no_row"
+	BadRow      ReadResult = "bad_row"
+	ReadChanged ReadResult = "changed"
 )
 
 var readResults = []struct {
@@ -44,7 +45,7 @@ var readResults = []struct {
 	{ReadToken, []ReadResult{ReadOK, NoAnswer, BadRow}},
 	{ReadStopRecord, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
 	{ReadPath, []ReadResult{ReadOK, NoAnswer, BadRow}},
-	{ReadProjectList, []ReadResult{ReadOK, NoAnswer}},
+	{ReadProjectList, []ReadResult{ReadOK, NoAnswer, ReadChanged}},
 	{ReadLabelKey, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
 	{ReadEnd, []ReadResult{ReadOK, NoAnswer}},
 }
@@ -85,8 +86,9 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 		reads: registry.NewCounter("broker_nats_callout_reads_total",
 			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, project_list, label_key, end) and "+
 				"result: ok (the database answered, whatever follows for the sign-in), no_answer (it could not be reached, was not in "+
-				"time or answered with an error), no_row (the row that has to be there is missing) and bad_row (the row came, and it "+
-				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),
+				"time or answered with an error), no_row (the row that has to be there is missing), bad_row (the row came, and it "+
+				"does not read or does not pass its check), and changed (the applied access list changed before authority could be stored). "+
+				"token stands in the broker's own database, the others in the login's."),
 	}
 	m.login(LoginState{Level: noLevel})
 	for _, of := range readResults {

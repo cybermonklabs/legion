@@ -3,12 +3,12 @@
 # must fail: TestALoginOnNativeHoldsWhatItsTokenSeesUntilItsEnd
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -74,7 +74,7 @@
- 	}
- 	ctx, cancel := deps.clock().WithTimeout(ctx, listLimit)
- 	defer cancel()
--	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(deps.now()))
-+	id, differs, err := deps.Lists(ctx, answer.Session, sessionlist.Of(answer), ends.Sub(time.Now().Truncate(time.Second)))
- 	switch {
- 	case err != nil:
- 		return "", pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
+@@ -129,7 +129,7 @@
+ 			list.Judged = state.Hash
+ 		}
+ 		asked := deps.now()
+-		id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(asked))
++		id, differs, err := deps.Lists(ctx, answer.Session, list, ends.Sub(time.Now().Truncate(time.Second)))
+ 		var changed *people.Changed
+ 		switch {
+ 		case errors.As(err, &changed):

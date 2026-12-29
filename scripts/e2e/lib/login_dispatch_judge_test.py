@@ -1,0 +1,145 @@
+import importlib.util
+import pathlib
+import unittest
+
+
+class FollowerEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        path = pathlib.Path(__file__).with_name("login-dispatch-judge.py")
+        spec = importlib.util.spec_from_file_location("follower_judge", path)
+        self.judge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.judge)
+
+    def round(self, side, phase="stored", index=0, last=100, **changes):
+        row = dict(kind="round", side=side, phase=phase, index=index, sessions=100,
+                   admitted=100, last_ns=last, refused=2, causes={"waiting_bound": 2},
+                   list_changed=0, apply_ns=0, far_admitted=40, lists=100, native=100)
+        row.update(changes)
+        return row
+
+    def evidence(self):
+        rows = [dict(kind="configuration", case="wave", sessions=100, rounds=1,
+                     binding="overlay", candidate="a" * 40, baseline="b" * 40),
+                dict(kind="database", fsync="on", full_page_writes="on", synchronous_commit="on"),
+                dict(kind="no_update", side="candidate", sessions=100, admitted=100,
+                     refused=0, causes={}, list_changed=0),
+                dict(kind="changed_guard", side="candidate", refused=1,
+                     causes={"list_changed": 1}, list_changed=1,
+                     apply_ns=10, retry_admitted=True)]
+        for phase in ("first", "stored"):
+            rows += [self.round("baseline", phase), self.round("candidate", phase, last=110,
+                     apply_ns=10), self.round("pool1", phase, last=180,
+                     causes={"path_try_again": 2}, path_no_answer=2, apply_ns=10)]
+        return rows
+
+    def test_complete_small_overlay_run_is_not_qualifying(self):
+        result = self.judge.judge(self.evidence())
+        self.assertTrue(result["passed"])
+        self.assertFalse(result["qualifying"])
+        self.assertEqual(result["binding"], "overlay")
+
+    def test_missing_round_is_not_a_pass(self):
+        result = self.judge.judge(self.evidence()[:-1])
+        self.assertFalse(result["passed"])
+        self.assertIn("missing", " ".join(result["failures"]))
+
+    def test_unadmitted_session_fails_even_if_it_only_saw_list_changed(self):
+        rows = self.evidence()
+        rows[5].update(admitted=99, refused=2, causes={"list_changed": 2}, list_changed=2)
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_every_refusal_has_one_cause(self):
+        rows = self.evidence()
+        rows[5]["causes"] = {"waiting_bound": 1}
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_baseline_cannot_report_list_changed(self):
+        rows = self.evidence()
+        rows[4].update(causes={"list_changed": 2}, list_changed=2)
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_no_update_control_counts_no_list_changed(self):
+        rows = self.evidence()
+        rows += [dict(kind="no_update", side="candidate", admitted=12, sessions=12,
+                      refused=0, causes={}, list_changed=1)]
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_one_connection_must_fail_for_path_capacity(self):
+        rows = self.evidence()
+        rows[6]["path_no_answer"] = 0
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_slow_candidate_fails_the_unchanged_ratio(self):
+        rows = self.evidence()
+        rows[5]["last_ns"] = 121
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_duplicate_round_cannot_replace_a_missing_round(self):
+        rows = self.evidence()
+        rows[-1] = dict(rows[6])
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_missing_no_update_control_fails(self):
+        rows = self.evidence()
+        del rows[2]
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_missing_changed_guard_fails(self):
+        rows = self.evidence()
+        del rows[3]
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_stale_verdict_must_be_refused_then_admitted(self):
+        rows = self.evidence()
+        rows[3]["retry_admitted"] = False
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_only_production_binding_can_qualify(self):
+        rows = self.evidence()
+        rows[0]["binding"] = "unknown"
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def distance(self):
+        rows = self.evidence()
+        rows[0].update(case="distance", rtt_ms=50)
+        for row in rows:
+            if row.get("side") == "pool1":
+                row["side"] = "pool8"
+        for operation in ("open", "select"):
+            rows.append(dict(kind="network", operation=operation, count=20,
+                             average_ns=50_000_000, p99_ns=60_000_000, max_ns=60_000_000))
+        for side in ("candidate", "pool8", "unprepared"):
+            rows.append(dict(kind="pools", side=side, near_path=8, near_hold=2,
+                             far_path=8 if side == "pool8" else 64,
+                             far_hold=2 if side == "pool8" else 64))
+        for index in range(12):
+            for side in ("baseline", "candidate", "unprepared"):
+                rows.append(dict(kind="apart", side=side, index=index,
+                                 admitted=side != "unprepared", tries=2,
+                                 elapsed_ns=100, causes=["authorization"]))
+        return rows
+
+    def test_complete_distance_controls_pass(self):
+        self.assertTrue(self.judge.judge(self.distance())["passed"])
+
+    def test_missing_distance_connection_fails(self):
+        self.assertFalse(self.judge.judge(self.distance()[:-1])["passed"])
+
+    def test_missing_preparation_control_fails(self):
+        rows = [row for row in self.distance() if row.get("side") != "unprepared"]
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_preparation_control_must_reject_a_new_session(self):
+        rows = self.distance()
+        for row in rows:
+            if row.get("kind") == "apart" and row.get("side") == "unprepared":
+                row["admitted"] = True
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+    def test_distance_cannot_omit_round_trip_measurements(self):
+        rows = [row for row in self.distance() if row.get("kind") != "network"]
+        self.assertFalse(self.judge.judge(rows)["passed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -47,7 +47,7 @@ type pathRead struct {
 
 func (s signIns) read(ctx context.Context, path sessionpath.Path, programs []sessionpath.Path) pathRead {
 	admission, refused, err := s.paths.Admit(ctx, sessionpath.Rules{Offer: sessionpath.Offered},
-		sessionpath.Login{Session: signingIn, Holder: holder, Told: sessionpath.Told{Path: path}, Programs: programs})
+		sessionpath.Login{Session: signingIn, Holder: holder, Told: sessionpath.Told{Path: path}, Programs: programs, Judge: func(*people.State) error { return nil }})
 	return pathRead{admission, refused, err}
 }
 

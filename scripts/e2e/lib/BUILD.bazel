@@ -118,6 +118,20 @@ tool_harness_test(
 )
 
 harness_test(
+    name = "login_dispatch_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "login_dispatch_judge_test",
+    ],
+    data = [
+        "login-dispatch-judge.py",
+        "login_dispatch_judge_test.py",
+    ],
+)
+
+harness_test(
     name = "parent_waits_junit_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

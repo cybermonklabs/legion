@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -404,6 +405,23 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 		return natsgrant.Permissions{Publish: numbered("example.%0100d", 6000), Subscribe: []string{"example.>"}}, nil
 	}
 	require.ErrorContains(t, r.check(settings), "kind session (path native")
+}
+
+func TestLoginSizeCountsTheKindOfAPerson(t *testing.T) {
+	t.Parallel()
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t))
+	settings := r.listing(t, 1)
+	session := answerSubject{kind: "session"}
+	withoutDispatch := atAnyStep(r.measured(t, settings))[session]
+	r.session.answer.Person, r.session.answer.Service = "person@example.com", ""
+	r.deps.Introspect = introspector(r.session)
+	r.deps.Member = func(context.Context, string) (rights.Member, error) { return rights.MemberLimited, nil }
+	longest := 0
+	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
+		longest = max(longest, r.sent(t, settings, answerSubject{kind: "session", step: step}))
+	}
+	require.Equal(t, longest, atAnyStep(r.measured(t, settings))[session])
+	require.Greater(t, longest, withoutDispatch)
 }
 
 func TestLoginSizeCountsOnlyWhatTheDeploymentAdmits(t *testing.T) {

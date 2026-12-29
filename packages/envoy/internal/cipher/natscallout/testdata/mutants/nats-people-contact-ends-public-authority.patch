@@ -1,0 +1,14 @@
+# nats-people-contact-ends-public-authority: a public-only session loses its login with the Dispatch contact although it does not depend on it.
+# package: ./internal/cipher/natscallout/
+# must fail: TestALoginThatDependsOnTheContactEndsWithIt/a_public_project_at_minute_nine/legacy
+--- a/packages/envoy/internal/cipher/natscallout/stored_path.go
++++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
+@@ -101,7 +101,7 @@
+ 	if err := valid.right.Check(state); err != nil {
+ 		return time.Time{}, accessRefusal(valid.answer.Session, err)
+ 	}
+-	if state.Source.Rights.Dependent(valid.right.Subject) {
++	if true {
+ 		last := asked.Add(state.Left - contactMargin)
+ 		if !last.After(deps.now()) {
+ 			return time.Time{}, accessRefusal(valid.answer.Session, people.ErrContact)

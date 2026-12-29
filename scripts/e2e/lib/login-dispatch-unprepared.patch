@@ -1,0 +1,21 @@
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -128,11 +128,6 @@
+ 	}
+ 	leaveDeadConnections(config)
+ 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+-		readying, cancel := context.WithTimeout(ctx, readyingLimit)
+-		defer cancel()
+-		if err := ready(readying, conn); err != nil && conn.IsClosed() {
+-			return err
+-		}
+ 		return nil
+ 	}
+ 	d.mu.Lock()
+@@ -153,5 +148,6 @@
+ // run out of its time.
+ func (d *Database) PreparePools(ctx context.Context) {
++	return
+ 	ctx, cancel := context.WithTimeout(ctx, preparingLimit)
+ 	defer cancel()
+ 	d.mu.Lock()
