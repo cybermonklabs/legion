@@ -82,8 +82,8 @@ type Decision struct {
 	Families natsgrant.FamilyGrant
 	Labels   []string
 	// Account is the account the user is placed in: the one the layout step of the request's server
-	// places it in, the system account for the hold's census user, and "" for the account
-	// BROKER_NATS_ACCOUNT names (admit).
+	// places it in, the system account for the hold's census user and the connection-cut login, and ""
+	// for the account BROKER_NATS_ACCOUNT names (admit).
 	Account string
 }
 
@@ -139,6 +139,7 @@ const (
 	labelUserJWTInvalid    = "user_jwt_invalid"
 	labelLayoutUnknown     = "layout_unknown"
 	labelOperatorNotHeld   = "operator_user_not_held"
+	labelConnectionCutHeld = "connection_cut_held"
 	labelPathGetNewToken   = "path_get_new_token"
 	labelPathNotMoved      = "path_not_moved"
 	labelPathTryAgain      = "path_try_again"
@@ -202,6 +203,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.AuditDrill()
 	case config.NATSAuditDrillControl:
 		return natsgrant.AuditDrillControl()
+	case config.NATSConnectionCut:
+		return natsgrant.ConnectionCut()
 	case config.NATSProbe:
 		return natsgrant.HoldProbe()
 	}
@@ -308,10 +311,12 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent (NATSService.User) that
-// names the token's issuer (decideService). The operator entry's grant is the writer hold's phase's (decideOperator), and
-// every other client it would admit is refused while the hold row cannot be read
-// (outsideTheHold); either reads the row once, after the credential verified, so a client refused
-// for its credential costs the broker's Postgres nothing. A session's answer is held to its
+// names the token's issuer (decideService). The operator entry's grant is the writer hold's phase's
+// (decideOperator), and every other client it would admit is refused while the hold row cannot be read
+// (outsideTheHold), but for the connection-cut login, which is refused while that row reads held and
+// admitted while it cannot be read (decideConnectionCut); each reads the row once, after the
+// credential verified, so a client refused for its credential costs the broker's Postgres nothing. A
+// session's answer is held to its
 // deadline once more after that read, and again after its path is read, the last step of its decision
 // that can wait (answerDeadline): an answer that ran out while either was read admits nobody, since
 // the decision's 1.5 s budget is longer than an answer of one second holds. The grant it answers is
@@ -384,11 +389,14 @@ func decideClickHouse(deps Deps, req Request) (Decision, error) {
 
 func guard(account string, d Decision) *Refusal {
 	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
+	if system && natsgrant.IsConnectionCut(d.Grant) {
+		return nil
+	}
 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
-		return refuse(labelSystemSubject, "the system account holds the hold census's grant alone")
+		return refuse(labelSystemSubject, "the system account holds the grants of the hold's census and of the connection cut alone")
 	}
 	if direction, open := natsgrant.OpenDirection(d.Grant); open {
 		return refuse(labelOpenDirection, openDirectionReason(direction))
@@ -546,6 +554,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
+	if entry.Kind == config.NATSConnectionCut {
+		return decideConnectionCut(ctx, deps, *entry, caller)
+	}
 	records := []record{{"service", caller.Account.Address}, {"pod", caller.Pod}}
 	if entry.Kind == config.NATSOperator {
 		decision, err := decideOperator(ctx, deps, *entry, req.User, layout, caller.Expiry)
@@ -565,6 +576,22 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	}
 	decision.Owner, decision.Families, decision.Labels = ownerOf(*entry), familiesOf(entry.Kind), labels
 	return decision, nil
+}
+
+const connectionCutHeldReason = "connection_cut_held: the login that ends connections is refused while the NATS writer hold is held"
+
+// decideConnectionCut admits the login also while the hold row cannot be read: it can only list and end
+// connections, and an ended session must not stay because a record is damaged. Its connection carries no
+// label of its pod, since a cut of that pod would then end the connection that makes it.
+func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller) (Decision, error) {
+	labels, err := deps.labels(record{"service", caller.Account.Address})
+	if err != nil {
+		return Decision{}, err
+	}
+	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
+		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
+	}
+	return Decision{Name: entry.Name(), Grant: serviceGrant(entry), Expires: caller.Expiry, Account: natslayout.SystemAccount, Labels: labels}, nil
 }
 
 func decideServiceEntry(ctx context.Context, deps Deps, entry config.NATSService, req Request, layout natslayout.Layout, caller identity.Caller) (Decision, error) {

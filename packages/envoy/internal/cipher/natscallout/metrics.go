@@ -69,7 +69,7 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 		holdUnknown: registry.NewGauge("broker_nats_callout_hold_unknown",
 			"1 while the auth service's last reading of the NATS writer hold's row was unknown (no row, a row that does not verify, "+
 				"a gen below the one already read, a phase outside the three, or a failed read), when every client but the operator "+
-				"is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
+				"and the connection-cut login is refused hold_unknown; 0 otherwise, and 0 on a broker that does not read the hold (BROKER_NATS_HOLD_READ false)."),
 		reads: registry.NewCounter("broker_nats_callout_reads_total",
 			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, label_key) and "+
 				"result: ok (the database answered, whatever follows for the sign-in), no_answer (it could not be reached, was not in "+

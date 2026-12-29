@@ -789,7 +789,7 @@ client on the server gets, other listeners' durable push deliveries included. Se
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
 `ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `audit-read`,
-`audit-drill`, `audit-drill-control` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`audit-drill`, `audit-drill-control`, `connection-cut` and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -821,7 +821,8 @@ prefix. It can read `ENVOY_NOTIFICATIONS` stream info, stored messages, and the
 `clickhouse-notifications` consumer's info. It cannot create or pull a consumer. Its workload
 must be allowed to read message bodies from the whole notification stream. `audit-read`,
 `audit-drill` and `audit-drill-control` entries are described under
-[Audit reader and drills](#audit-reader-and-drills). List at most one
+[Audit reader and drills](#audit-reader-and-drills), and `connection-cut` entries under
+[Connection cut](#connection-cut). List at most one
 `proof-frontier` entry for the dedicated Kubernetes workload below. ClickHouse's NATS
 reader is no entry: it presents the CONNECT user `clickhouse` and, as its password, a NATS user JWT
 that the account key `BROKER_NATS_CLICKHOUSE_ISSUER` names signed, at most 30 days long, and is
@@ -830,7 +831,7 @@ service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
 verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, `audit-drill`
-or `audit-drill-control` for a drill entry of that name, and
+or `audit-drill-control` for a drill entry of that name, `connection-cut` for an entry of that kind, and
 `service` for the other service entries.
 
 ### Operator grant
@@ -937,13 +938,13 @@ acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
 which then sits in the global account, that account's side of every carried step's moves out of it,
 less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
-No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
-that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
+No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. Two grants name one:
+the [connection cut's](#connection-cut), and the hold census's, `natsgrant.HoldCensus()`: publish
 `$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
 `$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
 account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
 service admits only while the row reads `held`, into the system account `$SYS`, whatever the
-server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
+server's step, and the auth service answers no other grant than these two in `$SYS`. `packages/envoy/natscensus`
 reads every declared server's connections and accounts through it, with two of the three `PING`
 requests, `CONNZ` and `ACCOUNTZ`.
 
@@ -1033,6 +1034,21 @@ Each of the three kinds takes no machine id, `*` alone as its scope, and a Kuber
 Each step of [the account layout](nats-hub.md#the-account-layout) places them in `CLIENTS`, which holds no stream, so the reader covers no step.
 A broker built before these kinds refuses to start while `BROKER_NATS_SERVICES` lists one, so deploy a broker that knows them before you add an entry.
 
+### Connection cut
+
+`natsgrant.ConnectionCut()` is the grant of the login by which the auth service ends connections whose right has ended.
+It publishes `$SYS.REQ.SERVER.PING.CONNZ` and `$SYS.REQ.SERVER.*.KICK`, and subscribes to its own inbox prefix alone, `_INBOX_envoy._connection_cut.>` (`natsgrant.ConnectionCutInbox`).
+So it can list the connections of every server and end each of them, and it reads no message.
+The credential `natscred.ConnectionCut` presents the CONNECT user `connection-cut` beside the platform token, and the auth service places the connection in the system account `$SYS`, whatever the server's step.
+
+The auth service refuses it `connection_cut_held` while the writer hold's row reads `held`, since only the operator may be connected then.
+It lets it in while that row cannot be read: an ended session must not stay connected because a record is damaged.
+The connection carries the label of its account and none of its pod, so a cut never ends the connection that makes it.
+
+List `connection-cut/-/*=system:serviceaccount:<namespace>:<name>` for each service account that a deployment of the broker runs under, and set `BROKER_NATS_SERVER_NAMES` with it: the broker refuses to start with one of the two alone.
+The entry takes no machine id, `*` alone as its scope, and a Kubernetes service account: only a Google account can be ended as a whole, and such an end would cut this login too.
+A broker built before this kind refuses to start while `BROKER_NATS_SERVICES` lists it, so deploy a broker that knows it before you add an entry.
+
 ### Leader step-down
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
@@ -1053,7 +1069,7 @@ entry takes no machine id and `*` alone, and the broker refuses one with a machi
 at its start, naming the entry. A client asks for a `stepdown` entry with the CONNECT user
 `stepdown` (`natscred.StepDownUser`; the credential `natscred.StepDown` presents it at each
 connect and each renewal probe) beside its platform token. An account can have separate
-`stepdown`, `capture-read`, `audit-drill`, `audit-drill-control` and `service` entries. Each connection gets only the grant
+`stepdown`, `capture-read`, `audit-drill`, `audit-drill-control`, `connection-cut` and `service` entries. Each connection gets only the grant
 selected by its CONNECT user. A connection gets a refusal if the account has no entry for that
 user. Duplicate entries for the same account and CONNECT user are refused at broker startup.
 
