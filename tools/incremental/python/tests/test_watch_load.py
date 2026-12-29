@@ -17,7 +17,7 @@ import incremental_watch as watch
 
 root, library = os.getcwd(), sys.argv[1] or None
 sys.path[:0] = [root, os.path.join(root, "site-packages")]
-sys.dont_write_bytecode = True
+sys.dont_write_bytecode = len(sys.argv) < 5
 
 def load():
     watch.load_begins(root, until=__file__, own=[os.path.dirname(__file__)], library=library, scratch=sys.argv[2])
@@ -26,7 +26,7 @@ def load():
     finally:
         watch.load_is_over()
     os.path.exists("only the host asks for this.txt")
-    return watch.questions()[0], watch.kept_by_a_library()
+    return watch.questions()[0], watch.asked_by_libraries()
 
 said = [load()]
 for name, text in json.loads(sys.argv[3]).items():
@@ -41,15 +41,22 @@ print(json.dumps([said, watch.load_missed()]))
 
 
 def load(
-    root: pathlib.Path, *, then: dict[str, str] | None = None, library: str = ""
-) -> tuple[list[tuple[dict[str, list[str]], list[str] | None]], list[str]]:
+    root: pathlib.Path, *more: str, then: dict[str, str] | None = None, library: str = ""
+) -> tuple[list[tuple[dict[str, list[str]], list[list[str]]]], list[str]]:
     """Loads the project, and once more after each change. For each load: what was read, by kind,
-    and the library that kept the old value."""
+    and what libraries asked."""
     host = root.parent / "host/host.py"
     host.parent.mkdir(exist_ok=True)
     host.write_text(textwrap.dedent(HOST))
     done = subprocess.run(
-        [sys.executable, str(host), library, str(root.parent / "scratch"), json.dumps(then or {})],
+        [
+            sys.executable,
+            str(host),
+            library,
+            str(root.parent / "scratch"),
+            json.dumps(then or {}),
+            *more,
+        ],
         cwd=root,
         env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         capture_output=True,
@@ -57,12 +64,14 @@ def load(
     )
     assert not done.returncode, done.stderr
     loads, missed = json.loads(done.stdout)
+    installed = {path.stem for path in (root / "site-packages").iterdir()}
     found = []
     for asked, kept in loads:
         kinds: dict[str, list[str]] = {}
         for one in asked:
             ((kind, path),) = one.items()
-            if "project." not in path and "own." not in path:  # the import of the project itself
+            # The import of the project and of its libraries looks for these.
+            if path.partition(".")[0] not in {"project", "own", *installed}:
                 kinds.setdefault(kind, []).append(path)
         found.append((kinds, kept))
     return found, missed
@@ -86,15 +95,54 @@ def root(tmp_path: pathlib.Path) -> pathlib.Path:
         ("os.stat('data.txt')", {"file": ["data.txt"]}),
         ("os.access('data.txt', os.R_OK)", {"link": ["data.txt"]}),
         ("open('/etc/hostname').read()", {}),
+        ("[e.stat() for e in os.scandir('sub')]", {"file": ["sub/one.txt"], "dir": ["sub"]}),
+        ("[e.is_file() for e in os.scandir('sub')]", {"dir": ["sub"]}),
+        ("[e.is_file() for e in os.scandir('links')]", {"link": ["links/one"], "dir": ["links"]}),
+        (
+            "at = os.open('sub', os.O_RDONLY); os.stat('one.txt', dir_fd=at)",
+            {"file": ["sub", "sub/one.txt"]},
+        ),
+        ("open('/proc/self/cwd/data.txt').read()", {"file": ["data.txt"]}),
+        ("import sqlite3; sqlite3.connect('data.txt')", {"file": ["data.txt"]}),
+        ("os.chdir('sub')", {"link": ["sub"]}),
     ],
 )
 def test_what_the_load_read(root: pathlib.Path, line: str, kinds: dict[str, list[str]]) -> None:
-    (root / "sub").mkdir()
+    for name in ("sub", "links"):
+        (root / name).mkdir()
+    (root / "sub/one.txt").write_text("one")
+    (root / "links/one").symlink_to("../sub/one.txt")
     (root / "project.py").write_text(f"import os\n{line}\n")
     ((found, _),), _ = load(root)
-    if "." in found.get("dir", []):  # Python looks for modules there
-        found["dir"].remove(".")
-    assert {kind: paths for kind, paths in found.items() if paths} == kinds
+    assert found == kinds
+
+
+def test_a_path_from_another_place_that_leads_into_the_root_counts(root: pathlib.Path) -> None:
+    (root.parent / "led").symlink_to("project")
+    (root / "project.py").write_text("open('../led/data.txt').read()\nopen('../host/host.py')\n")
+    ((found, _),), _ = load(root)
+    assert found == {"file": ["data.txt"]}
+
+
+def test_a_root_that_is_a_link_is_the_place_where_it_leads(root: pathlib.Path) -> None:
+    (root.parent / "led").symlink_to("project")
+    (root / "project.py").write_text("import os\nopen(os.path.realpath('data.txt')).read()\n")
+    program = """
+        import os, sys, incremental_watch as watch
+        sys.path.insert(0, os.getcwd())
+        watch.load_begins(os.path.abspath("../led"), until=__file__)
+        import project
+        watch.load_is_over()
+        print({"file": "data.txt"} in watch.questions()[0])
+    """
+    assert in_a_process(root, program) == "True\n"
+
+
+def test_without_the_library_a_program_of_the_load_is_said(root: pathlib.Path) -> None:
+    (root / "project.py").write_text("import subprocess\nsubprocess.run(['/bin/true'])\n")
+    assert load(root)[1] == [
+        "nobody watched what /bin/true used: there is no library here that could hear it"
+    ]
 
 
 def test_what_an_installed_library_is_made_of_does_not_count(root: pathlib.Path) -> None:
@@ -104,41 +152,68 @@ def test_what_an_installed_library_is_made_of_does_not_count(root: pathlib.Path)
     assert "file" not in found
 
 
-def test_a_library_that_keeps_what_it_read_is_named(root: pathlib.Path) -> None:
-    (root / "site-packages/lib.py").write_text("TEXT = open('data.txt').read()\n")
-    (root / "project.py").write_text("import lib\n")
+def test_what_a_library_asked_is_said_with_its_name_in_each_load(root: pathlib.Path) -> None:
+    """Python runs its code once in a process, so one that reads as it is imported asks once."""
+    lib = root / "site-packages/lib.py"
+    lib.write_text(
+        "import os\nTEXT = open('data.txt').read()\ndef there():\n    os.path.exists('x')\n"
+    )
+    (root / "project.py").write_text("import lib\nlib.there()\nopen('data.txt').read()\n")
     (first, second), _ = load(root, then={"data.txt": "new one"})
-    assert first[0]["file"] == ["data.txt"]
-    assert first[1] is None
-    assert second[1] == [str(root / "site-packages/lib.py"), "data.txt"]
+    assert first[0] == second[0] == {"file": ["data.txt"], "link": ["x"]}
+    assert first[1] == [["file", "data.txt", str(lib)], ["link", "x", str(lib)]]
+    assert second[1] == [["link", "x", str(lib)]]
 
 
-def test_a_library_that_keeps_where_a_link_points_is_named(root: pathlib.Path) -> None:
-    (root / "link").symlink_to("data.txt")
-    (root / "site-packages/lib.py").write_text("import os\nPOINTS = os.readlink('link')\n")
-    again = "import os, lib\nos.unlink('link')\nos.symlink('./data.txt', 'link')\n"
+def test_a_module_that_a_library_wants_is_asked_with_its_name(root: pathlib.Path) -> None:
+    lib = root / "site-packages/lib.py"
+    lib.write_text("try:\n    import extra\nexcept ImportError:\n    pass\n")
     (root / "project.py").write_text("import lib\n")
-    (_, second), _ = load(root, then={"project.py": again})
-    assert second[1] == [str(root / "site-packages/lib.py"), "link"]
+    ((_, asked),), _ = load(root)
+    assert ["link", "extra.py", str(lib)] in asked
 
 
-def test_a_library_that_reads_again_keeps_nothing(root: pathlib.Path) -> None:
-    (root / "site-packages/lib.py").write_text("def text():\n    return open('data.txt').read()\n")
-    (root / "project.py").write_text("import lib\nlib.text()\n")
-    (_, second), _ = load(root, then={"data.txt": "new one"})
-    assert second[1] is None
-    assert second[0]["file"] == ["data.txt"]
+def test_what_the_project_reads_is_asked_by_no_library(root: pathlib.Path) -> None:
+    (root / "project.py").write_text("import helper\nopen('data.txt').read()\n")
+    (root / "helper.py").write_text("open('data.txt').read()\n")
+    assert load(root)[0][0][1] == []
 
 
-def test_what_the_project_no_longer_reads_is_kept_by_nobody(root: pathlib.Path) -> None:
-    (root / "project.py").write_text("open('data.txt').read()\n")
-    (_, second), _ = load(root, then={"project.py": "import os\nos.truncate('data.txt', 1)\n"})
-    assert second[1] is None
+@pytest.mark.parametrize("more", [(), ("writes what it compiled",)])
+def test_an_import_asks_for_single_names_and_never_for_a_list(
+    more: tuple[str, ...], root: pathlib.Path
+) -> None:
+    """The first stage puts a file into the root, and what Python compiled comes there too."""
+    (root / "helper.py").write_text("")
+    (root / "part").mkdir()
+    (root / "part/__init__.py").write_text("")
+    (root / "project.py").write_text("import helper, part, lib\n")
+    (root / "site-packages/lib.py").write_text(
+        "import importlib.metadata as m\nlist(m.distributions())\n"
+    )
+    ((found, _),), _ = load(root, *more)
+    assert found["file"] == ["helper.py", "part/__init__.py"]
+    assert "dir" not in found
+    assert {"helper", "helper.py", "part", "part/__init__.py"} <= {*found["link"]}
+    assert [path for path in found["link"] if "pycache" in path] == []
 
 
 def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) -> None:
-    (root / "project.py").write_text("")
-    assert load(root)[1] == ["nobody watched the C code of the load"]
+    (root / "project.py").write_text(
+        "import ctypes, sys, types\nctypes.CDLL('libc.so.6')\n"
+        "part = sys.modules['tables.part'] = types.ModuleType('part')\n"
+        "part.__file__ = '/lib/site-packages/tables/part.so'\n"
+    )
+    (said,) = load(root)[1]
+    assert said == (
+        "C code that was loaded can have read files, and there is no library here to hear it: "
+        "libc.so.6, tables"
+    )
+
+
+def test_a_load_without_c_code_says_nothing(root: pathlib.Path) -> None:
+    (root / "project.py").write_text("import json, sqlite3\n")
+    assert load(root)[1] == []
 
 
 def test_a_module_that_is_missing_counts_where_python_knows_the_names(root: pathlib.Path) -> None:
@@ -152,7 +227,7 @@ def test_a_module_that_is_missing_counts_where_python_knows_the_names(root: path
         watch.load_begins(os.getcwd(), until=__file__)
         import project
         watch.load_is_over()
-        print({"dir": "."} in watch.questions()[0])
+        print({"link": "optional.py"} in watch.questions()[0])
     """
     assert in_a_process(root, program) == "True\n"
 

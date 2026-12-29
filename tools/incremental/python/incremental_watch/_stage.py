@@ -19,6 +19,7 @@ import time
 from collections.abc import Collection, Iterable, Iterator
 from typing import TypedDict
 
+import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
 from incremental_watch._kept import Kept
@@ -292,7 +293,7 @@ class Seen:
 
     def start(self, program: str) -> None:
         if _held is None:
-            self.unwatched(program, "there is no library here that could hear it")
+            self.unwatched(program, _library.NO_LIBRARY)
 
     def network(self, address: object) -> None:
         if isinstance(address, tuple):
@@ -309,7 +310,7 @@ class Seen:
 
     def unwatched(self, program: str, why: str) -> None:
         self.is_deaf = True
-        self.missed[f"nobody watched what {program} used: {why}"] = None
+        self.missed[_library.UNWATCHED.format(program, why)] = None
 
 
 class _Forked:
@@ -518,6 +519,8 @@ def _settle() -> Seen | None:
         _find_modules(seen)
         if replaced := _hooks.replaced():
             seen.missed[_hooks.REPLACED.format(replaced)] = None
+        if _held is None and (unheard := _c_code.unheard()):
+            seen.missed[unheard] = None
     _notes = None
     return seen
 

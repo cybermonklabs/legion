@@ -5,7 +5,7 @@ makes it anew, the stages that got the loaded value had the old one. So the engi
 these files when the stage that makes it ends, and the host loads the project again.
 
 Python keeps a library that it imported. One that read a file when it was imported does not read it
-again in the second load, and still has the old value: `kept_by_a_library` finds that.
+again in the second load, and still has the old value: `asked_by_libraries` says who asked what.
 """
 
 from __future__ import annotations
@@ -15,21 +15,18 @@ import ctypes
 import functools
 import importlib.machinery
 import os
-import posix
 import sys
 import time
 from collections.abc import Collection
 from typing import Any
 
+import incremental_watch._c_code as _c_code
 import incremental_watch._hooks as _hooks
 import incremental_watch._library as _library
-from incremental_watch._places import STANDARD_LIBRARY, names_of_modules, normal, there
+from incremental_watch._places import PACKAGES, STANDARD_LIBRARY, names_of_modules, normal, places
 
 _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
-
-type _Stamp = tuple[int | str | None, ...] | None  # None where nothing is there
-type _Read = tuple[str, str, tuple[str, ...]]  # as in `_Load.uses`, and the libraries that asked
 
 
 class _Load:
@@ -39,9 +36,12 @@ class _Load:
 
     def __init__(self, root: str, until: str, own: tuple[str, ...]) -> None:
         self.under = os.path.join(root, "")
+        self._real = os.path.join(os.path.realpath(root), "")
+        self._places = places(root)
         self.uses: dict[str, dict[str, None]] = {"file": {}, "dir": {}, "link": {}}
-        self.by_libraries: dict[_Read, _Stamp] = {}
-        self.before: dict[_Read, _Stamp] = {}
+        self.by_libraries: dict[tuple[str, str, str], None] = {}  # each with the library
+        # The modules that it looked for, and where, each with the libraries that wanted it.
+        self.modules: dict[tuple[str, str], dict[str, None]] = {}
         self.since = time.monotonic_ns(), time.time_ns()
         self.scratch: str | None = None
         self.notes: str | None = None
@@ -50,12 +50,26 @@ class _Load:
         self._libraries: dict[str, bool] = {}
 
     def note(self, kind: str, path: str, *, is_python: bool = True) -> None:
-        # No stage makes a library, where they lie below the root.
-        if not (path + "/").startswith(self.under) or _INSTALLED in path:
-            return
-        self.uses[kind][path] = None
-        if is_python and (by := self._asked_by()):
-            self.by_libraries.setdefault((kind, path, by), _stamp(kind, path))
+        if (below := self._from_root(path)) is not None:
+            self.uses[kind][below] = None
+            if is_python:
+                self.by_libraries.update(
+                    dict.fromkeys((kind, below, by) for by in self._asked_by())
+                )
+
+    def _from_root(self, path: str) -> str | None:
+        """The path below the root, also where a link leads there from another place. No stage makes
+        a library, where they lie below the root."""
+        inside = path + "/"
+        if not inside.startswith(self.under):
+            if self._places.is_installed(inside):
+                return None
+            inside = os.path.join(os.path.realpath(path), "")
+            if not inside.startswith(self._real):
+                return None
+            inside = self.under + inside[len(self._real) :]
+        is_made = _INSTALLED not in inside and "/__pycache__/" not in inside
+        return inside.rstrip("/") if is_made else None
 
     def _asked_by(self) -> tuple[str, ...]:
         """The source files of the libraries whose code asks now, below the import of the
@@ -75,9 +89,7 @@ class _Load:
     def read(self, path: str) -> None:
         self.note("file", path)
 
-    def load(self, path: str) -> None: ...
-
-    hand_on = read
+    load = hand_on = read
 
     def write(self, path: str, *, anew: bool) -> None:
         self.note("file", path)
@@ -89,8 +101,18 @@ class _Load:
         self.note("link", path)
 
     def look_for(self, folder: str, module: str, names: Collection[str] | None = None) -> None:
-        """Python lists the directory only once in a process."""
-        self.note("dir", folder)
+        """A new file in the directory is another answer only where it is one of the module."""
+        if module != PACKAGES and (below := self._from_root(folder)) is not None:
+            asked = self.modules.setdefault((below, module), {})
+            asked.update(dict.fromkeys(self._asked_by()))
+
+    def names_of_modules(self) -> None:
+        """Once the load is over, what is there for each is what the import system found."""
+        for look, name in names_of_modules(self.modules):
+            path = f"{look[0]}/{name}"
+            self.note("link", path, is_python=False)
+            self.by_libraries.update(dict.fromkeys(("link", path, by) for by in self.modules[look]))
+        self.modules.clear()
 
     def found(self, path: str, what: int) -> None: ...
     def make(self, path: str) -> None: ...
@@ -98,7 +120,11 @@ class _Load:
     def variable(self, name: str, *, by_project: bool) -> None: ...
     def search(self, program: str) -> None: ...
     def all_variables(self) -> None: ...
-    def start(self, program: str) -> None: ...
+
+    def start(self, program: str) -> None:
+        if self.scratch is None:
+            _missed[_library.UNWATCHED.format(program, _library.NO_LIBRARY)] = None
+
     def network(self, address: object) -> None: ...
     def set_variable(self, name: str) -> None: ...
     def imported(self, module: str) -> None: ...
@@ -133,15 +159,10 @@ def load_begins(
     global _load, _held
     own = tuple(os.path.join(path, "") for path in own)
     _hooks.install(own)
-    load = _Load(root, until, own)
-    if _load is not None:
-        load_is_over()
-        load.before = {**_load.before, **_load.by_libraries}
-    _load = load
+    load_is_over()
+    _load = load = _Load(root, until, own)
     _missed.clear()
-    if library is None or scratch is None:
-        _missed["nobody watched the C code of the load"] = None
-    else:
+    if library is not None and scratch is not None:
         try:
             _held = _held or _library.loaded(library)
         except OSError as error:
@@ -172,6 +193,9 @@ def load_is_over() -> None:
         if replaced := _hooks.replaced():
             _missed[_hooks.REPLACED.format(replaced)] = None
     _end_notes(_load)
+    _load.names_of_modules()
+    if (_held is None or _load.scratch is None) and (unheard := _c_code.unheard()):
+        _missed[unheard] = None
     importlib.machinery.ExtensionFileLoader.create_module = _create  # type: ignore[method-assign]
 
 
@@ -201,9 +225,7 @@ def _end_notes(load: _Load) -> None:
             _missed[_library.MODULES.format(text)] = None
         if kind == "i":
             folder, _, module = normal(text).rpartition("/")
-            for _, name in names_of_modules([(folder, module)]):
-                path = f"{folder}/{name}"
-                load.note("link", path, is_python=False)
+            load.modules.setdefault((folder, module), {})
         if kind in _KINDS:
             load.note(_KINDS[kind], normal(text), is_python=False)
 
@@ -227,23 +249,12 @@ def load_missed() -> list[str]:
     return list(_missed)
 
 
-def kept_by_a_library() -> tuple[str, str] | None:
-    """A library that read a file in an earlier load and did not ask for it in this one, though the
-    file is another one now, and that file. The library has the old value, or can have it."""
+def asked_by_libraries() -> list[tuple[str, str, str]]:
+    """What libraries asked in the load: the kind and the path of a question, and the source file of
+    the library whose code asked. One that asked this in an earlier load and not in this one has the
+    old answer, or can have it."""
     if _load is None:
-        return None
-    for (kind, path, by), stamp in _load.before.items():
-        if (kind, path, by) not in _load.by_libraries and _stamp(kind, path) != stamp:
-            return by[0], path[len(_load.under) :]
-    return None
-
-
-def _stamp(kind: str, path: str) -> _Stamp:
-    points = None
-    if kind == "link":
-        with contextlib.suppress(OSError):
-            points = posix.readlink(path)
-    found = there(path)
-    if found is None:
-        return None if points is None else (points,)
-    return points, found.st_ctime_ns, found.st_ino, found.st_size
+        return []
+    return [
+        (kind, path[len(_load.under) :] or ".", by) for kind, path, by in sorted(_load.by_libraries)
+    ]

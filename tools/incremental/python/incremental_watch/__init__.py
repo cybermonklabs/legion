@@ -22,10 +22,12 @@ the stage is kept. `missed` in its record, or `explain`, names each of the first
   looks for there: `subprocess.run(["ls", ".."])`;
 - a variable that is another one in each session: `os.environ["PWD"]`;
 - what came over the network, and what a container read: `docker run image`;
-- what a program read that cannot have the library, such as one of Go, one that was linked without
-  the C library, or one that calls the kernel by itself; and each program and all C code where the
-  process has no library at all;
-- what a library in the process reads by calls of the kernel that it makes by itself.
+- what C code reads by itself and each started program, where the process was not started with the
+  library: `pyarrow.parquet.read_table("words.parquet")`, `subprocess.run(["cat", "words.txt"])`.
+  `missed` has the name of each package with C code that was loaded, and of each program;
+- where it was, what a program read that cannot have the library, such as one of Go, one that was
+  linked without the C library, or one that calls the kernel by itself, and what a library in the
+  process reads by such calls.
 
 Nothing names these:
 
@@ -37,6 +39,9 @@ Nothing names these:
 - a look past `os`, or by a name that was taken from it before `install`: `posix.stat("maybe.txt")`;
 - the rights of a file or directory: `os.access("tool", os.X_OK)`, when a `chmod` follows;
 - the extended attributes of a file: `os.getxattr("words.txt", "user.note")`;
+- the file system that a path is on: `shutil.disk_usage("data")`, `os.statvfs("data")`;
+- a file that Python's own `ssl` reads: `context.load_verify_locations("ca.pem")`;
+- a shared library that is looked for by its name alone and is not there: `ctypes.CDLL("libx.so")`;
 - the content of a module that was imported before the stage and that a library or a pickle takes by
   its name: `pickle.load(file)`; an import statement of the project is up to the host;
 - a module that is added to an archive on `sys.path`: `code.zip`;
@@ -44,7 +49,7 @@ Nothing names these:
 - a call of the kernel whose number C code computes, or that is another one than `openat`:
   `syscall(SYS_openat2, ...)`;
 - the line of a class: `Table.__firstlineno__`;
-- what a thread or a forked process does when its stage is over.
+- what a thread, a forked process or a started program does when its stage is over.
 
 One thing counts that the stage does not use: the name that it gives to `open` beside an `opener`,
 as a path from the working directory, whatever the opener takes it for.
@@ -56,7 +61,7 @@ from incremental_watch._explain import explain
 from incremental_watch._library import environment
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
-    kept_by_a_library,
+    asked_by_libraries,
     load_begins,
     load_goes_on,
     load_is_over,
@@ -76,13 +81,13 @@ from incremental_watch._stage import (
 
 __all__ = [
     "Record",
+    "asked_by_libraries",
     "before_stages",
     "begin",
     "environment",
     "explain",
     "finish_stage",
     "install",
-    "kept_by_a_library",
     "load_begins",
     "load_goes_on",
     "load_is_over",
