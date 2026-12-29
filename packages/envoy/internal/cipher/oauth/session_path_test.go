@@ -784,3 +784,45 @@ func TestAnIntrospectionThatAsksIsAnsweredTheStoredPathAndTheHubsJudgement(t *te
 		}
 	})
 }
+
+func TestAListenersWordReachesTheStoreForASessionsTokenAlone(t *testing.T) {
+	t.Parallel()
+	var asked, served storedPaths
+	f := newExchangeFixture(t, func(c *oauth.Config) { c.Paths.Stored, c.Paths.Serves = asked.stored, served.stored })
+	legacy, none := sessionpath.Standing{Path: "legacy", Place: new(int64(0))}, sessionpath.Standing{Path: "none", Place: new(int64(0))}
+	for _, row := range []struct {
+		name          string
+		reads         bool
+		stands        sessionpath.Standing
+		err           error
+		path, problem string
+	}{
+		{"a_session", false, legacy, nil, "legacy", ""},
+		{"a_session_that_cannot_be_served", false, sessionpath.Standing{Path: "none", Place: new(int64(0)), Problem: "try_again"}, nil, "none", "try_again"},
+		{"no_answer_from_the_database", false, sessionpath.Standing{}, errPathUnread, "unknown", "try_again"},
+		{"a_token_that_only_reads_and_no_path", true, none, nil, "none", "try_again"},
+		{"a_token_that_only_reads_and_a_path", true, legacy, nil, "legacy", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			asked, served = storedPaths{stands: row.stands, err: row.err}, storedPaths{stands: row.stands, err: row.err}
+			grant := oauthstore.MintedGrant{ID: uuid.NewString(), Session: "Ada-Box-1", Subject: person, Principal: person, ExpiresAt: time.Now().Add(time.Hour),
+				Claims: oauthwire.Claims{Session: "Ada-Box-1", Person: person, ProjectScope: oauthwire.ProjectScopeNamed, Projects: []string{project}}}
+			if row.reads {
+				grant.Scopes = []string{oauthwire.ScopeRead}
+				grant.Claims.Person, grant.Claims.Service, grant.Claims.ProjectScope, grant.Claims.Projects = "", readService, oauthwire.ProjectScopeNone, []string{}
+			}
+			token, err := f.provider.MintGrantToken(t.Context(), grant, "example-key-"+grant.ID)
+			if err != nil {
+				t.Fatalf("mint the token: %v", err)
+			}
+			answer, err := f.provider.IntrospectServedPathAs(t.Context(), token, testReader)
+			if err != nil || answer.StoredPath != row.path || answer.PathProblem != row.problem || !reflect.DeepEqual(answer.StoredPathPlace, row.stands.Place) {
+				t.Errorf("the listener is told %q, the problem %q and the place %v, %v; want %q, %q and %v",
+					answer.StoredPath, answer.PathProblem, placeSaid(answer.StoredPathPlace), err, row.path, row.problem, placeSaid(row.stands.Place))
+			}
+			if len(served.asked) == 1 == row.reads || len(asked.asked) == 1 != row.reads {
+				t.Errorf("the store was told of %+v and asked for %+v, want one of them, by whether the token only reads (%t)", served.asked, asked.asked, row.reads)
+			}
+		})
+	}
+}

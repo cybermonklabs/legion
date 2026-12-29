@@ -94,7 +94,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	}
 
 	if _, err := login.Exec(t.Context(), `insert into session_paths (session, path, link, set_at, used_at) values
-		('ses_away', 'legacy', repeat('ab', 32), now() - interval '40 days', now() - interval '32 days'),
+		('ses_away', 'legacy', repeat('ab', 32), now() - interval '40 days', now() - interval '34 days'),
 		('ses not usable', 'native', repeat('cd', 32), now(), now())`); err != nil {
 		t.Fatal(err)
 	}

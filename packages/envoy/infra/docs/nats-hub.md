@@ -594,7 +594,22 @@ database, and so knows neither the newest hold nor a stored path.
 The auth service stores one mail path for each session: `legacy`, today's way, or `native`. A
 session gets its path at its first connection and keeps it, whatever the settings say later. Its
 program learns the path from its token answer, and the hub gives the connection the rights of the
-stored path. A session on `legacy` that has not connected for 31 days counts as new.
+stored path. A session on `legacy` that has not connected for 33 days counts as new.
+
+A host whose mail comes over a listener's relay never signs in at the hub. So before a listener
+serves a session on the old path, it says so: `POST /v1/oauth/introspect` with the session's token,
+`envoy_path=stored` and `envoy_serves=legacy`. It says it again each day.
+
+| The session | What is stored | What the listener is told |
+| --- | --- | --- |
+| No path, and the hub would store `legacy` at a sign-in with this token | `legacy`, as a first sign-in stores it | `legacy`: it serves the session |
+| No path, and the hub would store `native` or refuse the token | nothing | `none` and the problem `try_again`: it does not serve |
+| On `legacy` | the day of its last use | `legacy`: it serves |
+| On `native` | nothing | `native`: it does not serve |
+| A path that cannot be told, also during a restore | nothing | `unknown` |
+
+Only a caller with the name `listener` in `BROKER_API_ACCOUNTS` may say it. The name `token-reader` is
+for every other service that reads tokens back.
 
 A new session whose program names the sessions that it replaces starts on `native` where the newest
 of them that the same person or service stands behind is on `native`. A person who signs in to a
@@ -664,6 +679,12 @@ and for secrets.
    on every auth pod, and from then on the broker is never rolled back below it: an older one lets a
    second list in. Each program that says it can run `native` then has the client of that release. An
    older client ends its own running connection when its token names `another_list`.
+7. Before the first agent that is not a test session, and before new sessions get `native`, this
+   release runs on every auth pod, and every replica of each listener says which session it serves.
+   Then point 3's request has been sent once more for each session without a path. From then on the
+   broker is never rolled back below this release, and no listener below the one that says it. Else a
+   session that only a listener serves has no path, and an update of its program takes it to `native`
+   without a move, away from its unread mail.
 
 Right after the offer to every session, move each actor that is stored on `legacy`: until then the
 hub refuses it.

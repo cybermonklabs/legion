@@ -21,7 +21,7 @@ type Store struct {
 // ErrUnknownPath is a stored word that this release does not know for a path.
 var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
 
-const counts = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
+const counts = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
 	used_at = excluded.used_at, holder = excluded.holder, programs = excluded.programs, actor = excluded.actor where not ` + counts
@@ -202,8 +202,43 @@ func (s Store) Stored(ctx context.Context, rules Rules, l Login) (Standing, erro
 	if err != nil {
 		return Standing{}, err
 	}
-	judged := rules.judge(l, path)
-	return Standing{Path: word(path), Place: now.place(), Problem: judged.problem, Refused: judged.refused != ""}, nil
+	return rules.standing(l, path, now.place()), nil
+}
+
+// Serves answers what Stored answers, to a listener that is about to serve l's session on Legacy, and
+// keeps a stored Legacy from lapsing: it renews the day of its last use alone. A session without a path
+// gets Legacy where Admit would store Legacy for l. Where Admit would store another path or refuse l,
+// nothing is stored, and the answer is StoredNone with TryAgain.
+func (s Store) Serves(ctx context.Context, rules Rules, l Login) (Standing, error) {
+	if rules.Offer == Restoring {
+		return s.Stored(ctx, rules, l)
+	}
+	for {
+		now, err := s.rowAndNewestChange(ctx, l.Session)
+		if err != nil {
+			return Standing{}, err
+		}
+		path, err := now.path()
+		if err != nil {
+			return Standing{}, err
+		}
+		kept := true
+		switch {
+		case path == "" && (l.firstPath() != Legacy || rules.judge(l, "").refused != ""):
+			return Standing{Path: StoredNone, Place: now.place(), Problem: TryAgain}, nil
+		case path == "":
+			path = Legacy
+			kept, err = s.storeFirst(ctx, l, path, newLink(), l.programs())
+		case path == Legacy:
+			kept, err = s.note(ctx, l.Session, now.row, "", nil, false, true)
+		}
+		if err != nil {
+			return Standing{}, err
+		}
+		if kept {
+			return rules.standing(l, path, now.place()), nil
+		}
+	}
 }
 
 // Tell answers the path that a token names. It stores what the request says of its program and its
@@ -366,10 +401,7 @@ func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Ref
 			kept, err = s.note(ctx, l.Session, stored, l.Holder, programs, l.Actor, true)
 		} else {
 			if path == "" {
-				path, link = l.Told.Path, newLink()
-				if path == "" {
-					path = Legacy
-				}
+				path, link = l.firstPath(), newLink()
 			}
 			kept, err = s.storeFirst(ctx, l, path, link, programs)
 		}
