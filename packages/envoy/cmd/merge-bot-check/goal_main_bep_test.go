@@ -48,7 +48,7 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 				}
 				stagingJobs = string(data)
 			}
-			fixture := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", stagingJobs, oneJobFixtureArtifacts, [2]string{"bep.json", oneJobFailedTestBEP})
+			fixture := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", stagingJobs, oneJobFixtureArtifacts, [2]string{"bep.json", strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, oneJobFixtureSHA, 1)})
 			defer fixture.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
@@ -69,7 +69,7 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 					z := zip.NewWriter(w)
 					entry, err := z.Create("bep.json")
 					if err == nil {
-						_, err = fmt.Fprint(entry, oneJobFailedTestBEP)
+						_, err = fmt.Fprint(entry, strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, "ff734861425cd01a5673e5badcfdd6481a6635d8", 1))
 					}
 					if err != nil {
 						t.Error(err)
@@ -84,7 +84,7 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 			defer server.Close()
 			const repo = "cybermonklabs/legion"
 			c := &apiClient{http: server.Client(), github: server.URL}
-			e, err := c.evidence(t.Context(), repo, 50944622511)
+			e, err := c.evidence(t.Context(), repo, 50944622511, stagingRead{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,5 +107,90 @@ func TestGoalReadsMainPushBEPAsContextForRedCI(t *testing.T) {
 				t.Fatalf("reported %q, want %q in it", summary, tc.unread)
 			}
 		})
+	}
+}
+
+func TestGoalReadsBothBazelCommands(t *testing.T) {
+	const repo = "cybermonklabs/legion"
+	const build = `{"id":{"started":{}},"started":{"command":"build"}}
+{"id":{"targetCompleted":{"label":"//:required"}},"completed":{"failureDetail":{"message":"compile failed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":7}}}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}`
+	for _, tc := range []struct{ path, name string }{{ciWorkflowPath, "bazel-bep"}, {mainCacheWorkflowPath, "bazel-bep-rest"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			artifacts := strings.Replace(oneJobFixtureArtifacts, "bazel-bep", tc.name, 1)
+			archive := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, artifacts,
+				[2]string{"bep.json", strings.Replace(oneJobFailedTestBEP, oneJobFailureHead, oneJobFixtureSHA, 1)},
+				[2]string{"build.json", build})
+			defer archive.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/"+repo+"/actions/runs/"+oneJobFixtureRun {
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"push","head_sha":%q}`, oneJobFixtureRun, oneJobFixtureSHA)
+					return
+				}
+				archive.Config.Handler.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			run := workflowRun{ID: 50944622511, Attempt: 1, Event: "push", Path: tc.path, HeadSHA: oneJobFixtureSHA}
+			file, err := c.goalBazelEvidence(t.Context(), repo, run, tc.name, stagingRead{})
+			if err != nil || file == nil || file.Infrastructure == "" || len(file.Targets) != 2 || file.Targets[0].Label != "//:required" || file.Targets[1].Status != "FAILED" {
+				t.Fatalf("push with two failed commands: %+v, %v", file, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name, parent string
+	}{
+		{"merge parents match without an attempt checkout", oneJobFixtureSHA},
+		{"foreign second parent", strings.Repeat("f", 40)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const merge = oneJobFailureHead
+			const base = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+			event := fmt.Sprintf(`{"kind":"pull-request","pull_request":15114,"base_ref":"main","base":%q,"head_sha":%q}`, base, merge)
+			test := strings.Replace(oneJobFailedTestBEP, `"command":"test"`, `"command":"test","startTimeMillis":"1000"`, 1)
+			lastBuild := strings.Replace(build, `"command":"build"`, `"command":"build","startTimeMillis":"2000"`, 1)
+			lastBuild = fmt.Sprintf(`{"buildMetadata":{"metadata":{"COMMIT_SHA":%q}}}`+"\n%s", merge, lastBuild)
+			archive := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, oneJobFixtureArtifacts,
+				[2]string{"bep.json", test}, [2]string{"build.json", lastBuild}, [2]string{"event.json", event})
+			defer archive.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/" + oneJobFixtureRun:
+					_, _ = fmt.Fprintf(w, `{"id":%s,"run_attempt":1,"event":"pull_request","head_sha":%q,"pull_requests":[{"number":15114}]}`, oneJobFixtureRun, oneJobFixtureSHA)
+				case "/repos/" + repo + "/pulls/15114":
+					_, _ = fmt.Fprint(w, `{"number":15114,"base":{"ref":"main"}}`)
+				case "/repos/" + repo + "/git/commits/" + merge:
+					_, _ = fmt.Fprintf(w, `{"sha":%q,"parents":[{"sha":%q},{"sha":%q}]}`, merge, base, tc.parent)
+				default:
+					archive.Config.Handler.ServeHTTP(w, r)
+				}
+			}))
+			defer server.Close()
+			c := &apiClient{http: server.Client(), github: server.URL}
+			run := workflowRun{ID: 50944622511, Attempt: 1, Event: "pull_request", Path: ciWorkflowPath, HeadSHA: oneJobFixtureSHA}
+			file, err := c.goalBazelEvidence(t.Context(), repo, run, "bazel-bep", stagingRead{})
+			if tc.parent != oneJobFixtureSHA {
+				if err == nil || file != nil || !strings.Contains(err.Error(), "merge parents disagree") {
+					t.Fatalf("read a foreign checkout: %+v, %v", file, err)
+				}
+				return
+			}
+			if err != nil || file == nil || !strings.Contains(file.Infrastructure, "does not identify the tested merge") || len(file.Targets) != 2 ||
+				file.Targets[0].Label != "//tools/tagged-tests:ci_acceptance_failure" || file.Targets[1].Log != "compile failed" {
+				t.Fatalf("lost the verified failures in command order: %+v, %v", file, err)
+			}
+		})
+	}
+}
+
+func TestGoalStageRecordRequiresItsOwnHead(t *testing.T) {
+	server := oneJobEvidenceServer(t, oneJobFixtureRun, oneJobFixtureSHA, "17502006780", oneJobFixtureJobs, oneJobFixtureArtifacts)
+	defer server.Close()
+	c := &apiClient{http: server.Client(), github: server.URL}
+	stage := stagingRead{ID: "00000000-0000-7000-8000-000000000001", BaseSHA: strings.Repeat("a", 40)}
+	evidence, err := c.evidence(t.Context(), "cybermonklabs/legion", 50944622511, stage)
+	if err == nil || !strings.Contains(err.Error(), "disagrees with staging head") || len(evidence.FailedTargets) != 0 {
+		t.Fatalf("read a pull request for a stage without a saved head: %+v, %v", evidence, err)
 	}
 }
