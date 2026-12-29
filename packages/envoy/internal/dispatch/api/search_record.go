@@ -41,6 +41,7 @@ const (
 	searchStepRound2          = "statement_round_2"
 	searchStepPage            = "statement_page"
 	searchStepHelpers         = "statement_helpers"
+	searchStepKeywordHelpers  = "bm25_helpers"
 	searchStepKeywordFallback = "keyword_fallback"
 	searchStepPostMarks       = "post_marks"
 	searchStepAsksAtCut       = "asks_at_cut"
