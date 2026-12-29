@@ -13,8 +13,14 @@ const goingConversations = "/api/v2/going-conversations"
 
 func (w commandWitness) parkProposal(t *testing.T, words string, changes ...agentwire.PlanChange) (string, agentwire.Client) {
 	t.Helper()
-	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, goingRunInput{Words: words,
-		Context: &goingContextInput{Path: "/issues/" + commandWitnessProject + "-1", Project: commandWitnessProject}}, "")
+	return w.parkProposalOf(t, goingRunInput{Words: words,
+		Context: &goingContextInput{Path: "/issues/" + commandWitnessProject + "-1", Project: commandWitnessProject}}, changes...)
+}
+
+func (w commandWitness) parkProposalOf(t *testing.T, input goingRunInput, changes ...agentwire.PlanChange) (string, agentwire.Client) {
+	t.Helper()
+	words := input.Words
+	created := dispatchRequest(t, w.alice, http.MethodPost, commandBarRuns, input, "")
 	requireCommandStatus(t, "start command run", created, http.StatusCreated)
 	id := decodeBody[struct{ ID string }](t, created).ID
 	client, request := e4Lease(t, w.server, id)
