@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 const (
@@ -212,6 +213,7 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		return 0, err
 	}
 	defer func() { _ = f.Close() }()
+	var newest time.Time
 	scanner := logScanner(f)
 	for n := 1; scanner.Scan(); n++ {
 		if !strings.Contains(scanner.Text(), `"`+accesslog.RolesMessage+`"`) {
@@ -228,9 +230,14 @@ func sharedPoolOf(logPath string, to time.Time) (connections int, err error) {
 		if err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose time %q does not read: %w", logPath, n, fields["time"], err)
 		}
-		if !to.IsZero() && at.After(to) {
+		started, err := roles.Parse(fields["roles"])
+		if err != nil {
+			return 0, fmt.Errorf("%s: line %d: a process's start whose roles do not read: %w", logPath, n, err)
+		}
+		if !started.Has(roles.API) || at.Before(newest) || (!to.IsZero() && at.After(to)) {
 			continue
 		}
+		newest = at
 		if connections, err = strconv.Atoi(fields["shared"]); err != nil {
 			return 0, fmt.Errorf("%s: line %d: a process's start whose shared pool %q does not read", logPath, n, fields["shared"])
 		}

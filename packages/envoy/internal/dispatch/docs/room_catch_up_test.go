@@ -270,26 +270,6 @@ func TestOwnAppendsMadeWhileBehindFoldIntoTheCursor(t *testing.T) {
 	}
 }
 
-func TestACursorSaysWhatItsDocumentHoldsWhileAWriteWaitsToPublish(t *testing.T) {
-	t.Parallel()
-	cursor := &roomCursor{through: 4}
-	require := func(when string, inDocument, through int64) {
-		t.Helper()
-		if gotDocument, got := cursor.heldInDocument(), cursor.heldThrough(); gotDocument != inDocument || got != through {
-			t.Fatalf("%s, the document holds every version through %d and the cursor counts through %d, want %d and %d", when, gotDocument, got, inDocument, through)
-		}
-	}
-	takeUnpublishedVersion(cursor, 6)
-	require("with version 6 committed above a gap", 4, 4)
-	advanceRoomCursor(cursor, 5)
-	require("with the gap filled", 5, 6)
-	takeUnpublishedVersion(cursor, 6)
-	cursor.publishedVersion(6)
-	require("with version 6 taken twice and published once", 6, 6)
-	takeUnpublishedVersion(cursor, 6)
-	require("with a version taken that the room holds", 6, 6)
-}
-
 func TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)

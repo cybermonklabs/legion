@@ -54,10 +54,14 @@ func (s *Service) treeBehindHeadWithin(ctx context.Context, room string, live *c
 	if err != nil {
 		return nil, err
 	}
-	if s.cursorOf(live).droppedRefusal() {
+	if s.droppedPendingEdit(live) {
 		unstored = nil
 	}
 	return s.storedWithUpdates(ctx, room, unstored)
+}
+
+func (s *Service) droppedPendingEdit(live *crdt.Doc) bool {
+	return s.cursorOf(live).droppedRefusal() || s.instanceOf(live).deliveryFailure() != nil
 }
 
 func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt.Doc) (tree *pmdoc.Node, whole bool, err error) {
@@ -89,13 +93,16 @@ func (s *Service) treeOfRoomAndRows(ctx context.Context, room string, live *crdt
 	if s.beforeRowsBehindDecode != nil {
 		s.beforeRowsBehindDecode(room)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
 	doc, err := copyWithRows(live, rows)
 	if err != nil {
 		s.log().Warn("dispatch: add the newer stored updates to a copy of a document's room; the read loads the whole document",
 			"room", room, "from", from, "head", bounds.high, "error", LoggedError(err))
 		return nil, true, nil
 	}
-	if cursor.droppedRefusal() || (from == 0 && cursor.countsBelow(bounds.low)) {
+	if s.droppedPendingEdit(live) || (from == 0 && cursor.countsBelow(bounds.low)) {
 		return nil, true, nil
 	}
 	tree, err = treeOf(doc)

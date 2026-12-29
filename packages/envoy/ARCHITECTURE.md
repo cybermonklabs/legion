@@ -181,8 +181,8 @@ The three share one module, which pins their dependency versions, and one image;
   A holder of one of its connections runs one statement or one read-only batch, waits for no lock and takes no other connection, so the pool cannot deadlock.
   A read of an open room that stands behind the head fetches the newer stored updates on that pool, gives the connection back and only then decodes them, because the decoding is the slow part and would keep other reads' checks waiting.
   As many such reads as the pool has connections hold rows and decode at one time, which bounds the memory they take; a read that needs the whole document gives up its place before it loads, since that load can wait for the rooms' pool.
-  The rows go onto a copy of the room, so the read leaves the room to its catch-up and sends no peer anything, and the copy is judged after it is made, because a room can take a version or drop a refused edit until then.
-  A read that loads the whole document instead adds the room's edits that are not stored yet, but none of them once the room has dropped a refused edit: a refusal is marked before the refused edit leaves that list, so the mark is read after the list.
+  The rows go onto a copy of the room, so the read leaves the room to its catch-up and sends no peer anything, and the copy is judged after it is made, because a room can take a version or drop an edit until then: one that the store refused, or one whose commit failed, which stays in the failed room until its eviction.
+  A read that loads the whole document instead adds the room's edits that are not stored yet, but none of them once the room has dropped one: a refusal or a failure is marked before another reader can see the list without the edit, so the mark is read after the list.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 

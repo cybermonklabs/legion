@@ -56,8 +56,6 @@ const (
 // same words.
 const Message = "dispatch: request"
 
-// RolesMessage is the message of the line a server process writes as it starts, which names its
-// roles and the size of each of its pools.
 const RolesMessage = "dispatch: roles"
 
 var stderrLogger = slog.New(logging.NewCloudHandler(os.Stderr))
