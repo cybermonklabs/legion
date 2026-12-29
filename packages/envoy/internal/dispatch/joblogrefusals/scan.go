@@ -805,8 +805,12 @@ func (s *scanner) records() []Record {
 		seen[key] = append(seen[key], i)
 	}
 	// A refusal a script prints twice in its step: two prints of no form and no request ID, on lines
-	// one after the other, that differ and name the same GitHub URL and refusal status. Two lines
-	// alike, or apart, may be two refusals (a loop that asks again): they stay two.
+	// one after the other, that differ, name the same GitHub URL and refusal status, and whose own
+	// evidence decides one class (sameClass). Two lines alike, or apart, may be two refusals (a loop
+	// that asks again): they stay two. Two lines of two classes are two answers of one URL, never a
+	// reprint: a read GitHub refused for a permission and the fallback read of another credential it
+	// refused for a limit print one status, and joining them decided both by the permission rule and
+	// gave no record at all (POLL's red team on 7c40dc78, section 4 item 1).
 	atLine := map[int]int{}
 	for i, p := range s.prints {
 		if p.mark == nil && p.form == formNone && p.request == "" {
@@ -818,7 +822,7 @@ func (s *scanner) records() []Record {
 		if !ok || q.mark != nil || q.form != formNone || q.request != "" {
 			continue
 		}
-		if p := s.prints[j]; p.step == q.step && p.text != q.text && reprints(p, q) {
+		if p := s.prints[j]; p.step == q.step && p.text != q.text && reprints(p, q) && sameClass(p, q) {
 			union(j, i, byEcho)
 		}
 	}
@@ -855,6 +859,19 @@ func reprints(p, q *print) bool {
 	status := p.atoms & (status403 | status429)
 	at := gitHubURL(p.text)
 	return status != 0 && status == q.atoms&(status403|status429) && at != "" && at == gitHubURL(q.text)
+}
+
+// sameClass answers whether two prints' own evidence decides one class: decide(), the rule a
+// group's record is decided by (decideGroup), over each print alone, "" where it decides no
+// refusal. A join by adjacency is of one answer printed twice, which no rule tells apart from two
+// answers by their words; two prints that decide two classes are two answers, and each is decided
+// on its own. It is no rule of the joins that name an answer (one request ID, a mark and its own
+// print, one message in two forms): those hold the prints of one answer, whose evidence is read
+// whole, and a status line, a header and a body of one answer each decide a class of their own.
+func sameClass(p, q *print) bool {
+	first, _ := decide(p.atoms)
+	second, _ := decide(q.atoms)
+	return first == second
 }
 
 // gitHubURL answers the first URL on GitHub's hosts a text names, less the punctuation after it, or
