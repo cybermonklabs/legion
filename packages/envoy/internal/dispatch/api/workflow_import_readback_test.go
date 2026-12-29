@@ -194,6 +194,7 @@ func TestAnImportIsReadBackByTheDaemonThatSentItAfterTheIssueMoved(t *testing.T)
 			project := f.project(t)
 			setDefaultRepository(t, f.handler, project, preparedFixtureRepo)
 			present := outageByItsDaemon(t, f.routeTour, project, nil).As
+			seedExec(t, f.database, "let the issue keep its key", `alter table issues disable trigger issues_key_has_project_prefix`)
 			seedExec(t, f.database, "move the issue", `update issues set project_key = $2 where key = $1`, f.issue.Key, project)
 			if got, read := f.readAddresses(t, present, earlier); got != (importedAddresses{}) {
 				t.Errorf("the daemon of the issue's present project got what another daemon sent: %+v\n%s", got, read.Body)
