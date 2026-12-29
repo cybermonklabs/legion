@@ -74,6 +74,7 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   paths: false,
   reasoning: true,
   settings: false,
+  subagent: false,
   "tool-call": true,
   "tool-result": true,
   "turn-ended": false,

@@ -1,4 +1,5 @@
 import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
@@ -9,6 +10,7 @@ import {
   type CodexAttachmentNote,
   type CodexTranscriptEvent,
 } from "./codex-transcript"
+import { CodexWork } from "./codex-work"
 
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
@@ -176,6 +178,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    answered: (forSession) => publisher.publishWork(agentStreamFramesSubject(forSession)),
     history: async (request, forSession) => {
       const page = await publisher.history(forSession, request.before)
       return page === undefined ? undefined : JSON.stringify(page)
@@ -184,6 +187,13 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+  })
+  const work = new CodexWork({
+    publish: (plan, subagents) => {
+      publisher.setPlan(framesSubject(), plan)
+      publisher.setSubagents(framesSubject(), subagents)
+    },
+    startedAt: now(),
   })
   let rollout: CodexRollout | undefined
   let allocated = 0
@@ -246,6 +256,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
   control.start()
   publishSettings()
+  work.publish()
 
   const apply = ({ event, read }: Taken): void => {
     switch (event.kind) {
@@ -351,6 +362,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event, read) {
       if (control.stopped) return
+      try {
+        work.event(event)
+      } catch (error) {
+        warn(`the live view could not read a work event — ${messageFor(error)}`)
+      }
+      if (event.kind === "subagent") return
       const taken: Taken = { event, read }
       if (opening !== undefined) {
         if (event.kind === "event" || event.kind === "attachment-notes") {
@@ -372,6 +389,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (control.stopped) return
       forget()
       publisher.resetConversation()
+      work.reset()
       rollout = next
       publisher.attachHistory(session, next)
     },
@@ -381,12 +399,14 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       publisher.reset()
       forget()
       publishSettings()
+      work.reset()
       control.moved()
     },
     useConnection(next) {
       control.useConnection(next)
     },
     stop() {
+      if (!control.stopped) work.stop(now())
       control.stop()
     },
   }
