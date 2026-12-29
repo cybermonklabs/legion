@@ -45,17 +45,18 @@ func (s MeaningPrewarmScope) String() string {
 	return "graphs"
 }
 
-// MeaningVectorPrewarm is what the prewarm reads (Scope) and how many sessions read it at once,
-// each on a connection of its own (DISPATCH_MEANING_PREWARM_SESSIONS).
+// MeaningVectorPrewarm is what the prewarm reads (Scope) and how many sessions of each worker
+// process read it at once, each on a connection of its own (DISPATCH_MEANING_PREWARM_SESSIONS).
 type MeaningVectorPrewarm struct {
 	Scope    MeaningPrewarmScope
 	Sessions int
 }
 
-// DefaultMeaningVectorPrewarm is the prewarm of a deployment that sets neither setting. One
-// session is the largest count whose reads stay within a quarter of production's disk's read IOPS
-// and a quarter of its read throughput: on the 864 GB PD-SSD a session reads about 92 MB/s, and a
-// quarter of the disk's throughput is about 172 MB/s.
+// DefaultMeaningVectorPrewarm is the prewarm of a deployment that sets neither setting: one session
+// in each worker process. The sessions of all worker processes together should read within a
+// quarter of the disk's read IOPS and a quarter of its read throughput. On an 864 GB PD-SSD a
+// session reads about 92 MB/s and a quarter of the throughput is about 172 MB/s, so one worker
+// process stays within it and two do not.
 var DefaultMeaningVectorPrewarm = MeaningVectorPrewarm{Scope: MeaningPrewarmGraphs, Sessions: 1}
 
 // MeaningVectorResidency prewarms the graphs of meaning_vectors' partitions into the database's

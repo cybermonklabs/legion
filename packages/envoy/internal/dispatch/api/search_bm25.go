@@ -693,6 +693,9 @@ func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM
 	}
 	must := searchParam(p.must)
 	meets := searchBM25Matches(p) + ` and (` + must + ` = '' or s.search @@ ` + must + `::tsquery)`
+	// Only the statement with the vector arms adds every hit that the count leaves out, one whose
+	// edit search_items does not hold yet among them. The same condition in the statement without
+	// them made a search by keywords 27 to 56 percent slower.
 	if p.vectors != 0 {
 		meets = searchBM25Counted(projects, kinds, p)
 	}

@@ -328,7 +328,8 @@
 // envoy_dispatch_meaning_prewarm_read_seconds_total{session, scope} and
 // envoy_dispatch_meaning_prewarm_passes_total{session, scope} count each prewarm session's
 // sequential and row-read bytes, backend I/O time and passes. session is the zero-based ordinal its
-// pass line names; a missing backend reading adds no time.
+// pass line names. Where the server has no reading of a backend's I/O, as before PostgreSQL 18, a
+// pass adds neither time nor row-read bytes (read is probe), though it reads the rows.
 //
 // envoy_dispatch_priorities_request_duration_seconds{api, form, code} is a histogram of the
 // server's time for each priorities read, from the route taking the request to the end of its
