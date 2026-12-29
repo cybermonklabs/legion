@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -502,17 +503,14 @@ func sessionContentFunctionBody() string {
 		open, held, accessrule.PersonSeesProjectSQLIn("public.", "tied.login", "tied_person.member_kind", "hidden"), ownOnly, coversItsPerson)
 }
 
-// roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
-// key a Legion role's name, legion-<token>-…, gives, its token of lower-case letters and digits
-// upper-cased when that is a project key, and null for every other name. translate upper-cases the
-// token the same in every locale, as strings.ToUpper does the ASCII a token holds.
-func roleProjectSQL(roleExpr string) string {
-	return `translate(substring((` + roleExpr + `) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
+func roleProjectsSQL(roleExpr string) string {
+	keys := store.RoleProjectKeysSQL("claim.role")
+	return `(select array[` + strings.Join(keys[:], ", ") + `] from (select (` + roleExpr + `) as role) claim)`
 }
 
-// RoleProjectClause passes the project key keyExpr gives - the project a Legion role's name works
-// for (contracts.RoleProject; roleProjectSQL reads it off a role's name) - unless it is a private
-// project the viewer does not see (ProjectClause). A null key, a key no project holds and a public
+// RoleProjectClause passes the project key keyExpr gives - one that a role's name gives
+// (roleProjectsSQL reads them off the name) - unless it is a private project the viewer does not
+// see (ProjectClause). A null key, a key no project holds and a public
 // project's key pass, and a deployment that holds no private project reads no project: the
 // viewer's "private" flag is false there, so the clause is true before it reads a row (R9).
 //
@@ -529,9 +527,9 @@ func RoleProjectClause(keyExpr, viewerParam string) string {
 		keyExpr, ViewerFlag(viewerParam, "private"), ProjectClause("hidden.key", viewerParam)))
 }
 
-// RoleClause passes a role, by name, to no viewer but the server's when it works for a private
-// project the viewer does not see (RoleProjectClause over contracts.RoleProject: legion-<token>-…),
-// whether or not a session holds it. Any other role it passes to a viewer when a session that holds
+// RoleClause passes a role, by name, to no viewer but the server's when the name gives a private
+// project the viewer does not see (RoleProjectClause over each of roleProjectsSQL), whether or not a
+// session holds it. Any other role it passes to a viewer when a session that holds
 // it now (its held_by tuple not retracted since) passes SessionClause for that viewer, and to an
 // open viewer as well when no session that holds it now fails SessionClause, a role nobody holds
 // included. So a role held only by sessions of a private project the viewer does not see reaches no
@@ -559,7 +557,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 		or (%[6]s
 			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s)))`,
 		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), ViewerFlag(viewerParam, "private"),
-		holder("not "+session), holder(session), RoleProjectClause(roleProjectSQL(roleExpr), viewerParam)))
+		holder("not "+session), holder(session), `(not (`+ViewerFlag(viewerParam, "private")+` and exists (
+				select from unnest(`+roleProjectsSQL(roleExpr)+`) named(key)
+				where not `+RoleProjectClause("named.key", viewerParam)+` offset 0)))`))
 }
 
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
