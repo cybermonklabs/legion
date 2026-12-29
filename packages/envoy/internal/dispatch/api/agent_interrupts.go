@@ -179,7 +179,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			args, _, err := requestKeyRecoveryArgs(ctx, interruptRecovery{
-				SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids, PressedAt: pressedAt,
+				SessionID: sessionID, TurnID: input.TurnID, Withdrawn: answer.Withdrawn, PressedAt: pressedAt,
 			})
 			if err == nil {
 				var tag pgconn.CommandTag
