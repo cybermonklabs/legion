@@ -66,6 +66,7 @@ describe("the choice a record opens under", () => {
   test.each([
     ["rests on a document's text", { anchor: { quote: "The mirror's clock" } }, {}],
     ["quotes a post in a reply", {}, { reply_block: { quote: "its own clock" } }],
+    ["quotes a deleted post in a reply", {}, { reply_block: { quote_withheld: true } }],
   ])("a thread between agents that %s opens under All, each of its records", (_, root, reply) => {
     const row = AGENTS_PAGE.threads?.[0];
     const [answer, ...later] = row?.replies ?? [];

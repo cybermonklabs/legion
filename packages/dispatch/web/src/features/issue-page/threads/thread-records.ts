@@ -47,7 +47,7 @@ interface Post {
   readonly id: string;
   readonly author: Actor;
   readonly created_at: string;
-  readonly reply_block: { readonly quote?: string } | null;
+  readonly reply_block: { readonly quote?: string; readonly quote_withheld?: boolean } | null;
 }
 
 interface Part<P extends Post> {
@@ -96,6 +96,13 @@ function partsOf<P extends Post>(
     }
   }
   return parts;
+}
+
+function onTextIn(parts: readonly Part<Post>[]): boolean {
+  return parts.some(
+    ({ onText, posts }) =>
+      onText || posts.some((post) => post.reply_block?.quote_withheld === true)
+  );
 }
 
 function postWrite(post: Post): RecordWrite {
@@ -193,7 +200,7 @@ function askRecords(
     entry: (id) => (id === ask.id ? askNode : commentNode(id)),
     lastActivity,
     thread: ask.id,
-    threadOnText: parts.some((part) => part.onText),
+    threadOnText: onTextIn(parts),
     threadWriters: people([
       ask.author,
       ...comments.map((comment) => comment.author),
@@ -241,7 +248,7 @@ function commentRecords(
     entry: drawnEntry(history),
     lastActivity,
     thread: head.id,
-    threadOnText: parts.some((part) => part.onText),
+    threadOnText: onTextIn(parts),
     threadWriters: people([head, ...replies].map((comment) => comment.author)),
     waitsOn: undefined,
     whole: parts.length === 1,

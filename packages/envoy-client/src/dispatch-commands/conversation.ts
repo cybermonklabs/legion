@@ -14,6 +14,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
   writeMayBeStored,
+  writeOutcomeUnknown,
 } from "../dispatch-http";
 import {
   dispatchChildRef,
@@ -625,10 +626,15 @@ async function definitionAnswerCommand(
       if (dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN") {
         throw refusalWithCode(error, `this call runs as session ${hostSession}`);
       }
-      const again =
-        "no read shows whether the definition holds this answer, so run the same command with the same text again: a definition keeps one answer, and Dispatch gives a repeat the answer it kept";
+      const repeat =
+        "run the same command with the same text again: a definition keeps one answer, and Dispatch gives a repeat the answer it kept";
+      if (error instanceof DispatchWriteLandedError) {
+        error.message = `${error.outcome}: no read shows the answer that a definition keeps, so ${repeat}.`;
+        throw error;
+      }
+      const again = `no read shows whether the definition holds this answer, so ${repeat}`;
       if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, again);
-      throw writeMayBeStored(error) ? withAccount(error, again) : error;
+      throw writeOutcomeUnknown(error) ? withAccount(error, again) : error;
     });
   const posted = sameButForLineEnds(kept.body, body);
   return {

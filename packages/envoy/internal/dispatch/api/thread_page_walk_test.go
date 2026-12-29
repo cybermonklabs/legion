@@ -256,9 +256,9 @@ func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T
 	anchored := create("On the spec", "", map[string]any{"anchor": map[string]any{"artifact": "spec", "quote": "selected words"}}, 4)
 	quoted := create("An agent's quoted words", "", nil, 5)
 	replier := model.Actor{Kind: "session", ID: "agent-replier"}
-	create("On the words", "", withQuote(map[string]any{"reply_to": quoted, "actor": replier}, "reply_to_block", "b1", "quoted words", 0), 6)
+	onWords := create("On the words", "", withQuote(map[string]any{"reply_to": quoted, "actor": replier}, "reply_to_block", "b1", "quoted words", 0), 6)
 	block := create("An agent's whole block", "", nil, 7)
-	create("On the block alone", "", map[string]any{"reply_to": block, "reply_to_block": "b1", "actor": replier}, 8)
+	onBlock := create("On the block alone", "", map[string]any{"reply_to": block, "reply_to_block": "b1", "actor": replier}, 8)
 	create("An unanchored agent root", "", nil, 9)
 	token := mintPersonalToken(t, h, "alice", "Thread page fixture", nil)
 	owned := agentRequest(t, h, http.MethodPost, target, map[string]any{
@@ -271,6 +271,9 @@ func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
 	deleteThreadComment(t, h, quoted, "")
 	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
+	deleteThreadComment(t, h, block, "")
+	requireQuoted(t, "the thread that person=in holds, read by its id", getRaw(t, h, "/api/v1/comments/"+quoted), onWords, withheld)
+	requireQuoted(t, "the thread that person=in leaves out, read by its id", getRaw(t, h, "/api/v1/comments/"+block), onBlock, unquoted)
 }
 
 func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {

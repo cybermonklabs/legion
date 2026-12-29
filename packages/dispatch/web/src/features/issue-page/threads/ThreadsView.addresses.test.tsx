@@ -9,6 +9,7 @@ import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
+import type { CommentWithTrees } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, DASHBOARD_WORDS, THREADS_WORDS } from "../page-words";
 import ask404Body from "./fixtures/ask-404.json";
@@ -230,6 +231,40 @@ describe("lookups in the view: record and line (R12, R15)", () => {
       expect(sent, "a lookup was sent other than once").toEqual({ asks: 1, comments: 1 });
     } finally {
       asks.resolve();
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("a thread between agents that no page of All holds and whose quoted post was deleted opens under All", async () => {
+    const window = stubWindow(1440);
+    answerThreads();
+    answerLookups();
+    const thread = movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads?.[0];
+    const [answer, ...later] = thread?.replies ?? [];
+    if (thread === undefined || answer === undefined) throw new Error("The page holds no answer.");
+    const quoting: CommentWithTrees = {
+      ...answer,
+      reply_block: {
+        block_id: "b1",
+        deleted_at: answer.created_at,
+        node: `comment/${AGENTS}#b1`,
+        quote_withheld: true,
+        removed: true,
+        text: "",
+      },
+    };
+    answerRequests(
+      http.get("/api/v1/comments/:id", () =>
+        Response.json({ comment: thread.comment, replies: [quoting, ...later] })
+      )
+    );
+    const drawn = drawThreads(threadsAt(AGENTS));
+    try {
+      await waitFor(() => expect(record()).toHaveAttribute("data-thread-record", AGENTS));
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(choice(THREADS_WORDS.choices.all)).toHaveAttribute("aria-pressed", "true");
+    } finally {
       drawn.done();
       window.restore();
     }
