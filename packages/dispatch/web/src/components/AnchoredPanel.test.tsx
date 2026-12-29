@@ -11,6 +11,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap, useKeymapScope } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
 import { AnchoredPanel, type PanelDismissal } from "./AnchoredPanel";
+import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
 import { PanelPopover } from "./PanelPopover";
 import { PanelTrigger } from "./PanelTrigger";
@@ -1063,6 +1064,76 @@ test("under a panel of the design package too the page scrolls the least that gi
     [10, 0],
     [0, 0],
   ]);
+});
+
+// If this test fails because it is brittle, delete it.
+test("in a low window, a panel opened from inside an open panel leaves the page where it was", async () => {
+  const user = userEvent.setup();
+  const pages: Record<string, number> = {};
+  for (const outer of PANEL_KINDS) {
+    for (const inner of PANEL_KINDS) {
+      const view = render(
+        <PanelKind.Provider value={outer}>
+          <OpenPanel label="Filter">
+            <PanelKind.Provider value={inner}>
+              <FlooredPanel parts={false} />
+            </PanelKind.Provider>
+          </OpenPanel>
+        </PanelKind.Provider>
+      );
+      try {
+        await user.click(screen.getByRole("button", { name: "Filter" }));
+        const trigger = screen.getByRole("button", { name: "Labels" });
+        const laid = layOutWindow(
+          trigger,
+          { height: 120, pageAt: 100, pageEnd: 400, top: 38 },
+          false
+        );
+        try {
+          await user.click(trigger);
+          expect(screen.getByRole("dialog", { name: "Labels" })).toBeInTheDocument();
+          pages[`${inner}, in one ${outer}`] = laid.page();
+        } finally {
+          laid.restore();
+        }
+      } finally {
+        view.unmount();
+      }
+    }
+  }
+  expect(pages).toEqual({
+    "drawn by hand, in one drawn by hand": 100,
+    "drawn by hand, in one of the design package": 100,
+    "of the design package, in one drawn by hand": 100,
+    "of the design package, in one of the design package": 100,
+  });
+});
+
+function Ring() {
+  const [open, setOpen] = useState(false);
+  return (
+    <ContextRing
+      onOpenChange={setOpen}
+      open={open}
+      usage={{ contextWindow: 200_000, tokens: 68_000 }}
+    />
+  );
+}
+
+// If this test fails because it is brittle, delete it.
+test("in a low window, the context ring's panel leaves the page where it was", async () => {
+  const user = userEvent.setup();
+  const view = render(<Ring />);
+  const trigger = screen.getByRole("button");
+  const laid = layOutWindow(trigger, { height: 60, pageAt: 100, pageEnd: 400, top: 8 }, false);
+  try {
+    await user.click(trigger);
+    expect(screen.getByRole("dialog", { name: "Context window" })).toBeInTheDocument();
+    expect(laid.page()).toBe(100);
+  } finally {
+    laid.restore();
+    view.unmount();
+  }
 });
 
 function SplitFocusPanel({ separate }: { separate: boolean }) {

@@ -78,6 +78,28 @@ test("a popover that stays in the window is there whole while a box scrolls its 
   await expect(popup.locator(":focus")).toHaveCount(1);
 });
 
+test("the focus in a popover that stays in the window scrolls no page under it, where the page keeps its foot clear", async ({
+  page,
+}) => {
+  await load(page);
+  await page.addStyleTag({ content: "html { scroll-padding-bottom: 80px }" });
+  await open(page, "Anchored");
+  const first = button(page, "First");
+  const bottom = await first.evaluate((node) => node.getBoundingClientRect().bottom);
+  await page.setViewportSize({ height: Math.ceil(bottom) + 24, width: 1440 });
+  await button(page, "Anchored").evaluate((node) => node.focus({ preventScroll: true }));
+  const place = () =>
+    page.evaluate(() => {
+      const { scrollHeight } = document.documentElement;
+      return { left: scrollHeight - window.innerHeight - window.scrollY, y: window.scrollY };
+    });
+  const before = await place();
+  expect(before.left, "UNKNOWN: the page has no room to scroll").toBeGreaterThan(80);
+  await first.focus();
+  await expect(first).toBeFocused();
+  expect(await place()).toEqual(before);
+});
+
 test("Tab goes from the button of an open popover that has no trigger to the control after it, and closes the popover", async ({
   page,
 }) => {
