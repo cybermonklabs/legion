@@ -8,7 +8,7 @@ import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
 import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { ReviewsDialog } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -129,8 +129,8 @@ export function AskMoreMenu({
       {/* biome-ignore lint/plugin/native-control: the head's own More menu, walked by main's walkMenuItems; the design Menu is a Base UI popup with its own focus and layer, so it cannot hold these rows unchanged */}
       <span
         aria-label={name}
-        // biome-ignore lint/plugin/literal-style: main's page menu, which the card drew until #16649 made pageMenu an override of the design Menu: it hangs from the trigger and never stands in the head's flow, so no control moves when it opens; z-30 keeps it over the head's notes (z-20) and under main's dialogs (DeclineControl, ComposeDialog, ShortcutHelp at z-40 and z-50), and its 10 px corner and 6 px padding are main's page menu
-        className={`absolute top-full right-0 z-30 mt-1 flex min-w-[260px] flex-col gap-1 rounded-[10px] border p-1.5 text-sm shadow-[0_12px_30px_var(--color-menu-shadow)] ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+        // biome-ignore lint/plugin/literal-style: pageMenu now only dresses the shared popover (#16649), so this plain menu hangs itself from the trigger and keeps main's page-menu layer (z-30), under main's dialogs at z-40 and z-50 as its sibling notes do
+        className={`${pageMenu} absolute top-full right-0 z-30 mt-1 flex flex-col gap-1 border text-sm ${pagePaperBg} ${pageInkText}`}
         data-anchored-panel=""
         data-ask-more-menu=""
         hidden={!open}
