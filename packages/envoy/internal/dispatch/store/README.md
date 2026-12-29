@@ -211,6 +211,23 @@ For a performance index on which no constraint depends, rolling back its release
 A unique build can fail with SQLSTATE `23505` and leave an INVALID index; remove the duplicate keys before retrying, or each build can fail again.
 Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 
+**A trigger function that keeps something for everybody runs as its owner.**
+With the rights of the writer it misses each row that a row policy hides from the writer, and no error says so.
+Such a function is `security definer`, has its `search_path` set to `pg_catalog, public, pg_temp`, and `PUBLIC` may not execute it.
+Add its name to `ownerRunFunctions` in `owner_run_functions_test.go`.
+Where a migration replaces such a function, write `security definer` and the `search_path` again, because `create or replace function` takes both back.
+
+**A migration that makes a trigger function should revoke `EXECUTE` on it from `PUBLIC`; one that runs as its owner must.**
+`create function` grants it, and a role that may execute the function can bind it to a table of its own.
+A trigger bound to a function that runs with the writer's rights stays when a later migration turns that function over to its owner.
+A trigger fires for a writer that may not execute its function.
+Before a migration turns an existing trigger function over to its owner, it refuses to run if a trigger on another owner's table, a temporary one included, runs a function of `public`, as [`20261229060000`](migrations/20261229060000_check_scope_trigger_owners.up.sql) does.
+Through such a trigger, the table's owner could run code with the rights of the function's owner.
+The catalog check cannot see a trigger made by a transaction that has not committed.
+That migration names the trigger functions of Dispatch's own migrations that `PUBLIC` could execute in the schema immediately before it.
+Its down file grants execution to the same list.
+The list does not cover a trigger function added afterward, including one from a migration that merges later with a lower version.
+
 ## Rolling releases
 
 **A migration must leave the release before it able to read and write the schema.**
