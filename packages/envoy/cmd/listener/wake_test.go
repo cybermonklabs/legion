@@ -652,7 +652,7 @@ func TestTheListenerRouteRefusesAPrivateWakeThatTheStreamRetains(t *testing.T) {
 	}
 	log := logging.NewWithWriter("test", &lockedBuffer{})
 	const key = "private-wake-proof"
-	item, ok := wakeReportEnvelope(log, wakeReport{Kind: wakeKindAgent, Session: "test-session", At: contracts.NowMillis()}, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(log, wakeReport{Kind: wakeKindAgent, Session: "test-session", At: contracts.NowMillis()}, id.Keyed(key), key)
 	if !ok {
 		t.Fatal("build test wake")
 	}
@@ -697,7 +697,7 @@ func TestTheListenerDurableDoesNotReceivePrivateProjectWakes(t *testing.T) {
 	logger := logging.NewWithWriter("test", &lockedBuffer{})
 	for i, subject := range []string{private, bus.LegionWakeTopic} {
 		key := fmt.Sprintf("filter-proof-%d", i)
-		item, ok := wakeReportEnvelope(logger, wakeReport{Kind: wakeKindAgent, Session: "ses_filter_proof", At: contracts.NowMillis()}, keyedEventID(key), key)
+		item, ok := wakeReportEnvelope(logger, wakeReport{Kind: wakeKindAgent, Session: "ses_filter_proof", At: contracts.NowMillis()}, id.Keyed(key), key)
 		if !ok {
 			t.Fatal("could not build a wake report")
 		}
