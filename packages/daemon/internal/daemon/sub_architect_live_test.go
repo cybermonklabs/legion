@@ -264,9 +264,9 @@ func (r *subArchitectLive) blockerStep() {
 	r.publishBlockerWake(e, closeID)
 	r.note("drove a person's close of %s: an issue.closed envelope", b)
 	r.startsWithItsArchitect(e)
-	if slices.Contains(r.state().Admission.Waiting, e) {
-		t.Fatalf("the daemon still lists %s as waiting after admitting it", e)
-	}
+	testwait.Eventually(t, "the daemon to list "+e+" as holding a slot", func() bool {
+		return slices.Contains(r.state().Admission.Active, e)
+	})
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
 		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
 	})
@@ -392,6 +392,9 @@ func (r *subArchitectLive) rerunStep() {
 	d := r.todoChild
 	architect := r.token(d, claim.RoleArchitect)
 	before := r.d.claim(architect)
+	if before.Locator == nil {
+		t.Fatalf("%s has no process before the backlog", architect)
+	}
 	started := r.issue(d)
 	mark := len(r.rt.Calls())
 	r.sessionWrite(r.root, d, "backlog")
@@ -407,16 +410,23 @@ func (r *subArchitectLive) rerunStep() {
 	if ended.Session != before.Session || ended.SessionFile != before.SessionFile {
 		t.Fatalf("%s after the backlog = %+v, want its session %s kept", architect, ended, before.Session)
 	}
-	stops := 0
+	stops, releases := 0, 0
 	for _, call := range r.rt.Calls()[mark:] {
-		if call.Method == "Stop" && call.Locator.Claim == architect {
+		switch {
+		case call.Method == "Stop" && call.Locator.Claim == architect:
 			stops++
+		case call.Method == "Release" && call.Released.Claim == architect:
+			releases++
+			if loc := call.Released.Locator; loc == nil || loc.Incarnation != before.Locator.Incarnation {
+				t.Fatalf("the backlog released process %+v for %s, want incarnation %s", loc, architect, before.Locator.Incarnation)
+			}
 		}
 	}
-	if stops != 1 {
-		t.Fatalf("the backlog stopped %s's process %d times, want once", architect, stops)
+	if releases != 1 || stops != 0 {
+		t.Fatalf("the backlog made %d release calls and %d stop calls for %s, want one release and zero stops", releases, stops, architect)
 	}
-	r.note("read back: %s is done; %s is %s with its session %s kept, its process stopped once", d, architect, ended.State, ended.Session)
+	r.note("read back: %s is done; %s is %s with its session %s kept, its process released once",
+		d, architect, ended.State, ended.Session)
 
 	mark = len(r.rt.Calls())
 	r.sessionWrite(r.root, d, "todo")
@@ -485,9 +495,20 @@ func (r *subArchitectLive) recorded(key string) *record.Issue {
 
 func (r *subArchitectLive) state() api.State {
 	r.t.Helper()
+	replies, cancel := replyContext(r.t)
+	defer cancel()
+	if deadline, bounded := testwait.BinaryDeadline(); bounded {
+		withinProof, stop := context.WithDeadline(replies, deadline)
+		defer stop()
+		replies = withinProof
+	}
 	return testwait.Until(r.t, "a read of the state that no change cut short", func() (api.State, bool) {
-		status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if err := replies.Err(); err != nil {
+			r.t.Fatalf("read a consistent /legion/v1/state snapshot: %v", err)
+		}
+		status, body := r.d.requestUnder(replies, http.MethodGet, "/legion/v1/state", nil, true)
 		if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+			r.t.Log("GET /legion/v1/state returned 503: state changed while reading; retrying")
 			return api.State{}, false
 		}
 		if status != http.StatusOK {

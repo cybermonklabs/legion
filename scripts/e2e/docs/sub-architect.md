@@ -30,7 +30,9 @@ It publishes each status change to `ENVOY_NOTIFICATIONS` after recording it at t
 The driver's backlog events name either a person or the verified session of the child's managing architect.
 
 The driver reads the issue's phase, generation, slot and architect in `GET /legion/v1/state`.
-If the API reports that state changed during the read, the driver reads it again within the proof deadline.
+The API returns `503 state changed while reading` if each of its three attempts overlaps a state version change.
+The driver logs that response and retries the read.
+Each attempt uses the same request deadline, which the driver caps at the proof wrapper's deadline.
 It checks session files and budgets through the operator claim listing, notice routing through the listener stand-in, and launches through the fake runtime.
 It reads the daemon's record to check a grandchild's parent.
 Each new child that starts holds a slot and its own architect in the `admitted` phase with Dispatch status `in_progress`.
@@ -41,9 +43,9 @@ Each new child that starts holds a slot and its own architect in the `admitted` 
 | `grandchild` | C's architect moves G from triage to todo. | G starts with its own architect and is recorded under C in T's tree. Only C's architect receives G's admission notice, and the daemon logs that recipient. |
 | `ownership` | A person parks S in backlog. C's managing architect parks G in backlog. | Both issues leave the workflow at phase `done`, status `backlog`, with no slot. The daemon sends no status write back. |
 | `todo` | A person moves D to todo under T. The driver registers and readies D's architect. | D starts with its own architect. Its `catch-up` names only D and its current generation and launch. |
-| `blocker` | A person moves E to todo with an open `blocked_by` link to B. The person closes B, and Dispatch sends a dependency wake for E. | Dispatch names B as the blocker. The daemon lists E as waiting for three seconds with no slot, architect entry or launch. After B closes, E starts with its own architect and leaves the waiting line. T's architect receives E's admission notice. |
+| `blocker` | A person moves E to todo with an open `blocked_by` link to B. The person closes B, and Dispatch sends a dependency wake for E. | Dispatch names B as the blocker. The daemon lists E as waiting for three seconds with no slot, architect entry or launch. After B closes, E starts with its own architect and appears among the slot holders. T's architect receives E's admission notice. |
 | `failure` | C's planner receives its selected task. The runtime refuses C's architect's relaunches and then cannot find the planner's saved transcript. The replacement planner receives the same task. The operator retries C's architect after the driver advances the clock past the hourly failure window. | The architect keeps its session and file on failure. T's architect alone receives `worker-died` and the planner's `session-lost`. The planner starts a fresh session. The failed architect launches only after the retry, once, with its original session and file and fresh budgets. Its new `catch-up` names C and G on C's topic alone. |
-| `rerun` | T's architect parks D in backlog, then returns it to todo from the same session. The driver registers and readies the resumed architect. | D leaves the workflow and releases its slot. Its architect stops once, keeps its session and file, and resumes them once after D is admitted in a later generation. Its `catch-up` names D and the new generation and launch. |
+| `rerun` | T's architect parks D in backlog, then returns it to todo from the same session. The driver registers and readies the resumed architect. | D leaves the workflow and releases its slot. The daemon releases the architect's exact process once and keeps its session and file. It resumes them once after D is admitted in a later generation. Its `catch-up` names D and the new generation and launch. |
 
 The fixture uses `liveDispatch` for issue reads, admission and lifecycle history, a proof-local handler for C's selected planning task, and `noticeListener` for notice delivery.
 The status events model writes Dispatch has accepted.
@@ -51,9 +53,5 @@ The proof exercises how the daemon acts on those events.
 The runtime stands in for agent processes and refuses only the resumes named by the failure step.
 The clock starts an hour behind wall time and advances before the operator retry, so the recorded failures fall outside the hourly window.
 The daemon's configuration, store, migrations, claim supervision, HTTP routes, JetStream intake and outbox run as usual.
-
-The separate `TestAFailedSubArchitectIsRetriedWithFreshBudgetsAtTheChildsNextPhaseStart` targets automatic retry on a positional phase transition.
-At `898e1a4c2a59` it failed before the transition because the fixture had no child architect claim.
-Automatic phase retry remains unverified.
 
 `SUB_ARCHITECT_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, which the driver writes through `LEGION_E2E_DAEMON_LOG`, and the driver's output.
