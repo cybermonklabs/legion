@@ -96,15 +96,16 @@ func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 }
 
 func TestARelayedDenialCannotUseAnOldHoldAnswerAfterAShortWait(t *testing.T) {
+	under, over := hold.ReadReserve-100*time.Millisecond, hold.ReadReserve+100*time.Millisecond
 	for _, row := range []struct {
 		name   string
 		left   time.Duration
 		asked  int32
 		outage bool
 	}{
-		{"400ms left", 400 * time.Millisecond, 0, false},
-		{"600ms left", 600 * time.Millisecond, 1, false},
-		{"witnessed outage with 400ms left", 400 * time.Millisecond, 0, true},
+		{"100ms under the read reserve", under, 0, false},
+		{"100ms over the read reserve", over, 1, false},
+		{"witnessed outage 100ms under the read reserve", under, 0, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull})

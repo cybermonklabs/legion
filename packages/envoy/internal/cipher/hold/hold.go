@@ -27,6 +27,8 @@ const readReserve = 700 * time.Millisecond
 
 const DecisionBudget = askTimeout + readReserve
 
+const ReadReserve = readReserve
+
 var errNoTimeToAsk = errors.New("hold: the caller had no time left to ask Dispatch")
 
 var errAdmissionAskBudget = errors.New("hold: the request ran out of time to check the person's hold")

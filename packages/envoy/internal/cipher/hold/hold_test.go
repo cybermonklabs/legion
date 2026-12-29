@@ -484,16 +484,16 @@ func TestADispatchThatAnswersNoHeldIsLoggedOnceAMinuteForEveryone(t *testing.T) 
 	logged := &logs{}
 	second := &rig{client: r.client, clock: r.clock, logs: logged, registry: metrics.New()}
 	second.gate = hold.New(hold.Config{Access: r.client, Log: slog.New(logged), Metrics: second.registry, Now: r.clock.Now})
-	noTime, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	noTime, cancel := context.WithTimeout(ctx, hold.ReadReserve/2)
 	defer cancel()
 	if err := second.gate.Check(noTime, bob); err != nil {
-		t.Fatalf("Check(%s) with 0.3 s left and a young answer naming no held cached = %v, want nil", bob, err)
+		t.Fatalf("Check(%s) with half the read reserve left and a young answer naming no held cached = %v, want nil", bob, err)
 	}
 	if warned := second.logs.at(slog.LevelWarn, servedWarning, ""); len(warned) != 0 || second.unchecked(t, "not_held") != 0 {
-		t.Fatalf("Check(%s) with 0.3 s left logged %+v and counted %d, want no line per person and no count", bob, warned, second.unchecked(t, "not_held"))
+		t.Fatalf("Check(%s) with half the read reserve left logged %+v and counted %d, want no line per person and no count", bob, warned, second.unchecked(t, "not_held"))
 	}
 	if got := len(second.logs.at(slog.LevelWarn, oldDispatchWarning, "")); got != 1 {
-		t.Fatalf("Check(%s) with 0.3 s left logged %d lines %q, want 1", bob, got, oldDispatchWarning)
+		t.Fatalf("Check(%s) with half the read reserve left logged %d lines %q, want 1", bob, got, oldDispatchWarning)
 	}
 }
 
