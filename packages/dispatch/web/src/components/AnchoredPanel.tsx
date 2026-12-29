@@ -16,7 +16,7 @@ import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { firstFocusableIn, focusableIn } from "./focus-place";
-import type { PanelDismissal } from "./PanelPopover";
+import type { PanelDismissal } from "./PanelPopoverBody";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 import { leastHeight, moveAnchor } from "./panel-room";
 

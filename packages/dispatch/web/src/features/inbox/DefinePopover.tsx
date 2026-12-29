@@ -1,4 +1,3 @@
-import { PreviewCard } from "@legion/design/ui";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
@@ -7,6 +6,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { boxInSight } from "../../components/focus-place";
+import { PanelCard } from "../../components/PanelCard";
 import { useTooltips } from "../../components/tooltips";
 import { type ModelAidPress, useModelAidMark } from "../../lib/model-aid-mark";
 import { pageHairBg, pageHairBorder } from "../../theme/classes";
@@ -313,7 +313,7 @@ export function DefinePopover({
   );
   const defining = `Defining “${words}”…`;
   return (
-    <PreviewCard
+    <PanelCard
       aria-label={`What “${words}” means`}
       anchor={anchor}
       className={`w-(--anchor-width) p-3 ${tooltips ? "" : ON_PAGE.frame}`}
@@ -402,6 +402,6 @@ export function DefinePopover({
           )}
         </div>
       )}
-    </PreviewCard>
+    </PanelCard>
   );
 }

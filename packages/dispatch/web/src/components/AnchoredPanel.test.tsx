@@ -13,7 +13,8 @@ import { useDialog } from "../features/shell/useDialog";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { ContextRing } from "./ContextRing";
 import { DisplayMenu } from "./DisplayMenu";
-import { type PanelDismissal, PanelPopover } from "./PanelPopover";
+import { PanelPopover } from "./PanelPopover";
+import type { PanelDismissal } from "./PanelPopoverBody";
 import { PanelTrigger } from "./PanelTrigger";
 
 function LayeredPanel() {

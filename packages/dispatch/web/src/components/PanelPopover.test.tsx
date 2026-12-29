@@ -5,7 +5,8 @@ import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
 
 import { installResizeObserver } from "../__tests__/scroll-box";
-import { type PanelDismissal, PanelPopover } from "./PanelPopover";
+import { PanelPopover } from "./PanelPopover";
+import type { PanelDismissal } from "./PanelPopoverBody";
 
 function List({
   anchored = true,

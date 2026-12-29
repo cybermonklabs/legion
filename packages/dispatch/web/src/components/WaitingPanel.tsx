@@ -16,9 +16,9 @@ import { card } from "../theme/shell-classes";
 import type { PanelDismissal, PanelPopoverProps } from "./PanelPopoverBody";
 import { usePanelNesting } from "./panel-nesting";
 import { loadPanelParts } from "./panel-parts-store";
+import { waitingPlace } from "./waiting-place";
 
 const WIDTH = 288;
-const EDGE = 8;
 const GAP = 4;
 const WORDS_AFTER_MS = 300;
 
@@ -27,15 +27,6 @@ const WAITING_MARK = { [WAITING_PANEL_ATTRIBUTE]: "" };
 
 interface Failure {
   readonly error: unknown;
-}
-
-function beside(anchor: HTMLElement, align: PanelPopoverProps["align"]): CSSProperties {
-  const at = anchor.getBoundingClientRect();
-  const wanted = align === "right" ? at.right - WIDTH : at.left;
-  const left = Math.max(EDGE, Math.min(wanted, window.innerWidth - WIDTH - EDGE));
-  return at.top + at.bottom < window.innerHeight
-    ? { left, top: at.bottom + GAP }
-    : { bottom: window.innerHeight - at.top + GAP, left };
 }
 
 function Words({ failure, late }: { failure: Failure | undefined; late: boolean }): ReactNode {
@@ -78,7 +69,8 @@ export function WaitingPanel({
 
   useLayoutEffect(() => {
     const follow = () => {
-      if (anchorRef.current !== null) setPlace(beside(anchorRef.current, align));
+      const at = anchorRef.current?.getBoundingClientRect();
+      if (at !== undefined) setPlace(waitingPlace(at, { align, gap: GAP, width: WIDTH }));
     };
     follow();
     window.addEventListener("resize", follow);

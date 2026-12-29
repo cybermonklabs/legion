@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymap } from "../features/shell/keymap";
 import { ContextRing } from "./ContextRing";
+import { type ListClosing, MultiSelect } from "./MultiSelect";
+import { PanelCard } from "./PanelCard";
 import { PanelTrigger } from "./PanelTrigger";
 import * as loader from "./panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "./panel-parts-store";
@@ -209,6 +211,116 @@ test("typing on in the field that kept the focus ends the wait, and the panel do
   await user.keyboard("b");
   expect(field).toHaveFocus();
   expect(field).toHaveValue("ab");
+});
+
+function Picker({ closings, fromRow = false }: { closings: ListClosing[]; fromRow?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const row = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <div ref={row}>
+        <button onClick={() => setOpen(true)} type="button">
+          Row
+        </button>
+      </div>
+      <MultiSelect
+        {...(fromRow ? { anchorRef: row } : {})}
+        emptyMessage="No one"
+        label="Assignee"
+        mode="single"
+        onOpenChange={(next, how) => {
+          if (how !== undefined) closings.push(how);
+          setOpen(next);
+        }}
+        onPick={() => undefined}
+        open={open}
+        options={["alice", "bob", "bobby"]}
+        searchLabel="Search people"
+        triggerAriaLabel="Assignee"
+      />
+    </>
+  );
+}
+
+test("letters typed at a list's button before the code has come stand in its search as it comes", async () => {
+  const user = userEvent.setup();
+  render(<Picker closings={[]} />, { wrapper: MemoryRouter });
+  screen.getByRole("button", { name: "Assignee" }).focus();
+  await user.keyboard("bob");
+  await arrives();
+  const search = screen.getByRole("combobox", { name: "Search people" });
+  expect(search).toHaveValue("bob");
+  expect(search).toHaveFocus();
+  await user.keyboard("b");
+  expect(search).toHaveValue("bobb");
+  expect(screen.getAllByRole("option").map(({ textContent }) => textContent)).toEqual(["bobby"]);
+});
+
+for (const [how, leave] of Object.entries({
+  escape: (user: UserEvent) => user.keyboard("{Escape}"),
+  press: (user: UserEvent) => user.click(document.body),
+  tab: (user: UserEvent) => user.tab(),
+})) {
+  test(`a list that waits for its code tells its owner that ${how} closed it`, async () => {
+    const user = userEvent.setup();
+    const closings: ListClosing[] = [];
+    render(<Picker closings={closings} fromRow />, { wrapper: MemoryRouter });
+    const opener = screen.getByRole("button", { name: "Row" });
+    await user.click(opener);
+    if (how === "tab") {
+      const after = document.body.appendChild(document.createElement("button"));
+      await leave(user);
+      after.remove();
+    } else await leave(user);
+    expect(closings.map(String)).toEqual([how]);
+    if (how === "escape") expect(opener).toHaveFocus();
+    await arrives();
+    expect(screen.queryByRole("combobox")).toBeNull();
+  });
+}
+
+function Card() {
+  const box = useRef<HTMLDivElement>(null);
+  const [anchor] = useState(() => {
+    const at = new DOMRect(40, 40, 300, 20);
+    return { getBoundingClientRect: () => at };
+  });
+  return (
+    <PanelCard
+      anchor={anchor}
+      aria-label="What it means"
+      className="p-3"
+      ref={box}
+      role="dialog"
+      sideOffset={6}
+    >
+      A lease is a claim.
+    </PanelCard>
+  );
+}
+
+test("a card shows its words under their place before the code has come, and once as it comes", async () => {
+  render(<Card />, { wrapper: MemoryRouter });
+  const waiting = screen.getByRole("dialog", { name: "What it means" });
+  expect(waiting).toHaveTextContent("A lease is a claim.");
+  expect(waiting).toHaveStyle({ left: "40px", top: "66px" });
+  await arrives();
+  expect(waiting).not.toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "What it means" })).toHaveTextContent(
+    "A lease is a claim."
+  );
+});
+
+test("a card keeps its words when the code never comes", async () => {
+  render(<Card />, { wrapper: MemoryRouter });
+  await act(async () => {
+    fail(new Error("the script did not come"));
+    await code.catch(() => undefined);
+  });
+  expect(screen.getByRole("dialog", { name: "What it means" })).toHaveTextContent(
+    "A lease is a claim."
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 function Shortcuts({ ran }: { ran: string[] }) {

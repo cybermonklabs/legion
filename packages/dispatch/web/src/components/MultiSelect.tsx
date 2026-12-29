@@ -24,7 +24,8 @@ import { type ControlName, type ControlSize, controlPadding } from "./control-na
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
-import { type PanelDismissal, PanelPopover } from "./PanelPopover";
+import { PanelPopover } from "./PanelPopover";
+import type { PanelDismissal } from "./PanelPopoverBody";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -304,12 +305,25 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     wasOpen.current = open;
   }, [open]);
 
+  const search = (text: string) => {
+    letGo(opening);
+    awaiting.current = { query: text };
+    setQuery(text);
+    setActiveValue(undefined);
+    onQueryChange?.(text);
+  };
+
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (open || disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
+    if (disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
     const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
     const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
     if (!arrow && !typed) return;
+    if (open && inputRef.current !== null) return;
     event.preventDefault();
+    if (open) {
+      if (typed) search(query + event.key);
+      return;
+    }
     if (typed) {
       opensWith.current = event.key;
       onQueryChange?.(event.key);
@@ -574,13 +588,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               "aria-label": searchLabel,
               ...marks?.search,
               disabled,
-              onChange: (event) => {
-                letGo(opening);
-                awaiting.current = { query: event.target.value };
-                setQuery(event.target.value);
-                setActiveValue(undefined);
-                onQueryChange?.(event.target.value);
-              },
+              onChange: (event) => search(event.target.value),
               onKeyDown: handleKeyDown,
               placeholder: searchPlaceholder,
               ref: inputRef,
