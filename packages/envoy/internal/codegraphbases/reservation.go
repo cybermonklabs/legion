@@ -320,7 +320,7 @@ func (c Consumer) tryRemote(ctx context.Context, checkout, repo string, reposito
 		if ctx.Err() != nil {
 			return Prepared{}, false, ctx.Err()
 		}
-		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, err)
+		return Prepared{}, true, fmt.Errorf("recheck withdrawal for %s from %s: %w", best.id, best.bucket, initializedIndexError(err))
 	}
 	if err := c.markFromIndex(repo, repositoryID, engine, allWithdrawalSuppliers, index); err != nil {
 		return Prepared{}, false, err
@@ -392,6 +392,9 @@ func (c Consumer) waitForStage(ctx context.Context, checkout, repo string, repos
 	}
 	if err := matchManifest(manifest, repo, engine, entry); err != nil {
 		return Prepared{}, fmt.Errorf("%w: reservation %s installed a mismatched selection receipt: %v", ErrObjectIntegrity, id, err)
+	}
+	if _, err := installedSourceBucket(base); err != nil {
+		return Prepared{}, fmt.Errorf("%w: reservation %s installed an unreadable supplier receipt: %w", ErrObjectIntegrity, id, err)
 	}
 	return c.finishSelection(ctx, checkout, repo, repositoryID, engine, regionalBucket, candidate{id: id, entry: entry, local: true})
 }
@@ -477,8 +480,10 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 	var failures []error
 	var incomplete []error
 	var candidates []candidate
+	indexReads := make(map[string]error, len(order))
 	for _, bucket := range order {
 		index, complete, err := c.Objects.readCandidateIndex(ctx, bucket, repo, source.RepositoryID, engine)
+		indexReads[bucket] = err
 		if err != nil {
 			switch {
 			case ctx.Err() != nil:
@@ -519,7 +524,7 @@ func (c Consumer) Fetch(ctx context.Context, repo, engine, generation string) (P
 		return Prepared{}, fmt.Errorf("fetch generation %s: %w", generation, errors.Join(incomplete...))
 	}
 	for _, item := range candidates {
-		result, err := c.fetchEntry(ctx, item.bucket, repo, source.RepositoryID, engine, item.entry)
+		result, err := c.fetchEntry(ctx, item.bucket, repo, source.RepositoryID, engine, item.entry, indexReads)
 		if err == nil {
 			return result, nil
 		}
@@ -541,7 +546,7 @@ func repositoryWithdrawalPath(repoDir, generation string, repositoryID int64) st
 	return filepath.Join(repoDir, "withdrawn", "by-repository", strconv.FormatInt(repositoryID, 10), generation)
 }
 
-func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositoryID int64, engine string, entry Entry) (Prepared, error) {
+func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositoryID int64, engine string, entry Entry, indexReads map[string]error) (Prepared, error) {
 	store := filepath.Join(c.Root, engine)
 	repoDir := filepath.Join(store, repo)
 	lock, err := lockRepo(ctx, c.Root, repo)
@@ -572,7 +577,7 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 		if err := verifyFetchedBase(ctx, base, repo, repositoryID, engine, entry); err != nil {
 			return Prepared{}, err
 		}
-		if err := c.verifyInstalledSupplier(ctx, repoDir, base, repo, repositoryID, engine, entry.Generation); err != nil {
+		if err := c.verifyInstalledSupplier(ctx, repoDir, base, repo, repositoryID, engine, entry.Generation, indexReads); err != nil {
 			return Prepared{}, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -617,23 +622,21 @@ func (c Consumer) fetchEntry(ctx context.Context, bucket, repo string, repositor
 	return Prepared{Generation: entry.Generation, Store: store, DownloadedBytes: count}, nil
 }
 
-func (c Consumer) verifyInstalledSupplier(ctx context.Context, repoDir, base, repo string, repositoryID int64, engine, generation string) error {
+func (c Consumer) verifyInstalledSupplier(ctx context.Context, repoDir, base, repo string, repositoryID int64, engine, generation string, indexReads map[string]error) error {
 	path := filepath.Join(base, "source-bucket")
 	supplier, err := readSourceBucket(path)
 	if err != nil {
 		return fmt.Errorf("%w: read %s: %w", ErrObjectIntegrity, path, err)
 	}
-	for _, bucket := range c.Buckets {
-		if bucket == supplier {
-			return nil
+	if supplierErr, checked := indexReads[supplier]; checked {
+		if supplierErr != nil {
+			return fmt.Errorf("check installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(supplierErr))
 		}
-	}
-	index, _, complete, err := c.Objects.readIndex(ctx, supplier, repo, repositoryID, engine, indexConsumer, generation)
-	if errors.Is(err, storage.ErrObjectNotExist) {
 		return nil
 	}
+	index, _, complete, err := c.Objects.readIndex(ctx, supplier, repo, repositoryID, engine, indexConsumer, generation)
 	if err != nil {
-		return fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, err)
+		return fmt.Errorf("recheck installed supplier %s for generation %s: %w", supplier, generation, initializedIndexError(err))
 	}
 	if indexWithdraws(index, generation) {
 		err := markWithdrawal(repoDir, repo, engine, generation, repositoryID, allWithdrawalSuppliers)

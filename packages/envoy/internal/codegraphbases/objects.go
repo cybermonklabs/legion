@@ -344,12 +344,7 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 	if err != nil {
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
-	defer func() {
-		err = errors.Join(err, r.Close())
-		if errors.Is(err, storage.ErrObjectNotExist) {
-			err = fmt.Errorf("%w: interrupted read of gs://%s/%s generation %d: %v", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, err)
-		}
-	}()
+	defer func() { err = finishStoreRead(r, bucket, name, err) }()
 	if r.Attrs.Generation <= 0 {
 		return result, 0, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
 	}
@@ -367,6 +362,21 @@ func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name stri
 		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
 	return result, r.Attrs.Generation, nil
+}
+
+func finishStoreRead(r *storage.Reader, bucket, name string, err error) error {
+	err = errors.Join(err, r.Close())
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return fmt.Errorf("%w: interrupted read of gs://%s/%s generation %d: %v", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, err)
+	}
+	return err
+}
+
+func initializedIndexError(err error) error {
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return fmt.Errorf("%w: initialized index unavailable: %v", ErrObjectIntegrity, err)
+	}
+	return err
 }
 
 // CheckEntry checks both immutable objects' metadata at their exact named versions.
@@ -452,7 +462,7 @@ func (s Store) exactReader(ctx context.Context, bucket string, ref ObjectRef) (*
 	}
 	if r.Attrs.Generation != ref.ObjectGeneration || r.Attrs.Size != ref.Size {
 		mismatch := fmt.Errorf("%w: gs://%s/%s answered with generation %d and %d bytes, expected generation %d and %d bytes", ErrObjectIntegrity, bucket, ref.Object, r.Attrs.Generation, r.Attrs.Size, ref.ObjectGeneration, ref.Size)
-		return nil, errors.Join(mismatch, r.Close())
+		return nil, finishStoreRead(r, bucket, ref.Object, mismatch)
 	}
 	return r, nil
 }

@@ -35,7 +35,7 @@ func (s Store) readObjectManifest(ctx context.Context, bucket, repo string, repo
 	if err != nil {
 		return Manifest{}, err
 	}
-	defer func() { err = errors.Join(err, r.Close()) }()
+	defer func() { err = finishStoreRead(r, bucket, ref.Object, err) }()
 	h := sha256.New()
 	bounded := &io.LimitedReader{R: r, N: ref.Size}
 	manifest, err := decodeObjectManifest(io.TeeReader(bounded, io.MultiWriter(dst, h)))
@@ -170,7 +170,7 @@ func (s Store) downloadDatabase(ctx context.Context, bucket string, entry Entry,
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, r.Close()) }()
+	defer func() { err = finishStoreRead(r, bucket, ref.Object, err) }()
 	compressedHash := sha256.New()
 	bounded := &io.LimitedReader{R: r, N: ref.Size + 1}
 	var mediaErr error

@@ -196,6 +196,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 		suppliers[repositoryID] = make(map[string]bool)
 	}
 	var unavailable []error
+	var failures []error
 	for _, generation := range generations {
 		if !ValidGeneration(generation) {
 			continue
@@ -208,7 +209,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 		if err != nil {
 			failure := fmt.Errorf("UNKNOWN: installed identity for %s engine %s generation %s: %w", repo, engine, generation, err)
 			c.log("%v", failure)
-			unavailable = append(unavailable, failure)
+			failures = append(failures, failure)
 			continue
 		}
 		if manifest.RepositoryID != repositoryID && pass != supplyingMarks && !allowInstalled {
@@ -221,7 +222,7 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 		if err != nil {
 			failure := fmt.Errorf("UNKNOWN: source bucket for %s engine %s generation %s: %w", repo, engine, generation, err)
 			c.log("%v", failure)
-			unavailable = append(unavailable, failure)
+			failures = append(failures, failure)
 			continue
 		}
 		if suppliers[manifest.RepositoryID] == nil {
@@ -230,7 +231,6 @@ func (c Consumer) readRepoMarks(ctx context.Context, engine, repo string, reposi
 		suppliers[manifest.RepositoryID][bucket] = true
 	}
 	reads := make(marksRead)
-	var failures []error
 	configured := make(map[string]bool, len(c.Buckets))
 	for _, bucket := range c.Buckets {
 		configured[bucket] = true

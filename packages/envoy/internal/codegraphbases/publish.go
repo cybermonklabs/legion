@@ -83,16 +83,21 @@ func (s Store) WriteIndex(ctx context.Context, bucket, repo string, repositoryID
 }
 
 // UpdateIndex reapplies edit to a fresh index whenever a conditional write loses a race.
-// The engine initializes an absent index. The edit can return false to skip the write.
+// The engine initializes a previously absent index. The edit can return false to skip the write.
 func (s Store) UpdateIndex(ctx context.Context, bucket, repo string, repositoryID int64, engine Engine, edit func(*Index) (bool, error)) error {
+	initialized := false
 	for attempt := 0; ; attempt++ {
 		index, generation, err := s.ReadIndex(ctx, bucket, repo, repositoryID, engine.Hash)
 		if errors.Is(err, storage.ErrObjectNotExist) {
+			if initialized {
+				return initializedIndexError(err)
+			}
 			index, generation, err = Index{Engine: engine}, 0, nil
 		}
 		if err != nil {
 			return err
 		}
+		initialized = initialized || generation > 0
 		changed, err := edit(&index)
 		if err != nil || !changed {
 			return err
