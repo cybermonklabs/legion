@@ -278,3 +278,47 @@ test("a recovery worker reads back a possibly sent action after stop without sen
     claim_id: "leaving",
   });
 });
+
+test.each(["session:asker", "session:other"])(
+  "recovery permits one retry only when the stopped delivery matches the claim (%s)",
+  async (claimTarget) => {
+    const target = "session:asker";
+    const receipt = "dispatch://EXAMPLE-1/comment/stopped";
+    const sends: string[] = [];
+    const retry: FollowInspection = {
+      action: {
+        type: "notify",
+        target,
+        retryOf: receipt,
+        async send() {
+          sends.push(receipt);
+          return `${receipt}#delivery-attempt-2`;
+        },
+      },
+    };
+    const { records, runtime } = fixture([retry, retry, retry, retry]);
+    const pending = records[1];
+    if (!pending) throw new Error("Fixture has no pending entry");
+    records.push({
+      ...pending,
+      id: "interrupted",
+      mode: "shadow",
+      type: "follow_claim",
+      state: "sending",
+      action_type: "notify",
+      action_target: claimTarget,
+    });
+    await followWorker(runtime, "interrupted");
+    expect(sends).toEqual([]);
+    const recovered = records.at(-1);
+    expect(recovered).toMatchObject({ type: "followed", claim_id: "interrupted" });
+    await runtime.append({ ...pending, id: "rescheduled" });
+    const rescheduled = records.at(-1);
+    if (!rescheduled) throw new Error("Fixture did not reschedule the due entry");
+    await followWorker(runtime, rescheduled.id);
+    expect(sends).toEqual(claimTarget === target ? [receipt] : []);
+    expect(recovered?.action_receipt).toBe(claimTarget === target ? receipt : undefined);
+    await followWorker(runtime, rescheduled.id);
+    expect(sends).toEqual(claimTarget === target ? [receipt] : []);
+  }
+);

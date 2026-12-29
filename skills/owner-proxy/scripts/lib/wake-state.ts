@@ -45,7 +45,7 @@ export interface WakeRuntime {
     head(): Promise<number>;
     events(cursor: number): Promise<readonly EventIndexRow[]>;
   };
-  append(fields: WakeFields): Promise<WakeEntry>;
+  append(fields: WakeFields, ifLatest?: string): Promise<WakeEntry>;
   config?: ProxyConfig;
   githubDelivery?: GitHubReviewDelivery;
   beforeWork?(state: WakeState): Promise<void>;
@@ -152,8 +152,8 @@ export class WakeState {
     this.latest.set(key, entry);
   }
 
-  async append(fields: WakeFields): Promise<WakeEntry> {
-    const entry = await this.runtime.append(fields);
+  async append(fields: WakeFields, ifLatest?: string): Promise<WakeEntry> {
+    const entry = await this.runtime.append(fields, ifLatest);
     this.records.push(entry);
     this.index(entry);
     return entry;

@@ -60,14 +60,22 @@ async function recoverFollow(
       readError = error instanceof Error ? error.message : String(error);
     }
   }
+  const retryOf =
+    observed.action?.type === "notify" &&
+    entry.action_type === "notify" &&
+    observed.action.target === entry.action_target
+      ? observed.action.retryOf
+      : undefined;
   const fields = observed.progress
     ? recordedProgress(pending, observed.progress, mode)
     : {
         ...followFields(pending, mode),
         type: "followed",
-        state: observed.delivered ? "delivery_found" : "unknown",
+        state: observed.delivered ? "delivery_found" : retryOf ? "delivery_unsent" : "unknown",
         next: pending,
         ...(observed.delivered && { delivery: observed.delivered }),
+        ...(retryOf && { action_receipt: retryOf }),
+        ...(observed.cause && { cause: observed.cause }),
         ...(readError && { action_error: readError }),
       };
   const result = await finishClaim(runtime, pending, entry.id, fields);

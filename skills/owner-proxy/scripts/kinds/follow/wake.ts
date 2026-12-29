@@ -1,9 +1,11 @@
 import type { ProxyConfig } from "../../lib/config.ts";
+import { LedgerConflictError } from "../../lib/ledger.ts";
 import { stableRevision, type WakeState } from "../../lib/wake-state.ts";
 import type { JsonValue, SourceEvent } from "../registry.ts";
 import { discoverGitHubReviews, probeDeploymentDecision } from "./github.ts";
 import { inspectFollow } from "./inspect.ts";
 import {
+  currentRevisionEntry,
   decisionFields,
   followDecision,
   followDue,
@@ -211,16 +213,20 @@ export async function prepareFollowWork(
       );
       if (observed.outOfScope) continue;
       if (observed.progress) {
-        await state.append({
-          ...recordedProgress(pending, observed.progress, mode),
-          ...(sending && { claim_id: entry.id }),
-        });
+        await state.append(
+          {
+            ...recordedProgress(pending, observed.progress, mode),
+            ...(sending && { claim_id: entry.id }),
+          },
+          currentRevisionEntry(state.records, decision)?.id ?? entry.id
+        );
         continue;
       }
       if (entry.type === "follow_claim" && !sending)
         entry = await state.append(dueFields(pending, mode));
       eligible.add(entry.id);
     } catch (error) {
+      if (error instanceof LedgerConflictError) continue;
       const key = JSON.stringify([decision.receipt, pending.step]);
       await unreadable(state, decision.kind, decision.item, key, error);
     }

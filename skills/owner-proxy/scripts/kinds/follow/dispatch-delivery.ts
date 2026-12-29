@@ -128,12 +128,18 @@ export async function dispatchDelivery(
     const state = attempt?.state;
     if (state === "sent") return { delivered: ref };
     const cause = { reason: "message_not_delivered", evidence: ref } as const;
-    if (ownMark && attempt?.retryMode && typeof post.id === "string" && !uncertainty.hold) {
+    if (
+      ownMark &&
+      attempt?.retryMode &&
+      typeof post.id === "string" &&
+      !uncertainty.hold &&
+      !uncertainty.retry
+    ) {
       uncertainty = {
         cause,
         retry: { id: post.id, mode: attempt.retryMode, ref, attempt: attempt.number },
       };
-    } else if (state === "pending" || state === "queued" || ownMark) {
+    } else if (ownMark || (attempt && !attempt.unsent)) {
       uncertainty = { cause, hold: true };
     } else if (state === "failed" && !uncertainty.hold && !uncertainty.retry) {
       uncertainty = { cause };
@@ -146,7 +152,7 @@ function sessionDelivery(
   post: DispatchRow,
   target: string,
   kind: "comment" | "message"
-): { number: number; state: string; retryMode?: string } | undefined {
+): { number: number; state: string; unsent: boolean; retryMode?: string } | undefined {
   const { deliveries } = post;
   if (deliveries === null) return undefined;
   if (!Array.isArray(deliveries)) throw new Error("Dispatch returned unreadable delivery attempts");
@@ -174,7 +180,7 @@ function sessionDelivery(
       (state === "sent" || (kind === "message" && receipt.accepted_at != null)) &&
       (post.edited_at == null || timeOf(post.edited_at) <= timeOf(receipt.created_at))
     )
-      return { number: attempt, state: "sent" };
+      return { number: attempt, state: "sent", unsent: false };
     const mode = text(receipt.delivery);
     const unsent =
       state === "failed" &&
@@ -193,5 +199,7 @@ function sessionDelivery(
     if (!latest || attempt > latest.number)
       latest = { number: attempt, state: state === "sent" ? "pending" : state, retryMode };
   }
-  return latest && { ...latest, retryMode: uncertain ? undefined : latest.retryMode };
+  return (
+    latest && { ...latest, unsent: !uncertain, retryMode: uncertain ? undefined : latest.retryMode }
+  );
 }

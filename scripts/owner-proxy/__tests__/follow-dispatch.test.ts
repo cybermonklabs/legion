@@ -519,6 +519,28 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
   expect(ambiguous.operations).toEqual([]);
 });
 
+test.each([false, true])(
+  "an attempted manual-cover delivery holds the notification (later stopped attempt: %s)",
+  async (laterStoppedAttempt) => {
+    const first = {
+      ...comment.deliveries[0],
+      state: "failed",
+      first_tried_at: after,
+      stopped_at: after,
+    };
+    const deliveries = laterStoppedAttempt
+      ? [first, { ...first, attempt: 2, first_tried_at: null }]
+      : [first];
+    const { inspect, operations } = fixture({ replies: [{ ...comment, deliveries }] });
+    const result = await inspect(question, mark, config);
+    await result.action?.send(mark);
+    expect(operations).toEqual([]);
+    expect(result).toEqual({
+      cause: { reason: "message_not_delivered", evidence: `${issueRef}/comment/${commentId}` },
+    });
+  }
+);
+
 test("a linked issue message from the cover counts when the exact asker accepted it", async () => {
   const id = "672a6884-ab89-4c56-8b92-190040000006";
   const message = {

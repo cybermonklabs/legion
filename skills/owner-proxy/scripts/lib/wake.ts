@@ -161,11 +161,12 @@ export async function wakeCommand(args: string[], configPath?: string) {
     records,
     sources,
     alwaysAsk: config.always_ask,
-    append(fields) {
+    append(fields, ifLatest) {
       if (!session) throw new Error("The owner proxy has no parent session ID");
       const persisted = JSON.parse(JSON.stringify(fields));
       return ledger.append(
-        newEntry({ ...persisted, session, actor: fields.actor ?? `agent:${session}` })
+        newEntry({ ...persisted, session, actor: fields.actor ?? `agent:${session}` }),
+        { ifLatest }
       );
     },
     session,
