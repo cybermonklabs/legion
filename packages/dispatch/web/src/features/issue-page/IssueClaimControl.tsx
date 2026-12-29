@@ -2,15 +2,16 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 
 import { apiErrorMessage } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
+import { armHeldClick } from "../../components/held-press";
 import { ClaimChip } from "../../components/list/holder";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { openEndingBound } from "../writes/write-store";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
+import { PageButton } from "./PageButton";
 import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
@@ -78,17 +79,17 @@ export function IssueClaimControl({
   return (
     <div className="contents" ref={claimLeft}>
       <ClaimChip author claim={issue.claim} inRow liveness={issue} />
-      <button
-        aria-disabled={releaseClaim.isPending || undefined}
+      <PageButton
         aria-label={`Release the claim on ${issue.key}`}
-        className={`${pageHeaderControl} refused:cursor-not-allowed refused:opacity-50`}
-        onClick={release}
+        onClick={(event) => {
+          armHeldClick(event);
+          release();
+        }}
+        pending={releaseClaim.isPending}
         ref={releaseControl}
-        type="button"
-        {...pageChrome}
       >
         {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
-      </button>
+      </PageButton>
       {failure === null ? null : (
         <DetailsErrorLine
           failure={failure.count}
@@ -97,7 +98,7 @@ export function IssueClaimControl({
             releaseFailedLine(apiErrorMessage(failure.error, ""))
           }
           onRetry={release}
-          refused={releaseClaim.isPending}
+          refused={releaseClaim.isPending ? ANSWER_LINES.saving_release : undefined}
           {...retry}
         />
       )}

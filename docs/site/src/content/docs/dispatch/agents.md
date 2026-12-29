@@ -262,7 +262,8 @@ link at the top of the Agents page lists earlier broadcasts.
 When an agent replies to a message you sent it, the reply counts as unread. The count shows on the
 **Agents** entry in the sidebar, on that agent's row in the sidebar's pinned list, and on its row
 on this page. Opening the row, or the live view you are looking at, marks those replies read, on
-every device you are signed in on.
+every device you are signed in on. A live view that shows a subagent's transcript marks none until
+you go back to the conversation.
 
 When an agent with unread replies disconnects, it moves to a **Replied, no longer connected** group
 at the end of the page, so you can still read what it said: its name opens its live view.
@@ -489,6 +490,14 @@ If a different row holds focus, it keeps focus.
   The to-do list puts what is in progress first, then what is still open, then what is done or dropped.
   A subagent shows its state, how long it has run, its tool calls and what it does now.
   Those that ended are under **Finished**.
+  When the session sends a subagent's transcript, the subagent is a button.
+  Pressing it shows that transcript in place of the conversation, with a line that it is read-only, and the view reads the transcript again when the subagent's row changes, one read at a time, and once more when the subagent ends.
+  The arrow with the session's name, Escape, or the browser's Back return to the conversation at the place you were reading.
+  A reply from the session that arrives while you read a transcript stays unread until you go back to the conversation.
+  Where the session sends a transcript for another subagent, a subagent with none says that no transcript is recorded.
+  If a subagent leaves the list while you read its transcript, the view says so, and if the subagent was still running then, the view shows neither its state nor a clock.
+  A finished subagent leaves the list when the session starts a later turn, and a list open at that moment keeps its row, which still opens the transcript the session sent, until you close the list.
+  After that the subagent cannot be opened from here.
 
   Where the conversation has at least 768 pixels, this is a pane beside it, and **Activity** in the header hides or shows the pane.
   Dispatch remembers your choice in this browser.

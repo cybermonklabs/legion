@@ -440,7 +440,7 @@ export const askFollowerEventPayloadFields = /* @__PURE__ */ lazySchema(
   "askFollowerEventPayloadFields",
   () => ({
     ask_id: z.string(),
-    session_id: z.string(),
+    session_id: z.string().optional(),
     by: ActorSchema,
     ...askScopeFields,
   })
@@ -458,7 +458,7 @@ export const AskFollowerEventPayloadSchema = /* @__PURE__ */ lazySchema(
   () =>
     z.object({
       ask_id: askFollowerEventPayloadFields.ask_id.optional(),
-      session_id: askFollowerEventPayloadFields.session_id.optional(),
+      session_id: askFollowerEventPayloadFields.session_id,
       by: InboundBySchema.optional(),
       scope_artifact_id: askScopeFields.scope_artifact_id,
     })

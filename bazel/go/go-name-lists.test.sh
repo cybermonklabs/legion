@@ -1199,6 +1199,35 @@ expected="refusing-go: tool dist list
 go_build_tags.py: in $root/packages/daemon, go tool dist list ... exited 7; its standard error is above"
 check "Go's diagnostic precedes the helper's explanation" "$(is "$(cat "$work/refusing-go.err")" "$expected")"
 
+echo "case: --covers names each file that only another choice of tags builds, and each tag of no file"
+covered="$work/covered"
+mkdir -p "$covered"
+printf 'module example.com/covered\n\ngo 1.21\n' > "$covered/go.mod"
+printf 'package covered\n' > "$covered/plain.go"
+printf '//go:build smoke\n\npackage covered\n' > "$covered/smoke.go"
+printf '//go:build smoke && live\n\npackage covered\n' > "$covered/both.go"
+printf '//go:build !smoke\n\npackage covered\n' > "$covered/without.go"
+printf '//go:build linux && live\n\npackage covered\n' > "$covered/elsewhere.go"
+covers() { # <set>...: sets status and out
+  status=0
+  out=$("$python_bin" "$script_dir/go_build_tags.py" "$covered" darwin arm64 --covers "$@" 2>&1) || status=$?
+}
+covers "" live,smoke
+check "sets that build every file pass, though no set builds linux's on darwin" "$(is "$status" 0)"
+covers "" smoke
+check "a set less one tag fails" "$(is "$status" 1)"
+check "names the file, its tags and the sets that do cover" "$(is "$out" \
+  "go_build_tags.py: no tag set of this vet builds $covered/both.go, whose build constraint names live, smoke
+go_build_tags.py: these tag sets cover the module's files:
+  live,smoke
+  live")"
+covers live,smoke
+check "names the file that only the set without a tag builds" \
+  "$(contains "$out" "^go_build_tags.py: no tag set of this vet builds $covered/without.go, whose build constraint names smoke")"
+covers "" live,smoke,typo
+check "a tag that no file names fails" "$(is "$status" 1)"
+check "names that tag" "$(contains "$out" "^go_build_tags.py: this vet's tag sets name typo, which no build constraint of the module names")"
+
 echo "case: rule 2 fails naming a plugin-pack test the plugin-pack wrapper does not run"
 defaults
 pack_run='^(TestPackOne)$$'

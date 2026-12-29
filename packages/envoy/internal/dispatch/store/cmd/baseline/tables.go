@@ -160,7 +160,7 @@ type row struct {
 }
 
 // readTables reads every table a comparison reads of the database databaseURL names: each table of
-// every schema dbcompare.UserSchema admits, the version table aside, whose columns are each
+// every schema userSchema admits, the version table aside, whose columns are each
 // runner's own and whose rows the proof compares on their own. A partitioned table is read through
 // its root, which holds every partition's rows, so each row is read once and named by the table a
 // statement names.
@@ -172,7 +172,7 @@ func readTables(ctx context.Context, databaseURL string) (map[string]*tableRows,
 	defer func() { _ = conn.Close(ctx) }()
 	listed, err := conn.Query(ctx, `select n.nspname, c.relname
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where c.relkind in ('r', 'p') and not c.relispartition and `+dbcompare.UserSchema("n.nspname")+`
+		where c.relkind in ('r', 'p') and not c.relispartition and `+userSchema("n.nspname")+`
 			and not (n.nspname = 'public' and c.relname = 'schema_migrations')
 		order by 1, 2`)
 	if err != nil {

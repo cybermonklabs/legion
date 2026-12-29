@@ -110,7 +110,8 @@ This driver alone applies the other patches.
 Private scratch stays outside the evidence directory at mode 0700 with secret files at mode 0600 and is removed on exit.
 Chromium's short temporary directory also stays outside evidence and is removed by the same exit cleanup on success, failure or interruption.
 No browser trace, HAR, video, storage dump or raw subprocess diagnostic is exported.
-Screenshots capture only the consent section or the Edit dialog's Scopes group and mask `#machine-code`, `code`/`pre` elements and any `dsp_` prefix cell.
+Screenshots capture only the consent section or the Edit dialog's Scopes group and mask `code`/`pre` elements and any `dsp_` prefix cell.
+The screenshot of the consent also masks the field labelled "Code shown on the machine", and the run fails when the page has no such field.
 Both the TypeScript driver and the Go proxy capture every known and newly minted token, prefix, cookie, OAuth code/state and key into private `secrets.json`, including unexpected mints under a mutant control.
 Failure diagnostics are screened in full against known credentials and token/key shapes before any text is removed or truncated; a match withholds the whole message.
 Otherwise, diagnostics omit Chromium's `<launching>` command lines and URL queries before the existing 800-character display bound.

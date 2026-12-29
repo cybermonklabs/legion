@@ -12,6 +12,7 @@ from pathlib import Path
 SCRIPT = Path(__file__).absolute().with_name('ci-package-parts.py')
 ROUTER = runpy.run_path(str(SCRIPT))
 LAYOUT = sorted(f'//packages/dispatch:e2e_layout_shard_{number}' for number in range(1, 25))
+DASHBOARD = sorted(f'//packages/dispatch:e2e_multiprocess_dashboard_{number}' for number in range(1, 29))
 WEB = '//packages/dispatch:browser_cover_operator_test'
 DISPATCH = '//packages/envoy/cmd/dispatch:dispatch_test'
 API = '//packages/envoy/internal/dispatch/api:api_test'
@@ -60,6 +61,12 @@ class RoutingTest(unittest.TestCase):
         self.assert_parts(layout=LAYOUT, other=[WEB])
         self.assert_parts(layout=LAYOUT, other=[WEB, '//packages/envoy-client:client_test'])
 
+    def test_dashboard_shares_layout_but_not_the_previous_release_build(self):
+        remaining = sorted([WEB, '//packages/dispatch:e2e_multiprocess_two_builds_1_assets'])
+        layout = sorted(LAYOUT + DASHBOARD)
+        self.assert_parts(layout=layout, other=remaining)
+        self.assert_parts(layout=layout, web=remaining, other=[API])
+
     def test_scripts_and_both_plugins_with_both_go_modules(self):
         self.assert_parts(tools=['//scripts:control'],
                           plugins=['//packages/claude-envoy:test', '//packages/daemon:go_vet_darwin', '//packages/pi-envoy:test'],
@@ -68,6 +75,13 @@ class RoutingTest(unittest.TestCase):
         for package in packages:
             with self.subTest(without=package):
                 self.assertEqual(ROUTER['plan'](packages - {package}), [])
+
+    def test_root_and_dispatch_command(self):
+        self.assert_parts(tools=['//:ci_required_test', '//docs/site:typecheck'],
+                          programs=sorted([DISPATCH, '//packages/envoy/cmd/dispatch-seed:dispatch-seed_test']),
+                          other=sorted(['//packages/envoy:go_vet_linux',
+                                        '//packages/envoy/internal/dispatch/store:store_bm25_ranker_test']))
+        self.assertEqual(ROUTER['plan']({'', 'packages/envoy/cmd/dispatch-seed'}), [])
 
     def test_scripts_and_dispatch_command(self):
         self.assert_parts(tools=['//docs/site:check', '//scripts:control'], programs=[DISPATCH],
