@@ -60,6 +60,9 @@ type wake struct {
 	paid          bool
 	ran           bool
 	park          *podHold
+	// taskStart marks the wake of a task process start the pacing held (paceTaskStart): its turn asks the
+	// roster to start the process (Deps.TaskStartDue), since the roster's pass owns the start.
+	taskStart bool
 }
 
 func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
@@ -94,6 +97,47 @@ func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepac
 		pluginMark: m.takePluginRelaunch()}
 	m.wakeQueued(waiting, "the wake gate parked this launch")
 	return m.waitOnMachine(ctx, waiting)
+}
+
+// paceTaskStart takes a task process start through the wake pacing that reserveWake gives every other launch:
+// an exact task claim's process starts on the roster's path (startTaskProcess), which launchGated leaves.
+// When the pacing holds the start, the claim keeps its place as a waiting launch wake, so the state shows it
+// with its due time, and the start returns ErrTaskStartPaced; at its turn wakeNow asks the roster again.
+func (m *Machine) paceTaskStart() error {
+	if m.taskStartLet {
+		m.taskStartLet = false
+		return nil
+	}
+	if w := m.wake; w != nil && w.taskStart {
+		return ErrTaskStartPaced
+	}
+	controller := claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree)
+	if !gatePaces(&m.deps, controller) || m.deps.TaskStartDue == nil {
+		m.wakeRan(WakeLaunch, false, 0, m.spendKeptPlace(), nil)
+		return nil
+	}
+	place := m.placeFor(nil, m.deps.Clock.Now())
+	if let, out := m.bindWake(place); out {
+		m.endKeptPlace()
+		if !place.Joined().Waited {
+			m.wakeRan(WakeLaunch, true, let.At.Sub(let.JoinedAt), let, nil)
+			return nil
+		}
+		ran := &wake{place: place, joined: let.JoinedAt, kind: WakeLaunch}
+		m.wakeQueued(ran, "the wake gate parked this task process start, and its turn came before the gate bound it")
+		m.wakeRan(WakeLaunch, true, m.deps.Clock.Now().Sub(ran.joined), let, ran)
+		return nil
+	}
+	due := m.deps.TaskStartDue
+	ask := func(context.Context) error {
+		due(m.current())
+		return nil
+	}
+	waiting := &wake{place: place, joined: place.JoinedAt(), kind: WakeLaunch, state: m.claim.State, paid: true,
+		run: ask, again: ask, taskStart: true}
+	m.wakeQueued(waiting, "the wake gate parked this task process start")
+	m.wake = waiting
+	return ErrTaskStartPaced
 }
 
 func (m *Machine) wakeQueued(w *wake, why string) {
@@ -207,15 +251,41 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 		m.endKeptPlace()
 	}
 	if pause, holds := m.pauseHolds(); holds {
+		if waiting.taskStart {
+			// The resume asks the task roster for every task issue (daemon/pause.go Resumed), and the start
+			// joins the pacing afresh there.
+			m.dropLoggedWake(waiting, m.decisionCause())
+			return nil
+		}
 		return m.pauseGate(ctx, waiting, pause)
 	}
 	return m.runWake(ctx, waiting, true)
+}
+
+// taskStartTurn runs the turn of a task process start the pacing held (paceTaskStart). Only that wake waits
+// with its claim queued: every other paced wake of a claim with no process is written launching before it
+// waits, so a turn that finds no task start wake has nothing to run.
+func taskStartTurn(m *Machine, ctx context.Context, ev Event) error {
+	if w := m.wake; w == nil || !w.taskStart {
+		return nil
+	}
+	return wakeNow(m, ctx, ev)
 }
 
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	var let wakepace.Let
 	if !paced {
 		let = m.spendKeptPlace()
+	}
+	if waiting.taskStart {
+		// The task roster's pass owns the start (startTaskProcess): the turn asks it to start the process, and
+		// that start spends the turn rather than joining the pacing again.
+		if paced {
+			let, _ = waiting.letOut()
+		}
+		m.taskStartLet = true
+		m.wakeRan(waiting.kind, paced, m.deps.Clock.Now().Sub(waiting.joined), let, waiting)
+		return waiting.run(ctx)
 	}
 	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
 		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
@@ -352,7 +422,7 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 }
 
 func (m *Machine) dropWakeFor(ev Event) *wake {
-	if m.wake == nil || m.wake.park != nil || m.claim.Locator != nil || !dropsWaitingWake(ev) {
+	if m.wake == nil || m.wake.park != nil || m.wake.taskStart || m.claim.Locator != nil || !dropsWaitingWake(ev) {
 		return nil
 	}
 	dropped := m.wake

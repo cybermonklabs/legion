@@ -32,7 +32,7 @@ func (s *server) renameArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, renamed)
+	WriteJSON(w, http.StatusOK, visibleArtifactAttribution(r.Context(), renamed))
 }
 
 func (s *server) renameArtifactTo(w http.ResponseWriter, r *http.Request, actor model.Actor, input renameArtifactInput) (model.Artifact, bool) {

@@ -25,6 +25,8 @@ func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
 	world.seed(t)
+	world.seedWorkflowReads(t)
+	world.seedWorkflowStoredTexts(t)
 	world.seedStoredTexts(t)
 	awaitSettledDocuments(t, world.raw)
 	drainSearchItems(t, t.Context(), world.raw)
@@ -40,6 +42,67 @@ func (w *driveWorld) cut(t *testing.T) string {
 		t.Fatalf("read the database's present time, the cut this walk reads at: %v", err)
 	}
 	return now
+}
+
+func (w *driveWorld) seedWorkflowStoredTexts(t *testing.T) {
+	t.Helper()
+	issue := tourIssue{Key: w.values["workflowIssue"]}
+	tour := &routeTour{handler: w.rig.handler, database: w.raw, brokerTokens: w.rig.broker}
+	const token = "workflow-text-fixture-daemon"
+	daemon := newBrokerCaller(t)
+	tour.brokerSays(token, liveDaemonTokenOf(daemon.jkt, driveProject))
+	f := peopleReviewFixture{
+		tour: tour, issue: issue, path: "/api/v2/issues/" + issue.Key,
+		architect: peopleSession(t, tour, issue, tourSession),
+		daemon:    tourCaller{Token: token, Broker: daemon},
+		person:    tourPerson(drivePerson),
+	}
+	wantStatus(t, "publish the architect for the workflow text fixtures", peopleRequest(t, f.tour, http.MethodPut,
+		f.path+"/role-holder-session-set", f.daemon, map[string]any{
+			"holders": []issueRoleHolderSetEntry{{Role: "architect", Session: tourSession}},
+			"actor":   map[string]string{"kind": "session", "id": legionDaemonSessionOf(f.issue.Key)},
+		}), http.StatusOK)
+
+	const (
+		mainLabel    = "Use `main`"
+		releaseLabel = "Use the *release* branch"
+	)
+	ask := decodeBody[model.Ask](t, wantStatus(t, "open the workflow ask with options", peopleRequest(t, f.tour,
+		http.MethodPost, f.path+"/asks", f.architect, map[string]any{
+			"question": "Which **branch** should ship?",
+			"options": []map[string]string{
+				{"label": mainLabel, "description": "Ship the **reviewed** changes."},
+				{"label": releaseLabel, "description": "Hold the new `main` changes."},
+			},
+		}), http.StatusCreated))
+	// A wait with a deadline keeps the first timely answer, not the rewritten ask answer.
+	deadline := w.rig.served.clock().Now().Add(time.Hour)
+	wantStatus(t, "declare the timed wait for the workflow answer", f.declaration(t, ask, uuid.NewString(),
+		map[string]any{"deadline": deadline.UTC()}), http.StatusOK)
+	state := "/api/v2/asks/" + ask.ID + "/state"
+	first := decodeBody[model.Ask](t, wantStatus(t, "answer the workflow ask with a chosen label and text",
+		peopleRequest(t, f.tour, http.MethodPut, state, f.person, map[string]any{
+			"state": "answered", "selected": []string{mainLabel}, "text": "Ship the **reviewed** commit.", "expected_edited_at": nil,
+		}), http.StatusOK))
+	if first.Answer == nil {
+		t.Fatal("the workflow ask did not return its first answer")
+	}
+	wantStatus(t, "replace the current answer without changing the timed wait's answer", peopleRequest(t, f.tour,
+		http.MethodPut, state, f.person, map[string]any{
+			"state": "answered", "selected": []string{releaseLabel}, "text": "Ship the **release** branch instead.",
+			"expected_edited_at": nil, "expected_answer_at": first.Answer.At.Format(time.RFC3339Nano),
+		}), http.StatusOK)
+
+	resolved, _ := f.wait(t)
+	wantStatus(t, "resolve a separate declared wait", peopleRequest(t, f.tour, http.MethodPut,
+		"/api/v2/asks/"+resolved.ID+"/state", f.person, map[string]string{
+			"state": "resolved", "reason": "The **release** no longer needs a decision.",
+		}), http.StatusOK)
+	f.wait(t)
+
+	document := uploadDocument(t, f.tour.handler, "/api/v1/issues/"+f.issue.Key, "review.md", "# Review\n\nThe selected branch.\n").Artifact
+	requestApproval(t, f.tour.handler, document.ID)
+	reviewDocument(t, f.tour.handler, document.ID, drivePerson, "approved", "The **reviewed** branch is ready.")
 }
 
 func (w *driveWorld) seedStoredTexts(t *testing.T) {
