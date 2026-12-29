@@ -15,7 +15,6 @@ go_test(
     name = "foreground_test",
     size = "small",
     srcs = ["foreground_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/foreground/foreground_test.tsv",
     embed = [":foreground"],
     race = "on",  # keep
     tags = ["x86_64"],

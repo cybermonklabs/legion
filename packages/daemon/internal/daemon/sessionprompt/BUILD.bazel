@@ -4,7 +4,6 @@ go_test(
     name = "sessionprompt_test",
     size = "small",
     srcs = ["session_lost_prompt_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/sessionprompt/sessionprompt_test.tsv",
     race = "on",  # keep
     tags = ["x86_64"],
     deps = [
