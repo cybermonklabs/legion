@@ -544,7 +544,7 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 			return false, nil
 		}
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
+	read, markdown, blocks, hasState, err := s.stampedText(ctx, artifactID)
 	unreadable := false
 	switch {
 	case ctx.Err() != nil:
@@ -585,6 +585,9 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	switch {
 	case unreadable || !hasState:
+		if replaced, err := documentReplaced(ctx, tx, artifactID, read); err != nil || replaced {
+			return false, err
+		}
 		markdown, blocks = stored, nil
 	case markdown != stored:
 		if err := pmdoc.AdmitDeclared(declared); err != nil {
@@ -879,7 +882,7 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
+	read, markdown, blocks, hasState, err := s.stampedText(ctx, document.id)
 	var unreadable error
 	switch {
 	case ctx.Err() != nil:
@@ -938,6 +941,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	switch {
 	case unreadable != nil || !hasState:
+		if replaced, err := documentReplaced(queued, tx, document.id, read); err != nil || replaced {
+			return false, false, err
+		}
 		if unreadable != nil {
 			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
 				"artifact", document.id, "error", LoggedError(unreadable))
