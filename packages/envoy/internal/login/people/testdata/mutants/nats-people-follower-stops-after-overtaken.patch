@@ -1,0 +1,14 @@
+# nats-people-follower-stops-after-overtaken: a concurrent copy's application ends polling.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerAsksAgainAfterAnAnswerThatAnotherCopyOvertook/late
+# must fail: TestTheFollowerAsksAgainAfterAnAnswerThatAnotherCopyOvertook/list-missing
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -43,4 +43,7 @@
+ 		if ctx.Err() != nil {
+ 			return
+ 		}
++		if applied.Outcome == accesswire.Late || applied.Outcome == accesswire.ListMissing {
++			return
++		}
+ 		f.tell(applied.Outcome, err)

@@ -1,0 +1,10 @@
+# nats-people-follower-repeats-failure-log: every failed question repeats the warning.
+# package: ./internal/login/people/
+# must fail: TestTheFollowerTellsAFailureOnceAndItsEndOnce
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -97,3 +97,3 @@
+-		if !f.failing {
++		if true {
+ 			f.Log.Warn("people: Dispatch's access list is not confirmed, so the applied one counts for ten minutes from the last confirmed question", "outcome", string(outcome), "error", err)
+ 		}

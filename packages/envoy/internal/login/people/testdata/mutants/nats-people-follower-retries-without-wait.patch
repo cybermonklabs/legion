@@ -1,0 +1,10 @@
+# nats-people-follower-retries-without-wait: a failed question retries immediately.
+# package: ./internal/login/people/
+# must fail: TestAQuestionWithoutAUsableAnswerWaitsAndMovesNoDeadline
+--- a/packages/envoy/internal/login/people/follower.go
++++ b/packages/envoy/internal/login/people/follower.go
+@@ -48,3 +48,3 @@
+ 		if err != nil {
+-			wait = accesswire.MaxWait
++			wait = 0
+ 		}
