@@ -49,8 +49,9 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints its
 
 Go's alarm runs only inside `m.Run`: it starts there and stops when `m.Run` returns.
 So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown) gets no alarm.
-For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs a watchdog that prints every goroutine's stack 2 s past `LEGION_DEADLINE_END`, after a line that starts `testwait: the test binary still runs`, and leaves the binary running.
-Where `LEGION_DEADLINE_FROM` is `wrapper` or `own`, that is at least 3 s before the TERM; with another start (item 3) it can come later, after the TERM too.
+For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs, as the binary starts, a watchdog due 2 s past `LEGION_DEADLINE_END`: it prints a line that starts `testwait: the test binary still runs`, then every goroutine's stack, and leaves the binary running.
+Where `LEGION_DEADLINE_FROM` is `wrapper` or `own`, it is due at least 3 s before the TERM; with another start (item 3) it can be due after the TERM.
+A binary that starts after that time prints as it starts, and Go can run the timer late, so the stacks can come later than the watchdog is due.
 A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by `testwait.MainGiveUpAt`) gives up by the same margin (item 1) before the `-timeout` deadline counted from the process's start, naming what it waited for.
 
 For a Bun target with no `deadline`, `bazel/bun/runner.sh` exports `LEGION_DEADLINE_END` itself: the end of Bazel's `TEST_TIMEOUT` counted from the test's start, less 5 s, found as `deadline.sh` finds it, so what ran before the runner counts; under rules_itest, which passes its child the `TEST_TIMEOUT` its services left, from the child's start.

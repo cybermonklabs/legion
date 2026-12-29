@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { deadlineFor, useRowGuard } from "@legion/test-fixtures/deadline";
 import { heldUntilNotice } from "./phase-stall-pane";
 
 async function endingIn(seconds: number, run: (endMs: number) => Promise<void>): Promise<void> {
@@ -27,12 +27,12 @@ test("a held reply whose notice comes with less than its 30 s bound left before 
 
 test("a held reply whose notice never comes, with less than its 30 s bound left, fails at the deadline naming the notice", async () => {
   useRowGuard(60_000);
-  await endingIn(2, async (endMs) => {
-    const left = endMs - Date.now();
-    const started = performance.now();
+  await endingIn(2, async () => {
+    const { at, left } = deadlineFor(performance.now(), "held-reply-notice row 2");
+    expect(left).toBeGreaterThan(500);
     await expect(heldUntilNotice(Promise.withResolvers<void>().promise)).rejects.toThrow(
       "settled gave up waiting for the notice that releases the held reply, at the end of the target's budget (LEGION_DEADLINE_END)"
     );
-    expect(performance.now() - started).toBeGreaterThanOrEqual(left - 250);
+    expect(performance.now()).toBeGreaterThanOrEqual(at - 250);
   });
 }, 60_000);
