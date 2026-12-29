@@ -44,7 +44,7 @@ const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "text-inherit": TEXT_NAME,
 };
 
-function isStandard(variant: ButtonVariant): variant is StandardButtonVariant {
+function isStandard(variant: ButtonVariant | TextVariant): variant is StandardButtonVariant {
   return variant in VARIANT;
 }
 
