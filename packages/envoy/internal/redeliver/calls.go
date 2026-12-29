@@ -406,8 +406,10 @@ func (r *sweepRun) ensure(kind callKind) error {
 	if pool.calls > 0 && callMinuteOf(r.bucketNow()).Equal(pool.at) {
 		return nil
 	}
-	if err := r.readBucketClock(); err != nil {
-		return r.stopCalls(&callsUnread{err: err}, callWindow{})
+	if r.clockAt.IsZero() {
+		if err := r.readBucketClock(); err != nil {
+			return r.stopCalls(&callsUnread{err: err}, callWindow{})
+		}
 	}
 	now := r.bucketNow()
 	minute := callMinuteOf(now)
