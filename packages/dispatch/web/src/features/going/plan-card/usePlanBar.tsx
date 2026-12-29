@@ -113,6 +113,7 @@ interface Shown {
   readonly id: string | undefined;
   readonly opened: boolean;
   readonly lostEarlier: boolean;
+  readonly lostPlan: boolean;
   readonly retryKey: string | undefined;
   readonly startedId: string | undefined;
   readonly stopped: boolean;
@@ -127,6 +128,7 @@ interface Start {
   readonly earlier: readonly string[];
   readonly key?: string;
   readonly lostEarlier?: boolean;
+  readonly lostPlan?: boolean;
   readonly line: RunLine;
   readonly turns: readonly string[];
   readonly typed: string;
@@ -142,6 +144,9 @@ const ACTION_LABELS: Readonly<Record<NonNullable<EndAction>, string>> = {
 const NO_RUNS: readonly StoredRun[] = [];
 
 const PLAN_MOVED = "The plan changed before your approval, and nothing was approved";
+
+const PLAN_GONE_WITH_THE_STOP =
+  "Stopped · nothing was changed. The plan you were reading is gone: Continue asks for it again.";
 
 const EARLIER_NOT_CARRIED =
   "Not carried: the earlier turns of this conversation. Dispatch reads only what you say here.";
@@ -362,6 +367,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     key = newSendKey(),
     line,
     lostEarlier = false,
+    lostPlan = false,
     turns,
     typed,
     words,
@@ -374,6 +380,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       error: undefined,
       id: undefined,
       lostEarlier,
+      lostPlan,
       opened: false,
       retryKey: undefined,
       startedId: undefined,
@@ -416,6 +423,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             earlier,
             line,
             lostEarlier: turns.length > 1 || earlier.length > 0,
+            lostPlan,
             turns: [words],
             typed,
             words,
@@ -438,6 +446,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     if (shown === undefined) return;
     const ending = shown.id;
     const keep = undoOpen;
+    const was = phase;
     const { earlier, ticket } = shown;
     void live.endBeforeNext().then((done: boolean) => {
       if (!done) {
@@ -448,6 +457,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       start({
         ...request,
         earlier: keep && ending !== undefined ? [...earlier, ending] : earlier,
+        lostPlan: was === "review",
         typed: ticket.typed,
       });
     });
@@ -516,6 +526,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       error: undefined,
       id: kept.id,
       lostEarlier: false,
+      lostPlan: false,
       opened: true,
       retryKey: undefined,
       startedId: undefined,
@@ -637,16 +648,18 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             start({
               choices: shown.choices,
               context: shown.context,
-              continues: shown.startedId ?? ticket.continues,
+              continues:
+                ticket.continues === undefined ? undefined : (shown.startedId ?? ticket.continues),
               earlier: shown.earlier,
               line: ticket.line,
+              lostPlan: shown.lostPlan,
               turns,
               typed: ticket.typed,
               words: ticket.words,
             }),
         },
         own: true,
-        text: STOPPED_BEFORE_CHANGES,
+        text: shown.lostPlan ? PLAN_GONE_WITH_THE_STOP : STOPPED_BEFORE_CHANGES,
       }
     : startFailed !== undefined
       ? {

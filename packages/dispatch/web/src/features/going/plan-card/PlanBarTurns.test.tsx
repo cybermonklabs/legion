@@ -456,6 +456,55 @@ test("Continue after a stop that beat the run id carries on from the run the ser
   }
 });
 
+test("a stopped correction says the plan is gone, and a stopped first request does not", async () => {
+  const { bar, release } = await stoppedBeforeItStarted();
+  try {
+    release();
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    expect(end?.textContent).toContain(
+      "Stopped · nothing was changed. The plan you were reading is gone: Continue asks for it again."
+    );
+  } finally {
+    release();
+    bar.restore();
+  }
+});
+
+test("Continue after a stopped first request starts the conversation again", async () => {
+  const bar = openBar();
+  const starts = bar.answers.get("POST /api/v2/going-runs");
+  if (starts === undefined) throw new Error("nothing starts a run in the fixture");
+  const held = Promise.withResolvers<void>();
+  bar.answers.set("POST /api/v2/going-runs", async (body: unknown) => {
+    await held.promise;
+    return starts(body);
+  });
+  try {
+    await typeWords(bar, ASKED);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Stop" }));
+    await flush();
+    held.resolve();
+    await flush();
+    await tick(300, 50);
+    const end = runView().querySelector<HTMLElement>("[data-plan-end]");
+    if (end === null) throw new Error("the stopped card says nothing");
+    expect(end.textContent).toContain("Stopped · nothing was changed");
+    expect(end.textContent).not.toContain("The plan you were reading is gone");
+    await bar.user.click(within(end).getByRole("button", { name: "Continue" }));
+    await flush();
+    await tick(300, 50);
+    const started = writes(bar, "POST", "/api/v2/going-runs");
+    expect(Reflect.get(started[started.length - 1] as object, "continues")).toBeUndefined();
+  } finally {
+    held.resolve();
+    bar.restore();
+  }
+});
+
 test("a run that failed is drawn as a failure", async () => {
   const bar = openBar();
   try {
