@@ -5084,6 +5084,7 @@ test("with the agent list refused, the project List's header filters keep each c
 test.describe("with touch on, as on a phone", () => {
   test.use({ hasTouch: true });
 
+  // SLOW(>=2s): a View menu opened by touch, each of its rows measured and one tapped.
   test("at 390 px each choice of a View menu is 44 px high with a 16 px mark, and a tap at its far end chooses it", async ({
     page,
   }) => {

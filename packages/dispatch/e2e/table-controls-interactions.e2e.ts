@@ -1391,6 +1391,7 @@ test("a panel with no room under its trigger opens over it, and one with room on
   await expect.poll(place(filter, filterPanel)).toBe("over its trigger, cut, in the window");
 });
 
+// SLOW(>=2s): twenty issues seeded, and a panel opened, scrolled past its trigger and closed.
 test("a panel stays in the window with the focus when the page scrolls its trigger out of it, and closes when its trigger is hidden, at 390 @firefox @webkit", async ({
   page,
 }) => {
