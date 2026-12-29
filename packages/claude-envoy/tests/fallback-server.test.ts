@@ -1362,6 +1362,109 @@ describe("FallbackReader", () => {
     reader.shutdown()
   })
 
+  test("not-open same-identifier reopen: deliver bridges close and reopen with same ID", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const warnings: string[] = []
+    const reader = createFallbackReader(client, (t) => warnings.push(t))
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-same-id", [{ type: "text", text: "same id" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    // Yield so the not-open handler enters the first wait
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+    }
+
+    // Close, then reopen with the SAME conversation ID
+    launcher.sendConversationUpdate({ state: "not-open" })
+    await new Promise<void>((r) => setTimeout(r, 0))
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-1", // same ID as the original
+      cwd: "/work",
+    })
+
+    // The retry uses the reopened conversation (same ID but after close+reopen)
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-1")
+    expect(t2.message).toBe("msg-same-id")
+    launcher.answer(t2.id, { state: "started", turn: "turn-same-id", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    // Exactly 2 turn requests total: original refused + 1 retry
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(2)
+
+    reader.shutdown()
+  })
+
+  test("not-open closure before refusal: close fires while deliver RPC is in flight", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-pre-close", [{ type: "text", text: "pre-close" }])
+    const t1 = await launcher.nextRequest("turn")
+
+    // Close fires BEFORE the launcher answers the deliver RPC
+    launcher.sendConversationUpdate({ state: "not-open" })
+
+    // Now answer with not-open
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    // The deliver should wait for the conversation to reopen
+    for (let i = 0; i < 5; i++) {
+      await new Promise<void>((r) => setTimeout(r, 0))
+    }
+
+    // No premature turn request during the gap
+    expect(launcher.requests.filter((r) => r.kind === "turn")).toHaveLength(1)
+
+    // Reopen with a new conversation
+    launcher.sendConversationUpdate({
+      state: "open",
+      conversation: "conv-after-close",
+      cwd: "/work",
+    })
+
+    const t2 = await launcher.nextRequest("turn")
+    expect(t2.conversation).toBe("conv-after-close")
+    expect(t2.message).toBe("msg-pre-close")
+    launcher.answer(t2.id, { state: "started", turn: "turn-after-close", proof: "turn" })
+
+    const result = await delivering
+    expect(result.outcome).toBe("confirmed")
+
+    reader.shutdown()
+  })
+
+  test("not-open shutdown during wait: reader shutdown rejects the deliver", async () => {
+    const dir = setup()
+    const { launcher, client } = await launcherAndClient(dir)
+    const reader = createFallbackReader(client, () => {})
+
+    await openConversation(launcher, reader)
+
+    const delivering = reader.deliver("msg-shutdown", [{ type: "text", text: "shutdown" }])
+    const t1 = await launcher.nextRequest("turn")
+    launcher.answer(t1.id, { state: "refused", code: "not-open" })
+
+    // The deliver is waiting for a conversation change
+    await new Promise<void>((r) => setTimeout(r, 0))
+
+    // Shutdown while waiting
+    reader.shutdown()
+
+    await expect(delivering).rejects.toThrow("shutting down")
+  })
+
   test("proof is preserved in confirmed delivery result", async () => {
     const dir = setup()
     const { launcher, client } = await launcherAndClient(dir)

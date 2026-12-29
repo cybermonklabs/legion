@@ -266,7 +266,15 @@ export function createFallbackReader(
 
           if (result.outcome === "refused" && result.code === "not-open") {
             warn(`message ${messageId} refused: not-open; waiting for conversation to open`)
+            // Wait for the first conversation change if needed (close or switch).
             if (reader.conversation === liveConversation || reader.conversation === undefined) {
+              await waitForConversationChange()
+              if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
+            }
+            // If the conversation closed (gap between close and reopen), wait
+            // for the next open. This bridges the gap without throwing, unlike
+            // the busy-close case which correctly rejects at line 225.
+            while (reader.conversation === undefined) {
               await waitForConversationChange()
               if (shuttingDown) throw new Error("the fallback reader shut down while waiting")
             }
