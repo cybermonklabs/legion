@@ -499,6 +499,7 @@ var copyListenerAsProduction = []string{
 	"ENVOY_MERGE_WINDOW_APP_ID",
 	"ENVOY_CI_VERIFY",
 	"ENVOY_CI_LANE",
+	"GOMEMLIMIT",
 }
 
 type listenerCopy struct{ copy, why string }
@@ -514,8 +515,6 @@ var copyListenerProductionSettings = map[string]listenerCopy{
 	"ENVOY_GITHUB_WEBHOOK_SECRET":            {"secretKeyRef listener-credentials/ENVOY_GITHUB_WEBHOOK_SECRET", "the run's own throwaway secret, for " + whyGitHubRoute},
 	"ENVOY_SLACK_SIGNING_SECRET":             {"", "the Slack route, which no Slack reaches on the copy"},
 	"ENVOY_WEBHOOKS":                         {"github", whyGitHubRoute + "; the Slack route stays off"},
-	"GOMEMLIMIT": {"", "production's limit sits under its listener's 3Gi container; the copy's listener has production's dispatch-listener's 512Mi, " +
-		"under which a limit of 2560MiB would never bind, so it runs with none, collecting at Go's default GOGC=100"},
 }
 
 var copyListenerUnsetSettings = map[string]unrendered{
