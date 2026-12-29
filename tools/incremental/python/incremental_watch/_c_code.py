@@ -8,6 +8,7 @@ import types
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from incremental_watch._library import NO_LIBRARY
 from incremental_watch._places import COMPILED, STANDARD_LIBRARY
 
 # Without the code that a module can put there.
@@ -39,7 +40,7 @@ def unheard() -> str | None:
     if not _owners:
         return None
     names = ", ".join(sorted(_owners))
-    return f"C code that was loaded can have read files, and there is no library here to hear it: {names}"
+    return f"C code that was loaded can have read files, and {NO_LIBRARY}: {names}"
 
 
 def _is_of_python(file: str) -> bool:

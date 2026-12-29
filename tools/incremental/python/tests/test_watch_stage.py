@@ -1211,6 +1211,22 @@ def test_where_a_module_of_python_itself_was_looked_for_first(root: pathlib.Path
     assert watch.modules_like_pythons(str(root / "gone")) == []
 
 
+def test_a_directory_with_no_code_stands_for_no_module_of_python_itself(
+    root: pathlib.Path,
+) -> None:
+    """Python takes such a directory only where it finds no module of the name anywhere."""
+    program = "import statistics, incremental_watch as watch; print(hasattr(statistics, 'mean'))"
+    for made, is_pythons in [
+        ("table.csv", True),
+        ("__init__.pyc.txt", True),
+        ("__init__.py", False),
+    ]:
+        (root / "statistics").mkdir(exist_ok=True)
+        (root / "statistics" / made).write_text("")
+        assert in_a_new_process(program, root) == f"{is_pythons}\n"
+        assert (watch.modules_like_pythons(str(root)) == []) is is_pythons
+
+
 def test_a_directory_of_modules_that_is_not_there_counts(root: pathlib.Path) -> None:
     assert "later" in modules_of(root, TRIES, a="later")
     assert "later" not in modules_of(root, "import json, colorsys", a="later")
@@ -2255,7 +2271,7 @@ def test_without_the_library_c_code_is_said(stage: Finish, monkeypatch: pytest.M
     part.__file__ = "/lib/site-packages/tables/part.so"
     monkeypatch.setitem(sys.modules, "tables.part", part)
     (said,) = stage(lambda: None)["missed"]
-    assert said.endswith(": tables")
+    assert said.endswith(watch.NO_LIBRARY + ": tables")
 
 
 def test_a_project_in_a_directory_of_the_system() -> None:

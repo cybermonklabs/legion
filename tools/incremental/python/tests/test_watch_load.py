@@ -231,7 +231,7 @@ def test_without_the_library_the_c_code_of_the_load_is_said(root: pathlib.Path) 
     )
     (said,) = load(root)[1]
     assert said == (
-        "C code that was loaded can have read files, and there is no library here to hear it: "
+        "C code that was loaded can have read files, and there is no library here that could hear it: "
         "libc.so.6, tables"
     )
 

@@ -65,7 +65,7 @@ as a path from the working directory, whatever the opener takes it for.
 from __future__ import annotations
 
 from incremental_watch._explain import explain
-from incremental_watch._library import environment
+from incremental_watch._library import NO_LIBRARY, environment
 from incremental_watch._library import write as write_library
 from incremental_watch._load import (
     asked_by_libraries,
@@ -88,6 +88,7 @@ from incremental_watch._stage import (
 )
 
 __all__ = [
+    "NO_LIBRARY",
     "Record",
     "asked_by_libraries",
     "before_stages",
