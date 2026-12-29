@@ -85,7 +85,7 @@ func TestARecordWithCommitsWritesThemAfterTheRecord(t *testing.T) {
 	t.Parallel()
 	recordType := reflect.TypeFor[record.StepRecord]()
 	writeType, commitsType := reflect.TypeFor[dispatch.StepWrite](), reflect.TypeFor[dispatch.StepCommits]()
-	ownRoute := map[string]bool{"ID": true, "PlanRating": true, "StepExperiment": true}
+	ownRoute := map[string]bool{"ID": true, "PlanRating": true, "StepExperiment": true, "Reportable": true}
 	for i := range recordType.NumField() {
 		field := recordType.Field(i)
 		if _, written := writeType.FieldByName(field.Name); written || ownRoute[field.Name] {
