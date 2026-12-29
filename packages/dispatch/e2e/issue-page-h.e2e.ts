@@ -85,6 +85,7 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { assigneeTrigger } from "./issue-page-p";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
@@ -785,6 +786,22 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
       headBottom - 1
     );
     await page.keyboard.press("Escape");
+  });
+});
+
+test("a press in the composer while Add's menu is open shuts the menu and leaves the focus in the composer", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).click();
+    await expect(openMenu(page)).toBeVisible();
+    const words = composerField(page);
+    await words.click({ position: { x: 10, y: 8 } });
+    await expect(openMenu(page)).toHaveCount(0);
+    await nextFrames(page);
+    await expect(words, "Add's menu took the focus from the pressed composer").toBeFocused();
   });
 });
 
