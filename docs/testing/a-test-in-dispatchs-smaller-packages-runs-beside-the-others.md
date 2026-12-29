@@ -45,7 +45,7 @@ A test there that starts Dispatch processes holds one process slot for each (`di
 The held-lines stop tests of `log_exit_test.go` run beside no other test, each in a part of its own (`dispatch_signalled_stop_test`, `dispatch_failed_serve_stop_test`), since their ordered stop must end before the Log's drain deadline, which another Dispatch's work beside them can push it past.
 The rows of the failed-serve test run beside each other.
 Their held-lines builds pass a full, unread pipe onto actual standard error before the event Log starts.
-The event Log keeps its normal handler and pipe-write path; only these builds send synchronous legacy diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
+The event Log keeps its normal handler and pipe-write path; only these builds send queued diagnostics to standard output, so startup and deferred cleanup can finish while event output remains blocked.
 The signalled-stop test observes the return from `runDispatch`, after its deferred cleanup and before the final Log drain, and requires that endpoint to leave at least half a second of its grace.
 
 `TestAnOlderBuildServesOverANewerStoreSchema` builds an overlaid Dispatch binary under `go test`.

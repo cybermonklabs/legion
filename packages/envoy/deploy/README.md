@@ -76,9 +76,9 @@ Add `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` and `DISPATCH_TRUSTED_P
    Behind an internal Application Load Balancer, set `DISPATCH_TRUSTED_PROXY_RANGES` to its proxy-only subnet, so that Dispatch reads the client address the balancer appends.
    Dispatch keeps an idle client connection open for 650 seconds, above the 600 seconds an internal Application Load Balancer keeps an idle connection to a backend.
 
-   `envoy-dispatch` closes its listener when its SIGTERM arrives, and then has 30 seconds to answer the requests in flight and stop (`stopGrace` in `cmd/dispatch/shutdown.go`).
+   `envoy-dispatch` has 30 seconds from SIGTERM to answer the requests in flight and stop (`stopGrace` in `cmd/dispatch/shutdown.go`).
    The `stop_grace_period` of `compose/dispatch.compose.yml` gives it those 30 seconds.
-   That file sets no wait before the signal, so a connection that the load balancer opens after the signal is refused.
+   That file sets no wait before the signal; during the drain, `/metrics` remains available on the original address, while new application requests receive `503 NOT_READY` and their connections close.
    Under `envoy-infra`'s `gcp:Dispatch`, two inputs set the drain of the app pod: `preStopSeconds`, a wait before the signal, 5 seconds by default, and `terminationGracePeriodSeconds`, the pod's grace period, 35 seconds by default (`infra/README.md`, "gcp:Dispatch").
 
 2. Read the access log.
