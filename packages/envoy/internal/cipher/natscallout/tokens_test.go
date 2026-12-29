@@ -45,7 +45,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://first.example", "https://second.example"}, caller: identity.Caller{
-		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, Issuer: "second", IssuedAt: now, Expiry: now.Add(time.Hour),
+		Account: identity.Account{Kind: kubernetes.Kind, Address: daemonAccount}, Issuer: "second", IssuedAt: now, Expiry: now.Add(time.Hour), Pod: "pod-uid-1",
 	}}
 	googleTokens := &stubVerifier{kind: google.Kind, issuers: []string{"https://accounts.google.com"}, caller: identity.Caller{
 		Account: identity.Account{Kind: google.Kind, Address: measureAccount}, IssuedAt: now, Expiry: now.Add(time.Hour),
@@ -58,6 +58,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	require.Equal(t, "second", caller.Issuer)
 	require.Equal(t, now, caller.IssuedAt)
 	require.Equal(t, now.Add(time.Hour), caller.Expiry)
+	require.Equal(t, "pod-uid-1", caller.Pod)
 	require.Equal(t, 1, k8s.asked)
 	require.Equal(t, 0, googleTokens.asked)
 	_, err = tokens.Verify(t.Context(), issuedBy("https://first.example"))
