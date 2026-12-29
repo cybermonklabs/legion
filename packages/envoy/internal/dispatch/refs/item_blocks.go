@@ -1763,7 +1763,11 @@ func WriteItemsWindows(ctx context.Context, tx pgx.Tx, kind ItemKind, itemIDs []
 	if err != nil {
 		return err
 	}
-	if err := sendWindowsStatement(ctx, tx, statement, args); err != nil {
+	ownerKeys := make([]string, 0, len(written))
+	for _, item := range written {
+		ownerKeys = append(ownerKeys, item.ownerKey)
+	}
+	if err := sendWindowsStatement(ctx, tx, lockItemsWindows, kind.WindowKind(), ownerKeys, statement, args); err != nil {
 		return fmt.Errorf("write the windows of %d %ss: %w", len(written), kind, err)
 	}
 	return nil
