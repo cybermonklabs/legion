@@ -258,6 +258,7 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	seedDeployedIssues(t, ctx, pool)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 501, time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC), deployedIssue)
+	seedHeadRowIDs(t, ctx, pool, "acme/widgets", 501, deployedIssue)
 
 	seedDeployRun(t, ctx, pool, 900, time.Date(2024, 1, 1, 2, 0, 0, 0, time.UTC),
 		time.Date(2024, 1, 1, 2, 10, 0, 0, time.UTC), DeliveryJobConclusionSuccess)
