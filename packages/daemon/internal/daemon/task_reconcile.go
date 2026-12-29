@@ -271,6 +271,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		if hint.ParentChanged {
+			if err := q.wakeQueuedRootsAfterParentChange(ctx, hint); err != nil {
+				return err
+			}
+		}
 	}
 	outside, err := q.rememberOutsideTeams(ctx, snapshot)
 	if err != nil {
@@ -302,6 +307,24 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		return errors.Join(err, foldErr)
 	}
 	return errors.Join(q.apply(ctx, snapshot, hint), foldErr)
+}
+
+func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, hint intake.IssueHint) error {
+	change, _, err := intake.ReadTaskIssueLifecycle(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil || !change.ParentChanged {
+		return err
+	}
+	roots, err := store.ReadOnly(ctx, q.work.pool, "read queued roots under "+hint.Issue,
+		func(ctx context.Context, tx pgx.Tx) ([]record.Issue, error) {
+			return q.work.records.QueuedRootsUnder(ctx, tx, hint.Issue)
+		})
+	if err != nil {
+		return err
+	}
+	for _, root := range roots {
+		q.work.wakeIssueReconcile(root.Key)
+	}
+	return nil
 }
 
 const (
