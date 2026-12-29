@@ -7,6 +7,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -37,6 +38,8 @@ def root(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pat
             monkeypatch.delenv(name)
     monkeypatch.setenv("LEVEL", "1")
     monkeypatch.setenv("OTHER", "1")
+    # A program that nobody hears could have changed what is newer than the stage.
+    time.sleep(2 * _stage._TICK_NS / 1e9)
     return made
 
 
