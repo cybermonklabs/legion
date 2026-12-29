@@ -93,8 +93,9 @@ func filterOf(config natsgo.ConsumerConfig) string {
 //
 // A start at the first message hands again messages that were applied before. A push whose
 // hand-off an earlier delivery claimed (handlePushEnvelope, effectPushHandOff) is not handed over
-// again, so its replay makes no GitHub call; a push handed over by a build that wrote no claim, or
-// whose claim was not written, is handed over again.
+// again, so its replay makes no GitHub call; a push handed over by a build that wrote no claim is
+// handed over again, and one acknowledged with no hand-off committed, once its deliveries allowed
+// were spent, is handed over at the replay.
 func takeOverStart(deployed *natsgo.ConsumerInfo, ends streamEnds) startPlan {
 	if startsAtTheTip(deployed) {
 		next := ends.last + 1

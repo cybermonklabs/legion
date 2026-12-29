@@ -2082,13 +2082,13 @@ func pushMergedNumber(subject string) int64 {
 //
 // The repository is matched as every row is keyed, without case. A row already unread is left as
 // it is, and so is a closed or merged one.
-func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, pool *store.Pool, repository, branch, after, subject string) (int64, error) {
+func (a *Attributor) LeaveClosedHeadsUnread(ctx context.Context, db dbWriter, repository, branch, after, subject string) (int64, error) {
 	merged := pushMergedNumber(subject)
 	deleted := commitid.Zero(after)
 	if merged == 0 && !deleted {
 		return 0, nil
 	}
-	tag, err := pool.Exec(ctx, `
+	tag, err := db.Exec(ctx, `
 		update pull_request_heads set checked_at = null
 		where lower(repo) = lower($1) and state = 'open' and checked_at is not null
 		  and ((number = $2 and base_ref = $3) or ($4 and head_ref = $3))

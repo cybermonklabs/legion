@@ -17,11 +17,12 @@
 // (errGitHubAuthorityNotApplied); past it the envelope is kept in delivery_owed_envelopes, where
 // the reconcile applies it, and acknowledged (githubAuthorityHandBack). The intake also hands a
 // push of a branch to the architecture importer (PushImports), which marks each component source
-// on the branch for the importer's next pass before it answers; that pass otherwise leaves a
-// source unread for an hour, and one whose notes its last sync refused unread until a push marks
-// it, so a hand-off that fails is handed back as well, under the head write's bound
-// (errPushNotHandedOver). A push whose delivery was handed over before is not handed over again
-// (handlePushEnvelope).
+// on the branch for the importer's next pass in the transaction in which the intake claims the
+// push's delivery, and whose import starts only once that transaction commits; that pass otherwise
+// leaves a source unread for an hour, and one whose notes its last sync refused unread until a
+// push marks it, so a hand-off whose transaction did not commit is handed back as well, under the
+// head write's bound (errPushNotHandedOver). A push whose delivery was handed over before is not
+// handed over again (handlePushEnvelope).
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -74,14 +75,16 @@ const IntakeCaller = "webhook_intake"
 // A PR runs under its subject's repository and number; a branch push runs under its subject's
 // repository; a workflow run uses its payload's repo and run_id. A key runs in delivery order
 // so an older GitHub read cannot overwrite a newer one. Other keys run concurrently within
-// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
-// without changing last_event_at or writing issue.deployed. A failed hand-off
-// (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
-// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads a source whose latest sync succeeded once that sync is older than
-// architecture's syncCover; a source whose latest sync refused its notes stays as it is until its
-// next push or a person's sync. A delivery of a push that was handed over before is logged at INFO
-// and handed over no more (effectPushHandOff).
+// intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed,
+// in one transaction with the claim of the push's delivery and the lost-close check's write,
+// without changing last_event_at or writing issue.deployed. A hand-off whose transaction did not
+// commit (errPushNotHandedOver) wrote nothing and started no import; it is handed back for
+// redelivery, logged at WARN, until the deliveries allowed are spent (headWriteMaxDeliveries); then
+// it is logged at ERROR and acknowledged, unclaimed, and architecture.Run's pass reads a source
+// whose latest sync succeeded once that sync is older than architecture's syncCover; a source whose
+// latest sync refused its notes stays as it is until its next push or a person's sync. A delivery
+// of a push that was handed over before is logged at INFO and handed over no more
+// (effectPushHandOff).
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -151,13 +154,17 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 // without `refs/heads/`. The delivery package declares it rather than importing the importer, so
 // that it depends on no architecture package.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
-// message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
-// returns without waiting for the import it starts. It marks each source of the push for the
-// importer's next pass before it returns, so a push the intake acknowledges is imported even when
-// the process stops before the import. ctx holds no connection of the pool (deliver), so Pushed
-// may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
-// the message back for redelivery, as it does one whose head row was not stored.
+// Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, inside tx,
+// the transaction in which the intake also claims the push's delivery and writes its lost-close
+// check (handlePushEnvelope). It marks each source of the push for the importer's next pass in tx,
+// and writes through nothing but tx: the intake holds tx's connection while Pushed runs. It
+// answers start, which begins the import of the marked sources; a nil start begins nothing. The
+// intake runs start only once tx has committed, so no import starts for a hand-off that did not
+// commit, and a push the intake acknowledges is imported by the importer's pass even when the
+// process stops before start runs. The message holds one of the intake's in-flight slots
+// (intakeMaxAckPending) until its handler returns, so start returns without waiting for the
+// import. A failure Pushed answers is errPushNotHandedOver's: the intake rolls tx back, and
+// deliver hands the message back for redelivery, as it does one whose head row was not stored.
 type PushImports interface {
 	Pushed(ctx context.Context, tx pgx.Tx, repo, branch string) (start func(), err error)
 }
@@ -281,63 +288,59 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 	return handled, errors.Join(err, windowErr)
 }
 
-// handlePushEnvelope hands a push of a branch over once per GitHub delivery. A delivery whose
-// effectPushHandOff is claimed was applied before (a NATS replay from an older position, or
-// GitHub's redelivery), so it is logged and left: handing it over again would read every source of
-// the branch from GitHub again for no new commit. The claim is written only once the hand-off and
-// the lost-close check have both succeeded, since a push is the only thing that starts the import
-// of its sources: a failed hand-off claims nothing, and its redelivery hands it over. A push with
-// no delivery id is handed over each time it comes.
+// handlePushEnvelope hands a push of a branch over once per GitHub delivery, in one transaction it
+// begins through the intake's fence (beginWindowWrite), so a former holder of the durable writes
+// none of it: the claim of the delivery's effectPushHandOff, the lost-close check's write
+// (Attributor.LeaveClosedHeadsUnread) and the importer's mark of the branch's sources
+// (PushImports.Pushed). It starts the import Pushed answers only once that transaction has
+// committed, and returns only then, so deliver acknowledges a push only after its claim and its
+// marks are stored. A delivery whose claim a delivery before committed (a NATS replay from an
+// older position, or GitHub's redelivery) is logged and left: handing it over again would read
+// every source of the branch from GitHub again for no new commit. A failure of a write or of the
+// commit answers errPushNotHandedOver with nothing committed and no import started, and deliver
+// hands the envelope back; past the deliveries allowed (headWriteMaxDeliveries) deliver
+// acknowledges it at ERROR, unclaimed and with nothing marked, a limit. A push with no delivery id
+// claims nothing and is handed over each time it comes.
+//
+// A process that stops after the commit and before the import runs, and an import that fails,
+// leave the sources marked: the importer's five-minute pass reads a source whose mark no import
+// covered, and a replay of the delivery finds the claim and starts nothing. An import that records
+// a refusal of a source's notes clears the mark, as one that succeeds does, so the pass leaves
+// that source until its next push or a person's sync, a limit.
 func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]string) error {
 	branch, isBranch := strings.CutPrefix(payload["ref"], "refs/heads/")
 	if !isBranch {
 		return nil
 	}
-	if applied, err := effectClaimed(ctx, in.pool, effectPushHandOff); err != nil {
-		return fmt.Errorf("%w: read whether its delivery was applied before: %w", errPushNotHandedOver, err)
-	} else if applied {
+	repo := payload["repo"]
+	tx, err := beginWindowWrite(ctx, in.pool)
+	if err != nil {
+		return fmt.Errorf("%w: begin its transaction: %w", errPushNotHandedOver, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if claimed, err := claimEffect(ctx, tx, effectPushHandOff); err != nil {
+		return fmt.Errorf("%w: claim its delivery: %w", errPushNotHandedOver, err)
+	} else if !claimed {
 		in.tuning.log.Info("dispatch delivery: a push's delivery was applied before",
-			"delivery_guid", deliveryIDOf(ctx), "repo", payload["repo"], "branch", branch)
+			"delivery_guid", deliveryIDOf(ctx), "repo", repo, "branch", branch)
 		return nil
 	}
-	left, leftErr := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
-	switch {
-	case leftErr != nil:
-		in.tuning.log.Warn("dispatch delivery: a push's lost-close check wrote nothing", "repo", payload["repo"], "branch", branch, "error", leftErr)
-	case left > 0:
-		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
-			"repo", payload["repo"], "branch", branch, "heads", left)
+	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, tx, repo, branch, payload["after"], payload["head_subject"])
+	if err != nil {
+		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 	}
+	var start func()
 	if in.pushes != nil {
-		if err := in.handPushOver(ctx, payload["repo"], branch); err != nil {
+		if start, err = in.pushes.Pushed(ctx, tx, repo, branch); err != nil {
 			return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
 		}
 	}
-	if leftErr != nil {
-		return nil
-	}
-	if err := appliedOnce(ctx, in.pool, effectPushHandOff, func(dbWriter) error { return nil }); err != nil && !fencedOut(ctx) {
-		in.tuning.log.Warn("dispatch delivery: a push was handed over, but its delivery could not be recorded as applied; a later delivery of it is handed over again",
-			"delivery_guid", deliveryIDOf(ctx), "repo", payload["repo"], "branch", branch, "error", err)
-	}
-	return nil
-}
-
-// handPushOver is BASE's hand-off under the transactional PushImports, a red stub: the importer's
-// mark commits in a transaction of its own, unfenced as BASE's mark through the pool is, and the
-// import it answers starts at once, before the claim.
-func (in *Intake) handPushOver(ctx context.Context, repo, branch string) error {
-	tx, err := in.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	start, err := in.pushes.Pushed(ctx, tx, repo, branch)
-	if err != nil {
-		return err
-	}
 	if err := tx.Commit(ctx); err != nil {
-		return err
+		return fmt.Errorf("%w: commit its hand-off: %w", errPushNotHandedOver, err)
+	}
+	if left > 0 {
+		in.tuning.log.Info("dispatch delivery: a push left open pull request heads unread: their close or merge may not have reached Dispatch",
+			"repo", repo, "branch", branch, "heads", left)
 	}
 	if start != nil {
 		start()
