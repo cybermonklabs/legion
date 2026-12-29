@@ -47,49 +47,6 @@ func TestEachReviewedFileDecodesStrictly(t *testing.T) {
 			}
 		})
 	}
-	t.Run("supported-operation-steps", func(t *testing.T) {
-		var data reviewedData
-		raw := []byte(`[
-			{"kind": "topology", "operation": "request", "subject": "$JS.API.CONSUMER.CREATE.S.c", "crosses": true, "steps": ["first-hold"]},
-			{"kind": "jsread", "operation": "request", "subject": "$JS.API.INFO", "crosses": true}
-		]`)
-		if err := decodeSupportedOperations(raw, &data); err != nil {
-			t.Fatalf("rows with and without steps do not decode: %v", err)
-		}
-		stepped, everywhere := data.operations[0], data.operations[1]
-		if !stepped.AppliesTo("first-hold") || stepped.AppliesTo("containment") {
-			t.Errorf("a row whose steps are [first-hold] applies at first-hold %v and at containment %v", stepped.AppliesTo("first-hold"), stepped.AppliesTo("containment"))
-		}
-		if !everywhere.AppliesTo("first-hold") || !everywhere.AppliesTo("containment") {
-			t.Error("a row with no steps does not apply at every step")
-		}
-		for name, steps := range map[string]string{
-			"an unknown step":   `["no-such-step"]`,
-			"no step":           `[]`,
-			"a step twice":      `["first-hold", "first-hold"]`,
-			"null":              `null`,
-			"a step not a list": `"first-hold"`,
-		} {
-			row := `[{"kind": "topology", "operation": "request", "subject": "$JS.API.INFO", "crosses": true, "steps": ` + steps + `}]`
-			if err := decodeSupportedOperations([]byte(row), &reviewedData{}); err == nil {
-				t.Errorf("a row whose steps are %s decoded", name)
-			}
-		}
-		found := false
-		for _, operation := range SupportedOperations() {
-			if operation.Kind != natsgrant.KindTopology || operation.Subject != "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci" {
-				continue
-			}
-			found = true
-			if !operation.AppliesTo("first-hold") || operation.AppliesTo("containment") {
-				t.Errorf("topology's CI durable create applies at first-hold %v and at containment %v; want the first hold alone",
-					operation.AppliesTo("first-hold"), operation.AppliesTo("containment"))
-			}
-		}
-		if !found {
-			t.Error("no supported operation is topology's CI durable create")
-		}
-	})
 }
 
 type mutant struct {
@@ -181,7 +138,7 @@ func TestTheWakeRowsNameBothWriters(t *testing.T) {
 	listenersAlone := Family{
 		Pattern:        "notifications.legion.*.wake",
 		Writers:        listenerProcesses,
-		WriterAccounts: map[string][]string{"first-hold": {"CLIENTS"}, "containment": {"CLIENTS"}},
+		WriterAccounts: map[string][]string{"containment": {"CLIENTS"}},
 	}
 	if namesBothWakeWriters(listenersAlone) == nil {
 		t.Error("a wake row naming the listener processes alone passed")
@@ -283,11 +240,11 @@ func mailboxRowExcludesBarrier(families []Family) error {
 func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 	const lane = "notifications.envoy.control.catchup.>"
 	captured := map[string]map[string]string{
-		"notifications.envoy.catchup.visibility":         {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
-		"notifications.envoy.catchup.witness":            {"first-hold": "JETSTREAM", "containment": "JETSTREAM"},
-		"notifications.envoy.control.catchup.>":          {"first-hold": "JETSTREAM", "containment": "STORE"},
-		"notifications.envoy.control.catchup.visibility": {"first-hold": "JETSTREAM", "containment": "STORE"},
-		"notifications.envoy.control.catchup.witness":    {"first-hold": "JETSTREAM", "containment": "STORE"},
+		"notifications.envoy.catchup.visibility":         {"containment": "JETSTREAM"},
+		"notifications.envoy.catchup.witness":            {"containment": "JETSTREAM"},
+		"notifications.envoy.control.catchup.>":          {"containment": "STORE"},
+		"notifications.envoy.control.catchup.visibility": {"containment": "STORE"},
+		"notifications.envoy.control.catchup.witness":    {"containment": "STORE"},
 	}
 	for pattern, accounts := range captured {
 		family, ok := familyOf(Families(), pattern)
@@ -354,14 +311,9 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 // A second copy of residual-exceptions.json, so that an added or widened exception fails here
 // unless it is made twice.
 func TestTheResidualExceptionsAreTheStatedOnes(t *testing.T) {
-	want := []ResidualException{
-		{Identity: "held-operator", Phase: "held", Route: "any", EndsAt: ""},
-		{Identity: "jsapi-requester", Phase: "", Route: "reply", EndsAt: "first-hold"},
-		{Identity: "stream-creator", Phase: "", Route: "republish", EndsAt: "stream-configuration-cut"},
-		{Identity: "consumer-creator", Phase: "", Route: "deliver", EndsAt: "containment"},
-	}
+	want := []ResidualException{{Identity: "held-operator", Phase: "held"}}
 	got := ResidualExceptions()
-	if len(got) != len(want) || slices.ContainsFunc(want, func(e ResidualException) bool { return !slices.Contains(got, e) }) {
+	if !slices.Equal(got, want) {
 		t.Errorf("the residual exceptions are %+v, not %+v", got, want)
 	}
 }
@@ -373,7 +325,7 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
 		natsgrant.KindCaptureRead, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindCatchupStore,
-		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
+		natsgrant.KindCatchupAnswer, natsgrant.KindIntakeReceiver,
 		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
