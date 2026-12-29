@@ -614,7 +614,7 @@ func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T
 				}
 			}
 			if row.unreadRepo != "" {
-				rig.settler.evidence = unreadRepoCI{Reader: rig.settler.evidence, repo: row.unreadRepo}
+				rig.settler.evidence = unreadCI{Reader: rig.settler.evidence, repo: row.unreadRepo}
 				rig.owe(t, rig.issue)
 				wantEvents(t, "one read failed at the shared commit", settleOwed(t, rig))
 				wantPublished(t, "one read failed at the shared commit", rig, "k3", widgets, eachHeadH1, row.settlerWidgets)
@@ -624,13 +624,13 @@ func TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead(t *testing.T
 	}
 }
 
-type unreadRepoCI struct {
+type unreadCI struct {
 	cievents.Reader
-	repo string
+	repo, head string
 }
 
-func (r unreadRepoCI) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	if repo == r.repo {
+func (r unreadCI) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
+	if (r.repo == "" || repo == r.repo) && (r.head == "" || sha == r.head) {
 		return cievents.Head{}, errors.New("the CI record's tables do not answer")
 	}
 	return r.Reader.Read(ctx, repo, sha)
