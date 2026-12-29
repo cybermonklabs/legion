@@ -27,8 +27,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const maxRequestsInFlight = 25000
@@ -435,8 +435,8 @@ func runLoad(args []string) error {
 	}
 	var tokens personTokens
 	if routesUse(identityToken, routes, baselineRoutes) {
-		if *tokensPath == "" {
-			*tokensPath = filepath.Join(loadtestRoot(), tokensFileName)
+		if *tokensPath, err = personalTokenPath(ep, ef.allowForeign, *tokensPath, "-tokens"); err != nil {
+			return err
 		}
 		if tokens, err = readTokens(*tokensPath); err != nil {
 			return err
@@ -495,6 +495,35 @@ func runLoad(args []string) error {
 		copyMeta:     copyMeta,
 		replay:       rs,
 	}, sf)
+}
+
+func personalTokenPath(ep endpoints, foreign bool, path, flagName string) (string, error) {
+	if path != "" {
+		return path, nil
+	}
+	if !foreign {
+		root, err := filepath.EvalSymlinks(loadtestRoot())
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the default stack root: %w", flagName, err)
+		}
+		stack, err := filepath.EvalSymlinks(ep.stack)
+		if err != nil {
+			return "", fmt.Errorf("%s: resolve the selected stack: %w", flagName, err)
+		}
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return "", err
+		}
+		stack, err = filepath.Abs(stack)
+		if err != nil {
+			return "", err
+		}
+		foreign = stack != filepath.Join(root, "stack.json")
+	}
+	if foreign {
+		return "", fmt.Errorf("%s is required for another stack: personal tokens must be selected explicitly", flagName)
+	}
+	return filepath.Join(loadtestRoot(), tokensFileName), nil
 }
 
 func scheduleWindow(s schedule, duration time.Duration, durationSet bool) (time.Duration, error) {
@@ -1895,7 +1924,7 @@ func errStreamConsumers(s sessionsSummary) error {
 		return nil
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
-		bus.Stream, gained, *start, *end, bound, s.Registered)
+		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
