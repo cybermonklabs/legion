@@ -280,6 +280,12 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 // the name counts, and so does a step until it has the lease. A row whose name this role cannot
 // read counts too.
 //
+// A meaning graph build is no writer either, and a search at a past time would be refused for the
+// hours that one can run: its connection only builds an index, or drops the leftover of an earlier
+// build, and writes no row of a table (graphPass.launch). A backend is one where it has
+// MaintenanceIndexBuildApplication and also holds MeaningGraphBuildsKey, which each build holds in
+// shared mode. The pass's coordinator and the search index build have the name alone, and count.
+//
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
@@ -292,7 +298,10 @@ with writers as materialized (
        select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
               bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 2
                       and l.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
-                      and l.objid = hashtext('` + searchIndexCompactionLease + `')::oid) as step_lease
+                      and l.objid = hashtext('` + searchIndexCompactionLease + `')::oid) as step_lease,
+              bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 1
+                      and l.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+                      and l.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid) as graph_build_key
          from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
        coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and h.in_transaction), false)
@@ -302,6 +311,7 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
  where a.datname = current_database() and a.pid <> pg_backend_pid()
    and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
    and (a.application_name is distinct from '` + SearchIndexStepApplicationName + `' or h.step_lease is not true)
+   and (a.application_name is distinct from '` + MaintenanceIndexBuildApplication + `' or h.graph_build_key is not true)
    and case when u.oid is null then true
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))

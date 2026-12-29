@@ -739,6 +739,8 @@ The fill copies issues and messages last, too few rows for an autovacuum to anal
 A window that repeats an earlier window of its owner word for word is marked `text_repeat`, which leaves it out of its graph, because a search answers one window for each item, so a repeat only takes a place in the walk.
 The mark is a column because it depends on the owner's other windows, which no index predicate can read.
 A move of rows into a new partition must carry the mark, because that partition has no trigger yet that would queue the owner.
+The marking takes the key of each owner whose marks it changes, because without the key it and a removal of the same document can each hold a row that the other waits for, and PostgreSQL then ends one of them.
+It only tries the key, also before the first graph build, and leaves an owner that a writer holds in `meaning_vectors_repeat_queue` for the repeat pass.
 
 ### Shared buffers and the prewarm
 

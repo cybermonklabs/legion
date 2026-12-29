@@ -27,6 +27,10 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 // start and builds nothing; BuildSearchIndexes starts nothing while it is held, since a concurrent
 // build waits for a running partial graph build before it turns valid. The coordinator key cannot
 // serve for this: its holder's exclusive hold would keep the builds' own sessions from taking it.
+//
+// The reads that wait for each open transaction that may write an event pass over a session that
+// has the key and MaintenanceIndexBuildApplication (textVersionsOpenWritersQuery), so nothing that
+// writes a row may be sent on such a connection.
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn LockWaiter) error {
@@ -51,6 +55,7 @@ type GraphBuildBudget struct {
 	// Workers is each build's max_parallel_maintenance_workers (DISPATCH_MEANING_GRAPH_BUILD_WORKERS).
 	Workers     int
 	lockTimeout time.Duration
+	inFlight    int
 }
 
 // DefaultGraphBuildMemory is the graph builds' memory budget where none is set: one build at a
@@ -66,6 +71,7 @@ func (b GraphBuildBudget) resolved() GraphBuildBudget {
 	b.MemoryBytes = cmp.Or(b.MemoryBytes, DefaultGraphBuildMemory)
 	b.CPUs = cmp.Or(b.CPUs, 1)
 	b.lockTimeout = cmp.Or(b.lockTimeout, meaningGraphLockTimeout)
+	b.inFlight = cmp.Or(b.inFlight, 2*b.CPUs)
 	return b
 }
 
@@ -243,7 +249,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 }
 
 func (sc graphScheduler) next(pending []plannedGraph, inFlight map[uint32]*runningGraph, partitions map[string]bool, memory int64, cpus int) int {
-	if len(inFlight) >= 2*sc.budget.CPUs || cpus+1+sc.budget.Workers > sc.budget.CPUs {
+	if len(inFlight) >= sc.budget.inFlight || cpus+1+sc.budget.Workers > sc.budget.CPUs {
 		return -1
 	}
 	for _, r := range inFlight {
@@ -279,6 +285,12 @@ const (
 	graphStopSearchBuild = "the search index build holds its advisory lock (store.SearchIndexLockKey)"
 )
 
+const graphPassReserve = 2
+
+func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
+	return nil, nil, errors.New("the shared pool is too small for a lock watch beside each meaning graph build")
+}
+
 func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) (built []string, err error) {
 	budget = budget.resolved()
 	pooled, err := s.acquireIndexBuildSession(ctx, meaningVectorsIndexLockKey, ErrMeaningVectorIndexBuildHeld)
@@ -302,6 +314,11 @@ func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudg
 	}
 	locking := s.IndexBuildLocking()
 	locking.IndexBuildTimeout = budget.lockTimeout
+	spare := int(s.Pool.Stat().MaxConns()) - graphPassReserve
+	budget.inFlight = min(budget.inFlight, spare)
+	if spare < 2*budget.inFlight {
+		locking.WatchConn = noGraphBuildWatch
+	}
 	pass := &graphPass{s: s, coordinator: conn, locking: locking, workers: budget.Workers}
 	return graphScheduler{budget: budget, launcher: pass, clock: s.clk()}.run(ctx, planMeaningGraphs(builds, budget))
 }

@@ -230,7 +230,7 @@ func markPartitionRepeats(ctx context.Context, conn *pgx.Conn, partition string)
 			if err == nil {
 				break
 			}
-			if state := ReadSQLState(err); ctx.Err() != nil || !state.Is(pgerrcode.LockNotAvailable) && !state.Is(pgerrcode.SerializationFailure) {
+			if state := ReadSQLState(err); ctx.Err() != nil || !state.Is(pgerrcode.LockNotAvailable, pgerrcode.SerializationFailure, pgerrcode.DeadlockDetected) {
 				return fmt.Errorf("mark %s's repeats of owners from %q: %w", partition, lo, err)
 			}
 		}
@@ -247,10 +247,10 @@ func markRepeatRange(ctx context.Context, conn *pgx.Conn, project, lo string, hi
 	defer tx.Rollback(context.Background())
 	batch := &pgx.Batch{}
 	QueueExec(batch, "bound the range", `set local lock_timeout = '2s'`)
-	QueueExec(batch, "mark the range", `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
 	QueueExec(batch, "delete the range's queue rows", `delete from public.meaning_vectors_repeat_queue q
 		where q.project_key = $1 and q.kind in ('document_block', 'comment_block')
 		  and q.owner_id >= $2 and ($3::text is null or q.owner_id < $3)`, project, lo, hi)
+	QueueExec(batch, "mark the range", `select public.meaning_vectors_set_repeats($1, null, $2, $3)`, project, lo, hi)
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return err
 	}

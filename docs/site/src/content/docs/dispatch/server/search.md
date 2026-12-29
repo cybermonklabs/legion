@@ -207,7 +207,8 @@ A comment or document that the keyword half finds takes its meaning from its own
 A search by meaning holds one meaning slot from its embedding until its page is read, and `DISPATCH_MEANING_SLOTS` sets how many slots each process has.
 Related-item checks take slots too, but never the last one, so they alone cannot make a search wait.
 The holder of a slot can have five connections of the shared pool: the search's own and those of its four helpers.
-So a process with the `api` role refuses to start where its slots could take more than `DISPATCH_POOL_SIZE_SHARED`.
+So a process with the `api` role refuses to start where `DISPATCH_MEANING_SLOTS` is set and its slots could take more than `DISPATCH_POOL_SIZE_SHARED`.
+With `DISPATCH_MEANING_SLOTS` unset, such a process starts and logs a warning.
 Every other request of the process uses that pool too, so leave room in it beside the slots.
 A helper that gets no connection within 5 ms stays out, so where the pool is full, more slots leave each search with fewer helpers.
 

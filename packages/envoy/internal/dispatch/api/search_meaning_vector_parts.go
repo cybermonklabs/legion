@@ -158,10 +158,6 @@ func meaningVectorReadProjects(parameters searchParameters) []string {
 	return readable(parameters.viewer.Sees)
 }
 
-func (s *server) meaningVectorsFilled(ctx context.Context) bool {
-	return s.meaningVectorsFillOn(ctx, s.deps.Store.Pool) == fillDone
-}
-
 func (s *server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) fillState {
 	return s.meaningVectorsFill.state(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
 		return store.ReadMeaningVectorsFillDone(ctx, q)

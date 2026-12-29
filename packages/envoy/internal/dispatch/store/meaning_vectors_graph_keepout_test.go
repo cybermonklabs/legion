@@ -154,23 +154,25 @@ func TestGraphPassStartsNothingWhileASearchIndexBuildRuns(t *testing.T) {
 	}
 }
 
-// TestAGraphPassThatGetsNoConnectionEnds: on a shared pool of two, the decisions step holds one
-// connection for its session lock, and a graph pass takes the other for its coordinator. With no
-// build in flight, the pass waits for a build connection only the store's Timeout, on the store's
-// clock, then ends, answering nothing built and no error, and frees its connection, so the step's
-// transaction gets one.
+// TestAGraphPassThatGetsNoConnectionEnds: on the smallest shared pool, the decisions step holds one
+// connection for its session lock and another caller holds one, and a graph pass takes the last for
+// its coordinator. With no build in flight, the pass waits for a build connection only the store's
+// Timeout, on the store's clock, then ends, answering nothing built and no error, and frees its
+// connection, so the step's transaction gets one.
 func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	s := openTestStoreWithPool(t, poolOf(2))
+	s := openTestStoreWithPool(t, poolOf(minimumPoolSizes.Shared))
 	readyMeaningFill(t, ctx, s)
 	graph := graphTestBuild(t, ctx, s, "gb_no_connection", 200, 65, "")
 	fake := underLocking(s, 5*time.Second)
-	step, err := s.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for range minimumPoolSizes.Shared - 1 {
+		held, err := s.Pool.Acquire(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Release()
 	}
-	defer step.Release()
 	type answer struct {
 		built []string
 		err   error
@@ -192,6 +194,139 @@ func TestAGraphPassThatGetsNoConnectionEnds(t *testing.T) {
 	}
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestAGraphPassLeavesACallerAConnectionOfTheSmallestPool: while a graph builds, held in its wait
+// for a writer of its table, the coordinator, the builds and their lock watches together leave one
+// connection of the smallest shared pool to every other caller, under a budget for one build at a
+// time and under one for several. The clock has passed the first tick of a build's lock watch, which
+// is when a watch takes its connection. Once the writer ends, the pass builds both graphs.
+func TestAGraphPassLeavesACallerAConnectionOfTheSmallestPool(t *testing.T) {
+	t.Parallel()
+	const lockTimeout = time.Hour
+	for _, cpus := range []int{1, 2} {
+		t.Run(fmt.Sprintf("%d CPUs", cpus), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			s := openTestStoreWithPool(t, poolOf(minimumPoolSizes.Shared))
+			readyMeaningFill(t, ctx, s)
+			first := graphTestBuild(t, ctx, s, "gb_first", 200, 130, "")
+			second := graphTestBuild(t, ctx, s, "gb_second", 200, 65, "")
+			writer := connectForTest(t, ctx, s)
+			if _, err := writer.Exec(ctx, `begin; insert into gb_first values (array[1, 2, 3]::vector(3), 'a');
+				insert into gb_second values (array[1, 2, 3]::vector(3), 'a')`); err != nil {
+				t.Fatal(err)
+			}
+			fake := underLocking(s, 5*time.Second)
+			type answer struct {
+				built []string
+				err   error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				built, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{CPUs: cpus, lockTimeout: lockTimeout}, awaiting(first, second))
+				done <- answer{built, err}
+			}()
+			serves := func(when string) {
+				t.Helper()
+				if stat := s.Pool.Stat(); stat.AcquiredConns() >= stat.MaxConns() {
+					t.Fatalf("%s the pass holds %d of the pool's %d connections, want one left for every other caller", when, stat.AcquiredConns(), stat.MaxConns())
+				}
+				var served int
+				if err := s.Pool.QueryRow(ctx, `select 1`).Scan(&served); err != nil {
+					t.Fatalf("a caller %s: %v", when, err)
+				}
+			}
+			tick := lockTimeout / 25
+			fake.AwaitArmedAt(t, "a build's lock watch", fake.Now().Add(tick))
+			serves("beside a graph build")
+			fake.AwaitArmedAt(t, "the pass to start every build it may", fake.Now().Add(graphPhaseRead))
+			fake.Advance(tick)
+			fake.AwaitArmedAt(t, "the lock watch to end its first tick", fake.Now().Add(tick))
+			serves("beside every build it may start and their lock watches")
+			if _, err := writer.Exec(ctx, `rollback`); err != nil {
+				t.Fatal(err)
+			}
+			got := testwait.Receive(t, "the pass once the writer ended", done)
+			slices.Sort(got.built)
+			if got.err != nil || !slices.Equal(got.built, []string{first.Index.Index, second.Index.Index}) {
+				t.Fatalf("the pass once the writer ended built %v and answered %v, want both graphs", got.built, got.err)
+			}
+		})
+	}
+}
+
+// TestAGraphBuildHoldsBackNoSearchAtAPastTime: a search is answered for a time after a running graph
+// build began, since a build writes no event. The build is held at its first row, by a predicate
+// that waits for a session's lock, so no other transaction is open. A transaction with the build's
+// name alone, or with the graph builds' key alone, still ends the reach at its start, since it may
+// write an event that carries that time.
+func TestAGraphBuildHoldsBackNoSearchAtAPastTime(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	s.TextVersionsReachMargin = 10 * time.Millisecond
+	readyMeaningFill(t, ctx, s)
+	seedSearchItemsExec(t, s, "a fill with nothing left to write", `
+		insert into search_text_versions_fill (id, event_id, reach, rules)
+		select 1, coalesce(max(id), 0), now() - interval '1 hour', $1 from events`, TextVersionsRules)
+	seedSearchItemsExec(t, s, "a predicate that waits for a session's lock", `create function held_kind(k text) returns boolean language plpgsql immutable
+		as $$ begin perform pg_advisory_xact_lock_shared(4242); return k = 'a'; end $$`)
+	graph := graphTestBuild(t, ctx, s, "gb_past_time", 20, 65, "held_kind(k)")
+	release := holdKey(t, ctx, s, `select pg_advisory_lock(4242)`, false)
+	cutAfter := func(start time.Time) time.Time {
+		t.Helper()
+		cut := start.Add(time.Millisecond)
+		testwait.Eventually(t, "the database's clock to pass the cut and the margin", func() bool {
+			return databaseNow(t, s.Pool).After(cut.Add(10 * s.TextVersionsReachMargin))
+		})
+		return cut
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.runMeaningGraphBuilds(ctx, GraphBuildBudget{}, awaiting(graph))
+		done <- err
+	}()
+	started := testwait.Until(t, "the graph build to wait at its first row", func() (*time.Time, bool) {
+		var started *time.Time
+		if err := s.Pool.QueryRow(ctx, `select (select a.xact_start from pg_stat_activity a join pg_locks l on l.pid = a.pid
+			where a.datname = current_database() and l.locktype = 'advisory' and not l.granted and a.query ilike 'create index concurrently%gb_past_time_graph%')`).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		return started, started != nil
+	})
+	cut := cutAfter(*started)
+	if _, err := s.TextVersionsAt(ctx, cut, time.Minute); err != nil {
+		t.Errorf("a search at %s beside a graph build that began at %s: %v, want an answer", cut, started, err)
+	}
+	release()
+	if err := testwait.Receive(t, "the graph build", done); err != nil {
+		t.Fatalf("the graph build: %v", err)
+	}
+
+	for what, take := range map[string]string{
+		"the build's name and not its key": `set local application_name = ` + QuoteLiteral(MaintenanceIndexBuildApplication),
+		"the build's key and not its name": fmt.Sprintf(`select pg_advisory_xact_lock_shared(%d)`, MeaningGraphBuildsKey),
+	} {
+		writer, err := connectForTest(t, ctx, s).Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := writer.Exec(ctx, take); err != nil {
+			t.Fatal(err)
+		}
+		var start time.Time
+		if err := writer.QueryRow(ctx, `select now()`).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		var refused *TextVersionsNotReachedError
+		if _, err := s.TextVersionsAt(ctx, cutAfter(start), time.Minute); !errors.As(err, &refused) || refused.Reach.After(start) {
+			t.Errorf("a search after the start of a transaction with %s: %v, want a refusal that names a reach no later than %s", what, err, start)
+		}
+		if err := writer.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -21,8 +21,9 @@ const meaningVectorStaleSweepBatches = 10
 //
 // It reads its progress row first (meaning_vectors_stale_sweep, migration 20261222230009), and a
 // done sweep returns there, after one read. Otherwise each batch, a transaction of its own, reads
-// the next owners after the cursor in (kind, owner_id) order through the owner index, up to
-// meaningVectorStaleSweepCopies copies, tries each owner's advisory key exclusively (the key the
+// the next owners after the cursor in (kind, owner_id) order through the owner index, whole owners
+// until they hold at least meaningVectorStaleSweepCopies copies, so that a batch can pass that number
+// by the rest of its last owner, tries each owner's advisory key exclusively (the key the
 // sync holds shared and the hides take exclusively), deletes the stale copies of the owners before
 // the first whose key another session holds, and records the last of them as the cursor; a batch
 // that finds no owner after the cursor marks the sweep done. It never waits for a key, since it

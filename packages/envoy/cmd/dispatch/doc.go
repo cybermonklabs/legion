@@ -314,9 +314,10 @@
 // pair; a search abandoned while embedding has no answer and is not counted, and neither is a search
 // that asks for the vector arms by its request's header (api's meaningVectorArmsHeader).
 //
-// envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue the
-// last repeat pass of this process left for a later pass (store.MarkMeaningVectorRepeats), with no
-// sample before that process's first pass.
+// envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue that
+// waited after the last repeat pass of this process (store.MarkMeaningVectorRepeats), with no
+// sample before that process's first pass. The rows of a project whose first graph is not built yet
+// count too: no pass takes them, and they stand until that graph's build marks the project.
 //
 // envoy_dispatch_meaning_graph_misses{kind} is, for each graph kind, the blocks of the kind's meaning
 // graphs that the prewarm records warm read from outside shared buffers between the prewarm's last
