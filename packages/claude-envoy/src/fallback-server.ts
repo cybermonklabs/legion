@@ -78,7 +78,6 @@ export interface FallbackServerOptions {
   readonly progressIntervalMs?: number
 }
 
-
 const ENDED_TURNS_CAP = 50
 export function createFallbackReader(
   client: LauncherClient,

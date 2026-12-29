@@ -2885,8 +2885,9 @@ describe("relay delivery", () => {
     }
 
     // Wait for all received/progress ACKs
-    await waitUntil("all dups received", () =>
-      relay.published.filter((p) => p.body === "received").length >= 11,
+    await waitUntil(
+      "all dups received",
+      () => relay.published.filter((p) => p.body === "received").length >= 11,
     )
 
     // Progress ACKs should be bounded: at most N (one per existing reply), not N*(N-1)/2
