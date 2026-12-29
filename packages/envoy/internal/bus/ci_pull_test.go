@@ -368,10 +368,10 @@ func TestTheServerEndsACIPullBeforeItsContextDoes(t *testing.T) {
 	t.Parallel()
 	client := ciPullClient(t, true)
 	watch := watchPulls(t, client)
+	publishCIRuns(t, client, 1)
 	const left = 10 * time.Second
 	ctx, cancel := context.WithTimeout(rowWait(t), left)
 	defer cancel()
-	publishCIRuns(t, client, 1)
 	if got, err := client.FetchCI(ctx, ciPullTestDurable, 1, time.Hour); err != nil || len(got) != 1 {
 		t.Fatalf("a pull of 1 = %+v, %v; want one message", got, err)
 	}

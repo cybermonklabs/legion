@@ -300,18 +300,21 @@ func TestAForeignSequenceIsNoGapAndHidesNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Receive(t, "the intake to ignore the other stream's message", ignored)
-	if len(r.gaps) != 0 {
-		t.Error("the intake reported a gap for the sequence of another stream")
-	}
-	for own := 1; own <= 2; own++ {
-		if own == 2 {
-			loseOne()
-		}
+	take := func(own int) {
+		t.Helper()
 		r.store(t, "the intake", own, nil)
 		if got := testwait.Receive(t, "a message of the intake's own", started.applied); got != own {
 			t.Fatalf("the intake applied message %d, want %d", got, own)
 		}
-		testwait.Receive(t, fmt.Sprintf("the intake to report the message that is gone before its own message %d", own), r.gaps)
+	}
+	take(1)
+	testwait.Receive(t, "the intake to report the message that is gone before its first own one", r.gaps)
+	loseOne()
+	take(2)
+	testwait.Receive(t, "the intake to report the message that is gone before its second own one", r.gaps)
+	take(3)
+	if len(r.gaps) != 0 {
+		t.Error("the intake reported three gaps, want the two messages that are gone: the sequence of another stream is none")
 	}
 }
 
