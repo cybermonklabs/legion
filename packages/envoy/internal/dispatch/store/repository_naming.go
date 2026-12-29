@@ -5,16 +5,31 @@ import (
 	"strings"
 )
 
+// repositoryLink is one way in which a project names a repository.
 type repositoryLink struct {
-	rows             string
-	project          string
-	repository       string
-	held             string
+	rows       string // the rows that hold the name, an item of FROM
+	project    string // SQL of the project that a row names the repository for
+	repository string // SQL of the repository in lower case
+	held       string // the condition of a row that counts, "" where each does
+	// The index of repository and project over the rows that count. A table without one is small, or an index holds the
+	// few of its rows that count. The index of a relation of smallTableIndexFiles has no migration of its own.
 	index, migration string
 }
 
+func (l repositoryLink) tableIndex() tableIndex {
+	table, alias, _ := strings.Cut(strings.TrimPrefix(l.rows, "public."), " ")
+	column := func(sql string) string { return strings.ReplaceAll(sql, alias+".", "") }
+	return tableIndex{
+		table, l.index, "((" + column(l.repository) + "), (" + column(l.project) + "))\n    where " + column(l.held),
+		"Whether a hidden project names a repository must take one search of public." + table + ", however many rows name it.",
+	}
+}
+
+// issueProject is the project of the issue that key names. A key begins with the key of its project
+// (issues_key_has_project_prefix), and each column that this reads is a foreign key of issues.
 func issueProject(key string) string { return "split_part(" + key + ", '-', 1)" }
 
+// gitHubRepositoryOfLink is the owner and the name in the address of a GitHub repository or of a page below it, or null.
 func gitHubRepositoryOfLink(url string) string {
 	return "substring(lower(" + url + `) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$')`
 }
@@ -49,6 +64,8 @@ var (
 			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
 			held: "naming_delivery.issue_key is not null", index: "delivery_pull_requests_repo_project",
 		},
+		// A close and its head mostly spell the repository alike. The first lookup then spares the second, which reads each
+		// head of the repository.
 		repositoryLink{
 			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
 			held: `naming_close.closed_at is null and naming_close.dropped_at is null
@@ -70,6 +87,8 @@ var (
 			rows:    "public.merge_bot_staging_left naming_left join public.issues naming_issue on naming_issue.key = naming_left.issue_key",
 			project: "naming_issue.project_key", repository: "lower(naming_left.repo)", held: "naming_left.told_at is null",
 		},
+		// The markers are distinct numbers of members, so the count alone finds a batch with an untold one, by the index
+		// merge_bot_stagings_untold_members.
 		repositoryLink{
 			rows: `public.merge_bot_stagings naming_staging
 			cross join lateral jsonb_array_elements(case when jsonb_typeof(naming_staging.members) = 'array' then naming_staging.members else '[]' end) naming_member
@@ -82,11 +101,12 @@ var (
 		repositoryLink{
 			rows: "public.issue_external_links naming_link", project: issueProject("naming_link.issue_key"), repository: gitHubRepositoryOfLink("naming_link.url"),
 			held:  gitHubRepositoryOfLink("naming_link.url") + " is not null",
-			index: "issue_external_links_repository_project",
+			index: "issue_external_links_repository_project", migration: "20261227134624",
 		},
 	)
 )
 
+// where joins the conditions of a row that counts with others.
 func (l repositoryLink) where(conditions ...string) string {
 	if l.held != "" {
 		conditions = append([]string{l.held}, conditions...)
@@ -102,6 +122,8 @@ func armsOf(links []repositoryLink, arm func(repositoryLink) string) string {
 	return strings.Join(arms, "\n\t\tunion all")
 }
 
+// pairs are the projects beside the repositories that they name by the link, those of repositories alone where it is
+// not "". repositories is a SQL text[] expression.
 func (l repositoryLink) pairs(repositories string) string {
 	named := l.repository + " is not null"
 	where := l.where(named)
@@ -147,6 +169,9 @@ const (
 	hiddenProjectKeys = "(select hidden.keys from hidden)::text[]"
 )
 
+// names are the repositories that a project of hidden names by the link, or one outside hidden where seen is set. Where
+// an index holds the rows, one probe finds the next repository and one asks whether such a project names it: a
+// repository has tens of thousands of rows, and a table few repositories.
 func (l repositoryLink) names(seen bool) string {
 	names := l.project + " = any(" + hiddenProjectKeys + ")"
 	if seen {
@@ -156,6 +181,8 @@ func (l repositoryLink) names(seen bool) string {
 		return "\n\t\tselect " + l.repository + " from " + l.rows + "\n\t\t" + l.where(l.repository+" is not null", names)
 	}
 	if seen {
+		// Most rows are of a seen project, so the planner would read the table from its start until it meets one. Only
+		// the index gives this order.
 		names += " order by " + l.project
 	}
 	next := func(after string) string {
@@ -181,6 +208,8 @@ func seenOpeningArms() string {
 	return armsOf(repositoryOpenings, func(l repositoryLink) string { return l.names(true) })
 }
 
+// namedByHidden are the CTEs hidden, the projects outside projects, and named, the repositories that they name. The keys
+// are in order because each probe of an index sorts them, which costs little once they are.
 func namedByHidden(projects string) string {
 	return `
 		with hidden as materialized (
@@ -206,6 +235,8 @@ func closedRepositories(projects string) string {
 		) opening (repository)`
 }
 
+// repositoriesGiven are none where the source rule cannot close a repository, so that no arm is read. The naming rows
+// of a request's own role leave out those of hidden projects, and a null list there refuses every row that it judges.
 func repositoriesGiven(open, repositories string) string {
 	return "(select case when not coalesce((" + open + ")::boolean, false) or not public.dispatch_privacy_active() then '{}'::text[]" +
 		" when current_user = '" + RequestRole + "' then null::text[] else array(" + repositories + "\n\t) end)"
@@ -223,6 +254,8 @@ func ClosedRepositoriesSQL(projects, open string) string {
 	return repositoriesGiven(open, closedRepositories(projects))
 }
 
+// viewerRepositoriesSQL renders the owner-run functions that answer both lists for the viewer of the transaction. The
+// first test leaves every arm unread for a viewer that neither concerns.
 func viewerRepositoriesSQL() string {
 	const projects = "select public.dispatch_viewer_projects()"
 	function := func(name, repositories string) string {
@@ -251,4 +284,29 @@ grant execute on ` + signature + ` to dispatch_app;
 
 func viewerRepositoriesDownSQL() string {
 	return "drop function public." + viewerClosedRepositories + "();\ndrop function public." + viewerHiddenNamedRepositories + "();\n"
+}
+
+// RepositoryLinkIndexMigrations renders the indexes of repository and project whose build must not hold up the writers of
+// their relation, and that of the GitHub item of a link, each in a migration of its own.
+func RepositoryLinkIndexMigrations() []RowSecurityMigration {
+	var migrations []RowSecurityMigration
+	concurrent := func(version string, index tableIndex) {
+		migrations = append(migrations, RowSecurityMigration{
+			Name: version + "_" + index.name,
+			Up: "-- pgmigrate:non-transactional\n-- " + index.why + "\ncreate index concurrently if not exists " + index.name +
+				"\n    on public." + index.table + " " + index.on + ";\n",
+			Down: "drop index concurrently if exists public." + index.name + ";\n",
+		})
+	}
+	for _, link := range repositoryNamings {
+		if link.migration != "" {
+			concurrent(link.migration, link.tableIndex())
+		}
+	}
+	concurrent("20261227134625", tableIndex{
+		"issue_external_links", "issue_external_links_item",
+		"((" + GitHubItemOfLink("url") + "))\n    where " + GitHubItemOfLink("url") + " is not null",
+		"Each settled pull request asks which issues link it, and must not read every link for that.",
+	})
+	return migrations
 }

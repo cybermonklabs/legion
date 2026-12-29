@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -376,15 +378,19 @@ func (b BlockIndexing) queueBlockParents(batch *store.WriteBatch) {
 	`, b.artifactID, b.placedIDs, BlockNodeKind, b.refKey, b.placedParents, b.placedPositions)
 }
 
-func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) ([]graphstore.UncausedTuple, []indexedLink, error) {
+func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, index BlockIndex, writer model.Actor) (tuples []graphstore.UncausedTuple, held []indexedLink, err error) {
+	defer func() {
+		if err == nil {
+			err = b.appendReferenceSourceLocks(&b.stated.SourceLocks)
+		}
+	}()
 	written := make(map[blockPairKey]struct{}, len(b.pairs))
 	for _, pair := range b.pairs {
 		written[pair.key()] = struct{}{}
 	}
 	indexed := make(map[blockPairKey]indexedLink, len(index.links))
-	var tuples []graphstore.UncausedTuple
-	var kept []indexedLink
 	needsPublicationRead := false
+	var kept []indexedLink
 	stillHeld := 0
 	for _, link := range index.links {
 		indexed[link.key()] = link
@@ -433,6 +439,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q store.Queryer, inde
 	links = append(links, kept...)
 	for _, pair := range b.pairs {
 		link, already := indexed[pair.key()]
+		link.writer = pair.writer
 		if already && b.publicationSeq != nil && link.sourceSeq == nil {
 			publication, asserted := publications[link.key()]
 			link.sourceSeq = publication.sequence
@@ -585,6 +592,9 @@ func documentRefs(ctx context.Context, q store.Queryer, artifactID string) (map[
 }
 
 func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graphstore.UncausedTuple {
+	if link.writer != nil {
+		writer = *link.writer
+	}
 	fromKind, address := link.from(b.refKey)
 	return graphstore.UncausedTuple{
 		Tuple: graphstore.Tuple{
@@ -596,7 +606,45 @@ func (b *BlockIndexing) assertedLink(link indexedLink, writer model.Actor) graph
 	}
 }
 
+// AppendSourceLocks includes the graph write and every planned, moved or retained citation target.
+func (b BlockIndexing) AppendSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	return b.stated.AppendSourceLocks(inputs, "")
+}
+
+func (b BlockIndexing) appendReferenceSourceLocks(inputs *store.GraphSourceLockInputs) error {
+	source, err := uuid.Parse(b.artifactID)
+	if err != nil {
+		return fmt.Errorf("lock references of document %q: %w", b.artifactID, err)
+	}
+	add := func(target Target) {
+		inputs.DocumentIDs = append(inputs.DocumentIDs, source)
+		inputs.DocumentToKinds = append(inputs.DocumentToKinds, target.Kind)
+		inputs.DocumentToIDs = append(inputs.DocumentToIDs, target.ID)
+	}
+	add(Target{})
+	for _, pair := range b.pairs {
+		add(pair.target)
+	}
+	for _, target := range b.moved {
+		add(target)
+	}
+	for _, links := range [][]indexedLink{b.rehomed, b.copied, b.planned} {
+		for _, link := range links {
+			add(link.target)
+		}
+	}
+	return nil
+}
+
+// queueBlockRefs deletes the links the version dropped and proposes to its insert only the ones that do not stand with
+// the same types (unheldReference says why, and why both compare with `not in`).
 func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
+	var inputs store.GraphSourceLockInputs
+	if err := b.appendReferenceSourceLocks(&inputs); err != nil {
+		batch.QueueBuilt("", "select 1", func() ([]any, error) { return nil, err })
+		return
+	}
+	store.QueueGraphSourceLocks(batch, inputs)
 	pairs := b.pairs
 	blockIDs := make([]string, len(pairs))
 	kinds := make([]string, len(pairs))
@@ -629,9 +677,9 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	}
 	batch.Queue(fmt.Sprintf("delete the block mentions version %d of %s dropped", b.version, b.artifactID), `
 		delete from block_refs r
-		where r.artifact_id = $1 and not exists (
-			select 1 from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id)
-			where p.block_id = r.block_id and p.kind = r.kind and p.to_kind = r.to_kind and p.to_id = r.to_id)
+		where r.artifact_id = $1 and (r.block_id, r.kind, r.to_kind, r.to_id) not in (
+			select p.block_id, p.kind, p.to_kind, p.to_id
+			from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as p (block_id, kind, to_kind, to_id))
 		  and ($6::text[] is null or (r.kind = any($6::text[]) and r.block_id = any($7::text[])))
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, scopeKinds, scopeBlocks)
 	if len(pairs) == 0 {
@@ -650,6 +698,9 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[], $7::timestamptz[], $8::bigint[])
 		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address, created_at, source_seq)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
+		where (p.block_id, p.kind, p.to_kind, p.to_id, coalesce(p.to_types, '')) not in (
+			select standing.block_id, standing.kind, standing.to_kind, standing.to_id, coalesce(array_to_string(standing.to_types, ' '), '')
+			from block_refs standing where standing.artifact_id = $1::uuid)
 		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, createdAts, sourceSeqs, toTypes, BlockNodeKind, MaxBlockNodeBytes,

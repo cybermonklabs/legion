@@ -8,7 +8,7 @@ tags:
   - rebuild-workflow
   - jj
 date: 2026-10-28
-status: active
+status: superseded in part by cybermonklabs/legion#2816 — its commit 8683e788a7a removed .github/workflows/claude-envoy-rebuild.yaml (the rebuild workflow that rules 1, 3 and 4 refer to), the committed dist/ and legion/, and the package's build and check-dist scripts, so plain bun run build finds no script; the claude_envoy_build job in .github/workflows/release.yaml now builds the published copies from the main commit it releases, and a new bundle and the entry that runs it now ship together in one release (packages/claude-envoy/README.md, The bundle), so rule 3's split into two pull requests and its wait no longer apply; that a pull request never commits dist/ or legion/ stands, and so do rule 2's bun run verify-build and bun scripts/build.ts --out commands
 module: packages/claude-envoy
 related_issues:
   - "sjawhar/legion#2423"
