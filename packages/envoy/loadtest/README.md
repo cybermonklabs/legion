@@ -1373,6 +1373,11 @@ Keep a corpus dump to reuse the seed and its first boot.
   `seed.meta.json`'s `corpus_dump_in` is the restored dump's record, or `null` for a seed that restored none.
 
 Either is refused without `--corpus dispatch-seed`, and so are the two together.
+The input directory must hold `toc.dat`, and its `<path>.json` must parse as JSON.
+For an output, the parent directory must exist and be writable, and `<path>`, `<path>.json`, `<path>.booted` and `<path>.booted.json` must not exist.
+Neither path may end in `/`.
+These checks run before Dispatch stops or the old seed is dropped.
+Saving a dump when a seed already stands requires `--force`; a no-op seed does not make a dump.
 
 `stack.sh seed` asks the loadgen at `$BIN` for `seed-lists -h` and the build record for its
 tree before it drops anything, so a loadgen or a build that cannot finish the corpus seed is
@@ -4976,9 +4981,10 @@ packages/envoy/loadtest/stack.sh loadgen accesslog -v1-forms -log <dispatch.log>
 - `-judge` adds each route's verdict on the read limits: p95 at most 300 ms, p99 at most 1,000 ms, at most one 5xx in 1,000 requests and at least 95% of offered requests completed.
   A route with no completed request fails.
   A 4xx other than 499 also fails: a refusal, including an overload's 429, does not measure the read.
-  With `-summary` it needs `-mix`, and a count in the summary for every line of that mix.
+  For the route report, `-summary` requires `-mix` and a count in the summary for every line of that mix.
   Without `-summary` it judges all but the share completed.
-  It refuses a window with no request line, and a refusal gives no route a verdict.
+  The route report refuses a window with no request line, and a refusal gives no route a verdict.
+  The separate issue-list report below keeps its existing rules; it still reads a missing offered count as 0.
   It exits 1 with the number of failed routes, or prints `PASS: every one of N routes meets the read limits`.
 - A request line it cannot read (a field every line carries missing, a number that does not
   read, an `aborted` that is not a boolean, as `server-latency` reads it) refuses the log, naming
@@ -5184,6 +5190,7 @@ Run the lists load on the build cluster, not in an issue pod.
    Dispatch's `GOMAXPROCS` equals the container's CPU limit.
    `LISTS_CORPUS_DUMP_OUT=1` saves the corpus at `$LISTS_BUCKET/$LISTS_RUN/corpus-dump`; `LISTS_CORPUS_DUMP_IN` restores a saved dump instead.
    Set only one of them.
+   The runner supplies its dump path to the corpus seed alone, not to later step preparation, and ignores inherited `LOADTEST_CORPUS_DUMP_IN` and `LOADTEST_CORPUS_DUMP_OUT`.
    `LISTS_CORPUS_BOOT_SECONDS` sets each long start's health wait, from 1 to 86,400 s, default 10,800 s.
 
 3. Starts the roster front, checks its 22,890-session answer and points Dispatch's `ENVOY_URL` at it.
@@ -5191,7 +5198,7 @@ Run the lists load on the build cluster, not in an issue pod.
 4. Runs `run-step.sh lists --probe` with `routes-INFRA-7293.txt`: 297.4 requests/s, 20.6 writes/s, 1,000 registered sessions, a 5-minute warm-up and a 30-minute window.
    The normal quiet-box gate stays in force unless the run sets `LOADTEST_MAX_BUSY_BEFORE` or `LOADTEST_QUIET_WAIT` (Environment, above).
 
-5. Reads the stored roster from `route_roster` to check its size, then judges the window's access log with the step's `summary.json`.
+5. Reads the stored roster from `route_roster` to check its size and that its answer was sent since the window began, then judges the window's access log with the step's `summary.json`.
    Wire bytes do not prove roster size because the client accepts gzip.
 
 Read `$LISTS_BUCKET/$LISTS_RUN/report.md` for the per-route verdict, latency percentiles, offered and completed counts, refusals, lock waits and WAL fsyncs.
@@ -5204,7 +5211,7 @@ It exits 0 when every route passes, 3 when a route fails, and 4 for a harness or
 The manifest ends the Job on 3 or 4 rather than retrying.
 A step set aside exits 4; its report judges the access log for the record, not as a valid load result.
 On a harness failure, the runner stops the stack and uploads the logs collected so far as `logs.tgz`, including the step's logs.
-It separately uploads any completed corpus dump that has not already been copied.
+It separately uploads any completed corpus dump that this runner made and has not already copied.
 
 Before archiving logs, the runner stops the stack so the archives include the listener's final buffered output.
 `stack-logs.tgz` holds `root/logs` and `root/pg/log`; `pg-log.tgz` holds the PostgreSQL log.
@@ -5847,7 +5854,7 @@ the local database or profiled the local Dispatch, with no error.
 Give `-nats-server-name` to keep the NATS check. The sampler gets no pids. `meta.json` records
 `allow_foreign`, and `pg_direct` false.
 Personal tokens are selected separately.
-A `run` with any `token` route and every `probe` requires explicit `-tokens` with `-allow-foreign` or when the resolved `-stack` file lies outside the resolved `LOADTEST_ROOT`.
+A `run` with any `token` route and every `probe` requires explicit `-tokens` with `-allow-foreign` or when the resolved `-stack` file is not the resolved default `$LOADTEST_ROOT/stack.json`, including another file below that root.
 `seed-lists` and `seed-tokens` require `-tokens-out` in those modes before connecting, seeding or minting.
 Symlinks are resolved: a link to another stack is foreign; a link back to this root's stack keeps the local default.
 A foreign run without token routes reads no personal-token file.

@@ -1186,7 +1186,12 @@ cmd_seed() {
       die "cannot seed asks from $asks_census"
     asks_sha=$(sha256_of "$asks_census")
   fi
-  if db_exists dispatch_seed && [ -f "$SEED_META" ] && [ "$force" = false ]; then
+  local seeded=false
+  if db_exists dispatch_seed; then seeded=true; fi
+  if [ "$seeded" = true ] && [ "$force" = false ] && [ -n "${LOADTEST_CORPUS_DUMP_OUT:-}" ]; then
+    die "LOADTEST_CORPUS_DUMP_OUT requires a new corpus. Use stack.sh seed --force --corpus dispatch-seed to replace dispatch_seed."
+  fi
+  if [ "$seeded" = true ] && [ -f "$SEED_META" ] && [ "$force" = false ]; then
     local made
     stack_seed_check dispatch_seed
     made=$(jq -r '.corpus // ""' "$SEED_META")

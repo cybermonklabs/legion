@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT
 
 background_pids=()
+finished=false
+owned_dump_in= owned_dump_out=
 
 stop_background() {
   local pid
@@ -35,9 +38,8 @@ quiesce() {
   fi
 }
 
-trap stop_background EXIT
-
 fail() {
+  finished=true
   printf 'lists-run: FAILED: %s\n' "$*" >&2
   if [ -n "${bucket:-}" ] && [ -d "${work:-}" ]; then
     if quiesce; then
@@ -55,7 +57,7 @@ fail() {
     else
       printf 'lists-run: collection failed while stopping the stack; no live log archive was accepted\n' >&2
     fi
-    local dump=${LOADTEST_CORPUS_DUMP_OUT:-}
+    local dump=$owned_dump_out
     if [ -n "$dump" ] && [ -d "$dump" ] && [ -f "$dump.json" ]; then
       if gcloud storage cp --quiet -r "$dump" "$dump.json" "$bucket/" >/dev/null 2>&1; then
         printf 'lists-run: the corpus is kept at %s/corpus-dump; a later run takes it as LISTS_CORPUS_DUMP_IN\n' "$bucket" >&2
@@ -68,9 +70,20 @@ fail() {
 }
 note() { printf 'lists-run: %s\n' "$*" >&2; }
 collection_failed() {
+  finished=true
   printf 'lists-run: collection failed after inner verdict %s: %s\n' "$inner_status" "$*" >&2
   exit 4
 }
+
+on_exit() {
+  local status=$?
+  trap - EXIT
+  if [ "$finished" = false ]; then
+    fail "the run stopped unexpectedly with status $status"
+  fi
+  stop_background
+}
+trap on_exit EXIT
 
 hex40='^[0-9a-f]{40}$'
 [[ ${LISTS_HARNESS_COMMIT:-} =~ $hex40 ]] || fail "LISTS_HARNESS_COMMIT='${LISTS_HARNESS_COMMIT:-}' is not a 40-hex commit"
@@ -147,11 +160,12 @@ if [ -n "$dump_in" ]; then
   mkdir -p -- "$work/dump-in"
   gcloud storage cp --quiet -r "$dump_in" "$dump_in.json" "$work/dump-in/" >/dev/null ||
     fail "could not copy the corpus dump $dump_in and $dump_in.json"
-  export LOADTEST_CORPUS_DUMP_IN=$work/dump-in/${dump_in##*/}
-  note "the corpus comes from $dump_in: $(jq -c . "$LOADTEST_CORPUS_DUMP_IN.json")"
+  owned_dump_in=$work/dump-in/${dump_in##*/}
+  note "the corpus comes from $dump_in: $(jq -c . "$owned_dump_in.json")"
 fi
-[ -z "$dump_out" ] || export LOADTEST_CORPUS_DUMP_OUT=$work/corpus-dump
-logged seed "$lt/stack.sh" seed --corpus dispatch-seed || fail "stack.sh seed --corpus dispatch-seed failed (seed.log)"
+[ -z "$dump_out" ] || owned_dump_out=$work/corpus-dump
+LOADTEST_CORPUS_DUMP_IN=$owned_dump_in LOADTEST_CORPUS_DUMP_OUT=$owned_dump_out \
+  logged seed "$lt/stack.sh" seed --corpus dispatch-seed || fail "stack.sh seed --corpus dispatch-seed failed (seed.log)"
 grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus dispatch-seed did not say the seed was done (seed.log)"
 grep -q 'seed-lists: 7 personal agent tokens' "$LOADTEST_ROOT/logs/seed-lists.log" ||
   fail "loadgen seed-lists did not say it minted the seven people's tokens ($LOADTEST_ROOT/logs/seed-lists.log)"
@@ -165,12 +179,12 @@ cp -- "$LOADTEST_ROOT/seed.meta.json" "$out/seed.meta.json"
 cp -- "$LOADTEST_ROOT/logs/dispatch-seed.log" "$out/dispatch-seed.log"
 upload "$out/setup.log" "$out/seed.log" "$out/seed.meta.json" "$out/dispatch-seed.log"
 if [ -n "$dump_out" ]; then
-  gcloud storage cp --quiet -r "$LOADTEST_CORPUS_DUMP_OUT" "$LOADTEST_CORPUS_DUMP_OUT.json" "$bucket/" >/dev/null ||
+  gcloud storage cp --quiet -r "$owned_dump_out" "$owned_dump_out.json" "$bucket/" >/dev/null ||
     fail "could not copy the corpus dump to $bucket"
-  note "the corpus is kept at $bucket/corpus-dump ($(jq -c . "$LOADTEST_CORPUS_DUMP_OUT.json")); a later run takes it as LISTS_CORPUS_DUMP_IN"
-  rm -rf -- "$LOADTEST_CORPUS_DUMP_OUT"
+  note "the corpus is kept at $bucket/corpus-dump ($(jq -c . "$owned_dump_out.json")); a later run takes it as LISTS_CORPUS_DUMP_IN"
+  rm -rf -- "$owned_dump_out"
 fi
-[ -z "${LOADTEST_CORPUS_DUMP_IN:-}" ] || rm -rf -- "$LOADTEST_CORPUS_DUMP_IN"
+[ -z "$owned_dump_in" ] || rm -rf -- "$owned_dump_in"
 
 listener_port=$(jq -er .ports.listener "$LOADTEST_ROOT/stack.json")
 pg_port=$(jq -er .ports.postgres "$LOADTEST_ROOT/stack.json")
@@ -253,9 +267,9 @@ step_db=$(jq -r '.dispatch_db // "dispatch"' "$LOADTEST_ROOT/stack.json")
 stored=$("$LOADTEST_PG_BINDIR/psql" -X -At -h 127.0.0.1 -p "$pg_port" -U postgres -d "$step_db" -c \
   "select jsonb_array_length(sessions) || ' ' || sent_at from public.route_roster where answered and sent_at >= '$from'::timestamptz") ||
   fail "the step's stored roster could not be read from database $step_db"
-[ -n "$stored" ] || fail "Dispatch stored no listener answer during the window: it did not read the front"
-[ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored during the window holds ${stored%% *} sessions, not the front's $pad"
-note "Dispatch stored the front's roster during the window: $pad sessions, sent at ${stored#* }"
+[ -n "$stored" ] || fail "Dispatch stored no listener answer since the window began: it did not read the front"
+[ "${stored%% *}" = "$pad" ] || fail "the roster Dispatch stored since the window began holds ${stored%% *} sessions, not the front's $pad"
+note "Dispatch stored the front's roster since the window began: $pad sessions, sent at ${stored#* }"
 agents=$({
   awk '/msg="dispatch: request"/ && / route=\/api\/v1\/agents / && / status=200 / {
     for (i = 1; i <= NF; i++) if ($i ~ /^(bytes|elapsed_ms|db_ms|roster_wait_ms)=/) { split($i, kv, "="); v[kv[1]] = kv[2] }
@@ -318,4 +332,5 @@ for file in "$out/pg-log.tgz" "$work/stack-logs.tgz" "$out/collection.txt"; do
   gcloud storage cp --quiet "$file" "$bucket/$(basename -- "$file")" >/dev/null ||
     collection_failed "upload $(basename -- "$file")"
 done
+finished=true
 exit "$inner_status"

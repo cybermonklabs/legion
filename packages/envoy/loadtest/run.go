@@ -518,11 +518,7 @@ func personalTokenPath(ep endpoints, foreign bool, path, flagName string) (strin
 		if err != nil {
 			return "", err
 		}
-		relative, err := filepath.Rel(root, stack)
-		if err != nil {
-			return "", err
-		}
-		foreign = relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
+		foreign = stack != filepath.Join(root, "stack.json")
 	}
 	if foreign {
 		return "", fmt.Errorf("%s is required for another stack: personal tokens must be selected explicitly", flagName)

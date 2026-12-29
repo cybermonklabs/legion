@@ -1019,6 +1019,24 @@ corpus_options_check() {
   fi
   [ -z "$dump_in" ] || [ -z "$dump_out" ] ||
     die "LOADTEST_CORPUS_DUMP_IN restores a corpus and LOADTEST_CORPUS_DUMP_OUT keeps one cmd/dispatch-seed made; set one"
+  if [ -n "$dump_in" ]; then
+    [[ $dump_in != */ ]] || die "LOADTEST_CORPUS_DUMP_IN must not end with '/': $dump_in"
+    [ -d "$dump_in" ] || die "LOADTEST_CORPUS_DUMP_IN directory $dump_in does not exist"
+    [ -f "$dump_in/toc.dat" ] || die "LOADTEST_CORPUS_DUMP_IN requires $dump_in/toc.dat from pg_dump -Fd"
+    [ -f "$dump_in.json" ] && jq -es 'length == 1' "$dump_in.json" >/dev/null ||
+      die "LOADTEST_CORPUS_DUMP_IN requires valid JSON in $dump_in.json"
+  fi
+  if [ -n "$dump_out" ]; then
+    [[ $dump_out != */ ]] || die "LOADTEST_CORPUS_DUMP_OUT must not end with '/': $dump_out"
+    local parent target
+    parent=$(dirname -- "$dump_out")
+    [ -d "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent does not exist"
+    [ -w "$parent" ] || die "LOADTEST_CORPUS_DUMP_OUT parent directory $parent is not writable"
+    for target in "$dump_out" "$dump_out.json" "$dump_out.booted" "$dump_out.booted.json"; do
+      [ ! -e "$target" ] && [ ! -L "$target" ] ||
+        die "corpus output path $target is occupied. Set LOADTEST_CORPUS_DUMP_OUT to an unused path."
+    done
+  fi
   if [ "$corpus" = dispatch-seed ]; then
     corpus_boot_seconds >/dev/null
   fi

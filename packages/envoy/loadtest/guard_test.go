@@ -440,7 +440,7 @@ func TestAPostgresPasswordOnTheCommandLineIsRefused(t *testing.T) {
 
 func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 	isolatePG(t)
-	for _, mode := range []string{"allow-foreign", "other-stack", "symlink-to-other-stack"} {
+	for _, mode := range []string{"allow-foreign", "other-stack", "symlink-to-other-stack", "nested-stack", "other-file-in-root"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("LOADTEST_ROOT", root)
@@ -457,7 +457,6 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 			}
 			stack.Ports.Dispatch, stack.Ports.Listener, stack.Ports.NATSMonitor = port, port, port
 			stackPath := filepath.Join(t.TempDir(), "stack.json")
-			writeFixtureJSON(t, stackPath, stack)
 			args := []string{"-stack", stackPath}
 			switch mode {
 			case "allow-foreign":
@@ -472,7 +471,17 @@ func TestForeignCommandsRequireTheirOwnPersonalTokenPaths(t *testing.T) {
 					t.Fatal(err)
 				}
 				args = []string{"-stack", link}
+			case "nested-stack":
+				stackPath = filepath.Join(root, "nested", "stack.json")
+				if err := os.Mkdir(filepath.Dir(stackPath), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"-stack", stackPath}
+			case "other-file-in-root":
+				stackPath = filepath.Join(root, "other-stack.json")
+				args = []string{"-stack", stackPath}
 			}
+			writeFixtureJSON(t, stackPath, stack)
 			seed := filepath.Join(root, "seed.json")
 			writeFixtureJSON(t, seed, conditionalFixtureSeed())
 			mix := credentialFileAt(t, "routes.txt", "1 cli token GET /api/v1/whoami\n")
@@ -543,6 +552,10 @@ func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
 	if err := os.Symlink(stackPath, localLink); err != nil {
 		t.Fatal(err)
 	}
+	rootLink := filepath.Join(t.TempDir(), "root")
+	if err := os.Symlink(root, rootLink); err != nil {
+		t.Fatal(err)
+	}
 	seed := filepath.Join(root, "seed.json")
 	writeFixtureJSON(t, seed, conditionalFixtureSeed())
 	tokens := personTokens{}
@@ -578,10 +591,14 @@ func TestPersonalTokenPathDefaultsFollowTheResolvedLocalStack(t *testing.T) {
 		{"foreign-without-token-routes", runLoad, append(append([]string{}, foreign...), "-route-mix", plainMix)},
 		{"local-probe", runProbe, nil},
 		{"resolved-local-probe", runProbe, []string{"-stack", localLink}},
+		{"linked-root-probe", runProbe, []string{"-stack", stackPath}},
 		{"explicit-foreign-probe", runProbe, append(append([]string{}, foreign...), "-tokens", explicit)},
 		{"explicit-foreign-seed", runSeedLists, append(append([]string{}, foreign...), "-tokens-out", filepath.Join(root, "foreign-tokens.json"))},
 	} {
 		t.Run(command.name, func(t *testing.T) {
+			if command.name == "linked-root-probe" {
+				t.Setenv("LOADTEST_ROOT", rootLink)
+			}
 			args := append([]string{}, command.args...)
 			if strings.HasSuffix(command.name, "run") || command.name == "foreign-without-token-routes" {
 				args = append(args, "-events", "0", "-requests", "1", "-sessions", "1", "-out", filepath.Join(root, command.name))

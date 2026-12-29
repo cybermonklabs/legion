@@ -53,8 +53,26 @@ FRONT
     printf '%s\n' "$!" >"$root/writer.pid"
     ;;
   seed)
+    case ${TEST_CORPUS_MODE:-} in
+      in)
+        [ "${LOADTEST_CORPUS_DUMP_IN:-}" = "$LISTS_WORK/dump-in/corpus-dump" ] &&
+          [ -z "${LOADTEST_CORPUS_DUMP_OUT:-}" ] &&
+          grep -qxF 'synthetic corpus dump' "$LOADTEST_CORPUS_DUMP_IN/toc.dat" &&
+          jq -e '.after_first_boot == true' "$LOADTEST_CORPUS_DUMP_IN.json" >/dev/null || exit 2
+        ;;
+      out)
+        [ "${LOADTEST_CORPUS_DUMP_OUT:-}" = "$LISTS_WORK/corpus-dump" ] &&
+          [ -z "${LOADTEST_CORPUS_DUMP_IN:-}" ] || exit 2
+        mkdir -p -- "$LOADTEST_CORPUS_DUMP_OUT"
+        printf 'synthetic corpus dump\n' >"$LOADTEST_CORPUS_DUMP_OUT/toc.dat"
+        printf '{"after_first_boot":true}\n' >"$LOADTEST_CORPUS_DUMP_OUT.json"
+        ;;
+    esac
+    [ "${TEST_COMMAND_FAILURE:-}" != seed ] || exit 9
     printf 'seed-lists: 7 personal agent tokens\n' >"$root/logs/seed-lists.log"
-    printf '{}\n' >"$root/seed.meta.json"
+    if [ "${TEST_COMMAND_FAILURE:-}" != cp ]; then
+      printf '{}\n' >"$root/seed.meta.json"
+    fi
     printf 'seeded\n' >"$root/logs/dispatch-seed.log"
     printf 'seed done in 0 s\nthe first boot on the corpus reported /healthz ok after 0 s\nthe boot after the list seed reported /healthz ok after 0 s\n'
     ;;
@@ -69,10 +87,6 @@ FRONT
     ;;
   loadgen)
     case $2 in
-      roster-front)
-        printf 'listening on fixture\n'
-        exec sleep 600
-        ;;
       accesslog)
         if [ "${TEST_INNER_VERDICT:-0}" = 4 ]; then
           printf 'malformed access-log input\n'
@@ -93,13 +107,19 @@ BASH
 cat >"$fixture/run-step.sh" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ -n "${LOADTEST_CORPUS_DUMP_IN+x}${LOADTEST_CORPUS_DUMP_OUT+x}" ]; then
+  printf 'run-step: corpus dump environment must not reach the measured step\n' >&2
+  exit 2
+fi
 source "$(dirname -- "$0")/common.sh"
 box_busy_reading() { printf '0.11\n'; }
 export LOADTEST_QUIET_WAIT=0
 wait_for_quiet_box
 step=$LOADTEST_ROOT/runs/lists
 mkdir -p -- "$step"
-printf '%s\n' 'time=2026-12-19T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/agents path=/api/v1/agents status=200 bytes=100 elapsed_ms=2' >"$step/dispatch.log"
+if [ "${TEST_COMMAND_FAILURE:-}" != gzip ]; then
+  printf '%s\n' 'time=2026-12-19T10:00:00.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/agents path=/api/v1/agents status=200 bytes=100 elapsed_ms=2' >"$step/dispatch.log"
+fi
 printf '%s\n' '{"window_start":"2026-12-19T10:00:00Z","window_end":"2026-12-19T10:00:01Z"}' >"$step/meta.json"
 printf '{}\n' >"$step/summary.json"
 printf 'fixture table\n' >"$step/TABLES.md"
@@ -115,11 +135,25 @@ git() {
   fi
 }
 gcloud() {
-  local source=${@: -2:1} destination=${@: -1}
-  [ "${TEST_COLLECTION_FAILURE:-}" != upload ] || [[ $source != *.tgz ]] || return 9
-  destination=$TEST_UPLOADS/${destination#gs://example-build/out/fixture/}
-  mkdir -p -- "$(dirname -- "$destination")"
-  cp -- "$source" "$destination"
+  local source destination=${@: -1}
+  local sources=()
+  for source in "${@:3:$#-3}"; do
+    case $source in --quiet | -r) continue ;; esac
+    [ "${TEST_COLLECTION_FAILURE:-}" != upload ] || [[ $source != *.tgz ]] || return 9
+    case $source in
+      gs://example-build/source/*) source=$LISTS_WORK/source/${source##*/} ;;
+    esac
+    sources+=("$source")
+  done
+  case $destination in
+    gs://example-build/out/fixture/*) destination=$TEST_UPLOADS/${destination#gs://example-build/out/fixture/} ;;
+  esac
+  if [[ $destination == */ ]]; then
+    mkdir -p -- "$destination"
+  else
+    mkdir -p -- "$(dirname -- "$destination")"
+  fi
+  cp -R -- "${sources[@]}" "$destination"
 }
 curl() { cat >/dev/null; printf '[]\n'; }
 tar() {
@@ -140,29 +174,66 @@ function /usr/lib/postgresql/18/bin/psql {
   esac
 }
 function /usr/lib/postgresql/18/bin/pg_test_fsync { printf 'fdatasync 1\n'; }
-export TEST_TOOL_FUNCTIONS=$work/tools.sh TEST_RUNNER=$here/lists-run.sh TEST_FIXTURE=$work/fixture
+export TEST_TOOL_FUNCTIONS=$work/tools.sh TEST_RUNNER=${TEST_RUNNER:-$here/lists-run.sh} TEST_FIXTURE=$work/fixture
 declare -f git gcloud curl jq tar /usr/lib/postgresql/18/bin/psql /usr/lib/postgresql/18/bin/pg_test_fsync >"$TEST_TOOL_FUNCTIONS"
 
 case_run() (
-  local name=$1 verdict=$2 failure=$3 gate=$4 want=$5 status=0
+  local name=$1 verdict=$2 failure=$3 gate=$4 want=$5 corpus=${6:-} command_failure=${7:-} status=0
   export LISTS_WORK=$work/$name TEST_UPLOADS=$work/$name/uploads TEST_INNER_VERDICT=$verdict TEST_COLLECTION_FAILURE=$failure
+  export TEST_CORPUS_MODE=$corpus TEST_COMMAND_FAILURE=$command_failure
   export LISTS_HARNESS_COMMIT=1111111111111111111111111111111111111111 LOADTEST_DISPATCH_COMMIT=2222222222222222222222222222222222222222
   export LISTS_RUN=fixture LISTS_CPUS=2 LISTS_BUCKET=gs://example-build/out
-  unset LISTS_CORPUS_DUMP_IN LISTS_CORPUS_DUMP_OUT LOADTEST_MAX_BUSY_BEFORE
+  unset LISTS_CORPUS_DUMP_IN LISTS_CORPUS_DUMP_OUT LOADTEST_CORPUS_DUMP_IN LOADTEST_CORPUS_DUMP_OUT LOADTEST_MAX_BUSY_BEFORE
   [ -z "$gate" ] || export LOADTEST_MAX_BUSY_BEFORE=$gate
   mkdir -p -- "$LISTS_WORK"
+  case $corpus in
+    in)
+      export LISTS_CORPUS_DUMP_IN=gs://example-build/source/corpus-dump
+      mkdir -p -- "$LISTS_WORK/source/corpus-dump"
+      printf 'synthetic corpus dump\n' >"$LISTS_WORK/source/corpus-dump/toc.dat"
+      printf '{"after_first_boot":true}\n' >"$LISTS_WORK/source/corpus-dump.json"
+      ;;
+    out) export LISTS_CORPUS_DUMP_OUT=1 ;;
+    inherited)
+      export LOADTEST_CORPUS_DUMP_IN=$LISTS_WORK/foreign-in LOADTEST_CORPUS_DUMP_OUT=$LISTS_WORK/foreign-out
+      mkdir -p -- "$LOADTEST_CORPUS_DUMP_IN" "$LOADTEST_CORPUS_DUMP_OUT"
+      printf 'foreign input\n' >"$LOADTEST_CORPUS_DUMP_IN/sentinel"
+      printf 'foreign output\n' >"$LOADTEST_CORPUS_DUMP_OUT/sentinel"
+      printf '{}\n' >"$LOADTEST_CORPUS_DUMP_IN.json"
+      printf '{}\n' >"$LOADTEST_CORPUS_DUMP_OUT.json"
+      ;;
+  esac
   bash -c 'source "$TEST_TOOL_FUNCTIONS"; source "$TEST_RUNNER"' >"$LISTS_WORK/runner.log" 2>&1 || status=$?
+  if [ "$corpus" = inherited ]; then
+    grep -qxF 'foreign input' "$LOADTEST_CORPUS_DUMP_IN/sentinel" || fail "$name changed the inherited input"
+    grep -qxF 'foreign output' "$LOADTEST_CORPUS_DUMP_OUT/sentinel" || fail "$name changed the inherited output"
+    grep -qxF '{}' "$LOADTEST_CORPUS_DUMP_IN.json" || fail "$name changed the inherited input metadata"
+    grep -qxF '{}' "$LOADTEST_CORPUS_DUMP_OUT.json" || fail "$name changed the inherited output metadata"
+    [ ! -e "$TEST_UPLOADS/foreign-out" ] && [ ! -e "$TEST_UPLOADS/foreign-out.json" ] ||
+      fail "$name uploaded the inherited output"
+  fi
   [ "$status" = "$want" ] || { cat "$LISTS_WORK/runner.log" >&2; fail "$name exited $status, want $want"; }
   [ "$(<"$LISTS_WORK/quiet-gate")" = "${gate:-0.10}" ] || fail "$name did not preserve the normal or explicit quiet gate"
-  if [ "$name" = default-quiet-gate ]; then
+  if [ -z "$gate" ]; then
     grep -q 'box stayed busier' "$LISTS_WORK/runner.log" || fail 'the normal quiet gate did not refuse the busy node'
     [ ! -f "$TEST_UPLOADS/report.md" ] || fail 'a refused quiet gate produced a route report'
-    archive=$TEST_UPLOADS/logs.tgz
   elif [ "$verdict" = 4 ]; then
     grep -q 'gave no verdict' "$LISTS_WORK/runner.log" || fail 'malformed input became a route verdict'
+  fi
+  if [ "$want" = 4 ]; then
     archive=$TEST_UPLOADS/logs.tgz
   else
     archive=$TEST_UPLOADS/stack-logs.tgz
+  fi
+  [ -z "$command_failure" ] || [ ! -f "$TEST_UPLOADS/report.md" ] || fail "$name produced a verdict after a command failed"
+  if [ "$corpus" = in ]; then
+    [ ! -e "$LISTS_WORK/dump-in/corpus-dump" ] || fail "$name retained the restored dump"
+  elif [ "$corpus" = out ]; then
+    grep -qxF 'synthetic corpus dump' "$TEST_UPLOADS/corpus-dump/toc.dat" || fail "$name did not retain the generated corpus"
+    jq -e '.after_first_boot == true' "$TEST_UPLOADS/corpus-dump.json" >/dev/null || fail "$name lost the corpus metadata"
+    if [ "$want" != 4 ]; then
+      [ ! -e "$LISTS_WORK/corpus-dump" ] || fail "$name retained the uploaded dump"
+    fi
   fi
   if [ -z "$failure" ]; then
     [ -f "$archive" ] || fail "$name did not collect the stable stack logs"
@@ -171,7 +242,7 @@ case_run() (
     [ -f "$LISTS_WORK/extracted/root/logs/listener.out" ] || fail "$name omitted listener.out"
     [ -f "$LISTS_WORK/extracted/root/pg/log/postgres.log" ] || fail "$name omitted PostgreSQL logs"
     grep -qxF 'final buffered listener marker' "$LISTS_WORK/extracted/root/logs/listener.out" || fail "$name missed the writer's final marker"
-    if [ "$verdict" != 4 ] && [ "$name" != default-quiet-gate ]; then
+    if [ "$want" != 4 ]; then
       [ -f "$TEST_UPLOADS/report.md" ] && [ -f "$TEST_UPLOADS/summary.json" ] || fail "$name lost the inner run evidence"
       grep -qxF "inner_exit_status=$verdict" "$TEST_UPLOADS/collection.txt" || fail "$name lost the inner verdict"
       (sha256sum -c <(sed -n '/^[0-9a-f]\{64\}  /p' "$TEST_UPLOADS/collection.txt")) || fail "$name recorded an incorrect digest"
@@ -187,7 +258,7 @@ case_run() (
   printf 'PASS: %s (inner %s, final %s)\n' "$name" "$verdict" "$status"
 )
 
-parts=(quiet archive verdict input stop tar upload)
+parts=(quiet archive verdict input stop tar upload corpus-in corpus-out corpus-out-failure inherited inherited-failure cp gzip)
 if [ "${1:-}" = --parts ]; then
   printf '%s\n' "${parts[@]}"
   exit 0
@@ -203,6 +274,13 @@ for part in "${selected[@]}"; do
     stop) case_run failed-stop 0 stop 0.12 4 ;;
     tar) case_run failed-tar 3 archive 0.12 4 ;;
     upload) case_run failed-upload 3 upload 0.12 4 ;;
-    *) fail 'choose quiet, archive, verdict, input, stop, tar or upload' ;;
+    corpus-in) case_run restored-corpus-no-leak 0 '' 0.12 0 in ;;
+    corpus-out) case_run kept-corpus-no-leak 0 '' 0.12 0 out ;;
+    corpus-out-failure) case_run failed-seed-keeps-owned-corpus 0 '' 0.12 4 out seed ;;
+    inherited) case_run inherited-paths-success 0 '' 0.12 0 inherited ;;
+    inherited-failure) case_run inherited-paths-failure 0 '' '' 4 inherited ;;
+    cp) case_run missing-seed-metadata 0 '' 0.12 4 '' cp ;;
+    gzip) case_run missing-step-access-log 0 '' 0.12 4 '' gzip ;;
+    *) fail "choose one of: ${parts[*]}" ;;
   esac
 done
