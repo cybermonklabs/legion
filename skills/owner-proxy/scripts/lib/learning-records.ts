@@ -16,23 +16,48 @@ function labels(value: unknown): string[] | undefined {
   return [...new Set<string>(value)].sort();
 }
 
+function sameDispatchAnswer(
+  answer: Record<string, unknown>,
+  prior: Record<string, unknown>
+): boolean | undefined {
+  const selected = labels(answer.selected);
+  const previous = labels(prior.selected);
+  if (!selected || !previous) return undefined;
+  if (selected.length || previous.length) return isDeepStrictEqual(selected, previous);
+  const actual = answerText(answer.text);
+  const earlier = answerText(prior.text)
+    ?.replace(/\s*The owner's proxy wrote this\.$/, "")
+    .trim();
+  return actual && earlier ? actual === earlier : undefined;
+}
+
+export function matchesConfirmedDispatchAnswer(
+  confirmed: LearningRecord,
+  previous: Record<string, unknown>
+): boolean {
+  const receipt = asObject(confirmed.receipt);
+  const sourceAnswer = asObject(receipt?.answer) ?? asObject(confirmed.answer);
+  const sourceId = answerText(sourceAnswer?.id);
+  const previousId = answerText(previous.id);
+  if (sourceId && previousId) return sourceId === previousId;
+  const act = asObject(previous.act);
+  return Boolean(
+    answerText(confirmed.judge_session) &&
+      act?.session_proven === true &&
+      act.session === confirmed.judge_session
+  );
+}
+
 function comparedDecision(
   kind: string,
   answer: Record<string, unknown>,
   verdict?: LearningRecord
 ): boolean | undefined {
   if (verdict?.verdict !== "act") return undefined;
+  if (kind === "questions")
+    return sameDispatchAnswer(answer, { selected: verdict.selected, text: verdict.act_text });
   const selected = labels(answer.selected);
   if (!selected) return undefined;
-  if (kind === "questions") {
-    const expected = labels(verdict.selected);
-    if (!expected) return undefined;
-    if (selected.length || expected.length)
-      return JSON.stringify(selected) === JSON.stringify(expected);
-    const actual = answerText(answer.text);
-    const proposed = answerText(verdict.act_text);
-    return actual && proposed ? actual === proposed : undefined;
-  }
   const option = selected.length === 1 && selected[0]?.toLowerCase();
   const intended = answerText(verdict.action);
   const mapped =
@@ -83,14 +108,23 @@ export function dispatchLesson(
   const sent = previous.findLast((entry) =>
     ["confirmed", "sending", "sent", "unknown"].includes(entry.type)
   );
-  const equal = comparedDecision(kind, answer, verdict);
+  const priorAnswer = asObject(field(event, "previousAnswer"));
   let trigger: Trigger = "direct";
-  if (verdict?.sample === true) {
-    if (equal !== false) return;
-    trigger = "sampled_disagreement";
-  } else if (sent) {
-    if (sent.type !== "confirmed" || equal !== false) return;
+  let corrects: string | undefined;
+  if (sent) {
+    if (
+      sent.type !== "confirmed" ||
+      !priorAnswer ||
+      !matchesConfirmedDispatchAnswer(sent, priorAnswer) ||
+      sameDispatchAnswer(answer, priorAnswer) !== false
+    )
+      return;
     trigger = "correction";
+    corrects = sent.id;
+  } else if (verdict?.sample === true) {
+    if (comparedDecision(kind, answer, verdict) !== false) return;
+    trigger = "sampled_disagreement";
+    corrects = verdict.id;
   }
   const block = answerText(answer.id);
   const link = block && /^[a-z0-9-]+$/i.test(block) ? `${ref}#b-${block}` : ref;
@@ -106,10 +140,10 @@ export function dispatchLesson(
     answered_at: answeredAt,
     answer: content,
     selected: labels(answer.selected),
-    previous_answer: field(event, "previousAnswer"),
+    previous_answer: priorAnswer ?? undefined,
     link,
     trigger,
-    ...(trigger !== "direct" && { feedback: "disagree", corrects: sent?.id ?? verdict?.id }),
+    ...(corrects && { feedback: "disagree", corrects }),
   };
 }
 

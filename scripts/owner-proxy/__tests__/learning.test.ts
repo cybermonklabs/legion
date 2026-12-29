@@ -55,19 +55,72 @@ test("an agreeing sample never falls through to the direct-answer trigger", () =
   expect(different).toMatchObject({ trigger: "sampled_disagreement", corrects: sample.id });
 });
 
-test("a native answer that overturns a confirmed act links the overtaken decision", () => {
-  const verdict = {
-    ...prior,
-    type: "verdict",
-    verdict: "act",
-    sample: false,
-    selected: ["Revert"],
-  };
-  const confirmed = { ...prior, type: "confirmed", id: "01KDX2C4000000000000000001" };
-  expect(dispatchLesson(event, "questions", owner, [verdict, confirmed])).toMatchObject({
+const earlierAct = {
+  ...prior,
+  type: "confirmed",
+  id: "01KDX2C4000000000000000001",
+  judge_session: "judge-that-answered",
+};
+const earlierVerdict = {
+  ...prior,
+  type: "verdict",
+  verdict: "act",
+  sample: false,
+  selected: ["Revert"],
+};
+const earlierAnswer = {
+  id: "b54ba03c-8497-4ff5-959e-c7cc67f25411",
+  user: owner,
+  selected: ["Revert"],
+};
+
+test("a native correction links the exact confirmed source answer it superseded", () => {
+  const confirmed = { ...earlierAct, receipt: { answer: earlierAnswer } };
+  const changed = { ...event, previousAnswer: earlierAnswer };
+  expect(dispatchLesson(changed, "questions", owner, [earlierVerdict, confirmed])).toMatchObject({
     trigger: "correction",
     corrects: confirmed.id,
+    previous_answer: earlierAnswer,
   });
+});
+
+test("an intervening answer on a reopened ask cannot teach as a correction of the proxy", () => {
+  const confirmed = { ...earlierAct, receipt: { answer: earlierAnswer } };
+  const reopened = {
+    ...event,
+    previousAnswer: { ...earlierAnswer, id: "fcacbcef-9d9e-415c-9a1d-881e5737613c" },
+  };
+  expect(dispatchLesson(reopened, "questions", owner, [earlierVerdict, confirmed])).toBeUndefined();
+  expect(dispatchLesson(event, "questions", owner, [earlierVerdict, confirmed])).toBeUndefined();
+});
+
+test("a replaced answer without an ID must carry the confirmed judge's proven session", () => {
+  const previous = { user: owner, selected: ["Revert"] };
+  const proved = {
+    ...event,
+    previousAnswer: {
+      ...previous,
+      act: { session: earlierAct.judge_session, session_proven: true },
+    },
+  };
+  const merelyNamed = {
+    ...event,
+    previousAnswer: { ...previous, act: { session: earlierAct.judge_session } },
+  };
+  expect(dispatchLesson(proved, "questions", owner, [earlierVerdict, earlierAct])).toMatchObject({
+    trigger: "correction",
+    corrects: earlierAct.id,
+  });
+  expect(
+    dispatchLesson(merelyNamed, "questions", owner, [earlierVerdict, earlierAct])
+  ).toBeUndefined();
+});
+
+test("matching the actual confirmed answer teaches nothing even if the earlier verdict differs", () => {
+  const applied = { ...earlierAnswer, selected: ["Keep"] };
+  const confirmed = { ...earlierAct, receipt: { answer: applied } };
+  const agreeing = { ...event, previousAnswer: applied };
+  expect(dispatchLesson(agreeing, "questions", owner, [earlierVerdict, confirmed])).toBeUndefined();
 });
 
 test("report-only learning survives rollover and stops once the original entry is retired", async () => {
