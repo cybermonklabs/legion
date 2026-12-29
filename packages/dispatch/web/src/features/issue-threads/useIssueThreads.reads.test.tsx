@@ -555,3 +555,103 @@ test("a handoff's address opens it from the list, or from its own record when th
   expect(open(own.id)).toMatchObject({ handoff: { id: own.id }, kind: "handoff" });
   expect(open(other.id)).toEqual({ issueKey: "CORE-2", kind: "elsewhere", thread: other.id });
 });
+
+const CURSOR = "2026-11-26T11:38:06.000000Z,00000000-0000-0000-0000-000000000001";
+
+function commentThread(id: string, minute: number) {
+  const first = COMMENTS[0];
+  if (first === undefined) throw new Error("the recorded page holds no comment thread");
+  return {
+    ...first,
+    comment: { ...first.comment, author: { id: "alice", kind: "user" as const }, id },
+    last_activity_at: new Date(Date.UTC(2026, 10, 26, 12, minute)).toISOString(),
+  };
+}
+
+function absent(): ApiError {
+  return new ApiError(404, { error: "not found" });
+}
+
+test("one failed read of the list keeps the rows the other reads returned and says so in one line", async () => {
+  const failed = spyOn(api, "listCommentThreads").mockRejectedValue(absent());
+  try {
+    const client = seededClient({});
+    client.removeQueries({ queryKey: issueCommentThreadsQuery(ISSUE.key).queryKey });
+    client.setQueryData(
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }).queryKey,
+      page(AGENT_MESSAGES, false)
+    );
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.partFailed).toBe(true));
+    expect([list.current.pending, list.current.error]).toEqual([false, false]);
+    const message = AGENT_MESSAGES[0]?.message.id;
+    expect(list.current.rows.map(entryRecord)).toEqual([message]);
+
+    render(
+      <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+        <QueryClientProvider client={client}>
+          <ThreadsTab issueKey={ISSUE.key} record={undefined} title={ISSUE.title} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    expect(await screen.findByText("Couldn't load some of this issue's threads.")).toBeTruthy();
+    expect(screen.queryByText("Couldn't load this issue's threads.")).toBeNull();
+    expect(document.querySelectorAll("[data-issue-threads-list] [data-inbox-row]")).toHaveLength(1);
+  } finally {
+    failed.mockRestore();
+  }
+});
+
+test("the list fails as a whole only when every read of it fails", async () => {
+  const spies = [
+    spyOn(api, "listCommentThreads").mockRejectedValue(absent()),
+    spyOn(api, "listMessageThreads").mockRejectedValue(absent()),
+    spyOn(api, "listAskThreads").mockRejectedValue(absent()),
+  ];
+  try {
+    const client = seededClient({});
+    for (const query of [
+      issueCommentThreadsQuery(ISSUE.key),
+      issueMessageThreadsQuery(ISSUE.key, { person: "in" }),
+      issueAskThreadsQuery(ISSUE.key),
+    ]) {
+      client.removeQueries({ queryKey: query.queryKey });
+    }
+    const list = hookOf("all", client);
+    await waitFor(() => expect(list.current.error).toBe(true));
+    expect([list.current.pending, list.current.partFailed]).toEqual([false, false]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+test("rows a refetch pushes past the loaded pages come back with the next page, with no press", async () => {
+  const next = spyOn(api, "listCommentThreads").mockResolvedValue({
+    before: null,
+    remaining: 0,
+    threads: [commentThread("c-3", 3)],
+  });
+  try {
+    const client = seededClient({
+      comments: [commentThread("c-5", 5), commentThread("c-4", 4), commentThread("c-3", 3)],
+      more: true,
+    });
+    const list = hookOf("all", client);
+    expect(list.current.rows.map(entryRecord)).toEqual(["c-5", "c-4", "c-3"]);
+    expect(next).not.toHaveBeenCalled();
+
+    await act(async () => {
+      client.setQueryData(
+        issueCommentThreadsQuery(ISSUE.key).queryKey,
+        page([commentThread("c-6", 6), commentThread("c-5", 5), commentThread("c-4", 4)], true)
+      );
+    });
+    await waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+    expect(next.mock.calls[0]?.[1]).toMatchObject({ before: CURSOR });
+    await waitFor(() =>
+      expect(list.current.rows.map(entryRecord)).toEqual(["c-6", "c-5", "c-4", "c-3"])
+    );
+  } finally {
+    next.mockRestore();
+  }
+});
