@@ -16,7 +16,7 @@ type SessionAccess struct {
 // says so, and its body cannot.
 type SessionAccessRequest struct {
 	Session    string
-	Credential *listenerwire.SessionCredential
+	Credential *bus.SessionCredential
 	Item       *listenerwire.Envelope
 	AtEdge     bool
 }
@@ -40,8 +40,8 @@ func ConnectSessionAccess(name string, urls []string, environment func(string) (
 	return &SessionAccess{client: client}, nil
 }
 
-// Serve answers requests with handle until the returned stop is called. A listener learns that
-// handle failed, and not its error.
+// Serve answers requests with handle until ctx ends or the returned stop is called. A listener
+// learns that handle failed, and not its error.
 func (s *SessionAccess) Serve(ctx context.Context, handle func(context.Context, SessionAccessRequest) (SessionAccessAnswer, error)) (func(), error) {
 	return bus.ServeDispatchSessionAccess(ctx, s.client, func(ctx context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		answer, err := handle(ctx, SessionAccessRequest(request))

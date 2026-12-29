@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestAnOldListenerRewriteDoesNotBlessAReceivingCredential(t *testing.T) {
@@ -16,7 +15,7 @@ func TestAnOldListenerRewriteDoesNotBlessAReceivingCredential(t *testing.T) {
 	client := setupNATS(t)
 	now := clocktest.New(time.Now())
 	registry := openBindingRegistry(t, client, WithSessionClock(now.Now))
-	credential := listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
+	credential := bus.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true, HeldTo: "PRIV"}
 	entry := SessionEntry{MachineID: "listener-a", Projects: credential.Projects, BrokerToken: true,
 		Receiving: &ReceivingCredential{Credential: credential, Settled: true}}
 	if _, _, err := registry.PutWithin(testwait.Context(t), "receiving-stamp", entry, nil); err != nil {
@@ -63,8 +62,8 @@ func TestAStaleClaimCompletionCannotReplaceANewerReceivingCredential(t *testing.
 	client := setupNATS(t)
 	registry := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
-	first := ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true}, Settled: true}
-	second := ReceivingCredential{Credential: listenerwire.SessionCredential{Person: "bob@example.com", Projects: []string{"PUB"}, Broker: true}, Settled: true}
+	first := ReceivingCredential{Credential: bus.SessionCredential{Person: "alice@example.com", Projects: []string{"PRIV"}, Broker: true}, Settled: true}
+	second := ReceivingCredential{Credential: bus.SessionCredential{Person: "bob@example.com", Projects: []string{"PUB"}, Broker: true}, Settled: true}
 	if _, _, err := registry.PutWithin(ctx, "receiving-claim", SessionEntry{MachineID: "listener-a", AdmissionToken: "first", Receiving: &first}, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +92,7 @@ func TestReceivingReportSettlementDoesNotCancelCredentialNarrowing(t *testing.T)
 	registry := openBindingRegistry(t, client)
 	other := openBindingRegistry(t, client)
 	ctx := testwait.Context(t)
-	credential := listenerwire.SessionCredential{Person: "alice@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+	credential := bus.SessionCredential{Person: "alice@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
 	entry := SessionEntry{MachineID: "listener-a", AdmissionToken: "same-registration", Projects: credential.Projects, BrokerToken: true,
 		Receiving: &ReceivingCredential{Credential: credential}}
 	if _, _, err := registry.PutWithin(ctx, "settlement-narrowing", entry, nil); err != nil {

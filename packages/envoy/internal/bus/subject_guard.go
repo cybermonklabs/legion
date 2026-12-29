@@ -209,6 +209,10 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
+		if len(info.State.Subjects) != info.Total {
+			return false, fmt.Errorf("bus: read stream %s's index of %s: %w: the leader lists %d of the %d subjects it counts",
+				r.stream, r.subject, ErrIncompleteKeyList, len(info.State.Subjects), info.Total)
+		}
 		return info.State.Subjects[r.subject] > 0, nil
 	}
 	return false, r.noLeaderAnswer()

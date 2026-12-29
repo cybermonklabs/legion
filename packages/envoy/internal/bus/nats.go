@@ -390,12 +390,14 @@ type Client struct {
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
 	windowClock                 clock.Clock
+	ciDeliveries                sync.Map
 	reconnectWaitTick           func()
 	lifeEndGate                 func()
 	jetStreamWatchTaken         func()
 	watchRead                   func(read func() connWatch) connWatch
 	beforeStoredSend            func(resend bool)
 	afterInstall                func(*nats.Conn)
+	beforeFailedRelease         func()
 	beforeRequestSend           func()
 	beforeRequestFlush          func()
 	consumerNames               consumernames.Mode
@@ -1399,20 +1401,43 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 	}
 }
 
-func (c *Client) ReleaseFailed(subject string) {
+func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
+
+func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
+	if c.beforeFailedRelease != nil {
+		c.beforeFailedRelease()
+	}
 	c.subscriptionsMu.Lock()
-	subscription := &c.subscriptions[jetStreamSubscription]
+	subscription := &c.subscriptions[transport]
 	c.awaitBindLocked(subscription)
 	if subscription.handler == nil || subscription.subject != subject || subscription.subscribed != nil {
 		c.subscriptionsMu.Unlock()
 		return
 	}
 	rebound := subscription.active
-	*subscription = recoverableSubscription{transport: jetStreamSubscription}
+	*subscription = recoverableSubscription{transport: transport}
 	c.subscriptionsMu.Unlock()
 	if rebound != nil {
 		_ = rebound.Unsubscribe()
 	}
+}
+
+// UnsubscribeCore ends the core subscription that SubscribeCore returned as sub, and no reconnect restores it.
+func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	c.awaitBindLocked(subscription)
+	if sub == nil || subscription.subscribed != sub {
+		c.subscriptionsMu.Unlock()
+		return nil
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: coreSubscription}
+	c.subscriptionsMu.Unlock()
+	if !active.IsValid() {
+		return nil
+	}
+	return active.Unsubscribe()
 }
 
 func (c *Client) awaitBindLocked(s *recoverableSubscription) {

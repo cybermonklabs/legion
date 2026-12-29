@@ -173,7 +173,7 @@ func TestAReadOfThePrivacyAnswerWritesOneLineForEachErrorAnswer(t *testing.T) {
 	}{
 		{
 			name: "no bucket",
-			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10059}},
+			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "storedValue", Code: 10059}},
 		},
 		{
 			name: "a bucket without the answer",
@@ -181,7 +181,7 @@ func TestAReadOfThePrivacyAnswerWritesOneLineForEachErrorAnswer(t *testing.T) {
 				_, err := adminJS.CreateKeyValue(&nats.KeyValueConfig{Bucket: PrivacyAnswerBucket, Storage: nats.MemoryStorage})
 				return err
 			},
-			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037}},
+			want: []eventlinetest.APIError{{Family: "STREAM.MSG.GET", Caller: "storedValue", Code: 10037}},
 		},
 		{
 			name: "a bucket without the answer, whose list is refused",
@@ -191,8 +191,8 @@ func TestAReadOfThePrivacyAnswerWritesOneLineForEachErrorAnswer(t *testing.T) {
 			},
 			refusal: nats.ErrStreamNotFound,
 			want: []eventlinetest.APIError{
-				{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037},
-				{Family: "STREAM.INFO", Caller: "privacyAnswerListed", Code: 10059},
+				{Family: "STREAM.MSG.GET", Caller: "storedValue", Code: 10037},
+				{Family: "STREAM.INFO", Caller: "leaderInfo", Code: 10059},
 			},
 		},
 	} {

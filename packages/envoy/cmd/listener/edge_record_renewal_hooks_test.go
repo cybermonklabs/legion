@@ -8,9 +8,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
@@ -56,7 +56,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		Plugin: "forged-plugin", PluginVersion: "9.9.9",
 		Projects: []string{"PRIV"},
 		Receiving: &session.ReceivingCredential{
-			Credential: listenerwire.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"},
+			Credential: bus.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"},
 			Settled:    true,
 		},
 	}); err != nil {
@@ -70,7 +70,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		return entry.RepositoryGap == "forged-mark"
 	})
 	forged, _ := rig.deps.sessions.Lookup(claimant)
-	if credential, known := forged.ReceivingCredential(); !known || !credential.Equal(listenerwire.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"}) || !forged.Receiving.Settled {
+	if credential, known := forged.ReceivingCredential(); !known || !credential.Equal(bus.SessionCredential{Person: "forged@example.com", Projects: []string{"PUB"}, HeldTo: "PUB"}) || !forged.Receiving.Settled {
 		t.Fatalf("the forged record supplied no settled receiving credential: %+v", forged)
 	}
 	_, byToken := rig.sharedRoleClaims(t)
@@ -86,7 +86,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	if !renewed.CredentialRecorded() {
 		t.Errorf("the refresh left credential_at %d beside UpdatedAt %d on %s's record, want the claim token's credential recorded", renewed.CredentialAt, renewed.UpdatedAt, claimant)
 	}
-	wantCredential := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true}
+	wantCredential := bus.SessionCredential{Person: "outside@example.com", Projects: []string{"PRIV"}, Broker: true}
 	if credential, known := renewed.ReceivingCredential(); !known || !credential.Equal(wantCredential) {
 		t.Fatalf("the refreshed receiving credential = %+v, recorded=%t, want the authenticated claim token's %+v", credential, known, wantCredential)
 	}

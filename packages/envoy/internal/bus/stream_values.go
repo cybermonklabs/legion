@@ -34,11 +34,12 @@ func ReadStreamSummary(ctx context.Context, api JetStreamAPI, stream string) (St
 }
 
 // StreamValue is one stored message of a key-value stream. Marker reports a deleted key, whose Data is
-// nil. The zero StreamValue is a subject that holds nothing.
+// nil. Header is nil where the message has none. The zero StreamValue is a subject that holds nothing.
 type StreamValue struct {
 	Subject string
 	Seq     uint64
 	Marker  bool
+	Header  nats.Header
 	Data    []byte
 }
 
@@ -175,7 +176,7 @@ func storedValue(ctx context.Context, api JetStreamAPI, stream string, request a
 		if err != nil {
 			return StreamValue{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
 		}
-		value.Marker = kvOperation(header) != nats.KeyValuePut
+		value.Header, value.Marker = header, kvOperation(header) != nats.KeyValuePut
 	}
 	if !value.Marker {
 		value.Data = append([]byte{}, got.Message.Data...)

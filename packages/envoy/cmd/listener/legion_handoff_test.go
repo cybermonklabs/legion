@@ -438,7 +438,7 @@ func TestAHandOffHoldsWhatDispatchAnswersForItsAgent(t *testing.T) {
 		"projected": {Allowed: true, Payload: projected},
 		"refused":   {},
 	}
-	credential := listenerwire.SessionCredential{Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
+	credential := bus.SessionCredential{Projects: []string{"INFRA"}, Broker: true, HeldTo: "INFRA"}
 	stop, err := bus.ServeDispatchSessionAccess(t.Context(), rig.client, func(_ context.Context, request bus.DispatchSessionAccessRequest) (bus.DispatchSessionAccessAnswer, error) {
 		if request.Session != handoffAgent || request.Credential == nil || !request.Credential.Equal(credential) {
 			t.Errorf("the listener asks for %s with %+v, want %s with %+v", request.Session, request.Credential, handoffAgent, credential)

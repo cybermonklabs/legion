@@ -470,7 +470,7 @@ A listener holds Dispatch's items and answers `503 private_projects_unknown` to 
 `envoy_privacy_answer_unknown` then reads 1, and the log line `listener holds no privacy answer it may act on` gives the reason, with the name of a bucket that is missing and the step that makes it.
 So give every hub the bucket and the grants before you deploy a listener of this release:
 
-1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../infra/docs/nats-permissions.md#dispatch-session-access-service).
+1. Update every hub configuration and the NATS auth service to a build with the grants of the [session-access service](../ARCHITECTURE.md#session-access).
    A listener that connects as a static NATS user reads the answer too, and its grant comes from the hub configuration.
 
 2. Run `envoy-infra topology apply`, and check that `envoy_privacy_answer` exists.
@@ -485,9 +485,10 @@ So give every hub the bucket and the grants before you deploy a listener of this
 
 To go back, follow [the rollback page](../../../docs/rollbacks/sections/rolling-back-dispatch-session-access.md): no listener goes back while the stored answer is `restricted`.
 
-Until the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)), a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../infra/docs/nats-permissions.md#dispatch-session-access-service)).
+Until the hub is split into accounts ([The account layout](../infra/docs/nats-hub.md#the-account-layout)), a listener or a host user can have the server store a value of its choice under the key ([Who can change the stored answer](../ARCHITECTURE.md#session-access)).
 Each of them already reads every message of Dispatch on the stream.
 A host user is shared by the sessions of its host, so split a hub that has one into accounts before you make a project private.
+Keep no project private while a listener of the hub runs under a host's user: give each listener a user of its own first.
 Before you make a project private, check that the hub's users hold the grants of `natsgrant` and no wider ones: `TestOnlyTheNamedLoginsCanMakeAListenerReadOpen` judges those alone.
 
 ### Restoring Dispatch's database

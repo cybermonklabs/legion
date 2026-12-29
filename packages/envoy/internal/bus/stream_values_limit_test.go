@@ -64,7 +64,7 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		listed  = `{"total":1,"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
 	for name, row := range map[string]struct {

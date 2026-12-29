@@ -642,14 +642,15 @@ func SessionReplies(sessionID string) string {
 // would speak for a session it is not.
 const ConnectionProbeHeader = "Envoy-Probe"
 
-// KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
-// deliver them and the drain cursors over them (cmd/listener/role_keep.go), the expiry notices
-// Dispatch's outbox reads (KeptExpiredSubjectPrefix), and the stored notices to each project's
-// daemon (KeptDaemonPrefix). No session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream that this package's
-// filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no
-// consumer filter does (StreamSubjects). A reader of one of its notice families reads that family
-// from the stream itself.
+// KeptTopicPrefix begins the kept lane: the role messages that the listener or Dispatch's outbox kept
+// because it could not deliver them (KeptRoleSubject), the listener's drain cursors over them
+// (cmd/listener/role_keep.go), the expiry notices Dispatch's outbox reads (KeptExpiredSubjectPrefix),
+// the outbox's copies for a session that their writer may not see (UnseenSessionSubject), and what the
+// role service stores for each project's daemon (KeptDaemonPrefix) and for a session
+// (KeptSessionPrefix). No session may register a topic under it (ReachesPrivateStreamSubject), and no
+// consumer of the notification stream that this package's filters build delivers one: the stream
+// carries the prefix (streamCarriedSubjects) where no consumer filter does (StreamSubjects). A reader
+// of one of its notice families reads that family from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // ListTopicPrefix begins each session's list of topics and rights, which the read service stores and
@@ -736,6 +737,12 @@ func KeptDaemonSubject(project, role string) string {
 // KeptSessionPrefix begins the role service's kept lane of a session, under KeptTopicPrefix: the
 // role service's storage identity alone writes it, never a listener.
 const KeptSessionPrefix = KeptTopicPrefix + "session."
+
+// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
+// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
+// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
+// notice, and the stream still answers a second copy under one message id as a duplicate.
+const UnseenSessionSubject = KeptTopicPrefix + "unseen"
 
 // ParseKeptRoleSubject reads the role and keep time of a stored role copy. The default lane
 // reports a zero keep time. Cursors, expiry notices and subjects that name no role lane return

@@ -118,3 +118,28 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 		})
 	}
 }
+
+// TestExpectEmptyGuardRefusesAListThatDiffersFromItsCount: such a list does not show that the asked subject holds nothing.
+// Control: drop the comparison with the count from subjectReads.listed.
+func TestExpectEmptyGuardRefusesAListThatDiffersFromItsCount(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "KV_miscounted", "$KV.miscounted.key"
+	for _, row := range []struct{ name, info string }{
+		{"shorter", `{"total":1,"state":{"messages":1},"cluster":{"leader":"n1"}}`},
+		{"longer", `{"total":0,"state":{"messages":1,"subjects":{"$KV.miscounted.other":1}},"cluster":{"leader":"n1"}}`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			requests := &scriptedRequests{answers: []string{row.info}}
+			wrote := false
+			_, err := CreateIfAbsent(testwait.Context(t), JetStreamAPI{Requests: requests}, stream, subject, guardWriter,
+				func(context.Context, uint64) (struct{}, error) {
+					wrote = true
+					return struct{}{}, nil
+				})
+			if wrote || !errors.Is(err, ErrIncompleteKeyList) {
+				t.Fatalf("the guard let the write through: %t, and answered %v; want no write and ErrIncompleteKeyList", wrote, err)
+			}
+		})
+	}
+}

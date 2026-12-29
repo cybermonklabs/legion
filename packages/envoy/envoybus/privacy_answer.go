@@ -41,8 +41,7 @@ func ConnectPrivacyAnswer(name string, urls []string, environment func(string) (
 }
 
 func connectInBackground(name string, urls []string, environment func(string) (string, bool)) (*bus.Client, error) {
-	return bus.Connect(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	return bus.Connect(urls, connectOptions(name, environment)...)
 }
 
 func (p *PrivacyAnswer) Connected() bool { return p.client.Connected() }

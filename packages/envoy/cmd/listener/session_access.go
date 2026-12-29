@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -42,8 +41,8 @@ type receivingReports struct {
 	lifetime context.Context
 	cancel   context.CancelFunc
 	logger   *logging.Logger
-	pending  map[string][]listenerwire.SessionCredential
-	settled  map[string]listenerwire.SessionCredential
+	pending  map[string][]bus.SessionCredential
+	settled  map[string]bus.SessionCredential
 	queued   int
 	stopped  bool
 }
@@ -55,8 +54,8 @@ func (d *listenerDeps) initReceivingReports(logger *logging.Logger) {
 	lifetime, cancel := context.WithCancel(context.Background())
 	reports := &receivingReports{
 		lifetime: lifetime, cancel: cancel, logger: logger,
-		pending: make(map[string][]listenerwire.SessionCredential),
-		settled: make(map[string]listenerwire.SessionCredential),
+		pending: make(map[string][]bus.SessionCredential),
+		settled: make(map[string]bus.SessionCredential),
 	}
 	d.receivingReports = reports
 	if d.client != nil {
@@ -72,7 +71,7 @@ func (r *receivingReports) stop() {
 	r.cancel()
 }
 
-func (r *receivingReports) report(access *bus.DispatchSessionAccess, sessionID string, credential listenerwire.SessionCredential, settled bool) bool {
+func (r *receivingReports) report(access *bus.DispatchSessionAccess, sessionID string, credential bus.SessionCredential, settled bool) bool {
 	r.mu.Lock()
 	if prior, found := r.settled[sessionID]; found {
 		delete(r.settled, sessionID)
@@ -118,7 +117,7 @@ func (r *receivingReports) run(access *bus.DispatchSessionAccess, sessionID stri
 		}
 		r.mu.Lock()
 		queue := r.pending[sessionID]
-		queue[0] = listenerwire.SessionCredential{}
+		queue[0] = bus.SessionCredential{}
 		queue = queue[1:]
 		r.queued--
 		if r.stopped {
@@ -146,16 +145,16 @@ func (r *receivingReports) run(access *bus.DispatchSessionAccess, sessionID stri
 	}
 }
 
-func receivingCredential(r *http.Request) listenerwire.SessionCredential {
+func receivingCredential(r *http.Request) bus.SessionCredential {
 	caller, broker := brokerCaller(r)
-	credential := listenerwire.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r), Broker: broker}
+	credential := bus.SessionCredential{Person: fold.Login(caller.Person), Projects: registeringProjects(r), Broker: broker}
 	if (caller.ProjectScope == ciphertoken.ProjectScopeNamed || caller.ResultsOnly) && len(caller.Projects) == 1 {
 		credential.HeldTo = caller.Projects[0]
 	}
 	return credential
 }
 
-func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, credential listenerwire.SessionCredential) context.Context {
+func (d *listenerDeps) reportReceiving(ctx context.Context, sessionID string, credential bus.SessionCredential) context.Context {
 	prior, _ := d.sessions.Lookup(sessionID)
 	reported := reportedReceiving{credential: session.ReceivingCredential{Credential: credential.Clone()}, prior: prior}
 	if held, known := prior.ReceivingCredential(); known && prior.Receiving.Settled && held.Equal(credential) {
@@ -499,7 +498,7 @@ func writeSessionAccessRegistration(ctx context.Context, w http.ResponseWriter, 
 		if entry.AdmissionToken == "" {
 			credential = nil
 		}
-		writeJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{SessionID: sessionID, Credential: credential, Registration: entry.AdmissionToken})
+		writeJSON(w, http.StatusOK, bus.SessionAccessRegistration{SessionID: sessionID, Credential: credential, Registration: entry.AdmissionToken})
 		return
 	}
 	_, known, err := d.known.Read(ctx, sessionID)
@@ -511,5 +510,5 @@ func writeSessionAccessRegistration(ctx context.Context, w http.ResponseWriter, 
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 		return
 	}
-	writeJSON(w, http.StatusOK, listenerwire.SessionAccessRegistration{SessionID: sessionID})
+	writeJSON(w, http.StatusOK, bus.SessionAccessRegistration{SessionID: sessionID})
 }

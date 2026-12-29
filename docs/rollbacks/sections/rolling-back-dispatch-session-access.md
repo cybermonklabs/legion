@@ -17,7 +17,7 @@ An earlier listener reads no answer and asks nobody: it can give a session the t
 3. Roll back the listeners, in any order.
    A listener that stays on this release and one that went back can serve one hub at the same time while the answer is `open`.
 
-4. Leave the bucket and the grants of the [session-access service](../../../packages/envoy/infra/docs/nats-permissions.md#dispatch-session-access-service) in place.
+4. Leave the bucket and the grants of the [session-access service](../../../packages/envoy/ARCHITECTURE.md#session-access) in place.
    A listener of this release that runs without them holds Dispatch's items.
 
 The release changes no database, so there is no migration to undo.

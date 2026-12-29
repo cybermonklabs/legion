@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Envoy's NATS grants let a listener ask Dispatch whether a session may receive an item, and `envoy-infra topology` declares the bucket `envoy_privacy_answer`. An edge listener asks on a subject of its own and gets a verdict with no content. No server uses either yet. The new grants change the rendered users of a hub that runs on a VM, so upgrading it replaces its VM once, with an outage (`packages/envoy/infra/docs/nats-hub.md`). `BROKER_NATS_SERVICES` with two `edge-listener` entries of one machine id is refused at start. Before you deploy a later listener, update each hub configuration and the NATS auth service, then run `envoy-infra topology apply`: `packages/envoy/deploy/README.md`, "Stored privacy answer".
+  Envoy's NATS grants let a listener ask Dispatch whether a session may receive an item, and `envoy-infra topology` declares the bucket `envoy_privacy_answer`. An edge listener asks on a subject of its own and gets a verdict with no content. The new grants change the rendered users of a hub that runs on a VM, so upgrading it replaces its VM once, with an outage (`packages/envoy/infra/docs/nats-hub.md`). `BROKER_NATS_SERVICES` with two `edge-listener` entries of one machine id is refused at start. Before you deploy a listener of this release, update each hub configuration and the NATS auth service, then run `envoy-infra topology apply`: `packages/envoy/deploy/README.md`, "Stored privacy answer".
 time: 2026-12-28T18:10:00Z
 custom:
   Issue: INFRA-10021

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestSessionAccessWaitsForTheServiceAndPropagatesItsFailure(t *testing.T) {
@@ -41,7 +40,7 @@ func TestSessionAccessWaitsForTheServiceAndPropagatesItsFailure(t *testing.T) {
 	}
 	answered := make(chan error, 1)
 	go func() {
-		_, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &listenerwire.SessionCredential{Person: "alice@example.com"}})
+		_, err := bus.NewDispatchSessionAccess(client).Request(testwait.Context(t), bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &bus.SessionCredential{Person: "alice@example.com"}})
 		answered <- err
 	}()
 	testwait.Receive(t, "the session access request", arrived)
@@ -61,7 +60,7 @@ func TestAnAbsentSessionAccessServiceNeverAuthorizes(t *testing.T) {
 	client := keptClient(t)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
 	defer cancel()
-	answer, err := bus.NewDispatchSessionAccess(client).Request(ctx, bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &listenerwire.SessionCredential{}})
+	answer, err := bus.NewDispatchSessionAccess(client).Request(ctx, bus.DispatchSessionAccessRequest{Session: "receiving", Credential: &bus.SessionCredential{}})
 	if err == nil || answer.Allowed {
 		t.Fatalf("absent service answered %+v, %v; want no authorization", answer, err)
 	}
@@ -100,7 +99,7 @@ func TestSessionAccessPoolsAreBoundedApart(t *testing.T) {
 			}
 			cluster, edge := bus.NewDispatchSessionAccess(client), bus.NewEdgeDispatchSessionAccess(client, "edge-a")
 			ask := func(ctx context.Context, from pool, id string) (bus.DispatchSessionAccessAnswer, error) {
-				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &listenerwire.SessionCredential{Person: "alice"}}
+				request := bus.DispatchSessionAccessRequest{Session: id, Credential: &bus.SessionCredential{Person: "alice"}}
 				if from.item {
 					request.Item = &contracts.Envelope{Source: "dispatch"}
 				}

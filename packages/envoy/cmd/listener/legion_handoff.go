@@ -173,7 +173,7 @@ func (h *legionHandoff) judgeAgent(ctx context.Context, agent legionagents.Entry
 	default:
 		return recipientVerdict{}, errPrivacyAnswerUnknown
 	}
-	credential := listenerwire.SessionCredential{Broker: true}
+	credential := bus.SessionCredential{Broker: true}
 	if project := agentProject(agent); project != "" {
 		credential.Projects, credential.HeldTo = []string{project}, project
 	}

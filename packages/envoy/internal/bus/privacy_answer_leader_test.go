@@ -8,8 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,8 +15,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/eventline/eventlinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -57,12 +53,12 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 	const leader = `"cluster":{"name":"hub","leader":"one"}`
 	for _, row := range []struct {
 		name, get, info string
-		refusal         any
+		wantErr         error
 	}{
-		{"no bucket", noStoredStream, noStoredStream, ""},
-		{"no such key", noStoredMessage, `{"total":0,"state":{"messages":1},` + leader + `}`, ""},
+		{"no bucket", noStoredStream, noStoredStream, nil},
+		{"no such key", noStoredMessage, `{"total":0,"state":{"messages":1},` + leader + `}`, nil},
 		{"no stream once the leader has answered", noStoredMessage, noStoredStream, nats.ErrStreamNotFound},
-		{"a copy that is not the leader", noStoredMessage, `{"total":0,"state":{"messages":0}}`, ErrKeyListBehind},
+		{"a copy that is not the leader", noStoredMessage, `{"total":0,"state":{"messages":0}}`, ErrNoLeaderAnswer},
 		{"a list shorter than its count", noStoredMessage, `{"total":1,"state":{"messages":1},` + leader + `}`, ErrIncompleteKeyList},
 		{"a list longer than its count", noStoredMessage, `{"total":0,"state":{"messages":1,"subjects":{"` + privacyAnswerSubject + `":1}},` + leader + `}`, ErrIncompleteKeyList},
 	} {
@@ -74,15 +70,8 @@ func TestAPrivacyAnswerIsAbsentOnlyWhereItsLeaderSaysSo(t *testing.T) {
 			}
 			t.Cleanup(func() { closeClient(t, client) })
 			entry, err := ReadPrivacyAnswer(testwait.Context(t), client)
-			switch refusal := row.refusal.(type) {
-			case error:
-				if !errors.Is(err, refusal) {
-					t.Fatalf("read %+v, %v; want %v", entry, err, refusal)
-				}
-			case string:
-				if entry.Kind != LeaderAbsent || (err == nil) != (refusal == "") || err != nil && !strings.Contains(err.Error(), refusal) {
-					t.Fatalf("read %+v, %v; want an absent answer, or an error that says %q", entry, err, refusal)
-				}
+			if entry.Kind != LeaderAbsent || !errors.Is(err, row.wantErr) {
+				t.Fatalf("read %+v, %v; want an absent answer and the error %v", entry, err, row.wantErr)
 			}
 		})
 	}
@@ -192,34 +181,6 @@ func TestAPrivacyAnswerReadAfterTheFormerLeaderRejoinsFindsRestricted(t *testing
 	entry, err = ReadPrivacyAnswer(ctx, reader)
 	if err != nil || entry.Kind != LeaderPut || entry.Revision < stored || string(entry.Value) != PrivacyAnswerRestricted {
 		t.Fatalf("after the former leader rejoins: read %+v, %v; want restricted at or after revision %d", entry, err, stored)
-	}
-}
-
-// TestEachJetStreamErrorOfThePrivacyAnswersReadsWritesItsLine: controls: take each eventline call out of privacy_answer.go
-// and stream_values.go.
-//
-//nolint:paralleltest // eventlinetest.Install replaces the process's one event log.
-func TestEachJetStreamErrorOfThePrivacyAnswersReadsWritesItsLine(t *testing.T) {
-	lines := eventlinetest.Install(t, eventline.Listener, "privacy-answer", time.Hour)
-	client := serverClient(t, privacyAnswerHub(t, always(noStoredMessage), always(noStoredStream)))
-	if entry, err := ReadPrivacyAnswer(testwait.Context(t), client); err == nil {
-		t.Fatalf("read %+v beside a stream that is not found, want an error", entry)
-	}
-	const listed = `{"total":1,"state":{"messages":1,"subjects":{"` + privacyAnswerSubject + `":1}},"cluster":{"leader":"n1"}}`
-	for _, answers := range [][]string{{noStoredStream}, {listed, noStoredStream}} {
-		api := JetStreamAPI{Requests: &scriptedRequests{answers: answers}}
-		if read, err := ReadSubject(testwait.Context(t), api, privacyAnswerStream, privacyAnswerSubject, guardWriter); err == nil {
-			t.Fatalf("ReadSubject read %+v from the answers %v, want an error", read, answers)
-		}
-	}
-	want := []eventlinetest.APIError{
-		{Family: "STREAM.MSG.GET", Caller: "readPrivacyAnswerOnce", Code: 10037},
-		{Family: "STREAM.INFO", Caller: "privacyAnswerListed", Code: 10059},
-		{Family: "STREAM.INFO", Caller: "leaderInfo", Code: 10059},
-		{Family: "STREAM.MSG.GET", Caller: "storedValue", Code: 10059},
-	}
-	if got := lines.APIErrors(t); !slices.Equal(got, want) {
-		t.Errorf("the reads wrote the lines %+v, want %+v", got, want)
 	}
 }
 

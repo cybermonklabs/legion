@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // DispatchSessionAccessSubject is where a listener in the cluster asks Dispatch about a session's credential.
@@ -32,12 +32,6 @@ const DispatchSessionAccessReplyPrefix = "_INBOX_envoy._session_access."
 // DispatchSessionAccessEdgeReplyPrefix starts each reply subject of an edge listener, whose machine's token follows
 // (EdgeSessionAccessReplyPrefix). An answer there holds no content of an item.
 const DispatchSessionAccessEdgeReplyPrefix = "_INBOX_envoy._session_access_edge."
-
-// UnseenSessionSubject is the kept lane's subject for a copy of a message to a session that the
-// message's writer may not see. On the session's own subject the copy would reach the session or wake it. No
-// reader of the kept lane takes this subject, since it names no role's lane, cursor or expiry
-// notice, and the stream still answers a second copy under one message id as a duplicate.
-const UnseenSessionSubject = KeptTopicPrefix + "unseen"
 
 const (
 	edgeSessionAccessPrefix = "dispatch.session-access.edge."
@@ -60,14 +54,41 @@ const dispatchSessionAccessTimeout = 5 * time.Second
 
 const dispatchSessionAccessConcurrent = 16
 
+// SessionCredential is the credential facts a session receives under.
+type SessionCredential struct {
+	Person   string   `json:"person"`
+	Projects []string `json:"projects"`
+	Broker   bool     `json:"broker"`
+	HeldTo   string   `json:"held_to,omitempty"`
+}
+
+// Equal reports whether both name the same credential facts.
+func (c SessionCredential) Equal(other SessionCredential) bool {
+	return c.Person == other.Person && c.Broker == other.Broker && c.HeldTo == other.HeldTo && slices.Equal(c.Projects, other.Projects)
+}
+
+// Clone answers a copy that shares no slice with c.
+func (c SessionCredential) Clone() SessionCredential {
+	c.Projects = slices.Clone(c.Projects)
+	return c
+}
+
+// SessionAccessRegistration is a session's receiving registration, which listenerwire.SessionAccessView
+// answers. A null credential is unknown.
+type SessionAccessRegistration struct {
+	SessionID    string             `json:"session_id"`
+	Credential   *SessionCredential `json:"credential"`
+	Registration string             `json:"registration"`
+}
+
 // DispatchSessionAccessRequest reports a credential use when Item is nil, and otherwise
 // authorizes an item without recording a use. ServeDispatchSessionAccess sets AtEdge from the
 // subject that the request came on: no request can say it of itself.
 type DispatchSessionAccessRequest struct {
-	Session    string                          `json:"session"`
-	Credential *listenerwire.SessionCredential `json:"credential"`
-	Item       *contracts.Envelope             `json:"item,omitempty"`
-	AtEdge     bool                            `json:"-"`
+	Session    string              `json:"session"`
+	Credential *SessionCredential  `json:"credential"`
+	Item       *contracts.Envelope `json:"item,omitempty"`
+	AtEdge     bool                `json:"-"`
 }
 
 // DispatchSessionAccessAnswer is Dispatch's answer. Settled is false while a later identical use
@@ -153,12 +174,12 @@ func dispatchSessionAccessAsker(msg *nats.Msg) (atEdge, own bool) {
 
 type sessionAccessPool struct{ atEdge, item bool }
 
-// ServeDispatchSessionAccess answers requests with handle until the returned stop is called. It
-// takes client's one core subscription. A request whose subject is no asker's, or whose reply
-// address is not that asker's own, is neither judged nor answered. Both are read from the message:
-// a push consumer has the server deliver a stored message on any subject, under its stream subject
-// and with an acknowledgement for a reply. The edges have slots of their own, so a broken-in one
-// keeps no listener of the cluster from an answer.
+// ServeDispatchSessionAccess answers requests with handle until ctx ends or the returned stop is
+// called. It takes client's one core subscription. A request whose subject is no asker's, or whose
+// reply address is not that asker's own, is neither judged nor answered. Both are read from the
+// message: a push consumer has the server deliver a stored message on any subject, under its stream
+// subject and with an acknowledgement for a reply. The edges have slots of their own, so a
+// broken-in one keeps no listener of the cluster from an answer.
 func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func(context.Context, DispatchSessionAccessRequest) (DispatchSessionAccessAnswer, error)) (func(), error) {
 	serviceCtx, cancel := context.WithCancel(ctx)
 	slots := map[sessionAccessPool]chan struct{}{}
@@ -219,34 +240,22 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 			respond(msg, atEdge, DispatchSessionAccessAnswer{Error: "session access busy"})
 		}
 	}, DispatchSessionAccessQueue)
-	if err != nil {
-		cancel()
-		return nil, err
-	}
-	return func() {
+	end := sync.OnceFunc(func() {
 		mu.Lock()
 		stopped = true
 		mu.Unlock()
 		cancel()
 		_ = client.UnsubscribeCore(sub)
 		running.Wait()
+	})
+	if err != nil {
+		client.releaseFailed(coreSubscription, DispatchSessionAccessSubjects)
+		end()
+		return nil, err
+	}
+	detach := context.AfterFunc(ctx, end)
+	return func() {
+		detach()
+		end()
 	}, nil
-}
-
-// UnsubscribeCore ends the core subscription that SubscribeCore returned as sub, and no reconnect restores it.
-func (c *Client) UnsubscribeCore(sub *nats.Subscription) error {
-	c.subscriptionsMu.Lock()
-	subscription := &c.subscriptions[coreSubscription]
-	c.awaitBindLocked(subscription)
-	if sub == nil || subscription.subscribed != sub {
-		c.subscriptionsMu.Unlock()
-		return nil
-	}
-	active := subscription.active
-	*subscription = recoverableSubscription{transport: coreSubscription}
-	c.subscriptionsMu.Unlock()
-	if !active.IsValid() {
-		return nil
-	}
-	return active.Unsubscribe()
 }

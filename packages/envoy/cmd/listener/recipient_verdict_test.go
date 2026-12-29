@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
@@ -97,7 +96,7 @@ func TestAStaleUseReportCannotReplaceANewerReceivingRegistration(t *testing.T) {
 				})
 			}
 			waitForSecond()
-			expected := listenerwire.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
+			expected := bus.SessionCredential{Person: "outside@example.com", Projects: []string{"INFRA", "PRIV"}, Broker: true}
 			before, found, err := rig.deps.sessions.StoredByWriter(testwait.Context(t), privIntruder)
 			credential, known := before.ReceivingCredential()
 			if err != nil || !found || !known || !credential.Equal(expected) || before.Receiving.Settled {
