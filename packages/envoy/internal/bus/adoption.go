@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -110,10 +109,7 @@ func replyInbox(subject, inbox string) bool {
 }
 
 func (c *Client) replyInboxPrefix() string {
-	if prefix := c.Connection().Opts.InboxPrefix; prefix != "" {
-		return prefix + "."
-	}
-	return nats.InboxPrefix
+	return inboxPrefix(c.Connection()) + "."
 }
 
 func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) error {
