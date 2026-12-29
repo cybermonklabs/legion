@@ -212,7 +212,7 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	}
 	bySession := tourCaller{Token: "the-listed-session", Broker: caller}
 	byDaemon := tourCaller{Token: "the-listed-daemon", Broker: caller}
-	requireTaken(t, "publish the session as the project's controller", request.sendAs(t, byDaemon, http.MethodPut, controllerAPIPath("PRIV"),
+	requireTaken(t, "publish the session as the project's controller", peopleRequest(t, request, http.MethodPut, controllerAPIPath("PRIV"), byDaemon,
 		map[string]any{"session": brokerTestSession, "revision": 1}), http.StatusOK)
 	for _, project := range []string{"PRIV", "ELSE"} {
 		makeProjectPrivateTo(t, database, request.served.deps.Events, project, "bob")
@@ -236,7 +236,7 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 	} {
 		send := func(tour *routeTour) (*httptest.ResponseRecorder, string) {
 			seedExec(t, database, "the settings before the write", `update projects set gated_steps = '{}', proven_sessions = $1 where key = 'PRIV'`, write.before)
-			answer := tour.sendAs(t, write.as, write.method, write.target, write.body)
+			answer := peopleRequest(t, tour, write.method, write.target, write.as, write.body)
 			return answer, oneEventID.ReplaceAllString(answer.Body.String(), `"event_ids":[one]`)
 		}
 		answer, body := send(request)
@@ -255,11 +255,11 @@ func TestAProjectWriteCountsTheOpenQuestionsOfItsListedProject(t *testing.T) {
 		}
 	}
 	for _, tour := range []*routeTour{request, owner} {
-		if refused := tour.sendAs(t, bySession, http.MethodPatch, "/api/v2/projects/ELSE", steps(ofSession, "spec")); refused.Code != http.StatusForbidden && refused.Code != http.StatusNotFound {
+		if refused := peopleRequest(t, tour, http.MethodPatch, "/api/v2/projects/ELSE", bySession, steps(ofSession, "spec")); refused.Code != http.StatusForbidden && refused.Code != http.StatusNotFound {
 			t.Errorf("the gated steps of a project that the credential does not list answer %d %s", refused.Code, refused.Body)
 		}
 	}
-	listed := decodeBody[page[projectV2]](t, wantStatus(t, "list the projects", request.sendAs(t, bySession, http.MethodGet, "/api/v2/projects", nil), http.StatusOK))
+	listed := decodeBody[page[projectV2]](t, wantStatus(t, "list the projects", peopleRequest(t, request, http.MethodGet, "/api/v2/projects", bySession, nil), http.StatusOK))
 	for _, project := range listed.Items {
 		if want := map[string]int{"PRIV": 1}[project.Key]; project.OpenAsks != want {
 			t.Errorf("a read counts %d open questions of %s, want the %d that its caller sees", project.OpenAsks, project.Key, want)

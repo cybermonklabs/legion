@@ -288,7 +288,6 @@ The three share one module, which pins their dependency versions, and one image;
   On the pool, such a write would not find the issue that it was admitted to, and a check of it could pass because that issue looked missing.
   So the reads before it that decide it take the same hold: `readIssueWritePreflight` opens a transaction of its own under the hold, and `withAdmittedReads` gives it to one statement at a time where GitHub answers in between.
   Every snapshot stays raw.
-  So does the answer, but for what it says of the write itself: who its own events notify (`seenWriteEvents`), the project and the words that its related items are sought by, and the listed project's own count of open questions (`countListedProjectAsks`).
   A repeated publication of role holders compares them in its raw snapshot, and reads those of an issue of the listed project as its route's declared owner operation (`roleHolderSetUnchanged`).
   A close under the hold reads its tasks outside its transaction statement by statement, so that read can miss an attempt that a later statement names: its locked read decides, and takes a GitHub answer only for an inclusion that it finds itself.
 

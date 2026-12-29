@@ -33,15 +33,10 @@ type inclusionCloseRig struct {
 
 func newInclusionCloseRig(t *testing.T) *inclusionCloseRig {
 	t.Helper()
-	return newInclusionCloseRigWithCompare(t, nil)
+	return newInclusionCloseRigWithCompare(t, nil, nil)
 }
 
-func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string)) *inclusionCloseRig {
-	t.Helper()
-	return newInclusionCloseRigTraced(t, compare, nil)
-}
-
-func newInclusionCloseRigTraced(t *testing.T, compare func(base, head string) (int, string), tracer pgx.QueryTracer) *inclusionCloseRig {
+func newInclusionCloseRigWithCompare(t *testing.T, compare func(base, head string) (int, string), tracer pgx.QueryTracer) *inclusionCloseRig {
 	t.Helper()
 	rig := &inclusionCloseRig{}
 	rig.answer.Store("behind")
@@ -150,7 +145,7 @@ func TestAHeadThatIsNotAGitHubCommitIsNotComparedForClose(t *testing.T) {
 	t.Parallel()
 	rig := newInclusionCloseRigWithCompare(t, func(_, _ string) (int, string) {
 		return http.StatusOK, "behind"
-	})
+	}, nil)
 	attempt := rig.setupReport(t, closeRepo, "main~1", nearHeadCommit, mergeCommit, inclusionPull)
 	response := rig.requestClose(t)
 	if got := rig.compares.Load(); got != 0 {
@@ -252,7 +247,7 @@ func TestAVerifiedCloseUsesFinalPullHeadInclusionAndTheExactSquashForProduction(
 		default:
 			return http.StatusOK, "diverged"
 		}
-	})
+	}, nil)
 	attempt := rig.setupReport(t, closeRepo, passed, finalHead, squash, inclusionPull)
 	rig.approveVerification(t, ciCheckBlock(check, `when="after_merge"`))
 	initial := rig.requestClose(t)
@@ -395,21 +390,26 @@ func TestAVerifiedClosePassesOverAnAttemptThatItsFirstReadMissed(t *testing.T) {
 	t.Parallel()
 	const attempts, placements, reviews, inputs = "from workflow_task_attempts a left join workflow_task_failure_rounds round",
 		"imported.attempt->'prepared_placement'", "'legacy_review_id')::bigint", "from workflow_task_attempt_inputs"
-	for _, test := range []struct{ name, before, record string }{
-		{"with an input edge", inputs, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, true)`},
+	ofTheEdge := func(issue, second, first string, _ int64) []any { return []any{issue, second, first} }
+	ofTheImport := func(issue, second, _ string, generation int64) []any { return []any{issue, second, generation} }
+	for _, test := range []struct {
+		name, before, record string
+		args                 func(issue, second, first string, generation int64) []any
+	}{
+		{"with an input edge", inputs, `insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2, $3, true)`, ofTheEdge},
 		{"with a prepared placement", placements, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
-			select a.issue_key, gen_random_uuid(), a.plan_id::uuid, jsonb_build_object('plan', jsonb_build_object('generation', $4::bigint),
+			select a.issue_key, gen_random_uuid(), a.plan_id::uuid, jsonb_build_object('plan', jsonb_build_object('generation', $3::bigint),
 				'attempts', jsonb_build_array(jsonb_build_object('id', a.id, 'task', a.task_id, 'team_run', a.team_run, 'current', true,
 					'prepared_placement', '{}'::jsonb)))
-			from workflow_task_attempts a where a.issue_key = $1 and a.id = $2 and $3::uuid is not null`},
+			from workflow_task_attempts a where a.issue_key = $1 and a.id = $2`, ofTheImport},
 		{"with an imported review", reviews, `insert into workflow_task_imports (issue_key, import_id, plan_id, contents)
-			select a.issue_key, gen_random_uuid(), a.plan_id::uuid, jsonb_build_object('plan', jsonb_build_object('generation', $4::bigint),
+			select a.issue_key, gen_random_uuid(), a.plan_id::uuid, jsonb_build_object('plan', jsonb_build_object('generation', $3::bigint),
 				'attempts', jsonb_build_array(jsonb_build_object('id', a.id, 'task', a.task_id, 'team_run', a.team_run, 'legacy_review_id', 7)))
-			from workflow_task_attempts a where a.issue_key = $1 and a.id = $2 and $3::uuid is not null`},
+			from workflow_task_attempts a where a.issue_key = $1 and a.id = $2`, ofTheImport},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newInclusionCloseRigTraced(t, nil, &statementCounter{})
+			rig := newInclusionCloseRigWithCompare(t, nil, &statementCounter{})
 			first, second := rig.setup(t, closeRepo, nearHeadCommit, mergeCommit, inclusionPull), uuid.NewString()
 			workflow, err := workflowstore.ReadTaskWorkflow(t.Context(), rig.database.Pool, rig.issue)
 			if err != nil {
@@ -432,7 +432,7 @@ func TestAVerifiedClosePassesOverAnAttemptThatItsFirstReadMissed(t *testing.T) {
 							select issue_key, $2, task_key, task_id, gen_random_uuid(), team_project, $4, 0, task
 							from workflow_task_attempts where issue_key = $1 and id = $3`, []any{rig.issue, second, first, workflow.Plan.ID}},
 						{`update workflow_task_slots set attempt = $2 where issue_key = $1 and attempt = $3`, []any{rig.issue, second, first}},
-						{test.record, []any{rig.issue, second, first, workflow.Plan.Generation}[:strings.Count(test.record, "$4")+3]},
+						{test.record, test.args(rig.issue, second, first, workflow.Plan.Generation)},
 					} {
 						if _, err := tx.Exec(t.Context(), step.query, step.args...); err != nil {
 							return err

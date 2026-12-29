@@ -264,11 +264,6 @@ func newListedTour(t *testing.T, database *store.Store, request bool, tracer pgx
 	return &routeTour{handler: mounted.handler, database: database, served: mounted.served, brokerTokens: broker}
 }
 
-func (tour *routeTour) sendAs(t *testing.T, as tourCaller, method, target string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	return tour.serve(tour.request(t, apiRoute{routeRow: routeRow{Method: method, Pattern: target}}, tourRequest{As: as, Body: body}, ""))
-}
-
 func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -284,7 +279,7 @@ func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
 	const held, other = "session-0123456789abcdef", "session-fedcba9876543210"
 	put := func(issue, shape, session string) *httptest.ResponseRecorder {
 		t.Helper()
-		return tour.sendAs(t, daemon, http.MethodPut, "/api/v2/issues/"+issue+shape, map[string]any{
+		return peopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue+shape, daemon, map[string]any{
 			"holders": []map[string]any{{"role": "architect", "session": session}}, "actor": daemonSessionOf("PRIV"),
 		})
 	}
@@ -292,7 +287,8 @@ func TestAnotherProjectsHoldShowsNoRoleHoldersOfALostIssue(t *testing.T) {
 		t.Helper()
 		var rows string
 		if err := database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
-			(select jsonb_agg(to_jsonb(h) order by h.issue_key, h.role, h.session) from issue_role_session_holders h),
+			(select jsonb_agg(jsonb_build_array(h, h.xmin::text) order by h.issue_key, h.role, h.session) from issue_role_session_holders h),
+			(select jsonb_agg(jsonb_build_array(h, h.xmin::text) order by h.issue_key, h.role) from issue_role_holders h),
 			(select count(*) from events))::text`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
