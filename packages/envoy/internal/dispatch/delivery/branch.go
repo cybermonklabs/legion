@@ -64,7 +64,7 @@ type Branches struct {
 // BranchWrite is what a writer's read records a repository's default branch through. The server
 // holds the pool and the broker for the process and passes them on each write; Branches, which the
 // server also holds for the process, keeps neither, so a read-only results read records nothing
-// through it (headsreads).
+// through it.
 type BranchWrite struct {
 	Pool   *store.Pool
 	Broker *events.Broker
