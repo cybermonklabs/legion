@@ -420,7 +420,7 @@ const (
 			('CAT-1', 1, 'issue.created', 'user', 'a', '{"status":"triage"}', '{}'),
 			('CAT-2', 1, 'issue.created', 'user', 'a', '{"parent":"CAT-1","blocked_by":["CAT-1"]}', '{}'),
 			('CAT-1', 2, 'message.created', 'session', 'cat-session', '{"id":"` + catalogueMessageID + `"}', '{}'),
-			(null, 1, 'message.delivery', 'session', 'cat-session', '{"state":"failed"}', '{}'),
+			(null, 1, 'message.delivery', 'session', 'cat-session', '{"state":"failed","message_id":"` + catalogueMessageID + `"}', '{}'),
 			(null, 1, 'comment.created', 'user', 'a', '{"id":"` + catalogueCommentID + `"}', '{cat-topic}'),
 			(null, 1, 'ask.opened', 'user', 'a', '{"id":"` + catalogueAskID + `","approval":{"artifact_id":"` + catalogueArtifactID + `","documents":[{"artifact_id":"` + catalogueArtifactID + `"}]}}', '{}'),
 			(null, 1, 'ask.follower_added', 'user', 'a', '{"ask_id":"` + catalogueAskID + `"}', '{}'),
@@ -428,6 +428,10 @@ const (
 			(null, 1, 'artifact.renamed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}', '{}'),
 			(null, 1, 'artifact.removed', 'user', 'a', '{"artifact":{"id":"` + catalogueArtifactID + `"}}', '{}')
 		) event(issue_key, seq, type, actor_kind, actor, payload, sent) on conflict do nothing`
+
+	catalogueRecipients = `insert into public.event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+		select id, 'session', 'cat-session', 'route', 1, true, true, created_at from public.events
+		where type = 'comment.created' and payload->>'id' = '` + catalogueCommentID + `' on conflict do nothing`
 
 	cataloguePrivateProject  = `update public.projects set visibility = 'private' where key = 'CAT'`
 	cataloguePublicProjects  = `update public.projects set visibility = 'public' where visibility = 'private'`
@@ -594,6 +598,18 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_message_state_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_message_state_event_keys(array['` + catalogueMessageID + `'])`),
+	},
+	"dispatch_delivery_receipt_event_keys": {
+		Rows:  []string{catalogueEvents},
+		Calls: ownerCalls(`select * from public.dispatch_delivery_receipt_event_keys(array['` + catalogueMessageID + `'], 0, 9223372036854775807)`),
+	},
+	"dispatch_recipient_event_keys": {
+		Rows:  []string{catalogueEvents, catalogueRecipients},
+		Calls: ownerCalls(`select * from public.dispatch_recipient_event_keys('cat-session', '2000-01-01 00:00:00+00', 'infinity', false)`),
+	},
+	"dispatch_recipient_event_keys_among": {
+		Rows:  []string{catalogueEvents, catalogueRecipients},
+		Calls: ownerCalls(`select * from public.dispatch_recipient_event_keys_among('cat-session', '2000-01-01 00:00:00+00', array(select id from public.events))`),
 	},
 	"dispatch_person_words_event_keys": {
 		Rows:  []string{catalogueEvents},

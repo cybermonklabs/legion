@@ -13,12 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -410,10 +408,7 @@ func TestTheAnswersForAnAgentLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) 
 	scene.write(t, hiddenCredential, http.MethodPut, threadFollower, nil)
 	threadReply := thread.comment(t, map[string]any{"body": "Green, I think.", "reply_to": root}, "alice")
 	scene.posts.publishOutbox(t)
-	seedExec(t, scene.database, "a delivery that waited until the agent had claimed the issue", `
-		update events set published_destinations = published_destinations || $2::text
-		where type = 'comment.created' and payload->>'id' = $1 and not published_destinations @> array[$2::text]`,
-		lateComment, contracts.LegacyAgentSubject(readShown))
+	scene.posts.publishedRecipient(t, "comment.created", lateComment, readShown)
 
 	explained := []string{joinedQuestion, openComment, lateComment, underClaim, mention, targeted, silentQuestion}
 	every := append(slices.Clone(explained), hiddenQuestion, hiddenClaimComment, followedQuestion, threadReply)
@@ -546,10 +541,10 @@ func TestTheAnswersForAnAgentLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) 
 	}
 }
 
-// TestTheAnswersOnEitherSubjectLeaveOutWhatOnlyAHiddenEntryExplains: a person answers one question of the agent with each
-// credential, and the answers reach it on its own subject alone or on Dispatch's copy of it alone, which another statement
-// reads. An answer that was published after a past time makes the list unknown then, but only to who reads that answer.
-func TestTheAnswersOnEitherSubjectLeaveOutWhatOnlyAHiddenEntryExplains(t *testing.T) {
+// TestAnAnswerThatReachedTheAgentLateCountsFromItsPublication: a person answers one question of the agent with each
+// credential. The write stores that the agent gets an answer. An older build's answer got that row only later, so at a past
+// time it counts where it was published by then. The answer to the hidden question stays with who sees its asker.
+func TestAnAnswerThatReachedTheAgentLateCountsFromItsPublication(t *testing.T) {
 	t.Parallel()
 	scene := newWriterScene(t)
 	answered := func(credential string) string {
@@ -562,50 +557,41 @@ func TestTheAnswersOnEitherSubjectLeaveOutWhatOnlyAHiddenEntryExplains(t *testin
 	scene.makePrivate(t)
 	(&asOfRig{brokerTokenRig: scene.brokerTokenRig, key: scene.caller}).settle(t)
 	cut := databaseCut(t, scene.database)
-	copied, err := native.DispatchAgentSubject(brokerTestProject, readShown)
-	if err != nil {
-		t.Fatal(err)
+	require := func(when, target string, reader writerReader, want ...string) {
+		t.Helper()
+		items := decodeBody[displaymodel.SessionAnswersResponse](t, reader.read(t, target)).Items
+		got := make([]string, len(items))
+		for index, item := range items {
+			got[index] = item.ID
+		}
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s, %s reads the answers to %q, want %q (hidden %s, open %s)", when, reader.name, got, want, hidden, open)
+		}
 	}
-	for _, subject := range []string{contracts.LegacyAgentSubject(readShown), copied} {
-		publish := func(question, at string) {
-			t.Helper()
-			seedExec(t, scene.database, "the publication of an answer", `
-				update events set published_destinations = array[$2::text], published_at = `+at+`
-				where type = 'ask.answered' and payload->>'id' = $1`, question, subject)
-		}
-		require := func(when, target string, reader writerReader, want ...string) {
-			t.Helper()
-			items := decodeBody[displaymodel.SessionAnswersResponse](t, reader.read(t, target)).Items
-			got := make([]string, len(items))
-			for index, item := range items {
-				got[index] = item.ID
-			}
-			slices.Sort(got)
-			slices.Sort(want)
-			if !slices.Equal(got, want) {
-				t.Errorf("on %s, %s, %s reads the answers to %q, want %q (hidden %s, open %s)", subject, when, reader.name, got, want, hidden, open)
-			}
-		}
-		target := "/agents/" + readShown + "/answers"
-		past := withAsOf(t, "/api/v1"+target, cut)
-		publish(hidden, "created_at")
-		publish(open, "created_at")
+	target := "/agents/" + readShown + "/answers"
+	past := withAsOf(t, "/api/v1"+target, cut)
+	for _, stored := range []struct {
+		when, publishedAt string
+		atCommit          bool
+		inThePast         []string
+	}{
+		{"stored by the write, published later", "now()", true, []string{open, hidden}},
+		{"stored later, published by then", "created_at", false, []string{open, hidden}},
+		{"stored later, published later", "now()", false, nil},
+	} {
+		seedExec(t, scene.database, "the rows of the answers", `
+			update event_recipients r set at_commit = $2 from events e
+			where e.id = r.event_id and e.type = 'ask.answered' and r.addressee = $1`, readShown, stored.atCommit)
+		seedExec(t, scene.database, "the publication of the answers", `update events set published_at = `+stored.publishedAt+` where type = 'ask.answered'`)
 		for _, reader := range scene.readers() {
-			want := []string{open}
-			if reader.inside {
-				want = append(want, hidden)
+			shown := func(ids []string) []string {
+				return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return id == hidden && !reader.inside })
 			}
-			require("on v1", "/api/v1"+target, reader, want...)
-			require("on v2", "/api/v2"+target, reader, want...)
-			require("at a past time", past, reader, want...)
-		}
-		publish(hidden, "now()")
-		for _, reader := range scene.readers() {
-			if reader.inside {
-				require("before the hidden one was published", past, reader)
-			} else {
-				require("before the hidden one was published", past, reader, open)
-			}
+			require(stored.when+", on v1", "/api/v1"+target, reader, shown([]string{open, hidden})...)
+			require(stored.when+", on v2", "/api/v2"+target, reader, shown([]string{open, hidden})...)
+			require(stored.when+", at a past time", past, reader, shown(stored.inThePast)...)
 		}
 	}
 }

@@ -60,6 +60,10 @@ var eventKeyFamilies = []eventKeyFamily{
 	{"dispatch_comment_state_event_keys", "text[]", "events_comment_state",
 		"comment.answered", eventByPerson, eventOfItem, "KEYS", []string{"comment_ids"},
 		"t.payload->>'id' =", "(t.payload->>'id') || '' =", "'id'::text) ="},
+	{"dispatch_delivery_receipt_event_keys", "text[], bigint, bigint", "events_delivery_receipts",
+		"comment.delivery", eventByPerson, `jsonb_build_object('comment_id', k.key)`,
+		"KEYS, 0, 9223372036854775807", []string{"post_ids", "after_id", "through_id"},
+		"coalesce(t.payload->>'comment_id', t.payload->>'message_id') = p.id", "coalesce(t.payload->>'comment_id', t.payload->>'message_id') || '' = p.id", "'message_id'::text)) ="},
 	{"dispatch_message_state_event_keys", "text[]", "events_message_state",
 		"message.edited", eventByPerson, eventOfItem, "KEYS", []string{"message_ids"},
 		"t.payload->>'id' =", "(t.payload->>'id') || '' =", "'id'::text) ="},
@@ -232,7 +236,7 @@ func TestAnEventKeyFunctionGivesTheIDsItsPolicyAdmits(t *testing.T) {
 func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, family := range eventKeyFamilies {
+	for _, family := range slices.Concat(eventKeyFamilies, recipientKeyFamilies) {
 		var definer, stable, parallel, public, limited, request bool
 		var result string
 		var grantees, settings []string
@@ -245,7 +249,7 @@ func TestOnlyARequestAndTheOwnerRunTheEventKeyFunctions(t *testing.T) {
 			t.Fatalf("%s: %v", family.function, err)
 		}
 		pinned := []string{"search_path=pg_catalog, public, pg_temp"}
-		if strings.HasPrefix(family.arguments, "text[]") {
+		if strings.HasPrefix(family.arguments, "text[]") || strings.HasSuffix(family.arguments, "[]") {
 			pinned = append(pinned, "plan_cache_mode=force_generic_plan")
 		}
 		if !slices.Equal(settings, pinned) {
@@ -315,7 +319,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 		family.write(t, database, others, eventSeenByAll)
 	}
 	changeRow(t, database, "analyze public.events")
-	for _, family := range eventKeyFamilies {
+	for _, family := range slices.Concat(eventKeyFamilies, recipientKeyFamilies) {
 		t.Run(family.function, func(t *testing.T) {
 			tx, err := database.Pool.Begin(t.Context())
 			if err != nil {
@@ -342,7 +346,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 			if control == body {
 				t.Fatalf("%s does not compare %s, so the control changes nothing:\n%s", family.function, family.searched, body)
 			}
-			timeInIndex := slices.Contains(family.parameters, "since") && !strings.Contains(body, "found.created_at >= since")
+			timeInIndex := slices.Contains(family.parameters, "since") && slices.Contains(family.parameters, "through") && !strings.Contains(body, "found.created_at >= since")
 			searches := func(name, body string) (bool, []byte) {
 				t.Helper()
 				exec("prepare " + name + "(" + family.arguments + ") as " + family.prepared(body))
@@ -354,7 +358,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 				exec("deallocate " + name)
 				return slices.ContainsFunc(explaintest.IndexScans(t, explaintest.OnePlan(t, raw)), func(scan explaintest.IndexScan) bool {
 					return scan.Index == family.index && strings.Contains(scan.Cond, family.condition) &&
-						(!timeInIndex || strings.Contains(scan.Cond, "created_at >=") && strings.Contains(scan.Cond, "created_at <="))
+						(!timeInIndex || strings.Contains(scan.Cond, "_at >=") && strings.Contains(scan.Cond, "_at <="))
 				}), raw
 			}
 			if searched, raw := searches("event_keys_body", body); !searched {

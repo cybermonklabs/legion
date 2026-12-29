@@ -26,7 +26,8 @@ var StaticRecipientsRules = recipients.Rules{
 // decide the recipients as the transaction's earlier statements left them. payload
 // is the JSON the insert stores, of which the arms read only fields that the insert
 // stores as given. An event no arm can take (recipients.MayAdmitArm) gets no statement,
-// and its payload is not decoded.
+// and its payload is not decoded. The statement runs as the tables' owner, whoever writes
+// (store.OwnerRecordsEventRecipients).
 func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Event, payload []byte) error {
 	if !recipients.MayAdmitArm(event.Type, event.Notify) {
 		return nil
@@ -47,23 +48,25 @@ func (b *Broker) queueStaticRecipients(batch *store.WriteBatch, event model.Even
 	if err != nil || !ok {
 		return err
 	}
-	batch.Queue("record the event's static recipients", statement, args...).Query(func(rows pgx.Rows) error {
-		for rows.Next() {
-			var id int64
-			var bytes int
-			var issue, reason, route string
-			if err := rows.Scan(&id, &issue, &reason, &bytes, &route); err != nil {
-				return err
+	store.QueueAsOwner(batch, store.OwnerRecordsEventRecipients, func(batch *store.WriteBatch) {
+		batch.Queue("record the event's static recipients", statement, args...).Query(func(rows pgx.Rows) error {
+			for rows.Next() {
+				var id int64
+				var bytes int
+				var issue, reason, route string
+				if err := rows.Scan(&id, &issue, &reason, &bytes, &route); err != nil {
+					return err
+				}
+				if route != "" {
+					b.log().Warn("dispatch: the route of an event's issue does not parse, so the route reaches nobody",
+						"event_id", id, "issue", issue, "route", route)
+					continue
+				}
+				b.log().Warn("dispatch: a session id is past Envoy's bound, so the event has no row for the session and reaches it by no static route",
+					"event_id", id, "issue", issue, "reason", reason, "bytes", bytes)
 			}
-			if route != "" {
-				b.log().Warn("dispatch: the route of an event's issue does not parse, so the route reaches nobody",
-					"event_id", id, "issue", issue, "route", route)
-				continue
-			}
-			b.log().Warn("dispatch: a session id is past Envoy's bound, so the event has no row for the session and reaches it by no static route",
-				"event_id", id, "issue", issue, "reason", reason, "bytes", bytes)
-		}
-		return nil
+			return nil
+		})
 	})
 	return nil
 }
