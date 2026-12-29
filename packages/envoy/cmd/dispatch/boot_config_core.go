@@ -120,6 +120,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
 	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
 	problems.invalid(bus.ReplicasEnvVar, err)
+	_, err = bus.ParseStreamsOperatorMade(env.get(bus.StreamsOperatorMadeEnvVar))
+	problems.invalid(bus.StreamsOperatorMadeEnvVar, err)
 	if problems.stop() {
 		return boot
 	}
@@ -130,6 +132,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	problems.invalid("DISPATCH_SEARCH_FILL", err)
 	boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL")
 	problems.invalid("DISPATCH_TEXT_TREE_FILL", err)
+	boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS")
+	problems.invalid("DISPATCH_VERSION_PASS", err)
 	boot.TextFillPauseBackends, err = positiveSetting(env, "DISPATCH_TEXT_FILL_PAUSE_BACKENDS")
 	problems.invalid("DISPATCH_TEXT_FILL_PAUSE_BACKENDS", err)
 	boot.TextFillPauseBackends = cmp.Or(boot.TextFillPauseBackends, textversions.DefaultPauseBackends)

@@ -103,6 +103,8 @@ var checkKinds = map[string]checkClass{
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"event_recipients.event_recipients_addressee_kind_check":       words("model.EventRecipientKinds", goWords(&model.EventRecipientKinds), false),
+	"event_recipients.event_recipients_reason_check":               words("model.EventRecipientReasons", goWords(&model.EventRecipientReasons), false),
 	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
 	"github_read_attempts.github_read_attempts_read_check":         words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
@@ -165,7 +167,7 @@ var checkKinds = map[string]checkClass{
 	"artifact_version_forms.artifact_version_forms_shape": {
 		kind: predicate, reason: "versions.Insert and versions.Form.CopyRow refuse a schema_version below 1 through versions.CheckSchemaVersion (versions.ErrInvalidSchemaVersion)",
 		rows: versionFormShapeRows, unmirroredClause: "the delta fields' shape (text_form, delta, delta_base, text_sha256 and text_length all null, or text_form 2 with delta and delta_base set, a 32-byte text_sha256 and text_length >= 0) and a null schema_version",
-		clauseReason: "no build writes a delta form row outside tests, and every writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, which no Go writer writes",
+		clauseReason: "versions.Pass writes delta form rows only through versions.DemoteStatement and versions.RepointStatement, with the delta from versions.Encode and the byte length and SHA-256 of the text it read, and the same transaction's read-back through artifact_version_text refuses a bad row before it commits; every other writer writes a whole version's form row with its delta fields null, so no Go predicate checks the delta shape (TestTheVersionRowShapeRefusesEveryInvalidDelta holds the check to each invalid shape); a null schema_version is a form row that records no schema version, as versions.FillTaskRunStartsBatch can insert with only version_id and task_run_starts",
 	},
 	"check_results.check_results_check":                    testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
 	"check_results.check_results_commit_sha_check":         testedBy("commitid.Valid", commitIDRows("commit_sha")),
@@ -234,6 +236,7 @@ var checkKinds = map[string]checkClass{
 	"artifact_reviews.artifact_reviews_event_seq_positive":                            numericInvariant,
 	"artifact_reviews.artifact_reviews_state_check":                                   onlySQL("the review routes map answers to state literals and give those to QueueReview; they have no state enum or validator"),
 	"artifact_version_counts.artifact_version_counts_version_count_check":             numericInvariant,
+	"artifact_version_pass_sweep.artifact_version_pass_sweep_singleton_check":         singleton,
 	"artifacts.artifacts_kind_check":                                                  onlySQL("artifactKind detects the upload's kind and returns literals; it does not check a supplied kind"),
 	"artifacts.artifacts_one_owner":                                                   rowInvariant,
 	"artifacts.artifacts_primary_has_issue":                                           rowInvariant,
@@ -296,6 +299,9 @@ var checkKinds = map[string]checkClass{
 	"embeddings_write_counts.embeddings_write_counts_class_check":                     onlySQL("the write counts' trigger function writes the class literals; Go folds and sums the stored classes, and the fold's group budget is tied to this check by TestAFoldPastManySingleRowGroupsStillFolds"),
 	"embeddings_write_counts.embeddings_write_counts_n_check":                         numericInvariant,
 	"event_horizon.event_horizon_id_check":                                            singleton,
+	"event_recipients.event_recipients_published_check":                               rowInvariant,
+	"event_recipients.event_recipients_role_check":                                    rowInvariant,
+	"event_recipients_catch_up.event_recipients_catch_up_one_check":                   singleton,
 	"events.events_one_owner":                                                         rowInvariant,
 	"file_text.file_text_state_check":                                                 onlySQL("the trigger and the claim write and read pending in SQL, and store.FileTextColumns answers text or not_text as literals; no Go set governs the stored states"),
 	"file_text.file_text_text_in_state_text":                                          rowInvariant,
