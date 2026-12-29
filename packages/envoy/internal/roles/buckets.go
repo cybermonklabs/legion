@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -80,7 +81,9 @@ func (b *Buckets) read(ctx context.Context, what, bucket, key string) (nats.KeyV
 			if err != nil {
 				return nil, err
 			}
-			return reader.Get(key)
+			entry, err := reader.Get(key)
+			eventline.APIError("Buckets.read", "DIRECT.GET", err)
+			return entry, err
 		})
 		if answered {
 			return entry, err
@@ -114,7 +117,7 @@ func WatchControllerClaims(ctx context.Context, client *bus.Client, wake func(pr
 	if err != nil {
 		return err
 	}
-	defer func() { _ = watcher.Stop() }()
+	defer func() { eventline.APIError("WatchControllerClaims", "CONSUMER.DELETE", watcher.Stop()) }()
 	for {
 		select {
 		case <-ctx.Done():
