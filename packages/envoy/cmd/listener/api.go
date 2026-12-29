@@ -36,17 +36,10 @@ type streamInfoLookup interface {
 	StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error)
 }
 
-func refuseHiddenSend(w http.ResponseWriter, record *requestRecord, targetSession string, err error) {
-	switch {
-	case errors.Is(err, errHiddenAgent):
-		record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
-	case errors.Is(err, errPrivateProjectsUnknown):
-		refusal := privateProjectsUnknownRefusal()
-		w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
-		record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
-	default:
-		record.refuseBusUnavailable(w, err)
-	}
+func refuseWithoutList(w http.ResponseWriter, record *requestRecord) {
+	refusal := privateProjectsUnknownRefusal()
+	w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
+	record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
 }
 
 func optedOutOfHandoff(body listenerwire.MessageBody) bool {
@@ -62,12 +55,6 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
 	}
-	return refusal
-}
-
-func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
-	refusal := noLiveSession(d.sessions, sessionID, entry, state)
-	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state, hold)
 	return refusal
 }
 
@@ -685,19 +672,29 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
 		}
-		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
-		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, target, err); confErr != nil {
+		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
+		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
 			record.refuseBusUnavailable(w, confErr)
 			return
 		} else if hidden {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		if aliasTarget && errors.Is(err, nats.ErrKeyNotFound) {
+		hold := d.privateProjects.holdOf(r)
+		sought, err := d.sought(hold, recipientSession, found, foundState, err)
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+			record.refuseBusUnavailable(w, err)
+			return
+		}
+		if aliasTarget && err != nil {
+			if _, needsList := sought.withAgent(legionEntryRead{}, hold); needsList {
+				refuseWithoutList(w, record)
+				return
+			}
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		if aliasTarget && err == nil {
+		if aliasTarget {
 			registered, interestErr := taskSubagentRegistered(ctx, d.registry, recipientSession, targetSession)
 			if interestErr != nil {
 				record.refuseBusUnavailable(w, interestErr)
@@ -708,26 +705,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 		}
-		var known session.KnownSession
-		var recorded bool
-		var hidden bool
-		var hideErr error
-		switch hold := d.privateProjects.holdOf(r); {
-		case err == nil:
-			hidden, hideErr = hold.hidesScope(entryScope(target))
-		case errors.Is(err, nats.ErrKeyNotFound):
-			known, recorded = d.known.Get(targetSession)
-			hidden, hideErr = hold.hidesStopped(d.known, targetSession, target, false)
-		}
-		if hidden {
-			hideErr = errHiddenAgent
-		}
-		if hideErr != nil {
-			refuseHiddenSend(w, record, targetSession, hideErr)
-			return
-		}
+		target, recipientState := sought.entry, sought.state
 		wakeKey := bus.MsgIDKey(item)
-		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
+		if keep.For > 0 && !sessionIsLive(recipientState) {
 			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
 			if !live {
 				return
@@ -739,20 +719,18 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		wake := func() {
 			if wakeOwed {
-				reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
+				if sought.unseen == nil {
+					reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
+				}
 				charge.woke()
 			}
 		}
-		if errors.Is(err, nats.ErrKeyNotFound) {
+		if !hasEntry {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
-				hold: d.privateProjects.holdOf(r),
+				hold: hold, unseen: sought.unseen,
 			}, record, sender, &item)
-			if errors.Is(handoffErr, errHiddenAgent) || errors.Is(handoffErr, errPrivateProjectsUnknown) {
-				refuseHiddenSend(w, record, targetSession, handoffErr)
-				return
-			}
 			if errors.Is(handoffErr, errLegionEntryUnread) {
 				logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
 					slog.String("target_session", targetSession), slog.String("error", handoffErr.Error()))
@@ -769,27 +747,29 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
 				return
 			}
-			if recorded {
+			var needsList bool
+			if sought, needsList = sought.withAgent(entryRead, hold); needsList {
+				refuseWithoutList(w, record)
+				return
+			}
+			if sought.recorded {
 				if refusal := d.client.UndeployedRefusal(ctx, item.Topic); refusal != nil {
 					record.refuseBusUnavailable(w, refusal)
 					return
 				}
 			}
 			wakeOwed = true
-			if !recorded {
+			if !sought.recorded {
 				wake()
-				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, noLiveSession(d.sessions, targetSession, target, recipientState))
+				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, sought.refusal(d.sessions, targetSession, hold))
 				return
 			}
-		} else if err != nil {
-			record.refuseBusUnavailable(w, err)
-			return
 		}
 		var verdict forwardVerdict
 		if hasEntry {
 			verdict = deliveryModeVerdict(targetSession, target, item.Payload)
 		} else {
-			verdict = stoppedDeliveryModeVerdict(targetSession, known, item.Payload)
+			verdict = stoppedDeliveryModeVerdict(targetSession, sought.known, item.Payload)
 		}
 		if verdict.refusal != "" {
 			wake()
@@ -810,7 +790,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession)
 		state, lastSeen := sessionStateConnected, target.UpdatedAt
 		if !hasEntry {
-			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, known)
+			lastSeen = stoppedLastSeen(d.sessions, targetSession, target, sought.known)
 		}
 		switch {
 		case !<-connected:
@@ -1042,218 +1022,226 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseBody(w, status, message)
 			return
 		}
-		record.lane = request.Topic
-		record.source, record.sourceSession = request.Source, request.SourceSession
-		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
-			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
-			return
-		}
-		if isTaskSubagentAddress(strings.TrimSpace(request.SourceSession)) {
-			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages", "source_session")
-			return
-		}
-		lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
-		keepRole := ""
-		if isRole {
-			keepRole = lane
-		}
-		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, keepRole)
-		if refused {
-			return
-		}
-		if request.ConnectedOnly && !isRole {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "connected_only requires a role topic", "connected_only")
-			return
-		}
-		if refuseDispatchPost(w, r, d, record, request) {
-			return
-		}
-		if refusal := edgeSenderRefusal(r, strings.TrimSpace(request.Source), strings.TrimSpace(request.SourceSession)); refusal != nil {
-			record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
-			return
-		}
-		fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
-		takenFromDispatch := request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
-		if !takenFromDispatch {
-			if refusal := publisherSourceRefusal(request.Source); refusal != "" {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
-				return
-			}
-		}
-		if strings.TrimSpace(request.Topic) == "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic is required", "topic")
-			return
-		}
-		if strings.TrimSpace(request.Message) == "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "message is required", "message")
-			return
-		}
-		if refusal := edgePublishRefusal(r, request.Topic); refusal != nil {
-			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
-			return
-		}
-		if refusal := d.privateProjects.holdOf(r).publishRefusal(request.Topic); refusal != nil {
-			if refusal.retryAfter > 0 {
-				w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
-			}
-			record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
-			return
-		}
-		if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
-			return
-		}
-		if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")
-			return
-		}
-		if !strings.HasPrefix(request.Topic, bus.NotificationTopicPrefix) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic must begin with "+bus.NotificationTopicPrefix, "topic")
-			return
-		}
-		if strings.HasPrefix(request.Topic, contracts.AgentTopicPrefix) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "cannot publish to agent topics; use /v1/messages/send for direct agent messages")
-			return
-		}
-		for _, prefix := range publisherLanes {
-			if strings.HasPrefix(request.Topic, prefix) {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-					"cannot publish to "+prefix+" topics; its publishers write that lane straight to NATS with their own users, and this route writes none of it", "topic")
-				return
-			}
-		}
-		for _, form := range contracts.TopicForms(strings.TrimSpace(request.Topic)) {
-			if bus.IsLegionWakeSubject(form) {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-					"cannot publish to "+form+"; the listener alone reports a Legion pod wake", "topic")
-				return
-			}
-			if bus.IsLegionReportSubject(form) {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-					"cannot publish to "+form+"; the listener alone reports a Legion daemon's message", "topic")
-				return
-			}
-		}
-		message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
-		if message != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
-			return
-		}
-		if request.DedupeKey != "" && request.IdempotencyKey != "" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key and idempotency_key are mutually exclusive", "dedupe_key", "idempotency_key")
-			return
-		}
-		if strings.HasPrefix(request.DedupeKey, roleForwardDedupePrefix) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
-			return
-		}
-		if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
-			return
-		}
-		if contracts.IsLegionDaemonKey(request.DedupeKey) {
-			record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
-			if record.legionKey.refuses() {
-				record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
-				return
-			}
-		}
-		if request.DedupeKey != "" && request.Source == "dispatch" {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
-			return
-		}
-		dedupeKey := bus.PublishDedupePrefix + id.New()
-		switch {
-		case request.DedupeKey != "":
-			dedupeKey = request.DedupeKey
-		case request.IdempotencyKey != "":
-			dedupeKey = bus.PublishDedupePrefix + request.IdempotencyKey
-		}
-		item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
-		if request.DispatchPost != nil {
-			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
-		}
-		record.item = &item
-		if err := item.ValidateSend(); err != nil {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
-			return
-		}
-		if isRole {
-			if !bus.ConcreteSubject(request.Topic) {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-					"cannot publish to "+request.Topic+": a role topic names one role, so it holds no *, no >, no white space and no empty part", "topic")
-				return
-			}
-			if err := roleLaneProjectError(lane); err != nil {
-				record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
-				return
-			}
-		}
-		budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
-		defer cancelBudget()
-		ctx, cancel := clock.WithShownDeadline(budget)
-		defer cancel()
-		if refuseTooLargeToPublish(w, d, record, item, request.IdempotencyKey != "") {
-			return
-		}
-		if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {
-			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
-				"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
-			return
-		}
-		charge, admitted := d.senderLimit.admit(w, r, record, item)
-		if !admitted {
-			return
-		}
-		defer charge.settle()
-		if isRole {
-			role, roleWarning := d.registry.ReadRole(lane, roles.Valid)
-			var warnings []string
-			if roleWarning != "" {
-				warnings = []string{roleWarning}
-			}
-			window, cancelWindow := d.clk().WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
-			defer cancelWindow()
-			ctx, cancel := clock.WithShownDeadline(window)
-			defer cancel()
-			keep := bus.KeepFor(keepFor, item.DedupeKey)
-			keep.Receipts = daemonSendsAsItself(r, item)
-			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
-			return
-		}
-		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
-		var recipients, connected *int
-		if !daemonCaller(r) {
-			recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
-		}
-		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
-		if reportsPublishBusCalls() {
-			logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
-		}
-		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-			if request.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyOn(ctx, item, jetStream)
-			}
-			return d.client.PublishAckOn(ctx, item, jetStream)
-		}
-		duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
-		if err != nil {
-			if reportsPublishBusCalls() {
-				logger.Info("listener publish bus call failed", slog.String("topic", item.Topic), slog.String("error", err.Error()))
-			}
-			record.refuseBusUnavailable(w, err)
-			return
-		}
-		record.accept(w, listenerwire.PublishResponse{
-			Envelope:            item,
-			ExpectsReply:        expectsReplyAnswer(request.ExpectsReply, item.ExpectsReply),
-			Recipients:          recipients,
-			RecipientsConnected: connected,
-			Duplicate:           duplicate,
-		})
+		publishMessage(w, r, d, logger, record, request, arrived, nil)
 	}
+}
+
+func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, logger *logging.Logger, record *requestRecord, request listenerwire.PublishRequest, arrived time.Time, vouched *vouchedSend) {
+	record.lane = request.Topic
+	record.source, record.sourceSession = request.Source, request.SourceSession
+	if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
+		return
+	}
+	if vouched == nil && isTaskSubagentAddress(strings.TrimSpace(request.SourceSession)) {
+		record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, "task subagent addresses are only for plain direct agent messages", "source_session")
+		return
+	}
+	lane, isRole := strings.CutPrefix(request.Topic, contracts.RoleTopicPrefix)
+	keepRole := ""
+	if isRole {
+		keepRole = lane
+	}
+	keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, keepRole)
+	if refused {
+		return
+	}
+	if request.ConnectedOnly && !isRole {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "connected_only requires a role topic", "connected_only")
+		return
+	}
+	if refuseDispatchPost(w, r, d, record, request) {
+		return
+	}
+	if refusal := edgeSenderRefusal(r, strings.TrimSpace(request.Source), strings.TrimSpace(request.SourceSession)); refusal != nil {
+		record.refuseWith(w, refusal.status, outcomeCapabilityRefused, refusal.body)
+		return
+	}
+	fromDispatch := dispatchFieldRefusal(r, d.dispatchPrincipal, "source") == ""
+	takenFromDispatch := vouched != nil ||
+		request.Source == "dispatch" && fromDispatch && (request.DispatchPost != nil || keepFor > 0)
+	if !takenFromDispatch {
+		if refusal := publisherSourceRefusal(request.Source); refusal != "" {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, refusal, "source")
+			return
+		}
+	}
+	if strings.TrimSpace(request.Topic) == "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic is required", "topic")
+		return
+	}
+	if strings.TrimSpace(request.Message) == "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "message is required", "message")
+		return
+	}
+	if refusal := edgePublishRefusal(r, request.Topic); refusal != nil {
+		record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+		return
+	}
+	if refusal := d.privateProjects.holdOf(r).publishRefusal(request.Topic); refusal != nil {
+		if refusal.retryAfter > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(refusal.retryAfter))
+		}
+		record.refuseWith(w, refusal.status, outcomeNotInProject, refusal.body)
+		return
+	}
+	if lane := bus.ListenerOwnLaneOf(request.Topic); lane != "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+			"cannot publish to "+lane+" topics; that lane is the listener's own", "topic")
+		return
+	}
+	if lane := bus.StreamFilterLaneOf(request.Topic); lane != "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+			"cannot publish to "+lane+" topics; that lane carries the secrets broker's wake or a notice to the session its subject names, and only that lane's writer stores one", "topic")
+		return
+	}
+	if !strings.HasPrefix(request.Topic, bus.NotificationTopicPrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "topic must begin with "+bus.NotificationTopicPrefix, "topic")
+		return
+	}
+	if strings.HasPrefix(request.Topic, contracts.AgentTopicPrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "cannot publish to agent topics; use /v1/messages/send for direct agent messages")
+		return
+	}
+	for _, prefix := range publisherLanes {
+		if strings.HasPrefix(request.Topic, prefix) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+prefix+" topics; its publishers write that lane straight to NATS with their own users, and this route writes none of it", "topic")
+			return
+		}
+	}
+	for _, form := range contracts.TopicForms(strings.TrimSpace(request.Topic)) {
+		if bus.IsLegionWakeSubject(form) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+form+"; the listener alone reports a Legion pod wake", "topic")
+			return
+		}
+		if bus.IsLegionReportSubject(form) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+form+"; the listener alone reports a Legion daemon's message", "topic")
+			return
+		}
+	}
+	message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
+	if message != "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
+		return
+	}
+	if request.DedupeKey != "" && request.IdempotencyKey != "" {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key and idempotency_key are mutually exclusive", "dedupe_key", "idempotency_key")
+		return
+	}
+	if strings.HasPrefix(request.DedupeKey, roleForwardDedupePrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+roleForwardDedupePrefix, "dedupe_key")
+		return
+	}
+	if strings.HasPrefix(request.DedupeKey, takenFrameKeyPrefix) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key must not begin with the reserved prefix "+takenFrameKeyPrefix, "dedupe_key")
+		return
+	}
+	if contracts.IsLegionDaemonKey(request.DedupeKey) {
+		record.legionKey = decideLegionKey(d.legionKeyPolicy, daemonCaller(r))
+		if record.legionKey.refuses() {
+			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, legionKeyRefusal, "dedupe_key")
+			return
+		}
+	}
+	if request.DedupeKey != "" && request.Source == "dispatch" && vouched == nil {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "dedupe_key cannot be chosen for a dispatch envelope", "dedupe_key")
+		return
+	}
+	dedupeKey := bus.PublishDedupePrefix + id.New()
+	switch {
+	case request.DedupeKey != "":
+		dedupeKey = request.DedupeKey
+	case request.IdempotencyKey != "":
+		dedupeKey = bus.PublishDedupePrefix + request.IdempotencyKey
+	}
+	item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
+	switch {
+	case vouched != nil:
+		item = vouched.envelope
+	case request.DispatchPost != nil:
+		item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
+	}
+	record.item = &item
+	if err := item.ValidateSend(); err != nil {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
+		return
+	}
+	if isRole {
+		if !bus.ConcreteSubject(request.Topic) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"cannot publish to "+request.Topic+": a role topic names one role, so it holds no *, no >, no white space and no empty part", "topic")
+			return
+		}
+		if err := roleLaneProjectError(lane); err != nil {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error(), "topic")
+			return
+		}
+	}
+	budget, cancelBudget := d.clk().WithDeadline(r.Context(), arrived.Add(listenerSendRequestBudget))
+	defer cancelBudget()
+	ctx, cancel := clock.WithShownDeadline(budget)
+	defer cancel()
+	if refuseTooLargeToPublish(w, d, record, item, request.IdempotencyKey != "") {
+		return
+	}
+	if d.client.ReachesNoSession(request.Topic) && d.client.AskDeployedSubjects().Uncaptured(ctx, request.Topic) {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+			"no stream subject captures "+request.Topic+", so no session would receive it; publish to a notifications.team.<name> topic instead", "topic")
+		return
+	}
+	charge, admitted := d.senderLimit.admit(w, r, record, item)
+	if !admitted {
+		return
+	}
+	defer charge.settle()
+	if isRole {
+		role, roleWarning := d.registry.ReadRole(lane, roles.Valid)
+		var warnings []string
+		if roleWarning != "" {
+			warnings = []string{roleWarning}
+		}
+		window, cancelWindow := d.clk().WithDeadline(r.Context(), arrived.Add(publishDeliveryWindow))
+		defer cancelWindow()
+		ctx, cancel := clock.WithShownDeadline(window)
+		defer cancel()
+		keep := bus.KeepFor(keepFor, item.DedupeKey)
+		keep.Receipts = daemonSendsAsItself(r, item)
+		sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep, vouched)
+		return
+	}
+	jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
+	var recipients, connected *int
+	if !daemonCaller(r) {
+		recipients, connected = recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
+	}
+	item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+	if reportsPublishBusCalls() {
+		logger.Info("listener publish entering bus call", slog.String("topic", item.Topic))
+	}
+	publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+		if request.IdempotencyKey != "" {
+			return d.client.PublishAckByKeyOn(ctx, item, jetStream)
+		}
+		return d.client.PublishAckOn(ctx, item, jetStream)
+	}
+	duplicate, err := publishHeld(ctx, d.client, publish, record, senderOf(r, item), &item)
+	if err != nil {
+		if reportsPublishBusCalls() {
+			logger.Info("listener publish bus call failed", slog.String("topic", item.Topic), slog.String("error", err.Error()))
+		}
+		record.refuseBusUnavailable(w, err)
+		return
+	}
+	record.accept(w, listenerwire.PublishResponse{
+		Envelope:            item,
+		ExpectsReply:        expectsReplyAnswer(request.ExpectsReply, item.ExpectsReply),
+		Recipients:          recipients,
+		RecipientsConnected: connected,
+		Duplicate:           duplicate,
+	})
 }
 
 const sessionInterestReadTimeout = 1 * time.Second
@@ -1459,23 +1447,31 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 const sessionRegistrationView = "registration"
 
 func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
-	entry, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
-	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, entry, err)
+	found, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
+	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, found, err)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		writeBusUnavailable(w, err)
+		return
 	case hideErr != nil:
 		writeBusUnavailable(w, hideErr)
+		return
 	case hidden:
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
+		return
+	}
+	hold := d.privateProjects.holdOf(r)
+	sought, err := d.sought(hold, sessionID, found, session.Gone, err)
+	entry := sought.entry
+	_, needsList := sought.withAgent(legionEntryRead{}, hold)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound) && needsList:
+		privateProjectsUnknownRefusal().write(w)
 	case errors.Is(err, nats.ErrKeyNotFound):
-		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
+		writeJSON(w, http.StatusNotFound, sought.refusal(d.sessions, sessionID, hold))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
-		if hidden, err := d.privateProjects.holdOf(r).hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
-			return
-		}
 		writeJSON(w, http.StatusOK, listenerwire.SessionRegistration{
 			SessionID:        sessionID,
 			State:            d.sessions.EntryState(entry),
@@ -1574,18 +1570,6 @@ func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edge
 	return false
 }
 
-func writeHiddenPrivateSession(w http.ResponseWriter, sessionID string, hidden bool, err error) (written bool) {
-	switch {
-	case err != nil:
-		writePrivateHoldError(w, err)
-	case hidden:
-		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
-	default:
-		return false
-	}
-	return true
-}
-
 func writePrivateHoldError(w http.ResponseWriter, err error) {
 	if errors.Is(err, errPrivateProjectsUnknown) {
 		privateProjectsUnknownRefusal().write(w)
@@ -1647,19 +1631,16 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout), accept, d.sessions.Refresh)
+		found, foundState, err := d.shownSessionEntry(ctx, r, sessionID, sendRequestBound(roleHolderReadTimeout), accept)
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		sought, err := d.sought(hold, sessionID, found, foundState, err)
+		entry, state := sought.entry, sought.state
 		switch {
 		case errors.Is(err, bus.ErrRefused):
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
-			if scope == nil {
-				if hidden, err := hold.hidesStopped(d.known, sessionID, entry, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
-					return
-				}
-			}
 			if scope == nil && includes(query.Get("include"), sessionStateStopped) {
-				if known, recorded := d.known.Get(sessionID); recorded {
+				if known := sought.known; sought.recorded {
 					topics, err := hold.topics(sessionID, known.Topics)
 					if err != nil {
 						writePrivateHoldError(w, err)
@@ -1679,14 +1660,19 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			writeJSON(w, http.StatusNotFound, noLiveSessionLookup(ctx, d, hold, sessionID, entry, state))
+			read, handsOff := d.handoff.handsOffSession(ctx, sessionID, sought, hold)
+			sought, needsList := sought.withAgent(read, hold)
+			if needsList {
+				privateProjectsUnknownRefusal().write(w)
+				return
+			}
+			refusal := sought.refusal(d.sessions, sessionID, hold)
+			refusal.Handoff = handsOff
+			writeJSON(w, http.StatusNotFound, refusal)
 		case err != nil:
 			writeBusUnavailable(w, err)
 		default:
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
-				return
-			}
-			if hidden, err := hold.hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
 				return
 			}
 			info, err := sessionInfoFor(ctx, d.clk(), d.registry, session.ListEntry{SessionID: sessionID, SessionEntry: entry, State: state})
@@ -1779,7 +1765,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
 			hold := private.holdOf(r)
-			hidden, err := hold.hidesSession(sessions, known, sessionID)
+			hidden, err := hold.hidesNamed(sessions, known, sessionID)
 			if err != nil {
 				writePrivateHoldError(w, err)
 				return
@@ -2547,7 +2533,7 @@ func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 		return githubRepositoryTopic{}, false
 	}
 	end := 2
-	for end < len(parts) && parts[end] != "*" && parts[end] != ">" && !slices.Contains(contracts.GithubTopicKinds, parts[end]) {
+	for end < len(parts) && parts[end] != "*" && parts[end] != ">" && !githubKindAt(parts, end) {
 		end++
 	}
 	repo := strings.Join(parts[1:end], "_")
@@ -2559,9 +2545,23 @@ func parseGithubRepositoryTopic(topic string) (githubRepositoryTopic, bool) {
 		name:        parts[1:end],
 		repo:        repo,
 		spelled:     githubTopicPrefix + strings.Join(append([]string{parts[0], repo}, parts[end:]...), "."),
-		kindFollows: end < len(parts) && slices.Contains(contracts.GithubTopicKinds, parts[end]),
+		kindFollows: end < len(parts) && githubKindAt(parts, end),
 		rest:        parts[end:],
 	}, true
+}
+
+// githubKindAt reports whether parts[at] is the topic's kind: a GitHub topic kind, where a kind that
+// ends its subject (readiness, body) is one only as the topic's last token, so that a repository
+// name with such a word after a dot (docs.body) is read as one name.
+func githubKindAt(parts []string, at int) bool {
+	if githubKindEndsTopic(parts[at]) {
+		return at == len(parts)-1
+	}
+	return slices.Contains(contracts.GithubTopicKinds, parts[at])
+}
+
+func githubKindEndsTopic(kind string) bool {
+	return kind == contracts.GithubReadinessKind || kind == contracts.GithubBodyKind
 }
 
 func (g githubRepositoryTopic) lifecycleOnly() bool {
@@ -2599,6 +2599,9 @@ func (g githubRepositoryTopic) warning(topic string) string {
 		return ""
 	case g.kindFollows || slices.Contains(g.name, ""):
 		return fmt.Sprintf(`%s spells a repository name with a dot, and GitHub topics write each dot in a name as "_": subscribe to %s`, topic, g.spelled)
+	case githubKindEndsTopic(g.name[1]):
+		return fmt.Sprintf(`%s: %q is a kind only as a topic's last token, as in notifications.github.%s.%s.%s, and a dot in a repository name is written "_"`,
+			topic, g.name[1], g.owner, g.name[0], g.name[1])
 	default:
 		return fmt.Sprintf(`%s: %q after %s/%s is not a GitHub topic kind (%s), and a dot in a repository name is written "_"`,
 			topic, g.name[1], g.owner, g.name[0], strings.Join(contracts.GithubTopicKinds, ", "))

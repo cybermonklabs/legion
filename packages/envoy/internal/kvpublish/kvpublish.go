@@ -29,6 +29,13 @@ func Update(ctx context.Context, conn *nats.Conn, subject string, value []byte, 
 	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: expectedAt(revision)})
 }
 
+// UpdateExpiring is Update for a value that the stream removes once ttl, whole seconds, has passed.
+func UpdateExpiring(ctx context.Context, conn *nats.Conn, subject string, value []byte, revision uint64, ttl time.Duration) (uint64, error) {
+	header := expectedAt(revision)
+	header.Set(jetstream.MsgTTLHeader, strconv.FormatInt(int64(ttl/time.Second), 10)+"s")
+	return publish(ctx, conn, &nats.Msg{Subject: subject, Data: value, Header: header})
+}
+
 func Delete(ctx context.Context, conn *nats.Conn, subject string, revision uint64) error {
 	if revision == 0 {
 		return fmt.Errorf("delete %s at revision 0: a delete names the revision the caller read", subject)

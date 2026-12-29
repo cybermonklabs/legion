@@ -81,6 +81,7 @@ func New(ctx context.Context, setting, databaseURL string, opts ...Option) (*Sto
 		return nil, pgdsn.ConnectError(setting, databaseURL, err)
 	}
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "default_transaction_isolation", "read committed")
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	for _, opt := range opts {
 		opt(config)
 	}
