@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/swaggest/jsonschema-go"
 	"github.com/swaggest/openapi-go/openapi31"
 
@@ -46,10 +47,6 @@ const (
 //
 //go:fix inline
 const SchemaPrefix = routing.SchemaPrefix
-
-const openAPISessionParameter = "the session the caller's credential acts for, where that " +
-	"credential proved none; a credential that proved a session is refused a parameter naming " +
-	"another (403 ACTOR_SESSION_MISMATCH)"
 
 // OpenAPIFile is one document `envoy-dispatch openapi` writes: its version,
 // aggregate output path, and bytes.
@@ -159,6 +156,9 @@ func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
 }
 
 func documentSchemaName(t reflect.Type) string {
+	if name, named := routing.NameMethod(t); named {
+		return name
+	}
 	if name, overridden := schemaNames[t]; overridden {
 		return name
 	}
@@ -968,21 +968,17 @@ func (e *openAPIEmitter) parameters(
 	route apiRoute,
 	shape routeShape,
 ) ([]openapi31.ParameterOrReference, error) {
-	var parameters []openapi31.ParameterOrReference
-	for _, name := range openAPIPathParameters(route.Pattern) {
-		parameter := openapi31.Parameter{
-			Name:   name,
-			In:     openapi31.ParameterInPath,
-			Schema: map[string]any{"type": "string"},
-		}
-		parameter.WithRequired(true)
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
+	parameters, err := openAPIParameters(routing.PathParameters(route.Pattern))
+	if err != nil {
+		return nil, err
 	}
 	var query []openapi31.ParameterOrReference
-	var err error
 	switch {
 	case route.decoded():
-		query, err = v2QueryParameters(route)
+		var compiled QuerySchema
+		if compiled, err = compileV2Query(route.Query); err == nil {
+			query, err = openAPIParameters(routing.QueryParameters(compiled, route.List))
+		}
 	case shape.Params != nil:
 		query, err = e.queryParameters(shape.Params)
 	}
@@ -993,23 +989,34 @@ func (e *openAPIEmitter) parameters(
 	if route.NoSession {
 		return parameters, nil
 	}
-	session := openapi31.Parameter{
-		Name:   "session",
-		In:     openapi31.ParameterInQuery,
-		Schema: map[string]any{"type": "string"},
-	}
-	session.WithDescription(openAPISessionParameter)
-	return append(parameters, openapi31.ParameterOrReference{Parameter: &session}), nil
+	session, err := openAPIParameters([]*huma.Param{routing.SessionParameter()})
+	return append(parameters, session...), err
 }
 
-func openAPIPathParameters(pattern string) []string {
-	var names []string
-	for _, segment := range strings.Split(pattern, "/") {
-		if strings.HasPrefix(segment, "{") && strings.HasSuffix(segment, "}") {
-			names = append(names, segment[1:len(segment)-1])
+// openAPIParameters are stated as this emitter's document holds them.
+func openAPIParameters(stated []*huma.Param) ([]openapi31.ParameterOrReference, error) {
+	parameters := make([]openapi31.ParameterOrReference, 0, len(stated))
+	for _, param := range stated {
+		encoded, err := json.Marshal(param.Schema)
+		if err != nil {
+			return nil, fmt.Errorf("render the schema of the parameter %s: %w", param.Name, err)
 		}
+		parameter := &openapi31.Parameter{Name: param.Name, In: openapi31.ParameterIn(param.In)}
+		if err := json.Unmarshal(encoded, &parameter.Schema); err != nil {
+			return nil, fmt.Errorf("read the schema of the parameter %s: %w", param.Name, err)
+		}
+		if param.Description != "" {
+			parameter.WithDescription(param.Description)
+		}
+		if param.Required {
+			parameter.WithRequired(true)
+		}
+		for name, value := range param.Extensions {
+			parameter.WithMapOfAnythingItem(name, value)
+		}
+		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
-	return names
+	return parameters, nil
 }
 
 func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrReference, error) {
@@ -1065,95 +1072,6 @@ func (e *openAPIEmitter) queryParameters(params any) ([]openapi31.ParameterOrRef
 		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
 	}
 	return parameters, nil
-}
-
-func v2QueryParameters(route apiRoute) ([]openapi31.ParameterOrReference, error) {
-	query, err := compileV2Query(route.Query)
-	if err != nil {
-		return nil, err
-	}
-	fields := slices.Clone(query.Fields)
-	slices.SortFunc(fields, func(left, right QueryField) int { return slices.Compare(left.Index, right.Index) })
-	parameters := make([]openapi31.ParameterOrReference, 0, len(fields))
-	for _, field := range fields {
-		parameter := &openapi31.Parameter{
-			Name:   field.Key,
-			In:     openapi31.ParameterInQuery,
-			Schema: openAPIQueryFieldSchema(field, route.List),
-		}
-		if field.Required {
-			parameter.WithRequired(true)
-		}
-		if field.Comma {
-			parameter.WithMapOfAnythingItem("x-comma-list", true)
-		}
-		if field.Kind == QueryLimit && query.Rendering != nil {
-			parameter.WithDescription(IncludedPageText(route.List, query.Rendering.Renders) +
-				RendersEachRowText(query.Rendering.Renders) + ".")
-		}
-		parameters = append(parameters, openapi31.ParameterOrReference{Parameter: parameter})
-	}
-	return parameters, nil
-}
-
-func openAPIQueryFieldSchema(field QueryField, bounds listBounds) map[string]any {
-	switch field.Kind {
-	case QueryLimit:
-		least, fallback, most := bounds.Limits()
-		schema := map[string]any{"type": "integer", "minimum": least}
-		if !bounds.Whole {
-			schema["maximum"], schema["default"] = most, fallback
-		}
-		return schema
-	case QueryOffset:
-		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
-	case QuerySortValue:
-		values := make([]string, 0, 2*len(field.Enum))
-		for _, sortable := range field.Enum {
-			values = append(values, sortable, "-"+sortable)
-		}
-		order := field.Fallback.Interface().(QuerySort)
-		fallback := order.Field
-		if order.Descending {
-			fallback = "-" + fallback
-		}
-		return map[string]any{"type": "string", "enum": values, "default": fallback}
-	}
-	scalar := openAPIQueryScalarSchema(field)
-	switch field.Kind {
-	case QueryList:
-		return map[string]any{"type": "array", "items": scalar}
-	case QueryFilterValue:
-		return map[string]any{"anyOf": []any{scalar, map[string]any{"const": QueryNone}}}
-	case QueryOne:
-		if field.HasFallback {
-			scalar["default"] = field.Fallback.Interface()
-		}
-	}
-	return scalar
-}
-
-func openAPIQueryScalarSchema(field QueryField) map[string]any {
-	switch {
-	case field.Scalar == TimeType():
-		return map[string]any{"type": "string", "format": "date-time"}
-	case field.Scalar.Kind() == reflect.String:
-		schema := map[string]any{"type": "string"}
-		if len(field.Enum) > 0 {
-			schema["enum"] = slices.Clone(field.Enum)
-		}
-		return schema
-	case field.Scalar.Kind() == reflect.Bool:
-		return map[string]any{"type": "boolean"}
-	}
-	schema := map[string]any{"type": "integer"}
-	if field.Min != nil {
-		schema["minimum"] = *field.Min
-	}
-	if field.Max != nil {
-		schema["maximum"] = *field.Max
-	}
-	return schema
 }
 
 func (s routeShape) hasRequestBody() bool {

@@ -1,5 +1,7 @@
 // going_catalogue_test.go holds the catalogue to the tool specs it is built from and to the
-// route table it is served beside: every row a tool names is a write of that table.
+// composed routes it is served beside: every row a tool names is a write of them. A row can name
+// a module's operation, so a test that builds a catalogue takes the composed routes from its Test
+// function in package api_test (going_writes_test.go), which can import the composition.
 package api
 
 import (
@@ -50,9 +52,10 @@ func goingRowName(routes []apiRoute, version apiVersion, row goingToolRoute) str
 	return ""
 }
 
-//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
-func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
-	routes := (&server{deps: Deps{TestHooksEnabled: true}}).routes()
+// TheCatalogueIsTheDispatchToolsThatWrite is TestTheCatalogueIsTheDispatchToolsThatWrite on the
+// composed routes.
+func TheCatalogueIsTheDispatchToolsThatWrite(t *testing.T, composed []Route) {
+	routes := composedRoutes(composed, nil)
 	t.Run("a tool naming a route the table does not serve fails the build", func(t *testing.T) {
 		withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{Path: map[string]string{"id": "widget"}})
 		_, err := buildGoingCatalogue(routes, apiV1)
@@ -93,11 +96,10 @@ func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	})
 }
 
-// TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: each entry's schema accepts
-// the call the tool spec carries, and refuses that call with any one required argument left out.
-func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T) {
-	t.Parallel()
-	catalogue, err := buildGoingCatalogue((&server{}).routes(), apiV1)
+// EveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument: each entry's schema accepts the
+// call the tool spec carries, and refuses that call with any one required argument left out.
+func EveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.T, composed []Route) {
+	catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -134,12 +136,11 @@ func (d *countingDoer) Do(request *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Request: request}, nil
 }
 
-// TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade: a proposal naming an action
+// AGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade: a proposal naming an action
 // nobody serves is refused with the caller's own error, and the client is never asked to send
 // anything. The action it does hold is the control: that one is sent.
-func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testing.T) {
-	t.Parallel()
-	catalogue, err := BuildGoingCatalogue()
+func AGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testing.T, composed []Route) {
+	catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -297,13 +298,12 @@ func TestAGoingActionTheCatalogueDoesNotHoldIsRefusedWithNoRequestMade(t *testin
 	})
 }
 
-// TestAGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's
+// AGoingResultCallNamingAProjectFillsNoRoute: dispatch_result's project form is a CI job's
 // write with its own results token, which no session holds, so the catalogue gives it no row: a
 // call that names project and no issue fills neither row of dispatch_result, and the caller
 // refuses it before any request, naming what the issue row needs.
-func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
-	t.Parallel()
-	catalogue, err := BuildGoingCatalogue()
+func AGoingResultCallNamingAProjectFillsNoRoute(t *testing.T, composed []Route) {
+	catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -325,10 +325,11 @@ func TestAGoingResultCallNamingAProjectFillsNoRoute(t *testing.T) {
 	}
 }
 
-func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
-	t.Parallel()
+// AGoingCarryUsesOnlyTheDedicatedRoute is TestAGoingCarryUsesOnlyTheDedicatedRoute on the composed
+// routes.
+func AGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T, composed []Route) {
 	for _, version := range []apiVersion{apiV1, apiV2} {
-		catalogue, err := buildGoingCatalogue((&server{}).routes(), version)
+		catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), version)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -350,13 +351,12 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 	}
 }
 
-// TestAGoingCallerNamesItsRunOnEveryWriteItMakes: a caller acting for a run sends the run in
+// AGoingCallerNamesItsRunOnEveryWriteItMakes: a caller acting for a run sends the run in
 // contracts.GoingRunHeader on every request Do makes, whichever row the action takes, so the
 // server can name each node the write changes as changed by that run. A caller acting for no run
 // sends no such header.
-func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
-	t.Parallel()
-	catalogue, err := BuildGoingCatalogue()
+func AGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T, composed []Route) {
+	catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -394,9 +394,10 @@ func TestAGoingCallerNamesItsRunOnEveryWriteItMakes(t *testing.T) {
 	}
 }
 
-func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
-	t.Parallel()
-	catalogue, err := BuildGoingCatalogue()
+// AGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn is
+// TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn on the composed routes.
+func AGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T, composed []Route) {
+	catalogue, err := buildGoingCatalogue(composedRoutes(composed, nil), apiV1)
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -442,18 +443,20 @@ func TestAGoingCallerSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it adds a tool's rows to goingToolRoutes (withThrowawayToolRoutes), the table every server of the package reads at Register.
-func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
+// AGoingRelationOutsideBothEdgeFamiliesFails is TestAGoingRelationOutsideBothEdgeFamiliesFails on
+// the composed routes.
+func AGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T, composed []Route) {
 	families := edgeFamilies()
 	if slices.Contains(families, "reminds_of") {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
+	routes := composedRoutes(composed, nil)
 	withThrowawayToolRoutes(t, "dispatch_whoami", goingToolRoute{
-		Route: servedRef(t, (&server{}).routes(), "POST /api/v1/projects"), Path: map[string]string{},
+		Route: servedRef(t, routes, "POST /api/v1/projects"), Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})
-	_, err := buildGoingCatalogue((&server{}).routes(), apiV1)
+	_, err := buildGoingCatalogue(routes, apiV1)
 	if err == nil || !strings.Contains(err.Error(), `relation "reminds_of" is neither a structural edge kind`) {
 		t.Fatalf("the build answered %v, want the relation in neither family named", err)
 	}
