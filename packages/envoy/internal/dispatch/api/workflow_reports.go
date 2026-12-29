@@ -524,10 +524,10 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := v2Body[report.Binding](r)
 	id, err := runReportUUID("binding_id", input.BindingID)
@@ -539,7 +539,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.provesProjectDaemon(write.project) {
 		return nil, errReportDaemon
@@ -698,8 +698,7 @@ func (s *server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-// releaseMergerCI starts the CI fix that a generated merger's launch held, once that launch is
-// retired without a report: no merger is left to handle the failure (R7a).
+// releaseMergerCI wakes the owner of work with a CI failure after its merger retires.
 func (s *server) releaseMergerCI(write *runReportWrite) error {
 	ctx := write.request.Context()
 	var key string
@@ -1163,10 +1162,12 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 	var noticeBasis workflowstore.TaskNoticeBasis
 	if taskReport != nil {
 		noticeBasis = taskReport.workflow.TaskNoticeBasis()
-		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
-			return nil, taskWriteError(err)
+		if test := taskReport.testing; test != nil {
+			if err := taskReport.workflow.RecordTestingBasis(ctx, write.tx, taskReport.attempt, receipt.ID, test.head, test.result.Failed); err != nil {
+				return nil, err
+			}
 		}
-		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
+		if err := taskReport.workflow.RecordTaskDecision(ctx, write.tx, taskReport.attempt, receipt, taskReport.decision, taskReport.serial, taskReport.failed); err != nil {
 			return nil, taskWriteError(err)
 		}
 		joinOwed := taskReport.decision == report.TaskPass && hasJoinedMerge(taskReport.workflow)
@@ -1199,6 +1200,13 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		events = append(events, notices...)
+		if taskReport.testing != nil {
+			notices, err := s.acceptedTestingNotices(ctx, write.tx, taskReport, receipt)
+			if err != nil {
+				return nil, err
+			}
+			events = append(events, notices...)
+		}
 	}
 	write.events = events
 	return receipt, nil

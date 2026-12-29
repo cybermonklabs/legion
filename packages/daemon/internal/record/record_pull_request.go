@@ -14,6 +14,8 @@ type PullRequest struct {
 	Linked             bool
 	Repo               string
 	Number             int
+	RepositoryID       int64
+	PullID             int64
 	Branch             string
 	Base               string
 	BaseMoved          string
@@ -58,6 +60,10 @@ type PullRequest struct {
 	MergeSHA           string
 	MergedAt           time.Time
 	MergedAsOwn        bool
+}
+
+func (pr PullRequest) HasProviderIdentity() bool {
+	return pr.RepositoryID > 0 && pr.PullID > 0
 }
 
 func (pr *PullRequest) ChangedAfter(other *PullRequest) bool {

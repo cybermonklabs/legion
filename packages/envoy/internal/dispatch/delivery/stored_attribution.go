@@ -110,6 +110,15 @@ type storedJudgement struct {
 	write          storedWrite
 	followed       *string
 	mover          int
+	unidentified   bool
+	outdated       bool
+}
+
+// keepsIssue answers whether the row keeps the issue it stores because a GitHub repository id was
+// unknown (AttributionRuleVersion). The batch query reads that with the verdict, so that an id
+// recorded after it cannot give an old verdict the standing of one that knew both ids.
+func (j storedJudgement) keepsIssue() bool {
+	return j.unidentified && headInOwnRepository(j.repo, j.headRepository())
 }
 
 type followedHead struct {
@@ -161,7 +170,7 @@ func (a *Attributor) judgeStoredPullRequests(ctx context.Context, tx pgx.Tx, lim
 		var headComplete *bool
 		if err := rows.Scan(&j.repo, &j.number, &j.url, &j.issue, &j.readAt, &j.unread, &j.headRepo, &j.cited,
 			&pickedKey, &pickedSource, &pickedRank, &pickedN, &passedKey, &passedRank, &passedN,
-			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue); err != nil {
+			&headRepo, &headIssue, &headState, &headRef, &headComplete, &j.owner.repo, &j.owner.issue, &j.unidentified); err != nil {
 			return nil, fmt.Errorf("judge stored pull requests: %w", err)
 		}
 		if pickedKey != nil {
@@ -284,6 +293,7 @@ func lockStoredPullRequests(ctx context.Context, tx pgx.Tx, judged []storedJudge
 				j.locked = false
 				continue
 			}
+			j.outdated = !sameText(j.head.issue, head.issue)
 			j.head.issue, j.head.state, j.head.complete = head.issue, head.state, head.complete
 			if head.source == sourceTaskBinding && head.issue != nil {
 				j.picked = &attributionCandidate{key: *head.issue, source: sourceTaskBinding, rank: rankTaskBinding, held: true}
@@ -388,10 +398,10 @@ func (j storedJudgement) wants() (storedWrite, *string) {
 			return writeFollow, j.owner.issue
 		}
 	case j.head == nil:
-		if !sameText(j.issue, to) {
+		if !sameText(j.issue, to) && !j.keepsIssue() {
 			return writeMoveUnheaded, nil
 		}
-	case j.isOwner() && j.head.state == "merged" && !sameText(j.head.issue, to):
+	case j.isOwner() && j.head.state == "merged" && !j.outdated && !sameText(j.head.issue, to) && !j.keepsIssue():
 		return writeMoveHead, nil
 	case (j.head.complete || j.head.state == "merged") && !sameText(j.issue, j.head.issue):
 		return writeFollow, j.head.issue

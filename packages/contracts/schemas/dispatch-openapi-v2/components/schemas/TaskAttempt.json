@@ -69,6 +69,12 @@
     "previous_attempt": {
       "type": "string"
     },
+    "prior_merge_urls": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "report": {
       "$ref": "#/components/schemas/Receipt"
     },

@@ -57,12 +57,13 @@ func taskSourceScope(ctx context.Context, q queryer, writer issueWriter, issue s
 	return nil
 }
 
+const taskArchitectOrder = `order by works_step desc, recorded_at desc, session collate "C" desc limit 1`
+
 func recordedTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, bool, error) {
 	var session string
 	var proven bool
 	err := q.QueryRow(ctx, `select session, daemon_proven from issue_role_session_holders
-		where issue_key = $1 and role = 'architect'
-		order by works_step desc, recorded_at desc, session collate "C" desc limit 1`, issue).Scan(&session, &proven)
+		where issue_key = $1 and role = 'architect' `+taskArchitectOrder, issue).Scan(&session, &proven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -270,9 +271,10 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 		slot := &workflow.Tasks[i]
 		task := workflow.PlanTask(slot.ID)
 		attempt := workflow.Attempt(slot.Attempt)
-		launchNeedsApproval := slot.LaunchReady && attempt != nil && workflowstore.PlanTask(attempt.Definition).RequiresSourceApproval() &&
-			!hasBoundTaskSession(attempt, 0)
-		if !launchNeedsApproval && (!slot.Ready || task == nil || !task.RequiresSourceApproval()) {
+		launchNeedsApproval := (slot.LaunchReady || slot.Scheduling != nil) && attempt != nil &&
+			workflowstore.PlanTask(attempt.Definition).RequiresSourceApproval() && !hasBoundTaskSession(attempt, 0)
+		takeNeedsApproval := (slot.Ready || slot.Scheduling != nil) && task != nil && task.RequiresSourceApproval()
+		if !launchNeedsApproval && !takeNeedsApproval {
 			continue
 		}
 		if source == nil {
@@ -292,6 +294,10 @@ func applyTaskApprovalReadiness(ctx context.Context, tx pgx.Tx, workflow *workfl
 			}
 			if launchNeedsApproval {
 				slot.LaunchReady = false
+			}
+			if slot.Scheduling != nil {
+				slot.Scheduling.TakeApprovalHeld = takeNeedsApproval
+				slot.Scheduling.LaunchApprovalHeld = launchNeedsApproval
 			}
 		}
 	}

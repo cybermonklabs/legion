@@ -288,11 +288,11 @@ func (target TaskReport) Decide(facts report.Facts) (TaskReportOutcome, error) {
 	} else if facts.Verdict == "fail" {
 		decision = report.TaskFail
 	}
-	outcome, err := w.taskOutcome(a, facts, decision, serial)
+	outcome, err := w.taskOutcome(a, facts, decision, serial, nil)
 	return TaskReportOutcome{target: target, outcome: outcome}, err
 }
 
-func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64) (taskOutcome, error) {
+func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision report.TaskDecision, serial int64, testing *TestingResult) (taskOutcome, error) {
 	outcome := taskOutcome{decision: decision, serial: serial}
 	switch decision {
 	case report.TaskPass:
@@ -303,7 +303,7 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision 
 		}
 	case report.TaskFail:
 		var valid bool
-		outcome.failed, valid = TaskFailureTargets(w, a, facts.FailedTasks)
+		outcome.failed, valid = testing.FailureTargets(w, a, facts.FailedTasks)
 		if !valid {
 			return taskOutcome{}, refusal(ErrTaskReportInput, "the failing task must name the attested tasks it failed")
 		}
@@ -311,17 +311,13 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision 
 	return outcome, nil
 }
 
-// RecordCurrent updates standing, opens any owed failure round, and settles
-// applicable producer CI for the accepted receipt already written in this transaction.
+// RecordCurrent updates standing and records the evidence of a failure round.
 func (d TaskReportOutcome) RecordCurrent(ctx context.Context, tx pgx.Tx, receipt report.Receipt) error {
 	if d.Historical() {
 		return ErrTaskStale
 	}
 	w, a := d.target.workflow, d.target.attempt
-	if err := w.RecordTaskDecision(ctx, tx, a, receipt, d.outcome.decision, d.outcome.serial, d.outcome.failed); err != nil {
-		return err
-	}
-	return w.SettleProducerCI(ctx, tx, a)
+	return w.RecordTaskDecision(ctx, tx, a, receipt, d.outcome.decision, d.outcome.serial, d.outcome.failed)
 }
 
 // RecordHistory keeps authored evidence without changing the workflow's decisions.

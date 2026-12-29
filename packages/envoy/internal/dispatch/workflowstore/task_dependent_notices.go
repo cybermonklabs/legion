@@ -244,9 +244,13 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
 	if a == nil || a.Report == nil || a.Report.ID != receipt || w.byAttempt[a.ID].decision != report.TaskFail {
 		return nil
 	}
-	targets, valid := TaskFailureTargets(w, a, a.Report.FailedTasks)
-	if !valid {
-		return nil
+	targets := a.FailedInputs
+	if targets == nil {
+		var valid bool
+		targets, valid = TaskFailureTargets(w, a, a.Report.FailedTasks)
+		if !valid {
+			return nil
+		}
 	}
 	var fixes []*TaskAttempt
 	for _, round := range w.FailureRounds {
@@ -255,7 +259,7 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
 		}
 		for _, failure := range w.CIFailures {
 			if failure.Round != round.ID || !slices.Contains(targets, failure.Source) ||
-				!slices.Contains(round.Failed, failure.Source) || !slices.Contains(round.Members, failure.Fix) ||
+				!slices.Contains(round.Failed, failure.Source) ||
 				slices.Contains(round.Released, failure.Fix) {
 				continue
 			}
@@ -264,7 +268,8 @@ func (w *TaskWorkflow) ActiveCIFixTargets(attempt, receipt string) []*TaskAttemp
 				continue
 			}
 			launch := fix.LatestLaunch()
-			if launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil && launch.Placement != nil {
+			if launch != nil && launch.Session != "" && !launch.Retired && launch.EndedAt == nil &&
+				launch.ScopeEndedAt == nil && launch.Placement != nil {
 				fixes = append(fixes, fix)
 			}
 		}

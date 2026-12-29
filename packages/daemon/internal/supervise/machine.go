@@ -1269,6 +1269,31 @@ func (m *Machine) StopReadyTaskProcess(ctx context.Context, expected Claim) erro
 	return m.stopTaskProcess(ctx, expected.Generation)
 }
 
+// ObserveStoppedTaskProcess records the exact process end supplied by the task's scope proof.
+func (m *Machine) ObserveStoppedTaskProcess(ctx context.Context, generation uint64, session string, observed runtime.Observation) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != generation || c.Session != session || c.Locator == nil ||
+		observed.Kind != runtime.Gone || observed.Displaced || observed.At.IsZero() || !confirmsTaskProcessEnd(*c.Locator, observed) {
+		return errors.New("the stopped task scope does not name this claim's recorded process")
+	}
+	if !c.ProcessEndedAt().IsZero() && RunsNothingState(c.State) {
+		if m.owedWrite != nil {
+			return m.persist(ctx)
+		}
+		return nil
+	}
+	m.markObservedProcessEnd(observed)
+	return m.finishStoppedTaskProcess(ctx)
+}
+
 func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error {
 	if m.claim.Generation != generation {
 		return errors.New("the claim changed before its task process ended")
@@ -1290,6 +1315,10 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64) error 
 		}
 		m.markObservedProcessEnd(observed)
 	}
+	return m.finishStoppedTaskProcess(ctx)
+}
+
+func (m *Machine) finishStoppedTaskProcess(ctx context.Context) error {
 	m.finishTaskProcessEnd()
 	if m.claim.State == StateFailed {
 		return m.persist(ctx)

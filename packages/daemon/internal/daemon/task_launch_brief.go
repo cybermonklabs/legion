@@ -40,6 +40,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	definition := taskLaunchDefinition(snapshot, attempt)
 	var text strings.Builder
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
+	for _, link := range attempt.PriorMergeURLs {
+		fmt.Fprintf(&text, "\n\n[Earlier protected merge](%s)", link)
+	}
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
 	}
@@ -149,6 +152,9 @@ func writeTaskBriefFindings(text *strings.Builder, snapshot dispatch.WorkflowSna
 			fmt.Fprintf(text, " at revision %s", r.Commit)
 		}
 		fmt.Fprintf(text, ".\n[Report receipt](%s)\n\n%s", taskBriefReportPath(snapshot.Issue, source.ID, id), r.Summary)
+		if len(source.FailedChecks) != 0 {
+			fmt.Fprintf(text, "\n\nApplicable checks that failed: %s.", strings.Join(source.FailedChecks, ", "))
+		}
 		if r.Body != "" {
 			fmt.Fprintf(text, "\n\n%s", r.Body)
 		}

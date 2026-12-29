@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"errors"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,12 +74,34 @@ func (w *TaskWorkflow) UnresolvedAdmissionBlockers(ctx context.Context, q store.
 
 type dependencyVisibilityKey struct{}
 
+type dependencyOwnerReadsKey struct{}
+
+// ReadTaskWorkflowWithDependencyOwners enumerates each issue read while resolving
+// dependencies, including transitive inputs and inputs with no standing result.
+func ReadTaskWorkflowWithDependencyOwners(ctx context.Context, q store.Queryer, issue string) (*TaskWorkflow, []string, error) {
+	seen := map[string]bool{issue: true}
+	ctx = context.WithValue(ctx, dependencyOwnerReadsKey{}, seen)
+	w, err := ReadTaskWorkflow(ctx, q, issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	owners := make([]string, 0, len(seen))
+	for key := range seen {
+		owners = append(owners, key)
+	}
+	slices.Sort(owners)
+	return w, owners, nil
+}
+
 // WithDependencyVisibility scopes result reads to the projects the caller may access.
 func WithDependencyVisibility(ctx context.Context, visible func(project string, private bool) bool) context.Context {
 	return context.WithValue(ctx, dependencyVisibilityKey{}, visible)
 }
 
 func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bool, error) {
+	if seen, ok := ctx.Value(dependencyOwnerReadsKey{}).(map[string]bool); ok {
+		seen[issue] = true
+	}
 	visible, ok := ctx.Value(dependencyVisibilityKey{}).(func(string, bool) bool)
 	if !ok {
 		return true, nil
@@ -371,6 +394,7 @@ func (r *dependencyResultsReader) workflow(ctx context.Context, issue string) (*
 			return nil, err
 		}
 		workflow.deriveAttempts()
+		workflow.projectOpenRoundStanding()
 	}
 	r.workflows[issue] = workflow
 	return workflow, nil
@@ -516,6 +540,39 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 			return err
 		}
 		*slot.DeliveryReady = proof != nil
+	}
+	return nil
+}
+
+// ProjectPriorMergeURLs links a remedy to the protected delivery of the attempt named by its defect.
+func (w *TaskWorkflow) ProjectPriorMergeURLs(ctx context.Context, q store.Queryer) error {
+	if len(w.Defects) == 0 {
+		return nil
+	}
+	reader := newDependencyResultsReader(q)
+	reader.workflows[w.Issue] = w
+	for i := range w.Attempts {
+		attempt := &w.Attempts[i]
+		if !attempt.Current || attempt.Definition.FixesDefect == "" {
+			continue
+		}
+		for _, defect := range w.Defects {
+			if !strings.EqualFold(defect.Receipt, attempt.Definition.FixesDefect) {
+				continue
+			}
+			source := w.Attempt(defect.Attempt)
+			proof, err := reader.protectedTaskFinalization(ctx, w, source)
+			if err != nil {
+				return err
+			}
+			if proof == nil {
+				continue
+			}
+			link := url.URL{Scheme: "https", Host: "github.com", Path: "/" + proof.result.Repository + "/pull/" + strconv.Itoa(proof.pull)}
+			if target := link.String(); !slices.Contains(attempt.PriorMergeURLs, target) {
+				attempt.PriorMergeURLs = append(attempt.PriorMergeURLs, target)
+			}
+		}
 	}
 	return nil
 }

@@ -242,7 +242,7 @@ func (w *TaskWorkflow) EvidenceBasis(repo string, number int, receipts []string)
 	for _, id := range receipts {
 		pass := DecidingReport{Receipt: id, Pass: true}
 		if i := slices.IndexFunc(w.Attempts, func(a TaskAttempt) bool { return a.Report != nil && a.Report.ID == id }); i >= 0 {
-			pass = decidingReport(&w.Attempts[i], true)
+			pass = w.decidingReport(&w.Attempts[i], true)
 		}
 		if !slices.Contains(basis.Reports, pass) {
 			basis.Reports = append(basis.Reports, pass)
@@ -259,7 +259,7 @@ func (w *TaskWorkflow) DeliveredEvidenceBasis(pull TaskPull, producer *TaskAttem
 
 func (w *TaskWorkflow) pullBasis(repo string, number int, producer *TaskAttempt) MergeEvidenceBasis {
 	basis := MergeEvidenceBasis{Issue: w.Issue, Revision: w.Revision, Plan: w.Plan, Pull: TaskPull{Repository: repo, Number: number},
-		Producer: decidingReport(producer, false)}
+		Producer: w.decidingReport(producer, false)}
 	if pull := w.Pull(repo, number); pull != nil {
 		basis.Pull = *pull
 	}
@@ -331,13 +331,13 @@ func (w *TaskWorkflow) MergeEvidenceOwners(basis MergeEvidenceBasis) []string {
 	return owners
 }
 
-func decidingReport(a *TaskAttempt, pass bool) DecidingReport {
+func (w *TaskWorkflow) decidingReport(a *TaskAttempt, pass bool) DecidingReport {
 	if a == nil {
 		return DecidingReport{}
 	}
 	identity := DecidingReport{Task: a.TaskKey, Attempt: a.ID, Pass: pass}
 	if a.Report != nil {
-		identity.Receipt, identity.Commit, identity.Launch = a.Report.ID, a.Report.Commit, a.Report.Launch
+		identity.Receipt, identity.Commit, identity.Launch = a.Report.ID, w.mergeReportHead(a), a.Report.Launch
 		i := slices.IndexFunc(a.Launches, func(launch AttemptLaunch) bool { return uint64(launch.Number) == a.Report.Launch })
 		identity.LaunchEnded = i >= 0 && (a.Launches[i].Retired || a.Launches[i].EndedAt != nil)
 	}
@@ -399,7 +399,7 @@ func (w *TaskWorkflow) holdsReport(want DecidingReport) bool {
 	if a == nil {
 		return false
 	}
-	got := decidingReport(a, want.Pass)
+	got := w.decidingReport(a, want.Pass)
 	if !want.Pass {
 		got.LaunchEnded = want.LaunchEnded
 	}
@@ -492,14 +492,15 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 	var carried, deciding []string
 	var joinedScopes []JoinedContentScope
 	carries := func(a *TaskAttempt, component bool) (bool, error) {
-		if a == nil || !a.PassStands || a.Report == nil || !commitid.Valid(a.Report.Commit) {
+		commit := w.mergeReportHead(a)
+		if a == nil || !a.PassStands || !commitid.Valid(commit) || !component && !w.reportChecksPull(a, repo, number) {
 			return false, nil
 		}
-		if !component && a.Report.Commit == head {
+		if !component && commit == head {
 			deciding = append(deciding, a.Report.ID)
 			return true, nil
 		}
-		checked := checkHead{commit: a.Report.Commit, base: base, joined: component}
+		checked := checkHead{commit: commit, base: base, joined: component}
 		if component {
 			launch := reportLaunch(a, repo)
 			if launch == nil || !commitid.Valid(launch.ReviewBase) {
@@ -584,16 +585,13 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			return MergeEvidence{}, err
 		}
 		if !ok {
-			expected, found := head, ""
+			expected, found := head, w.mergeReportHead(a)
 			if component {
 				expected = joinedHead
 			}
-			if a != nil && a.Report != nil {
-				found = a.Report.Commit
-			}
 			if a != nil && a.PassStands && a.Report != nil {
 				for _, key := range a.Independent {
-					unproved[key] = a.Report.Commit
+					unproved[key] = found
 				}
 			}
 			missing = append(missing, NewMissingTaskCheck(task.TaskKey(), task.ID, expected, found))
@@ -603,7 +601,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 			if contributors[key] == producer || componentPass[key] {
 				passed[key] = true
 			} else {
-				unproved[key] = a.Report.Commit
+				unproved[key] = w.mergeReportHead(a)
 			}
 		}
 	}
@@ -665,7 +663,7 @@ func (w *TaskWorkflow) checksJoinedComponents(check, producer *TaskAttempt, cont
 		}
 		source := w.Attempt(edge.Attempt)
 		if source == nil || source == producer || contributors[source.TaskKey] != source ||
-			reportLaunch(source, repo) == nil || source.Report.Commit != check.Report.Commit {
+			reportLaunch(source, repo) == nil || source.Report.Commit != w.mergeReportHead(check) {
 			return false
 		}
 		found = true

@@ -367,16 +367,23 @@ func (w *workflowRuntime) applyOutsideTask(ctx context.Context, source dispatch.
 		Admitted: local.Admitted && holdsOwnPlan(team, w.dispatchProject, attempt.TeamRun),
 		Selected: true,
 		TeamRun:  attempt.TeamRun,
-		Slots: []taskgraph.Slot{{
-			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: definition.Role,
-			LaunchReady: attempt.Report == nil && (slot.LaunchReady || unselectedPlan),
-		}},
+		Slots:    []taskgraph.Slot{taskSchedulingSlot(slot, definition, false)},
 	}
+	facts.Slots[0].LaunchOnly = true
+	facts.Slots[0].LaunchReady = attempt.Report == nil && (slot.LaunchReady || unselectedPlan)
+	setSchedulingAttempts(&facts, source)
+	setReturnFacts(&facts, source)
 	for _, action := range taskgraph.Decide(facts) {
 		switch action.Kind {
 		case taskgraph.Release:
 			id := outsideTeamTaskReleaseID(attempt.TeamIssue, source.Issue, slot)
 			return w.releaseTaskGrant(ctx, client, source, slot, attempt.TeamRun, id)
+		case taskgraph.Retry:
+			return w.applyTaskRetry(ctx, source, slot, action)
+		case taskgraph.NotifyCI:
+			if err := w.notifyTaskCI(ctx, source, action.Attempt); err != nil {
+				return err
+			}
 		case taskgraph.Launch:
 			allowed, err := w.taskLaunchAllowed(ctx, attempt.TeamIssue)
 			if err != nil || !allowed {

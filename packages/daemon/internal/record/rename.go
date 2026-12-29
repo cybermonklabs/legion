@@ -246,11 +246,17 @@ func renameFlowRepository(ctx context.Context, tx pgx.Tx, project, from, to stri
 			  and not exists (select 1 from issues i where i.project=o.project and i.key=o.issue
 			    and (lower(i.repo)=lower($2) or lower(i.github_repo)=lower($2)))
 			  and not exists (select 1 from pull_requests p where p.issue=o.issue and lower(p.repo)=lower($2))
-			returning project, number, issue, first_recorded_at)
-		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at)
-		select project, lower($3), number, issue, first_recorded_at from moved
-		on conflict (project, repo, number) do update set first_recorded_at =
-			least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at)`, project, from, to)
+			returning project, number, issue, first_recorded_at, repository_id, pull_id, merge_sha)
+		insert into flow_merge_observations (project, repo, number, issue, first_recorded_at, repository_id, pull_id, merge_sha)
+		select project, lower($3), number, issue, first_recorded_at, repository_id, pull_id, merge_sha from moved
+		on conflict (project, repo, number) do update
+		set first_recorded_at = least(flow_merge_observations.first_recorded_at, excluded.first_recorded_at),
+		    repository_id = case when excluded.first_recorded_at < flow_merge_observations.first_recorded_at
+		                         then excluded.repository_id else flow_merge_observations.repository_id end,
+		    pull_id = case when excluded.first_recorded_at < flow_merge_observations.first_recorded_at
+		                   then excluded.pull_id else flow_merge_observations.pull_id end,
+		    merge_sha = case when excluded.first_recorded_at < flow_merge_observations.first_recorded_at
+		                     then excluded.merge_sha else flow_merge_observations.merge_sha end`, project, from, to)
 	if err != nil {
 		return fmt.Errorf("rename flow merge observations of %s: %w", project, err)
 	}

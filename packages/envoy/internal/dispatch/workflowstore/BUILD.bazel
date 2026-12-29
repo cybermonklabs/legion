@@ -29,6 +29,7 @@ go_library(
         "task_production_key.go",
         "task_pull_evidence.go",
         "task_rounds.go",
+        "task_scheduling.go",
         "task_snapshot.go",
         "task_waits.go",
         "workflowstore.go",

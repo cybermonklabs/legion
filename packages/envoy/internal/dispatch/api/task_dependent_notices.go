@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -37,7 +38,11 @@ type taskFixNoticeSource struct {
 const taskFixFindingIntentPrefix = "task-ci-finding:"
 
 func taskFixFindingIntentKey(run, receipt string, fix *workflowstore.TaskAttempt) string {
-	return fmt.Sprintf("%s%s:%s:%s:%d", taskFixFindingIntentPrefix, run, receipt, fix.ID, fix.LatestLaunch().Number)
+	return fmt.Sprintf("%s%d", taskFixFindingIntentSubject(run, receipt, fix.ID), fix.LatestLaunch().Number)
+}
+
+func taskFixFindingIntentSubject(run, receipt, fix string) string {
+	return taskFixFindingIntentPrefix + run + ":" + receipt + ":" + fix + ":"
 }
 
 func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, before workflowstore.TaskNoticeBasis, findings ...taskFixNoticeSource) ([]model.Event, error) {
@@ -52,17 +57,11 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 	}
 	for _, finding := range findings {
 		receipt := finding.receipt
-		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
-			body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s` at revision `%s`. %s",
-				fix.Task, fix.ID, receipt.ID, receipt.Commit, receipt.Summary)
-			if receipt.Body != "" {
-				body += "\n\n" + receipt.Body
-			}
-			messages = append(messages, taskNoticeMessage{
-				session: fix.LatestLaunch().Session, body: body, sourceID: finding.event.ID, sourceSeq: int64(finding.event.Seq),
-				dedupeID: taskFixFindingIntentKey(receipt.Run, receipt.ID, fix),
-			})
+		active, err := taskFixFindingMessages(ctx, tx, issue, finding, workflow.ActiveCIFixTargets(receipt.Run, receipt.ID))
+		if err != nil {
+			return nil, err
 		}
+		messages = append(messages, active...)
 		failures := workflow.UnresolvedCIFixFailures(receipt.Run, receipt.ID)
 		if len(failures) == 0 {
 			continue
@@ -89,6 +88,71 @@ func appendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		}
 	}
 	return appendTaskNotices(ctx, tx, broker, issue, messages)
+}
+
+func appendConfirmedFixFindings(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue, attempt string) ([]model.Event, error) {
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	var notices []taskNoticeMessage
+	for _, member := range workflow.Attempts {
+		if member.Report == nil || member.Decision != report.TaskFail {
+			continue
+		}
+		targets := workflow.ActiveCIFixTargets(member.ID, member.Report.ID)
+		targets = slices.DeleteFunc(targets, func(fix *workflowstore.TaskAttempt) bool { return fix.ID != attempt })
+		messages, err := taskFixFindingMessages(ctx, tx, issue, taskFixNoticeSource{receipt: *member.Report}, targets)
+		if err != nil {
+			return nil, err
+		}
+		notices = append(notices, messages...)
+	}
+	return appendTaskNotices(ctx, tx, broker, issue, notices)
+}
+
+func taskFixFindingMessages(ctx context.Context, tx pgx.Tx, issue string, finding taskFixNoticeSource, targets []*workflowstore.TaskAttempt) ([]taskNoticeMessage, error) {
+	receipt := finding.receipt
+	if len(targets) == 0 {
+		return nil, nil
+	}
+	event := finding.event
+	if event.ID == 0 {
+		err := tx.QueryRow(ctx, `select id, seq from events
+			where issue_key = $1 and type = $2 and payload->>'receipt' = $3`, issue, report.Event, receipt.ID).
+			Scan(&event.ID, &event.Seq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var notices []taskNoticeMessage
+	for _, fix := range targets {
+		dedupe := taskFixFindingIntentKey(receipt.Run, receipt.ID, fix)
+		var exists bool
+		session := fix.LatestLaunch().Session
+		if err := tx.QueryRow(ctx, `select exists (
+			select 1 from delivery_intents where event_id = $1 and
+				(dedupe_id = $2 or addressee = $3 and state in ('sent', 'queued') and starts_with(dedupe_id, $4)))`,
+			event.ID, dedupe, session, taskFixFindingIntentSubject(receipt.Run, receipt.ID, fix.ID)).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if exists {
+			continue
+		}
+		body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s` at revision `%s`. %s",
+			fix.Task, fix.ID, receipt.ID, receipt.Commit, receipt.Summary)
+		if receipt.Body != "" {
+			body += "\n\n" + receipt.Body
+		}
+		notices = append(notices, taskNoticeMessage{
+			session: session, body: body, sourceID: event.ID,
+			sourceSeq: int64(event.Seq), dedupeID: dedupe,
+		})
+	}
+	return notices, nil
 }
 
 func appendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []taskNoticeMessage) ([]model.Event, error) {

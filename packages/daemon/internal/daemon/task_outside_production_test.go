@@ -53,6 +53,132 @@ func TestOutsideRepairWaitsForPredecessorOnAnotherClaim(t *testing.T) {
 	}
 }
 
+func TestOutsideTaskConsumesAnIndependentlyStoppedProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name                       string
+		saveSession, differentTask bool
+	}{
+		{name: "confirmation session not saved"},
+		{name: "another task on the same role slot", saveSession: true, differentTask: true},
+		{name: "confirmation session not saved before another task", differentTask: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, take := newOutsideBeforeReservation(t)
+			rig := newIssueRig(t)
+			rig.sup.store, rig.sup.deps.Store = st, st
+			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			starts := func() int { return len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume")) }
+			stops := 0
+			rig.sup.deps.Runtime = &outsideScopeFixture{Runtime: rig.rt, prove: func(ctx context.Context, loc runtime.Locator, _ uint64) error {
+				stops++
+				return rig.rt.Stop(ctx, loc)
+			}}
+			source := outsideBeforeReservationSnapshot(take, true)
+			source.Repository = new("example/project")
+			slot, old := source.Tasks[0], source.Attempts[0]
+			original := old.ID
+			const successor = "da897395-3221-490b-8c75-dc402adf0f29"
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && r.URL.Path == "/api/v2/openapi" {
+					writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+					return
+				}
+				launch := "/api/v2/issues/" + source.Issue + "/runs/"
+				if r.Method != http.MethodPut || (r.URL.Path != launch+original+"/launches/1" && r.URL.Path != launch+successor+"/launches/1") {
+					t.Errorf("unexpected Dispatch request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
+					Repository: *source.Repository, Workspace: "issue", PlaceKey: source.Issue,
+				}})
+			}))
+			t.Cleanup(server.Close)
+			client := dispatch.New(server.URL, 1, server.Client().Transport)
+			work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION",
+				projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger()}
+			if err := work.runSelectedTask(ctx, client, source, slot, old); err != nil {
+				t.Fatal(err)
+			}
+			initial, found, err := st.LatestTaskLaunch(ctx, source.Issue, slot.Key, old.ID)
+			if err != nil || !found || initial.ProcessLocator == nil || starts() != 1 {
+				t.Fatalf("UNKNOWN: no exact original task process: %+v, found %t, %v", initial, found, err)
+			}
+			m, unpin, found, err := rig.sup.MachineOf(ctx, initial.Claim)
+			if err != nil || !found {
+				t.Fatalf("UNKNOWN: the original claim is unavailable: found %t, %v", found, err)
+			}
+			defer unpin()
+			const session = "session-outside-scope-worker"
+			rig.conns.Register(initial.Claim, fake.NewConn())
+			for _, event := range []supervise.Event{
+				supervise.RequestRegister{Claim: initial.Claim, Generation: initial.ProcessGeneration, Session: session,
+					SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+				supervise.RequestReady{Claim: initial.Claim, Generation: initial.ProcessGeneration, Session: session},
+			} {
+				if err := m.Handle(ctx, event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.saveSession {
+				if err := st.RecordTaskSession(ctx, initial, session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			initial, err = st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantSession := session
+			if !tc.saveSession {
+				wantSession = ""
+			}
+			if initial.Session != wantSession {
+				t.Fatalf("UNKNOWN: local session is %q, want %q", initial.Session, wantSession)
+			}
+			if err := work.endOutsideTaskScope(ctx, initial, nil); err != nil {
+				t.Fatal(err)
+			}
+			stopped, err := st.ReadTaskLaunch(ctx, initial.TaskLaunch, initial.TeamRun)
+			if c := m.View().Claim; err != nil || stopped.ScopeEnd == nil || stopped.ScopeEnd.Session != wantSession ||
+				stopped.ScopeEnd.Generation != initial.ProcessGeneration || stops != 1 || c.Session != session ||
+				!c.ProcessEndedAt().IsZero() || c.Locator == nil || !reflect.DeepEqual(c.Locator, initial.ProcessLocator) {
+				t.Fatalf("UNKNOWN: missing the stopped scope with the prior live supervisor locator: scope %+v, claim %+v, %v",
+					stopped.ScopeEnd, c, err)
+			}
+			next := old
+			next.ID, next.Previous, next.Launches = successor, old.ID, nil
+			old.Current, old.Launches = false, []dispatch.WorkflowLaunch{{
+				Number: 1, Retired: true, Session: session, BindingID: initial.BindingID, ScopeEndedAt: &stopped.ScopeEnd.At,
+			}}
+			if tc.differentTask {
+				slot.Key, slot.ID = "default/next-work", "next-work"
+				next.TaskKey, next.Definition.ID, next.Previous = slot.Key, slot.ID, ""
+				old.Launches[0].ScopeEndedAt = nil
+			}
+			slot.Attempt = successor
+			source.Tasks[0] = slot
+			source.Attempts = []dispatch.WorkflowAttempt{old, next}
+			if _, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: source.Issue, Task: slot.Key, Attempt: successor, Launch: 1},
+				initial.TeamRun, initial.Claim); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				if err := work.runSelectedTask(ctx, client, source, slot, next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fresh, found, err := st.LatestTaskLaunch(ctx, source.Issue, slot.Key, successor)
+			if err != nil || !found || fresh.ProcessLocator == nil || fresh.Claim != initial.Claim ||
+				fresh.ProcessGeneration <= initial.ProcessGeneration || starts() != 2 || stops != 1 {
+				t.Fatalf("the exact stopped scope must permit one new process in the same role slot: %+v, starts %d, stops %d, %v",
+					fresh, starts(), stops, err)
+			}
+		})
+	}
+}
+
 func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 	t.Helper()
 	t.Parallel()
