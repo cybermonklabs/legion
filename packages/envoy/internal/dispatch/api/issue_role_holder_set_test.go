@@ -11,7 +11,7 @@ import (
 func publishRoleHolderSessionSet(t *testing.T, handler *daemonStepHandler, issueKey string, holders []issueRoleHolderSetEntry) issueRoleHolderSet {
 	t.Helper()
 	response := daemonStepRequest(t, handler, "/api/v2/issues/"+issueKey+"/role-holder-session-set",
-		map[string]any{"holders": holders, "actor": daemonSessionOf("ACME")})
+		map[string]any{"holders": holders, "actor": daemonSessionOf(legionProjectOf(issueKey))})
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", holders, issueKey, response.Code, response.Body.String())
 	}

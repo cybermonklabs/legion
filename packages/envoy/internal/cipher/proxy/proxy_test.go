@@ -308,6 +308,71 @@ func TestATunnelledHostKeepsItsOwnCertificateAndItsBytes(t *testing.T) {
 	}
 }
 
+// TestTheBoundOnlyPortCarriesOnlyBoundHosts: on the port an actor reaches through its egress
+// gateway, a tunnel to a host no grant binds and a plain forward are refused before anything is
+// dialled, and the bound host is still read and answered. The ordinary port still tunnels the
+// same host, so the refusal comes from the port.
+func TestTheBoundOnlyPortCarriesOnlyBoundHosts(t *testing.T) {
+	r := newRig(t, Options{})
+	ordinary := r.addr
+	r.addr = serveBoundOnly(t, r)
+
+	if code, body := connectRefused(t, r, net.JoinHostPort(tunnelHost, "443"), workerPlaceholder); code != "HOST_NOT_BOUND" {
+		t.Fatalf("CONNECT to an unbound host on the bound-only port was refused %s (%q); want HOST_NOT_BOUND", code, body)
+	}
+	before := r.dials.Load()
+	answer, body := r.get(r.client(workerPlaceholder), "http://"+echoHost+"/")
+	if answer.StatusCode != http.StatusForbidden || answer.Header.Get("Cipher-Proxy-Code") != "HOST_NOT_BOUND" || r.dials.Load() != before {
+		t.Fatalf("plain http on the bound-only port = %d %s (%q) after %d dial(s); want 403 HOST_NOT_BOUND and none",
+			answer.StatusCode, answer.Header.Get("Cipher-Proxy-Code"), body, r.dials.Load()-before)
+	}
+	if answer, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/things",
+		"Authorization", "Bearer "+workerPlaceholder); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the bound host on the bound-only port answered %d %q; want 200", answer.StatusCode, body)
+	}
+
+	r.addr = ordinary
+	answer, conn, _ := r.connectRaw(net.JoinHostPort(tunnelHost, "443"), basic(workerPlaceholder))
+	defer conn.Close()
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT to the same unbound host on the ordinary port answered %d; want 200", answer.StatusCode)
+	}
+}
+
+// serveBoundOnly serves r's proxy on a second, bound-only port and answers its address.
+func serveBoundOnly(t *testing.T, r *rig) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("bind the bound-only port: %v", err)
+	}
+	go func() {
+		if err := r.proxy.ServeBoundOnly(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("the bound-only port stopped serving: %v", err)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// TestTheBoundOnlyPortHoldsAMintedGrantToItsHostAndPort: the minted refusal compares host and
+// port, so a plain request to the grant's own host on port 80 is outside the grant and refused as
+// minted, while the same host on 443 passes that check and is refused by the port. Neither dials.
+func TestTheBoundOnlyPortHoldsAMintedGrantToItsHostAndPort(t *testing.T) {
+	r, _ := newDPoPRig(t)
+	r.addr = serveBoundOnly(t, r)
+	for _, c := range []struct{ url, code string }{
+		{"http://" + boundHost + "/", "MINTED_GRANT_HOST_ONLY"},
+		{"http://" + net.JoinHostPort(boundHost, "443") + "/", "HOST_NOT_BOUND"},
+	} {
+		before := r.dials.Load()
+		answer, body := r.get(r.client(mintedPlaceholder), c.url)
+		if answer.StatusCode != http.StatusForbidden || answer.Header.Get("Cipher-Proxy-Code") != c.code || r.dials.Load() != before {
+			t.Errorf("minted plain %s = %d %s (%q) after %d dial(s); want 403 %s and none",
+				c.url, answer.StatusCode, answer.Header.Get("Cipher-Proxy-Code"), body, r.dials.Load()-before, c.code)
+		}
+	}
+}
+
 // TestTheProxyRefusesTheAddressesItMustNeverDial: without this the proxy is a way into the
 // cluster the broker runs in. Each row names the rule and the address family in its refusal, and
 // nothing is dialled.

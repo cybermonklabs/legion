@@ -9,12 +9,14 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -37,7 +39,8 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		old     = 8 * 24 * time.Hour
 	)
 	implementing := func(r *rulesRig, key string) { r.observe(key, legion.FieldPhase, "implementing") }
-	for _, tc := range []struct {
+	open := serialCloseRigs(t)
+	for i, tc := range []struct {
 		name, status                   string
 		entryAge                       time.Duration
 		unrecorded, editedInBacklog    bool
@@ -87,13 +90,15 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 		{name: "fork head stays", status: done, fork: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRulesRig(t)
+			r := open(t)
+			suffix := fmt.Sprintf("%c%c", 'A'+i/26, 'A'+i%26)
+			project := "ACME" + suffix
+			pr := 2*i + 1
 			var parent *string
 			if tc.parentStatus != "" || tc.ancestorSetup != nil {
-				project := tc.ancestorProject
-				if project == "" {
-					project = "ACME"
+				parentProject := project
+				if tc.ancestorProject != "" {
+					parentProject = tc.ancestorProject + suffix
 				}
 				status := tc.parentStatus
 				if status == "" {
@@ -107,25 +112,26 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 					}
 					labels = []string{label}
 				}
-				key := r.issue(project, 99, nil, labels)
+				key := r.issue(parentProject, 99, nil, labels)
 				r.move(key, status, r.now.Add(-2*time.Hour), true)
 				parent = &key
 				if tc.ancestorSetup != nil {
 					tc.ancestorSetup(r, key)
 				}
 			}
-			key := r.issue("ACME", 1, parent, nil)
+			key := r.issue(project, 1, parent, nil)
 			if !tc.unrecorded {
 				r.move(key, tc.status, r.now.Add(-tc.entryAge), true)
 			}
 			if tc.editedInBacklog {
 				r.move(key, backlog, r.now.Add(-time.Minute), true)
 			}
+			var priorityIssue string
 			switch tc.priority {
 			case "own", "gone":
-				r.priority(key, tc.priority == "gone")
+				priorityIssue = key
 			case "inherited":
-				r.priority(*parent, false)
+				priorityIssue = *parent
 			}
 			if tc.issueSetup != nil {
 				tc.issueSetup(r, key)
@@ -146,21 +152,23 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 			if tc.fork {
 				head = "contributor/widgets"
 			}
-			r.pull(1, key, r.now.Add(-tc.storedAge), r.now.Add(-githubAge), head)
+			r.pull(pr, key, r.now.Add(-tc.storedAge), r.now.Add(-githubAge), head)
 			if tc.unrecorded {
 				r.move(key, tc.status, r.now.Add(-tc.entryAge), false)
 			}
 			var later string
 			if tc.sessionState == "unavailable" {
-				later = r.issue("ACME", 2, nil, nil)
-				r.priority(later, false)
+				later = r.issue(project, 2, nil, nil)
 				older := r.now.Add(-old - time.Hour)
-				r.pull(2, later, older, older, testRepo)
+				r.pull(pr+1, later, older, older, testRepo)
+			}
+			if priorityIssue != "" || later != "" {
+				r.seedCasePriority("ship-widgets-"+strings.ToLower(project), tc.priority == "gone", priorityIssue, later)
 			}
 			r.pass()
-			r.assertPull(1, key, tc.closes)
+			r.assertPull(pr, key, tc.closes)
 			if later != "" {
-				r.assertPull(2, later, false)
+				r.assertPull(pr+1, later, false)
 			}
 		})
 	}
@@ -323,24 +331,19 @@ func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) 
 
 func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	t.Parallel()
-	done := func(t *testing.T) (*rulesRig, string) {
-		t.Helper()
-		r := newRulesRig(t)
-		return r, r.seedClose(1, "done", r.now)
-	}
 
+	open := serialDoneCases(t)
 	for _, state := range []string{"closed", "merged"} {
 		t.Run("GitHub reads it "+state+": nothing is written", func(t *testing.T) {
-			t.Parallel()
-			r, key := done(t)
-			r.github.amendPull(1, func(p *rulesPull) {
+			r, pr, key := open(t)
+			r.github.amendPull(pr, func(p *rulesPull) {
 				p.state, p.updated = state, p.updated.Add(time.Minute)
 			})
 			r.pass()
-			r.assertPullMethods(1, http.MethodGet)
-			r.assertCloseCounts(1, key, 0, 0, 0)
+			r.assertPullMethods(pr, http.MethodGet)
+			r.assertCloseCounts(pr, key, 0, 0, 0)
 			var stored string
-			must(t, r.pool.QueryRow(r.ctx, `select state from pull_request_heads where repo = $1 and number = 1`, testRepo).Scan(&stored))
+			must(t, r.pool.QueryRow(r.ctx, `select state from pull_request_heads where repo = $1 and number = $2`, testRepo, pr).Scan(&stored))
 			if stored != state {
 				t.Errorf("fresh head state = %q, want %q", stored, state)
 			}
@@ -355,32 +358,30 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		{"a pull request of an archived repository waits", func(p *rulesPull) { p.baseArchived = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			r, key := done(t)
-			r.github.amendPull(1, tc.makeReadOnly)
+			r, pr, key := open(t)
+			r.github.amendPull(pr, tc.makeReadOnly)
 			r.pass()
-			r.assertGitHubState(1, "open")
-			r.assertPullMethods(1, http.MethodGet)
-			r.assertCloseCounts(1, key, 1, 0, 0)
-			r.github.amendPull(1, func(p *rulesPull) { p.locked, p.baseArchived = false, false })
+			r.assertGitHubState(pr, "open")
+			r.assertPullMethods(pr, http.MethodGet)
+			r.assertCloseCounts(pr, key, 1, 0, 0)
+			r.github.amendPull(pr, func(p *rulesPull) { p.locked, p.baseArchived = false, false })
 			r.pass()
-			r.assertGitHubState(1, "closed")
-			r.assertCloseCounts(1, key, 1, 1, 1)
+			r.assertGitHubState(pr, "closed")
+			r.assertCloseCounts(pr, key, 1, 1, 1)
 		})
 	}
 
 	t.Run("more locked or archived pull requests with newer entries than the read bound do not stop an older close", func(t *testing.T) {
 		t.Parallel()
-		r := newRulesRig(t)
+		r := doneReadWindow.open(t)
 		const newer = freshReadsPerPass + 1
 		for n := 1; n <= newer; n++ {
-			r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
 			r.github.amendPull(n, func(p *rulesPull) {
 				p.locked, p.baseArchived = n%2 == 0, n%2 != 0
 			})
 		}
 		older := newer + 1
-		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		key := r.seedClose(older, "done", doneReadWindow.seededAt.Add(-time.Hour))
 		r.pass()
 		r.assertPullMethods(older)
 
@@ -402,15 +403,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("more pull requests whose commit list GitHub refuses than the read bound do not stop an older close", func(t *testing.T) {
 		t.Parallel()
-		r := newRulesRig(t)
+		r := doneReadWindow.open(t)
 		const newer = freshReadsPerPass + 1
-		keys := make([]string, newer+1)
 		for n := 1; n <= newer; n++ {
-			keys[n] = r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
 			r.github.amendPull(n, func(p *rulesPull) { p.commitStatus = http.StatusNotFound })
 		}
 		older := newer + 1
-		key := r.seedClose(older, "done", r.now.Add(-time.Hour))
+		key := r.seedClose(older, "done", doneReadWindow.seededAt.Add(-time.Hour))
 		r.pass()
 		r.assertPullMethods(older)
 
@@ -418,8 +417,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertGitHubState(older, "closed")
 		r.assertCloseCounts(older, key, 1, 1, 1)
 		for n := 1; n <= newer; n++ {
-			r.assertPull(n, keys[n], false)
-			r.assertCloseCounts(n, keys[n], 1, 0, 0)
+			key := fmt.Sprintf("ACME-%d", n)
+			r.assertPull(n, key, false)
+			r.assertCloseCounts(n, key, 1, 0, 0)
 		}
 		var deferred int
 		must(t, r.pool.QueryRow(r.ctx, `
@@ -432,7 +432,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a fork head is read once", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.headRepo = "contributor/widgets" })
 		r.pass()
 		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, key, testRepo)
@@ -443,10 +443,9 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("more refused attempts than the read bound do not stop a new close", func(t *testing.T) {
 		t.Parallel()
-		r := newRulesRig(t)
+		r := doneReadWindow.open(t)
 		const refused = freshReadsPerPass + 1
 		for n := 1; n <= refused; n++ {
-			r.seedClose(n, "done", r.now.Add(-time.Duration(n)*time.Minute))
 			r.github.amendPull(n, func(p *rulesPull) { p.refuseClose = true })
 		}
 		r.pass()
@@ -506,7 +505,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("fresh read attributes it to another issue: nothing is written", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		other := r.issue("ACME", 2, nil, nil)
 		r.github.amendPull(1, func(p *rulesPull) { p.key, p.updated = other, p.updated.Add(time.Minute) })
 		r.pass()
@@ -550,7 +549,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("reopened after the close stays at later passes", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertPull(1, key, true)
 		r.now = r.now.Add(time.Minute)
@@ -565,7 +564,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("issue enters done again: closes once more", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertPull(1, key, true)
 		r.now = r.now.Add(time.Minute)
@@ -591,13 +590,13 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r, key := done(t)
+			r, key := openDoneClose(t)
 			r.github.mu.Lock()
 			r.github.commentRefusal = tc.status
 			r.github.mu.Unlock()
 			var later string
 			if tc.status == http.StatusTooManyRequests {
-				later = r.seedClose(2, "done", r.now.Add(-time.Minute))
+				later = r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 			}
 
 			err := r.closePass()
@@ -627,8 +626,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("grant without pull_requests write: no mint, no write, the pass does not fail", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
-		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r, key := openDoneClose(t)
+		later := r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 		r.github.mu.Lock()
 		r.github.noWriteGrant = true
 		r.github.mu.Unlock()
@@ -684,8 +683,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a repository the App is not installed on costs one read a pass", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
-		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r, key := openDoneClose(t)
+		later := r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 		_, err := r.client.RepositoryToken(r.ctx, "acme", "widgets")
 		must(t, err)
 		r.github.mu.Lock()
@@ -702,8 +701,8 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a missing pull request does not skip its installed repository", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
-		later := r.seedClose(2, "done", r.now.Add(-time.Minute))
+		r, key := openDoneClose(t)
+		later := r.seedClose(2, "done", doneClose.seededAt.Add(-time.Minute))
 		r.github.amendPull(1, func(p *rulesPull) { p.missing = true })
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet)
@@ -713,7 +712,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("close refused after the comment: the next pass posts no second comment and closes", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.patchRefusal = http.StatusForbidden
 		r.github.mu.Unlock()
@@ -730,7 +729,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a commit read GitHub fails to answer after the comment: the attempt waits, and a later pass closes", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.patchRefusal = http.StatusForbidden
 		r.github.mu.Unlock()
@@ -758,13 +757,15 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the close is refused, a person closes the pull request, and the next pass appends no event", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.refuseClose = true })
 		r.pass()
 		r.assertGitHubState(1, "open")
 		r.assertCloseCounts(1, key, 1, 1, 0)
 
-		r.github.personEvent(1, "closed", r.now.Add(time.Minute))
+		var commentedAt time.Time
+		must(t, r.pool.QueryRow(r.ctx, `select commented_at from pull_request_closes where number = 1`).Scan(&commentedAt))
+		r.github.personEvent(1, "closed", commentedAt.Add(time.Second))
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
 		r.assertCloseCounts(1, key, 1, 1, 0)
@@ -777,7 +778,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("an attempt whose issue left done before the close is dropped and stays open", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.amendPull(1, func(p *rulesPull) { p.refuseClose = true })
 		r.pass()
 		r.assertGitHubState(1, "open")
@@ -805,7 +806,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("comment answer lost: the marker is found and no second comment is posted", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseCommentAnswer = true
 		r.github.mu.Unlock()
@@ -832,7 +833,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the conversation is locked after a lost comment answer, then unlocked: one comment, then the close", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseCommentAnswer = true
 		r.github.mu.Unlock()
@@ -854,7 +855,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("another author's comment with the marker is not taken as Dispatch's own", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseUnstoredAnswer = true
 		r.github.mu.Unlock()
@@ -891,7 +892,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("a comment created one second before the attempt is still found", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.github.mu.Lock()
 		r.github.loseCommentAnswer = true
 		r.github.commentCreatedAt = r.now.Add(-time.Second)
@@ -914,21 +915,22 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("an attempt inserted since the candidate list still searches for its marker", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		const commentID = 901
 		r.github.mu.Lock()
 		r.github.beforePullRead = func(int) error {
 			var id int64
+			var attemptedAt time.Time
 			err := r.pool.QueryRow(r.ctx, `
 				insert into pull_request_closes (repo, number, issue_key, rule, status, entry_event, entered_at)
 				select $1, 1, $2, 'done', 'done', id, created_at from events where issue_key = $2 and type = 'issue.closed'
-				returning id`, testRepo, key).Scan(&id)
+				returning id, attempted_at`, testRepo, key).Scan(&id, &attemptedAt)
 			if err != nil {
 				return err
 			}
 			r.github.comments[1] = []rulesComment{appComment(githubapp.IssueComment{
 				ID: commentID, Body: fmt.Sprintf("<!-- dispatch-close: %d -->", id),
-				CreatedAt: r.now, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
+				CreatedAt: attemptedAt, HTMLURL: "https://github.com/acme/widgets/pull/1#issuecomment-901",
 			})}
 			r.github.comments[1][0].App = nil
 			return nil
@@ -1001,7 +1003,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the comment is posted before the close", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch)
 		r.assertPull(1, key, true)
@@ -1013,10 +1015,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	}{
 		{
 			"done form", "done",
-			"Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
-				"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
-				"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
-				"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->",
+			doneComment,
 		},
 		{
 			"backlog form", "backlog",
@@ -1037,26 +1036,10 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRulesRig(t)
-			since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
-			r.now = since.Add(8 * 24 * time.Hour)
-			key := r.seedClose(1, tc.status, since)
-			if tc.status == "in_progress" {
-				r.priority(key, false)
-			}
+			key := r.seedReason(tc.status, testRepo)
 			r.pass()
 			r.assertPull(1, key, true)
-			var id int64
-			must(t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = 1`, testRepo).Scan(&id))
-			for _, req := range r.github.pullRequests(1) {
-				if req.method != http.MethodPost {
-					continue
-				}
-				var comment struct{ Body string }
-				must(t, json.Unmarshal([]byte(req.body), &comment))
-				if want := fmt.Sprintf(tc.body, id); comment.Body != want {
-					t.Errorf("comment body = %q\nwant         = %q", comment.Body, want)
-				}
-			}
+			r.assertCloseComment(1, tc.body)
 		})
 	}
 
@@ -1087,7 +1070,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 
 	t.Run("the GET of the pull request carries the read token, the POST and the PATCH the write token", func(t *testing.T) {
 		t.Parallel()
-		r, key := done(t)
+		r, key := openDoneClose(t)
 		r.pass()
 		r.assertCloseCounts(1, key, 1, 1, 1)
 		want := []rulesRequest{
@@ -1104,10 +1087,100 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	})
 }
 
+const doneComment = "Dispatch closed this pull request: its issue dispatch://ACME-1 has been done since 2026-01-02T03:04:05Z, and nobody works a done issue. " +
+	"To keep it: move ACME-1 out of done, or link this pull request to the issue that carries its work " +
+	"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it. " +
+	"Dispatch does not close it again until ACME-1 enters done or backlog again.\n\n<!-- dispatch-close: %d -->"
+
+const (
+	unnamedKeep = " To keep it: reopen it, or link this pull request to the issue that carries its work " +
+		"(`dispatch issue-update --issue <that issue> --external-links https://github.com/acme/widgets/pull/1`), and then reopen it.\n\n<!-- dispatch-close: %d -->"
+	unnamedInPrivateRepository = "Dispatch closed this pull request because nobody works on its issue, an issue of a private project." + unnamedKeep
+	unnamedComment             = "Dispatch closed this pull request because nobody works on its Dispatch issue, which is not public." + unnamedKeep
+)
+
+func TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue(t *testing.T) {
+	t.Parallel()
+	recorded := func(private *bool) func(*rulesRig) {
+		return func(r *rulesRig) {
+			r.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, private)
+				values ($1, 'main', 'base', '{}', $2, $3)`, testRepo, r.now, private)
+		}
+	}
+	for _, tc := range []struct {
+		name, repo, status string
+		seed               func(*rulesRig)
+		body               string
+	}{
+		{"a private repository", testRepo, "done", recorded(new(true)), unnamedInPrivateRepository},
+		{"a private repository that GitHub spells with capitals", "Acme/Widgets", "done", recorded(new(true)), unnamedInPrivateRepository},
+		{"a public repository", testRepo, "done", recorded(new(false)), unnamedComment},
+		{"a repository whose read recorded no visibility", testRepo, "done", recorded(nil), unnamedComment},
+		{"a repository that no read recorded", testRepo, "done", func(*rulesRig) {}, unnamedComment},
+		{"an issue in the backlog", testRepo, "backlog", recorded(new(true)), unnamedInPrivateRepository},
+		{"an idle issue", testRepo, "in_progress", recorded(new(true)), unnamedInPrivateRepository},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			r.github.repos[tc.repo] = r.github.repos[testRepo]
+			r.seedReason(tc.status, tc.repo)
+			tc.seed(r)
+			r.exec(`update projects set visibility = 'private', owner = 'alex' where key = 'ACME'`)
+			r.pass()
+			r.assertGitHubState(1, "closed")
+			r.assertCloseComment(1, strings.ReplaceAll(tc.body, testRepo, tc.repo))
+		})
+	}
+
+	t.Run("an issue of a public project in a private repository", func(t *testing.T) {
+		t.Parallel()
+		r := newRulesRig(t)
+		key := r.seedReason("done", testRepo)
+		recorded(new(true))(r)
+		r.pass()
+		r.assertPull(1, key, true)
+		r.assertCloseComment(1, doneComment)
+	})
+}
+
+func (r *rulesRig) seedReason(status, repo string) string {
+	r.t.Helper()
+	since := time.Date(2026, time.January, 2, 4, 4, 5, 0, time.FixedZone("UTC+1", 3600))
+	r.now = since.Add(8 * 24 * time.Hour)
+	key := r.issue("ACME", 1, nil, nil)
+	r.move(key, status, since, true)
+	r.pullInRepo(1, key, since, since, repo, repo)
+	if status == "in_progress" {
+		r.priority(key, false)
+	}
+	return key
+}
+
+func (r *rulesRig) assertCloseComment(number int, format string) {
+	r.t.Helper()
+	r.github.mu.Lock()
+	pull := r.github.pulls[number]
+	r.github.mu.Unlock()
+	var id int64
+	must(r.t, r.pool.QueryRow(r.ctx, `select id from pull_request_closes where repo = $1 and number = $2`, pull.repo, number).Scan(&id))
+	var bodies []string
+	for _, req := range r.github.requests() {
+		if req.method != http.MethodPost || req.path != pull.commentsPath() {
+			continue
+		}
+		var comment struct{ Body string }
+		must(r.t, json.Unmarshal([]byte(req.body), &comment))
+		bodies = append(bodies, comment.Body)
+	}
+	if want := []string{fmt.Sprintf(format, id)}; !slices.Equal(bodies, want) {
+		r.t.Errorf("comments = %q\nwant     = %q", bodies, want)
+	}
+}
+
 func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {
 	t.Parallel()
-	r := newRulesRig(t)
-	key := r.seedClose(1, "done", r.now)
+	r, key := openDoneClose(t)
 	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
 	r.pass()
 	r.assertGitHubState(1, "open")
@@ -1118,6 +1191,40 @@ func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testin
 	r.pass()
 	r.assertGitHubState(1, "closed")
 	r.assertCloseCounts(1, key, 1, 1, 1)
+}
+
+// A person who links the pull request to another issue while GitHub answers the close's read keeps
+// it open: that read's answer holds the issue of before the link.
+func TestALinkThatOvertakesTheClosesReadKeepsThePullRequestOpen(t *testing.T) {
+	t.Parallel()
+	r, key := openDoneClose(t)
+	other := r.issue("ACME", 2, nil, nil)
+	link := sync.OnceFunc(func() {
+		url := r.github.pulls[1].url()
+		r.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, other, url)
+		if err := delivery.NewAttributor().LeaveLinkedHeadsUnread(r.ctx, r.pool, []string{url}); err != nil {
+			t.Errorf("mark the link: %v", err)
+		}
+	})
+	linked := false
+	r.github.beforeRequest = func(_, path, _ string) {
+		if path == pullPath(1)+"/commits" {
+			link()
+			linked = true
+		}
+	}
+	for reads, pass := range []string{"the pass whose read the link overtook", "the next pass, which reads it again"} {
+		r.pass()
+		if !linked {
+			t.Fatal("setup: the close's read listed no commits, so no link landed during it")
+		}
+		r.assertGitHubState(1, "open")
+		r.assertPullMethods(1, slices.Repeat([]string{http.MethodGet}, reads+1)...)
+		r.assertCloseCounts(1, key, 0, 0, 0)
+		if t.Failed() {
+			t.Fatalf("after %s", pass)
+		}
+	}
 }
 
 func (r *rulesRig) seedClose(number int, status string, at time.Time) string {

@@ -353,7 +353,7 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		fmt.Fprintf(w, `{"token":"ghs_keyed_77","expires_at":%q}`, expires.Format(time.RFC3339))
 	})
 	g.route(mux, parityRepository, func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, standInRepo(r))
+		fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryIDOf(standInRepo(r)), standInRepo(r))
 	})
 	g.route(mux, parityCommit, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
@@ -587,10 +587,11 @@ func newRefreshedPullFixture(t *testing.T) *keyedFixture {
 		mergeCommit: refreshedPullMerge, mergedAt: "2026-11-20T12:00:00Z",
 	}
 	github.merged[pullKey(parityRepo, "52")] = merge
-	github.pulls[pullsKey(parityRepo, refreshedResultCommit)] = fmt.Sprintf(`[{"number":52,"title":%q,"body":"",
+	repositoryID, pullID := testPullIDs(parityRepo, 52)
+	github.pulls[pullsKey(parityRepo, refreshedResultCommit)] = fmt.Sprintf(`[{"id":%d,"number":52,"title":%q,"body":"",
 		"html_url":"https://github.com/%s/pull/52","state":"closed","merged_at":%q,"merge_commit_sha":%q,
-		"updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":"main"}}]`,
-		merge.title, parityRepo, merge.mergedAt, merge.mergeCommit, linkedReadUpdatedAt, merge.headRef, merge.headSHA, parityRepo)
+		"updated_at":%q,"head":{"ref":%q,"sha":%q,"repo":{"id":%d,"full_name":%q}},"base":{"ref":"main","repo":{"id":%d,"full_name":%q}}}]`,
+		pullID, merge.title, parityRepo, merge.mergedAt, merge.mergeCommit, linkedReadUpdatedAt, merge.headRef, merge.headSHA, repositoryID, parityRepo, repositoryID, parityRepo)
 	return fixture
 }
 

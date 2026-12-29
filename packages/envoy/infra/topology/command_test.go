@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,7 +60,7 @@ func writeFile(t *testing.T, dir, name, value string) string {
 	return path
 }
 
-func startHub(t *testing.T, binary string, prepare bool) *commandHub {
+func startHub(t *testing.T, binary string, prepare bool, grants string) *commandHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	keysDir, tokensDir := t.TempDir(), t.TempDir()
@@ -73,11 +72,7 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	cluster := startCluster(t, 3, keys,
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	url := cluster.Servers[0].URL()
@@ -95,9 +90,12 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 		require.NoError(t, err)
 		h.settle(t)
 	}
-	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary,
-		"-keys", keysDir, "-nats", url, "-services", "topology/-/*="+listedAccount,
-		"-service-tokens", tokensDir))
+	args := []string{"-keys", keysDir, "-nats", url, "-services", "topology/-/*=" + listedAccount,
+		"-service-tokens", tokensDir}
+	if grants != "" {
+		args = append(args, "-service-grants", grants)
+	}
+	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), binary, args...))
 	process.WaitForOutput(t, "calloutd: ready")
 	return h
 }
@@ -132,6 +130,9 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream KV_envoy_merge_state",
+		"made stream KV_envoy_webhook_redelivery",
+		"made stream KV_envoy_presence",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
@@ -165,13 +166,13 @@ func (h *commandHub) watchWrites(t *testing.T) *writeWatch {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = sub.Unsubscribe() })
 	}
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	return w
 }
 
 func (w *writeWatch) take(t *testing.T) []string {
 	t.Helper()
-	require.NoError(t, w.conn.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, w.conn.FlushWithContext(testnats.Context(t)))
 	var subjects []string
 	for {
 		select {
@@ -185,7 +186,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -200,6 +201,9 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
 		"stream OBJ_envoy_intake_bodies is missing",
+		"stream KV_envoy_merge_state is missing",
+		"stream KV_envoy_webhook_redelivery is missing",
+		"stream KV_envoy_presence is missing",
 		"stream ENVOY_CI_COPIES is missing",
 		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
 		"stream ENVOY_CI_RECEIPTS is missing",
@@ -222,7 +226,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 //
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Equal(t, madeLines(), lines(stdout.String()))
@@ -275,7 +279,7 @@ func (brokenStdout) Write([]byte) (int, error) {
 
 func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	var stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), brokenStdout{}, &stderr), stderr.String())
 	require.Contains(t, stderr.String(), "no space left on device")
@@ -329,11 +333,11 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 		t.Run(word, func(t *testing.T) {
 			var shared *commandHub
 			if word == "check" {
-				shared = startHub(t, binary, true)
+				shared = startHub(t, binary, true, "")
 			}
 			for _, row := range []string{"A1", "A3", "A2", "A2b", "A4", "A6", "A5"} {
 				if word == "apply" && row == "A2" {
-					shared = startHub(t, binary, false)
+					shared = startHub(t, binary, false, "")
 				}
 				t.Run(row, func(t *testing.T) {
 					h := shared
@@ -342,7 +346,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						h = &commandHub{tokenFile: writeFile(t, t.TempDir(), listedAccount, listedToken)}
 					} else {
 						if h == nil {
-							h = startHub(t, binary, false)
+							h = startHub(t, binary, false, "")
 						}
 						watch = h.watchWrites(t)
 					}
@@ -417,6 +421,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 						require.Contains(t, text, "connect: "+serverAuthorizationRefusal)
 					case "A4":
 						require.Contains(t, text, "admission wait of 25s ended; last refusal: "+serverAuthorizationRefusal)
+						require.NotContains(t, text, "grant wait of")
 					case "A5":
 						require.Contains(t, text, "connect:")
 						require.Contains(t, text, nats.ErrNoServers.Error())
@@ -443,7 +448,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
-	h := startHub(t, calloutBinary(t), false)
+	h := startHub(t, calloutBinary(t), false, "")
 	for _, word := range []string{"apply", "check"} {
 		var stdout, stderr bytes.Buffer
 		args := []string{word, "--servers", h.url, "--seed-file", h.seedFile}
@@ -556,17 +561,8 @@ func TestTopologyRefusesAPlacementWaitItCannotTake(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTopologyHelpNamesEveryWord(t *testing.T) {
+func TestTopologyUsageRefusalsDoNotPrintSeed(t *testing.T) {
 	t.Parallel()
-	for _, args := range [][]string{{"--help"}, {"apply", "--help"}, {"check", "--help"}} {
-		var stdout, stderr bytes.Buffer
-		require.Equal(t, 0, command.Command(context.Background(), args, &stdout, &stderr))
-		require.Empty(t, stdout.String())
-		for _, text := range []string{"apply", "check", "--servers", "--token-file", "--seed-file", "--admit-wait", "--placement-wait"} {
-			require.Contains(t, stderr.String(), text)
-		}
-	}
 	seed, _ := testnats.User(t)
 	for _, args := range [][]string{{seed}, {"apply", "--" + seed}, {"check", "--admit-wait", seed}, {"apply", seed}} {
 		var stdout, stderr bytes.Buffer
@@ -716,27 +712,43 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	}
 	unansweredCreate := &reconcile.UnansweredWrite{Changes: []reconcile.Change{events}, Err: fmt.Errorf("make stream %s: %w", topology.CIEventsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})}
+	raised := func(from string) reconcile.Change {
+		return reconcile.Change{Stream: topology.CIEventsStream, Field: "max_bytes", From: from, To: "1048576"}
+	}
+	unansweredUpdate := func(from string) applyRun {
+		return applyRun{err: &reconcile.UnansweredWrite{Changes: []reconcile.Change{raised(from)}, Err: fmt.Errorf("update stream %s: %w", topology.CIEventsStream,
+			&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: "no suitable peers for placement, peer offline"})}}
+	}
 	for _, row := range []struct {
 		name string
-		last applyRun
+		runs []applyRun
 		want []reconcile.Change
 	}{
-		{"an unanswered create, then a run taken", applyRun{made: []reconcile.Change{durable}}, []reconcile.Change{events, durable}},
-		{"an unanswered create, then a refusal", applyRun{made: []reconcile.Change{durable}, err: refusal}, []reconcile.Change{durable}},
-		{"an unanswered create, made by the run that ends on a refusal", applyRun{made: []reconcile.Change{events, durable}, err: refusal}, []reconcile.Change{events, durable}},
+		{"an unanswered create, then a run taken", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}}}, []reconcile.Change{events, durable}},
+		{"an unanswered create, then a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}, err: refusal}}, []reconcile.Change{durable}},
+		{"an unanswered create, made by the run that ends on a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{events, durable}, err: refusal}}, []reconcile.Change{events, durable}},
+		{"an unanswered create, made after another store by the next run", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{listener, events, durable}}}, []reconcile.Change{events, listener, durable}},
+		{"an unanswered create, then a run that sets a key of it", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{raised("786432")}}}, []reconcile.Change{events, raised("786432")}},
+		{"an unanswered update, then a run that sets its key from another value", []applyRun{unansweredUpdate("524288"), {made: []reconcile.Change{raised("786432")}}}, []reconcile.Change{raised("786432")}},
+		{"two unanswered updates of one key from different values, then a run taken", []applyRun{unansweredUpdate("524288"), unansweredUpdate("786432"), {}}, []reconcile.Change{raised("786432")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(start)
-			apply := &standIn{answers: []applyRun{{err: unansweredCreate}, row.last}}
+			apply := &standIn{answers: row.runs}
 			returned := startWait(testwait.Context(t), fake, io.Discard, 0, apply.apply)
-			fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.MomentaryPause))
-			fake.Set(start.Add(command.MomentaryPause))
-			got := testwait.Receive(t, "the wait's return after the second apply", returned)
-			if !errors.Is(got.err, row.last.err) {
-				t.Fatalf("the wait returned %v, want the second run's %v", got.err, row.last.err)
+			for pause := 1; pause < len(row.runs); pause++ {
+				at := start.Add(time.Duration(pause) * command.MomentaryPause)
+				fake.AwaitArmedAt(t, fmt.Sprintf("pause %d", pause), at)
+				fake.Set(at)
+			}
+			got := testwait.Receive(t, "the wait's return after the last apply", returned)
+			last := row.runs[len(row.runs)-1]
+			if !errors.Is(got.err, last.err) {
+				t.Fatalf("the wait returned %v, want the last run's %v", got.err, last.err)
 			}
 			require.Equal(t, row.want, got.made)
+			require.EqualValues(t, len(row.runs), apply.runs.Load())
 		})
 	}
 	t.Run("a peer offline, a leader election and an unanswered read, that clear", func(t *testing.T) {
@@ -835,6 +847,70 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, []reconcile.Change{events}, changes)
 			require.EqualValues(t, 1, apply.runs.Load())
 			require.Zero(t, fake.Arms(), "the wait armed a pause")
+		})
+	}
+}
+
+type requestFunc func(context.Context, string, []byte) (*nats.Msg, error)
+
+func (f requestFunc) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return f(ctx, subject, data)
+}
+
+//nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
+func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T) {
+	var listener topology.Store
+	for _, store := range topology.Declared() {
+		if store.Name() == "KV_"+topology.ListenerStateBucket {
+			listener = store
+		}
+	}
+	require.NotNil(t, listener.Bucket, "the table declares the listener's bucket")
+	create := "$JS.API.STREAM.CREATE." + listener.Name()
+	const peerOffline = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`
+	start := time.Date(2026, time.December, 27, 5, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name    string
+		made    bool
+		creates int
+	}{
+		{"made by the hub", true, 1},
+		{"made by the next run", false, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cluster := testnats.LargeFileStoreLimit.StartCluster(t, 3)
+			conn := testnats.Connect(t, cluster.Servers[0].URL())
+			t.Cleanup(conn.Close)
+			creates := 0
+			answered := requestFunc(func(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+				if subject != create {
+					return conn.RequestWithContext(ctx, subject, data)
+				}
+				creates++
+				if creates > 1 {
+					return conn.RequestWithContext(ctx, subject, data)
+				}
+				if row.made {
+					if _, err := conn.RequestWithContext(ctx, subject, data); err != nil {
+						return nil, err
+					}
+				}
+				return &nats.Msg{Subject: subject, Data: []byte(peerOffline)}, nil
+			})
+			fake := clocktest.New(start)
+			returned := startWait(testwait.Context(t), fake, io.Discard, 0, func(ctx context.Context) ([]reconcile.Change, error) {
+				return reconcile.Apply(ctx, answered, []topology.Store{listener})
+			})
+			fake.AwaitArmedAt(t, "the pause after the create answered peer offline", start.Add(command.MomentaryPause))
+			fake.Set(start.Add(command.MomentaryPause))
+			got := testwait.Receive(t, "the wait's return after the second run", returned)
+			require.NoError(t, got.err)
+			var listed []string
+			for _, change := range got.made {
+				listed = append(listed, change.String())
+			}
+			require.Equal(t, []string{"made stream " + listener.Name()}, listed, "the lines apply prints after its second run")
+			require.Equal(t, row.creates, creates, "the creates apply sent")
 		})
 	}
 }

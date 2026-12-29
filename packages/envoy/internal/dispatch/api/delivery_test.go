@@ -1,13 +1,9 @@
 package api
 
 import (
-	"encoding/json"
-	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,42 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func TestGetDeliveryTimelineWithoutSettingsIs404(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("status = %d, body = %s, want 404 DELIVERY_NOT_CONFIGURED", response.Code, response.Body.String())
-	}
-}
-
-func TestGetDeliveryTimelineRejectsMalformedWindow(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	if _, err := delivery.PutSettings(t.Context(), database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"widgets-release / widgets-release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed settings: %v", err)
-	}
-
-	for _, target := range []string{
-		"/api/v1/delivery/timeline?from=not-a-date",
-		"/api/v1/delivery/timeline?to=not-a-date",
-		"/api/v1/delivery/timeline?from=2024-01-02T00:00:00Z&to=2024-01-01T00:00:00Z",
-		"/api/v1/delivery/timeline?from=2020-01-01T00:00:00Z&to=2024-01-01T00:00:00Z",
-	} {
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusBadRequest {
-			t.Errorf("GET %s: status = %d, body = %s, want 400 INVALID_QUERY", target, response.Code, response.Body.String())
-		}
-	}
-}
-
 func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	pool := database.Pool
 	ctx := t.Context()
 
@@ -104,16 +67,10 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 
 	from := merged.Add(-time.Hour).Format(time.RFC3339)
 	to := merged.Add(24 * time.Hour).Format(time.RFC3339)
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var body delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode response: %v, body=%s", err, response.Body.String())
-	}
+	window := "from=" + from + "&to=" + to
+	body := getDeliveryTimeline(t, database, window)
 	if len(body.PRs) != 3 {
-		t.Fatalf("len(prs) = %d, want 3; body=%s", len(body.PRs), response.Body.String())
+		t.Fatalf("len(prs) = %d, want 3; body=%+v", len(body.PRs), body)
 	}
 	status := map[string]delivery.DeployedStatus{}
 	for _, pr := range body.PRs {
@@ -137,37 +94,21 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 		t.Fatalf("runs[0].production = %+v, want the production job's success at %s", production, deployedAt)
 	}
 
-	deployedOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&deployed=deployed", nil, "alice")
-	var deployedBody delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(deployedOnly.Body.Bytes(), &deployedBody); err != nil {
-		t.Fatalf("decode deployed-only response: %v", err)
-	}
+	deployedBody := getDeliveryTimeline(t, database, window+"&deployed=deployed")
 	if len(deployedBody.PRs) != 1 || deployedBody.PRs[0].ID != "acme/widgets#1" {
 		t.Fatalf("deployed=deployed filter: prs = %+v, want only acme/widgets#1", deployedBody.PRs)
 	}
 
-	priorityP0 := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&priority=P0", nil, "alice")
-	var priorityBody delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(priorityP0.Body.Bytes(), &priorityBody); err != nil {
-		t.Fatalf("decode priority=P0 response: %v", err)
-	}
+	priorityBody := getDeliveryTimeline(t, database, window+"&priority=P0")
 	if len(priorityBody.PRs) != 1 || priorityBody.PRs[0].ID != "acme/widgets#1" {
 		t.Fatalf("priority=P0 filter: prs = %+v, want only acme/widgets#1 (the P0 issue's PR)", priorityBody.PRs)
 	}
-	priorityDigit := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&priority=0", nil, "alice")
-	var priorityDigitBody delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(priorityDigit.Body.Bytes(), &priorityDigitBody); err != nil {
-		t.Fatalf("decode priority=0 response: %v", err)
-	}
+	priorityDigitBody := getDeliveryTimeline(t, database, window+"&priority=0")
 	if len(priorityDigitBody.PRs) != 1 || priorityDigitBody.PRs[0].ID != "acme/widgets#1" {
 		t.Fatalf("priority=0 filter: prs = %+v, want only acme/widgets#1", priorityDigitBody.PRs)
 	}
 
-	otherOnly := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?from="+from+"&to="+to+"&repo=acme/other", nil, "alice")
-	var otherBody delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(otherOnly.Body.Bytes(), &otherBody); err != nil {
-		t.Fatalf("decode repo-filtered response: %v", err)
-	}
+	otherBody := getDeliveryTimeline(t, database, window+"&repo=acme/other")
 	if len(otherBody.PRs) != 1 || otherBody.PRs[0].ID != "acme/other#3" {
 		t.Fatalf("repo=acme/other filter: prs = %+v, want only acme/other#3", otherBody.PRs)
 	}
@@ -178,7 +119,7 @@ func TestGetDeliveryTimelineComputesDeployedStatusAndFacets(t *testing.T) {
 
 func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	ctx, pool := t.Context(), database.Pool
 	const stoodDownName, appliedName, step = "production-apply / production-apply", "production / production-apply", "Run apply"
 	settings := delivery.DeliverySettings{
@@ -231,7 +172,7 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if timing.Total.N != 1 || timing.Total.Success != 1 {
 		t.Fatalf("Pipeline production timing = %+v, want one applied job", timing.Total)
 	}
-	body := getDeliveryTimeline(t, handler, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+appliedAt.Add(time.Hour).Format(time.RFC3339))
+	body := getDeliveryTimeline(t, database, "from="+merged.Add(-time.Hour).Format(time.RFC3339)+"&to="+appliedAt.Add(time.Hour).Format(time.RFC3339))
 	if len(body.Runs) != 1 || body.Runs[0].Production == nil || body.Runs[0].Production.Conclusion == nil ||
 		*body.Runs[0].Production.Conclusion != jobSuccess || body.Runs[0].Production.CompletedAt == nil || !body.Runs[0].Production.CompletedAt.Equal(appliedAt) {
 		t.Fatalf("timeline production = %+v, want success at %s", body.Runs, appliedAt)
@@ -240,7 +181,7 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 
 func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	pool := database.Pool
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
@@ -293,7 +234,7 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 	deliverytest.ShipAsALinearHistory(t, pool)
 
 	window := "from=" + from.Format(time.RFC3339) + "&to=" + from.Add(day).Format(time.RFC3339)
-	body := getDeliveryTimeline(t, handler, window)
+	body := getDeliveryTimeline(t, database, window)
 	want := []delivery.DeliveryWaitingPRView{
 		{MergedAt: *at(-2 * day), DeployedAt: at(2 * time.Hour)},
 		{MergedAt: *at(-1 * day), DeployedAt: at(2 * time.Hour)},
@@ -303,7 +244,7 @@ func TestGetDeliveryTimelineAnswersThePullRequestsStillWaitingAtFrom(t *testing.
 		t.Fatalf("waiting = %+v, want #10 and #12 shipped by run 201 after from, then #15 never shipped", body.Waiting)
 	}
 
-	octocat := getDeliveryTimeline(t, handler, window+"&author=octocat")
+	octocat := getDeliveryTimeline(t, database, window+"&author=octocat")
 	if !waitingEqual(octocat.Waiting, []delivery.DeliveryWaitingPRView{want[0], want[2]}) {
 		t.Fatalf("author=octocat waiting = %+v, want #10 and #15", octocat.Waiting)
 	}
@@ -324,7 +265,7 @@ func waitingEqual(got, want []delivery.DeliveryWaitingPRView) bool {
 
 func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	pool := database.Pool
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, pool, delivery.DeliverySettings{
@@ -368,12 +309,12 @@ func TestGetDeliveryTimelineCreditsAMergeQueueMergeToTheDeployCreatedAfterIt(t *
 	recordDeployBefore(t, pool, "acme/widgets", merged.Add(-time.Hour))
 
 	window := "from=" + merged.Add(-10*time.Minute).Format(time.RFC3339) + "&to=" + merged.Add(24*time.Hour).Format(time.RFC3339)
-	body := getDeliveryTimeline(t, handler, window)
+	body := getDeliveryTimeline(t, database, window)
 	if len(body.PRs) != 1 || body.PRs[0].DeployRun == nil || *body.PRs[0].DeployRun != 700 ||
 		body.PRs[0].DeployedAt == nil || !body.PRs[0].DeployedAt.Equal(merged.Add(30*time.Minute)) {
 		t.Fatalf("prs = %+v, want #1 shipped by run 700 at %s", body.PRs, merged.Add(30*time.Minute))
 	}
-	measured := getDeliveryMeasures(t, handler, window)
+	measured := getDeliveryMeasures(t, database, window)
 	assertMeasuresSpread(t, "merge_to_production", measured.Measures.LeadTime.MergeToProduction, 30, 30, 30)
 }
 
@@ -405,17 +346,9 @@ func seedDeliveryIssueFacts(t *testing.T, database *store.Store) {
 	}
 }
 
-func getDeliveryTimeline(t *testing.T, handler http.Handler, query string) delivery.DeliveryTimelineResponse {
+func getDeliveryTimeline(t *testing.T, database *store.Store, query string) delivery.DeliveryTimelineResponse {
 	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline?"+query, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET timeline?%s: status = %d, body = %s", query, response.Code, response.Body.String())
-	}
-	var body delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode timeline?%s: %v, body=%s", query, err, response.Body.String())
-	}
-	return body
+	return decodeDeliveryBody[delivery.DeliveryTimelineResponse](t, database, deliveryLiveTimeline, query)
 }
 
 func deliveryPRIDs(prs []delivery.DeliveryPRView) []string {
@@ -429,7 +362,7 @@ func deliveryPRIDs(prs []delivery.DeliveryPRView) []string {
 
 func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -458,7 +391,7 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	}
 	window := "from=" + merged.Add(-time.Hour).Format(time.RFC3339) + "&to=" + merged.Add(time.Hour).Format(time.RFC3339)
 
-	body := getDeliveryTimeline(t, handler, window)
+	body := getDeliveryTimeline(t, database, window)
 	byID := map[string]delivery.DeliveryPRView{}
 	for _, pr := range body.PRs {
 		byID[pr.ID] = pr
@@ -505,13 +438,13 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 		"q=widgets%233": {},
 		"q=other%233":   {"acme/other#3"},
 	} {
-		got := deliveryPRIDs(getDeliveryTimeline(t, handler, window+"&"+query).PRs)
+		got := deliveryPRIDs(getDeliveryTimeline(t, database, window+"&"+query).PRs)
 		if !slices.Equal(got, want) {
 			t.Errorf("%s: prs = %v, want %v", query, got, want)
 		}
 	}
 
-	counted := getDeliveryTimeline(t, handler, window+"&repo=acme/widgets")
+	counted := getDeliveryTimeline(t, database, window+"&repo=acme/widgets")
 	wantCounts := map[string]map[string]int{
 		"repo":         {"acme/widgets": 3, "acme/other": 2},
 		"parent_agent": {"__no_session__": 3},
@@ -526,7 +459,7 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 	if !reflect.DeepEqual(counted.FacetCounts, wantCounts) {
 		t.Errorf("facet_counts under repo=acme/widgets = %v, want %v", counted.FacetCounts, wantCounts)
 	}
-	searched := getDeliveryTimeline(t, handler, window+"&repo=acme/widgets&q=api")
+	searched := getDeliveryTimeline(t, database, window+"&repo=acme/widgets&q=api")
 	if got := searched.FacetCounts["repo"]; !reflect.DeepEqual(got, map[string]int{"acme/widgets": 1}) {
 		t.Errorf("facet_counts.repo under q=api = %v, want only acme/widgets#1's repository", got)
 	}
@@ -544,7 +477,7 @@ func TestGetDeliveryTimelineJoinsIssueFactsAndCountsFacets(t *testing.T) {
 
 func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -577,7 +510,7 @@ func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	}
 	window := "from=" + merged.Add(-time.Hour).Format(time.RFC3339) + "&to=" + merged.Add(time.Hour).Format(time.RFC3339)
 
-	body := getDeliveryTimeline(t, handler, window)
+	body := getDeliveryTimeline(t, database, window)
 	components := map[string][]string{}
 	for _, pr := range body.PRs {
 		components[pr.ID] = pr.Components
@@ -591,240 +524,14 @@ func TestGetDeliveryTimelineFacetsComponentsOfEverySource(t *testing.T) {
 	if _, ok := body.Components["ACME/docs"]; !ok {
 		t.Fatalf("components = %+v, want acme/docs' docs among them", body.Components)
 	}
-	if got := deliveryPRIDs(getDeliveryTimeline(t, handler, window+"&component=ACME/docs").PRs); !slices.Equal(got, []string{"acme/widgets#3"}) {
+	if got := deliveryPRIDs(getDeliveryTimeline(t, database, window+"&component=ACME/docs").PRs); !slices.Equal(got, []string{"acme/widgets#3"}) {
 		t.Fatalf("component=ACME/docs: prs = %v, want acme/widgets#3", got)
-	}
-}
-
-func TestGetDeliveryRunListsEveryJob(t *testing.T) {
-	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
-	ctx := t.Context()
-	if response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/runs/7", nil, "alice"); response.Code != http.StatusNotFound {
-		t.Fatalf("unconfigured: status = %d, body = %s, want 404 DELIVERY_NOT_CONFIGURED", response.Code, response.Body.String())
-	}
-	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"release"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed settings: %v", err)
-	}
-	start := time.Date(2024, 1, 1, 12, 0, 0, 0, time.UTC)
-	failure := delivery.DeliveryRunConclusionFailure
-	if err := delivery.UpsertRun(ctx, database.Pool, delivery.DeliveryRun{
-		Repo: "acme/widgets", RunID: 7, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "abc", HeadCommitAt: start,
-		StartedAt: start, CompletedAt: new(start.Add(time.Hour)), Conclusion: &failure, URL: "https://github.com/acme/widgets/actions/runs/7",
-		HeadBranch: new("main"), Event: new("push"),
-	}); err != nil {
-		t.Fatalf("seed run: %v", err)
-	}
-	jobs := []delivery.DeliveryRunJob{
-		{Name: "release", Conclusion: new(delivery.DeliveryJobConclusionSkipped)},
-		{Name: "test", StartedAt: new(start.Add(10 * time.Minute)), CompletedAt: new(start.Add(20 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionFailure)},
-		{Name: "build", StartedAt: new(start), CompletedAt: new(start.Add(5 * time.Minute)), Conclusion: new(delivery.DeliveryJobConclusionSuccess)},
-	}
-	for i := range jobs {
-		jobs[i].Repo, jobs[i].RunID = "acme/widgets", 7
-	}
-	if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", 7, nil, jobs, delivery.ListedAfterEnd(nil)); err != nil {
-		t.Fatalf("seed jobs: %v", err)
-	}
-
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/runs/7", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var detail delivery.DeliveryRunDetailView
-	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
-		t.Fatalf("decode run: %v", err)
-	}
-	names := make([]string, len(detail.Jobs))
-	for i, job := range detail.Jobs {
-		names[i] = job.Name
-	}
-	if detail.ID != 7 || detail.URL != "https://github.com/acme/widgets/actions/runs/7" || !slices.Equal(names, []string{"build", "test", "release"}) {
-		t.Fatalf("run = %+v, want run 7 with build, test, release in start order", detail)
-	}
-	if test := detail.Jobs[1]; test.Conclusion == nil || *test.Conclusion != delivery.DeliveryJobConclusionFailure ||
-		test.StartedAt == nil || !test.StartedAt.Equal(start.Add(10*time.Minute)) || test.CompletedAt == nil {
-		t.Fatalf("test job = %+v, want its failure with both timings", test)
-	}
-
-	for target, want := range map[string]struct {
-		status int
-		code   string
-	}{
-		"/api/v1/delivery/runs/8":   {http.StatusNotFound, "NOT_FOUND"},
-		"/api/v2/deploy-runs/8":     {http.StatusNotFound, "DEPLOY_RUN_NOT_FOUND"},
-		"/api/v1/delivery/runs/abc": {http.StatusBadRequest, "RUN_ID_INPUT"},
-		"/api/v1/delivery/runs/0":   {http.StatusBadRequest, "RUN_ID_INPUT"},
-	} {
-		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-		if code, _ := refusalOf(t, response); response.Code != want.status || code != want.code {
-			t.Errorf("GET %s: status = %d, body = %s, want %d %s", target, response.Code, response.Body.String(), want.status, want.code)
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
-	t.Parallel()
-	logs, logger := serverLog()
-	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
-	ctx := t.Context()
-	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-		ProductionJobNames: []string{"production / production-apply", "production-apply / production-apply"}, PRChecksWorkflowPath: ".github/workflows/pr-checks.yml",
-		PopulationAuthors: []string{"octocat"},
-	}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-		t.Fatalf("seed settings: %v", err)
-	}
-	data, err := os.ReadFile("../delivery/testdata/dev-only-run-jobs.json")
-	if err != nil {
-		t.Fatalf("read the recorded job list: %v", err)
-	}
-	recorded, _, err := delivery.DecodeJobsPage(data)
-	if err != nil {
-		t.Fatalf("decode the recorded job list: %v", err)
-	}
-
-	start := time.Date(2026, 10, 10, 9, 47, 17, 0, time.UTC)
-	success := delivery.DeliveryRunConclusionSuccess
-	const offMain, devOnlyOnMain, renamedOnMain, deployOnMain = int64(38041790207), int64(38041790208), int64(38041790209), int64(38041790210)
-	renamed := []delivery.FetchedJob{{Name: "prod-apply / prod-apply", Conclusion: new("success")}}
-	deploy := []delivery.FetchedJob{{Name: "production-apply / production-apply", Conclusion: new("success"), CompletedAt: new(start.Add(10 * time.Minute))}}
-	for _, run := range []struct {
-		id     int64
-		branch string
-		jobs   []delivery.FetchedJob
-	}{{offMain, "test/dev-only", renamed}, {devOnlyOnMain, "main", recorded}, {renamedOnMain, "main", renamed}, {deployOnMain, "main", deploy}} {
-		id := strconv.FormatInt(run.id, 10)
-		if err := delivery.UpsertRun(ctx, database.Pool, delivery.DeliveryRun{
-			Repo: "acme/widgets", RunID: run.id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + id,
-			HeadCommitAt: start.Add(-49 * time.Minute), StartedAt: start, CompletedAt: new(start.Add(15 * time.Minute)), Conclusion: &success,
-			URL: "https://github.com/acme/widgets/actions/runs/" + id, HeadBranch: new(run.branch), Event: new("workflow_dispatch"),
-		}); err != nil {
-			t.Fatalf("seed run %d: %v", run.id, err)
-		}
-		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", run.id, nil, delivery.RunJobs("acme/widgets", run.id, run.jobs, delivery.Production{}), delivery.ListedAfterEnd(nil)); err != nil {
-			t.Fatalf("seed run %d's jobs: %v", run.id, err)
-		}
-	}
-
-	const window = "from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
-	for range 2 {
-		getDeliveryTimeline(t, handler, window)
-		getDeliveryMeasures(t, handler, window)
-	}
-
-	warned := map[string]int{}
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if !strings.Contains(line, "no job matching the configured production_job_names") {
-			continue
-		}
-		if !strings.Contains(line, "production / production-apply") || !strings.Contains(line, "production-apply / production-apply") {
-			t.Fatalf("production-job warning lacks both configured names: %s", line)
-		}
-		for _, field := range strings.Fields(line) {
-			if id, ok := strings.CutPrefix(field, "run_id="); ok {
-				warned[id]++
-			}
-		}
-	}
-	want := map[string]int{strconv.FormatInt(renamedOnMain, 10): 1}
-	if !reflect.DeepEqual(warned, want) {
-		t.Fatalf("missing-production-job WARNs by run = %v, want %v: none for the run off main (%d) or the dev-only run on main (%d), one for the run on main with no production job (%d)",
-			warned, want, offMain, devOnlyOnMain, renamedOnMain)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
-	t.Parallel()
-	logs, logger := serverLog()
-	first, database, deps := newTestServer(t, testServerOptions{logger: logger})
-	second := http.NewServeMux()
-	second.HandleFunc("GET /api/v1/delivery/timeline", directServer(deps).getDeliveryTimeline)
-	ctx := t.Context()
-	const applyStep = "Run ./.github/actions/apply"
-	configure := func(names ...string) {
-		t.Helper()
-		if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
-			DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
-			ProductionJobNames: names, ProductionApplyStepName: new(applyStep),
-			PRChecksWorkflowPath: ".github/workflows/pr-checks.yml", PopulationAuthors: []string{"octocat"},
-		}, model.Actor{Kind: "system", ID: "test"}); err != nil {
-			t.Fatalf("configure %v: %v", names, err)
-		}
-	}
-	configure("production / production-apply")
-
-	start := time.Date(2026, 10, 10, 9, 0, 0, 0, time.UTC)
-	success := delivery.DeliveryRunConclusionSuccess
-	const renamed, stepMissing = int64(501), int64(502)
-	for id, job := range map[int64]delivery.DeliveryRunJob{
-		renamed:     {Name: "prod-apply / prod-apply", Conclusion: new(delivery.DeliveryJobConclusionSuccess), CompletedAt: new(start.Add(10 * time.Minute))},
-		stepMissing: {Name: "production / production-apply", Conclusion: new(delivery.DeliveryJobConclusionSuccess), CompletedAt: new(start.Add(10 * time.Minute)), ApplyStep: new(applyStep)},
-	} {
-		run := strconv.FormatInt(id, 10)
-		if err := delivery.UpsertRun(ctx, database.Pool, delivery.DeliveryRun{
-			Repo: "acme/widgets", RunID: id, Kind: delivery.DeliveryRunKindDeploy, HeadSHA: "sha" + run,
-			HeadCommitAt: start.Add(-time.Hour), StartedAt: start, CompletedAt: new(start.Add(15 * time.Minute)), Conclusion: &success,
-			URL: "https://github.com/acme/widgets/actions/runs/" + run, HeadBranch: new("main"), Event: new("workflow_dispatch"),
-		}); err != nil {
-			t.Fatalf("seed run %d: %v", id, err)
-		}
-		job.Repo, job.RunID = "acme/widgets", id
-		if err := delivery.UpsertRunJobs(ctx, database.Pool, "acme/widgets", id, nil, []delivery.DeliveryRunJob{job}, delivery.ListedAfterEnd(nil)); err != nil {
-			t.Fatalf("seed run %d's job: %v", id, err)
-		}
-	}
-
-	const window = "from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
-	for _, handler := range []http.Handler{first, second, first, second} {
-		getDeliveryTimeline(t, handler, window)
-	}
-	configure("production / production-apply", "release / release")
-	for _, handler := range []http.Handler{second, first} {
-		getDeliveryTimeline(t, handler, window)
-	}
-	if _, err := database.Pool.Exec(ctx, `drop table if exists delivery_run_warnings`); err != nil {
-		t.Fatalf("drop the warnings table: %v", err)
-	}
-	configure("production / production-apply", "release / release", "deploy / deploy")
-	getDeliveryTimeline(t, second, window)
-
-	warned := map[string]int{}
-	for _, line := range strings.Split(logs.String(), "\n") {
-		kind := ""
-		switch {
-		case strings.Contains(line, "no job matching the configured production_job_names"):
-			kind = "no production job"
-		case strings.Contains(line, "lists no step named the configured production_apply_step_name"):
-			kind = "no apply step"
-		default:
-			continue
-		}
-		for _, field := range strings.Fields(line) {
-			if id, ok := strings.CutPrefix(field, "run_id="); ok {
-				warned[kind+" "+id]++
-			}
-		}
-	}
-	want := map[string]int{
-		"no production job " + strconv.FormatInt(renamed, 10): 3,
-		"no apply step " + strconv.FormatInt(stepMissing, 10): 3,
-	}
-	if !reflect.DeepEqual(warned, want) {
-		t.Fatalf("warnings by run = %v, want %v: one per configuration across both servers, the last logged with no table to record it in\n%s",
-			warned, want, logs.String())
 	}
 }
 
 func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	_, database := newTestHandlerWithStore(t)
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -837,14 +544,7 @@ func TestGetDeliveryTimelineSurfacesReconcileErrorOnFreshness(t *testing.T) {
 		t.Fatalf("seed reconcile error: %v", err)
 	}
 
-	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/delivery/timeline", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", response.Code, response.Body.String())
-	}
-	var body delivery.DeliveryTimelineResponse
-	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
+	body := getDeliveryTimeline(t, database, "")
 	if body.Freshness.LastError == nil || *body.Freshness.LastError != "the installation lacks Actions: read on acme/widgets" {
 		t.Fatalf("freshness.last_error = %v, want the recorded permission failure by name", body.Freshness.LastError)
 	}

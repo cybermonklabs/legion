@@ -81,24 +81,25 @@ fetch() {
   SEED_MANIFEST="$seed/package.json" bun -e '
     const deps = (await Bun.file("packages/pi-legion/package.json").json()).dependencies ?? {};
     const superpowers = deps.superpowers, compound = deps["compound-engineering"];
-    if (!String(superpowers).startsWith("github:obra/superpowers#")
-      || !String(compound).startsWith("github:EveryInc/compound-engineering-plugin#")) {
-      console.error("::error file=packages/pi-legion/package.json::superpowers and compound-engineering are not the github: dependencies this proof seeds");
+    if (!/^https:\/\/codeload\.github\.com\/obra\/superpowers\/legacy\.tar\.gz\/[0-9a-f]{40}$/.test(superpowers)
+      || !/^https:\/\/codeload\.github\.com\/EveryInc\/compound-engineering-plugin\/legacy\.tar\.gz\/[0-9a-f]{40}$/.test(compound)) {
+      console.error("::error file=packages/pi-legion/package.json::superpowers and compound-engineering must name the pinned codeload archives this proof seeds");
       process.exit(1);
     }
     await Bun.write(process.env.SEED_MANIFEST, JSON.stringify({
       name: "role-skill-cache", private: true,
       dependencies: { superpowers, "compound-engineering": compound },
     }));'
+  printf 'Offline SDK fetch: starting seed at %ss\n' "$SECONDS" >&2
   BUN_INSTALL_CACHE_DIR="$work/seed-cache" bun install --cwd "$seed" --ignore-scripts
   seeded=0
-  for dir in "$work/seed-cache"/@GH@*@@@1; do
+  for dir in "$work/seed-cache"/@T@sha512-*@@@1; do
     [ -d "$dir" ] || continue
     cp -R "$dir" "$cache/"
     seeded=$((seeded + 1))
   done
   if [ "$seeded" != 2 ]; then
-    echo "::error::the seed left $seeded GitHub package directories (@GH@*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
+    echo "::error::the seed left $seeded SHA-512 tarball directories (@T@sha512-*@@@1) in its cache, not the 2 it installs, so this script does not know where Bun keeps them"
     ls -la "$work/seed-cache" >&2
     exit 1
   fi
@@ -111,7 +112,9 @@ fetch() {
   fi
   grep -F 'ci-fault-proxy: pass CONNECT registry.npmjs.org:443' "$log"
   : > "$log"
+  printf 'Offline SDK fetch: starting frozen install at %ss\n' "$SECONDS" >&2
   http_proxy="$proxy" https_proxy="$proxy" bun install --frozen-lockfile --ignore-scripts || status=$?
+  printf 'Offline SDK fetch: finished frozen install at %ss\n' "$SECONDS" >&2
   stop_proxy
   tally "$log"
   if [ "$status" != 0 ] && [ "$refused" = 0 ]; then
@@ -120,8 +123,11 @@ fetch() {
   fi
   { printf '# proof-sdk-offline fetch: the cold frozen install exited %s\n' "$status"; cat "$log"; } > "$out"
   if [ "$status" = 0 ] && [ "$refused" = 0 ]; then
+    printf 'Offline SDK fetch: starting symlink pruning at %ss\n' "$SECONDS" >&2
     find "$cache" -type l -delete
+    printf 'Offline SDK fetch: starting empty-directory pruning at %ss\n' "$SECONDS" >&2
     find "$cache" -mindepth 1 -type d -empty -delete
+    printf 'Offline SDK fetch: finished pruning at %ss\n' "$SECONDS" >&2
   else
     find "$cache" -mindepth 1 -delete
   fi
@@ -133,7 +139,8 @@ check() {
   work="$TEST_TMPDIR/proof-sdk-offline"
   fetched="$work/fetched"
   mkdir -p "$fetched"
-  tar -xf "$archive" -C "$fetched"
+  # zstd skips an archive named by a symbolic link, which a runfile is.
+  zstd -dc < "$archive" | tar -xf - -C "$fetched"
   fetch_log=$fetched/proxy.log
   echo "The cold install of the fetch, behind the proxy with the network:"
   tally "$fetch_log"

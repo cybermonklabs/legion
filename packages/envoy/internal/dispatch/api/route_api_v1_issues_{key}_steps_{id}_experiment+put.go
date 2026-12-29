@@ -9,16 +9,17 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/{key}/steps/{id}/experiment",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerLegionDaemon, Record: "a step record"},
 	Sight:   sightPath,
 	Description: "Write the experiment and the variant of a run's issue {actor, experiment, variant, task?, step?, kind?, role?, type?, agent?, session?, model?, set_model?, answers?, profile?, generation?, started_at?, ended_at?, result?, returned_to?, report?, repo?, pull_request?}: experiment is the experiment a draw put the issue in and variant the variant it drew there, each a name of 1 to 32 characters of a-z, 0-9 and -. The Legion daemon writes it under the id of the run, after the run's own write, with the fields PUT /api/v1/issues/{key}/steps/{id} takes but end_commit, which make the record where the run's start and end have not landed yet; each field the record does not hold yet is set and every field it holds is left, but returned_to, which only the write that sets the result sets, so the experiment and the variant are written once. " +
 		"Only a daemon may write, as session legion-daemon:<PROJECT> using a broker token that proves that session and holds legion-status, even if the request changes nothing. If PROJECT is not the issue's project, the token must also name PROJECT. Dispatch refuses an unauthorized writer with 403 STEP_WRITER. " +
 		"Only a credential proving the same daemon session can add or change repo or pull_request on a run made by a proven daemon session (403 STEP_WRITER otherwise). " +
-		stepEventText + " Answers 200 with the record as it stands after the write and its attempt. A body naming neither, one naming one alone, and a name outside its form are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND.",
-	Handler:    (*server).putIssueStepExperiment,
-	Successor:  successorIs(http.MethodPut, "/issues/{key}/steps/{id}/experiment"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
+		stepEventText + " Answers 200 with the record as it stands after the write and its attempt. A body naming neither, one naming one alone, and a name outside its form are 400 STEP_INPUT naming the field; an id whose record is a run of another issue is 409 STEP_OTHER_ISSUE, and an issue Dispatch does not know 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
+	Handler:     (*server).putIssueStepExperiment,
+	GoingExempt: goingWriteLegionRecord,
+	Successor:   successorIs(http.MethodPut, "/issues/{key}/steps/{id}/experiment"),
+	WriteClass:  scopeProject,
+	ID:          &idRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 	Shape: routeShape{
 		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepExperimentInput{},
 	},

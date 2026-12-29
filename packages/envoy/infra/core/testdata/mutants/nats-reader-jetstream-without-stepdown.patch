@@ -1,0 +1,13 @@
+# nats-reader-jetstream-without-stepdown: READER_JETSTREAM imports no step-down.
+# package: ./infra/core/
+# must fail: TestEachReaderAccountReadsItsStoreAccountOnly/jetstream
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -295,7 +295,6 @@
+ 		for _, account := range storeAccounts {
+ 			reads := natsgrant.JSRead().Publish
+ 			if account == JetStreamAccount {
+-				reads = append(reads, natsgrant.StepDown().Publish...)
+ 			}
+ 			for _, read := range reads {
+ 				b.service(account, ReaderAccount(account), read, readResponse)

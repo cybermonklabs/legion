@@ -1,6 +1,6 @@
 # lib/dispatch-results-rig.ts
 
-Helpers for the `check-states-publish.ts`, `verification-results.ts` and `results-many-heads.ts` drivers.
+Helpers for the `check-states-publish.ts`, `verification-results.ts`, `results-many-heads.ts` and `answers-cursor.ts` drivers.
 
 ```ts
 import {
@@ -12,6 +12,7 @@ import {
   type Json,
   note,
   psql,
+  psqlTarget,
   publishPullRequestEnvelope,
   publishRoleHolders,
   runDispatchCommand,
@@ -53,6 +54,10 @@ Importing the module starts nothing. `verification-results.ts` called without ar
 - `psql(databaseUrl, statement)`
 
   one statement through psql, rows bare and columns separated by `|`; psql's failure throws with its own words, which never carry the URL
+
+- `psqlTarget(databaseUrl)`
+
+  the URL without its password, for psql's arguments, and the environment that holds the password as `PGPASSWORD`, for a psql session that a driver keeps open itself
 
 - `runDispatchCommand(command, argv, {url, token, session, stdin?, cwd?, killAfterMs?})`
 

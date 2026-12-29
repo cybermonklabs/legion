@@ -31,8 +31,10 @@ BROWSER_REAL_GROUPS = [
     {
         "seconds": 35,
         "specs": [
+            "e2e/agent-activity.e2e.ts",
             "e2e/agent-codex-kinds.e2e.ts",
             "e2e/done.e2e.ts",
+            "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
         ],
     },
@@ -104,7 +106,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/agent-native-question.e2e.ts",
-            "e2e/delivery-live.e2e.ts",
             "e2e/live.e2e.ts",
             "e2e/tester-dashboard-handoff-probe.e2e.ts",
         ],
@@ -187,7 +188,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/claim-refilling.e2e.ts",
             "e2e/collaborators.e2e.ts",
             "e2e/decision-records.e2e.ts",
-            "e2e/delivery-groups.e2e.ts",
             "e2e/going-handoff.e2e.ts",
             "e2e/held-sends.e2e.ts",
             "e2e/pinned-review-events.e2e.ts",
@@ -308,7 +308,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/ask-card-define-ends.e2e.ts",
-            "e2e/delivery.e2e.ts",
             "e2e/keyboard.e2e.ts",
             "e2e/table-paste-undo.e2e.ts",
         ],
@@ -516,9 +515,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 50,
         "specs": [
             "e2e/followers.e2e.ts",
+            "e2e/removal-request.e2e.ts",
             "e2e/tester-details-history-chord-probe.e2e.ts",
             "e2e/tester-details-subscribers-probe.e2e.ts",
             "e2e/tester-held-compose-reveal-probe.e2e.ts",
@@ -701,11 +701,9 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 54,
+        "seconds": 8,
         "specs": [
-            "e2e/push-device.e2e.ts",
             "e2e/push-replay.e2e.ts",
-            "e2e/scroll-box-names.e2e.ts",
         ],
     },
     {
@@ -828,6 +826,11 @@ BROWSER_SPLIT_SPECS = {
             2019,
             2020,
         ],
+    },
+    "e2e/comment-focus.e2e.ts": {
+        "seconds": 35,
+        "size": "small",
+        "shards": [2208],
     },
     "e2e/csp.e2e.ts": {
         "seconds": 51,
@@ -957,6 +960,14 @@ BROWSER_SPLIT_SPECS = {
             2094,
         ],
     },
+    "e2e/issue-reference-count.e2e.ts": {
+        "seconds": 10,
+        "size": "small",
+        "workers": 2,
+        "shards": [
+            2195,
+        ],
+    },
     "e2e/issues-table.e2e.ts": {
         "seconds": 94,
         "shards": [
@@ -977,6 +988,24 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2100,
             2101,
+        ],
+    },
+    "e2e/links.e2e.ts": {
+        "seconds": 178,
+        "size": "small",
+        "shards": [
+            2196,
+            2197,
+            2198,
+            2199,
+            2200,
+            2201,
+            2202,
+            2203,
+            2204,
+            2205,
+            2206,
+            2207,
         ],
     },
     "e2e/markdown-table-width.e2e.ts": {
@@ -1002,6 +1031,27 @@ BROWSER_SPLIT_SPECS = {
             2137,
             2138,
             2139,
+        ],
+    },
+    "e2e/push-device.e2e.ts": {
+        "seconds": 45,
+        "size": "small",
+        "shards": [
+            2188,
+            2189,
+            2190,
+        ],
+    },
+    "e2e/scroll-box-names.e2e.ts": {
+        "seconds": 110,
+        "size": "small",
+        "shards": [
+            2186,
+            2187,
+            2191,
+            2192,
+            2193,
+            2194,
         ],
     },
     "e2e/table-controls-interactions.e2e.ts": {

@@ -7,6 +7,8 @@ import type {
   RepositoryArrival,
 } from "./fake-github-oauth";
 import { harnessPorts } from "./harness-ports";
+import { sql } from "./psql";
+import { sqlLiteral } from "./seed";
 
 interface FakeGithubRepo {
   readonly contents: string;
@@ -76,6 +78,26 @@ export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Pro
     "the fake GitHub is unavailable with PLAYWRIGHT_BASE_URL"
   );
   await putFakeGithubRepos(repos);
+  await recordRepositoryIds(Object.keys(repos));
+}
+
+export async function recordRepositoryIds(names: readonly string[]): Promise<void> {
+  if (process.env.PLAYWRIGHT_BASE_URL || names.length === 0) return;
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
+  const statements = Object.entries((await fakeGithubRequests()).repositories)
+    .filter(([name, { app_readable }]) => app_readable && wanted.has(name.toLowerCase()))
+    .map(
+      ([
+        name,
+        { database_id },
+      ]) => `INSERT INTO project_repository_ids (project, repo, repository_id)
+        SELECT n.project, lower(${sqlLiteral(name)}), ${Number(database_id)}
+        FROM (SELECT key FROM projects WHERE lower(default_repo) = lower(${sqlLiteral(name)})
+          UNION SELECT project_key FROM issues WHERE lower(repo) = lower(${sqlLiteral(name)})) n(project)
+        ON CONFLICT (project, repo) DO UPDATE SET repository_id = excluded.repository_id
+        WHERE project_repository_ids.repository_id IS NULL`
+    );
+  if (statements.length > 0) await sql(...statements);
 }
 
 export async function fakeGithubCheckRunReads(): Promise<Record<string, Record<string, number>>> {
@@ -102,18 +124,6 @@ export async function fakeGithubSnippetReads(): Promise<Record<string, Record<st
     snippets: Record<string, Record<string, number>>;
   };
   return answer.snippets;
-}
-
-export async function seedDeliveryReconcileGithub(): Promise<void> {
-  if (process.env.PLAYWRIGHT_BASE_URL) return;
-  await putFakeGithubRepos({
-    "acme/widgets": {
-      actions: "read",
-      contents: "read",
-      installation_id: 690,
-      pull_requests: "read",
-    },
-  });
 }
 
 export async function resetFakeGithub(): Promise<void> {
@@ -235,7 +245,10 @@ export interface FakeGithubRequests {
   readonly previews: readonly FakeGithubPreviewRead[];
   readonly bootstrap: Readonly<Record<string, number>>;
   readonly repositories: Readonly<
-    Record<string, { readonly database_id: number; readonly node_id: string }>
+    Record<
+      string,
+      { readonly app_readable: boolean; readonly database_id: number; readonly node_id: string }
+    >
   >;
   readonly snippets: Readonly<Record<string, Readonly<Record<string, number>>>>;
 }

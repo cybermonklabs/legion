@@ -3,7 +3,8 @@ import { createHmac } from "node:crypto";
 import { EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { settled } from "@legion/test-fixtures/wait";
-import { connect, StringCodec } from "nats";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import {
   type EnvoyStack,
   envoyStackEnabled,
@@ -22,9 +23,6 @@ const TOPIC = "notifications.x.y";
 const SESSION = "ses_newer_subject_reader";
 const SENDER = "ses_newer_subject_sender";
 const PLUGIN = { name: "@legion/envoy-client", version: "newer-subject-row" };
-const DELIVERY_BOUND_MS = 20_000;
-
-const codec = StringCodec();
 
 const stackDirectory = useEnvoyStackDirectory();
 
@@ -51,7 +49,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
     if (stack === undefined) throw new Error("the Envoy stack did not start");
     const nats = await connect({ servers: [stack.natsUrl], name: SESSION });
     try {
-      const jsm = await nats.jetstreamManager();
+      const jsm = await jetstreamManager(nats);
       const { config } = await jsm.streams.info(STREAM);
       expect(config.subjects).not.toContain(NEWER_SUBJECT);
       await jsm.streams.update(STREAM, { subjects: [...(config.subjects ?? []), NEWER_SUBJECT] });
@@ -82,10 +80,12 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             }
             frame.done();
           },
-          gap: (notice) => failures.push(notice.message),
+          gap: (notice) => {
+            failures.push(notice.message);
+          },
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
-        publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+        publish: (reply, body) => nats.publish(reply, body),
         persist: () => true,
       });
       const relay = nats.subscribe(delivery.subject);
@@ -113,6 +113,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           });
         },
@@ -126,15 +127,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
         topic: TOPIC,
         message: "published under the newer build's subject",
       });
-      const timer = setTimeout(
-        () => arrived.reject(new Error(`no frame on ${TOPIC} within ${DELIVERY_BOUND_MS} ms`)),
-        DELIVERY_BOUND_MS
-      );
-      try {
-        await arrived.promise;
-      } finally {
-        clearTimeout(timer);
-      }
+      await settled(`frame on ${TOPIC}`, arrived.promise);
       expect(delivered).toEqual(["published under the newer build's subject"]);
       expect(sent).toEqual([[own, TOPIC]]);
       expect(answer.topics).toContain(TOPIC);
@@ -182,10 +175,12 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             frame.done();
             if (delivered.length === 3) arrived.resolve();
           },
-          gap: (notice) => failures.push(notice.message),
+          gap: (notice) => {
+            failures.push(notice.message);
+          },
           log: (message, error) => failures.push(`${message}: ${String(error)}`),
         },
-        publish: (reply, body) => nats.publish(reply, codec.encode(body)),
+        publish: (reply, body) => nats.publish(reply, body),
         persist: () => true,
       });
       const relay = nats.subscribe(delivery.subject);
@@ -210,6 +205,7 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
             driving: false,
             selfSubscribed: true,
             plugin: PLUGIN,
+            transcriptSources: { kind: "none" },
             delivery: request,
           }),
         answered: (result) => delivery.answered(result.delivery),

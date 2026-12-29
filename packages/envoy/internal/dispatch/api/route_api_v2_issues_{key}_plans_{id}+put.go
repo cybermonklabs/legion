@@ -9,9 +9,19 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}", Caller: callerRule{Kind: callerIssuePlan, Record: "a plan"}, Versions: onlyV2,
 		Sight: sightPath,
-		Description: "Write the plan one run of the issue ran from. The Legion daemon writes it under the " +
+		Description: "Select a task plan under the original issue. Each runnable task has one role. " +
+			"Needs can name local tasks, selected tasks in other issues, or whole issues. " +
+			"A task's child_issue binds the existing child named in the plan document. " +
+			"The taking daemon relays the current plan_attempt and the holder's proven architect_session. " +
+			"To remove a task that holds unmerged work, transfer its original slot with transfers: [{task, binding}], " +
+			"or cancel it with cancellations: [{task, reason}] and an archive for its exact repository and revision. " +
+			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
+			"To select new text for an imported positional plan, send the selected previous_version, " +
+			"the same artifact_id, a higher version and an empty tasks list. Task structure stays fixed. " +
+			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
+			"For an imported positional plan, write the plan one run of the issue ran from. The Legion daemon writes it under the " +
 			"ID it derives for the run's plan, when the run's work starts and again at each later version of " +
 			"the owner's plan that Legion takes. source is owner, with the document artifact_id and the version " +
 			"of it Legion took, or default, the default steps of an issue whose owner gave no plan or whose " +
@@ -25,8 +35,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"distinguishes different occurrences of the same task slug. A newer version replaces the plan. A write of the same " +
 			"version can fill missing attesters and block identities without overwriting held values. The default plan counts as " +
 			"version 0. The first write sets the generation. An unchanged body " +
-			"answers the plan and writes nothing. The write makes the plan whatever id it names, so no plan is " +
-			"missing to it. An authorized Legion daemon must use a broker token with legion-status that proves " +
+			"answers the plan and writes nothing. The write records the plan under the given id. " +
+			"Task-form plans give each task a role instead of steps. They may give task placement and attests, a plan_group, " +
+			"and archives for removed work. Only the proven daemon of the issue's project can select this form. " +
+			"A positional plan cannot replace the selected task workflow (400 PLAN_INPUT). " +
+			"If dependencies changed during selection, read them again (409 RUN_REPORT_CONFLICT). " +
+			"For a positional record, an authorized Legion daemon must use a broker token with legion-status that proves " +
 			"its session. A daemon from another project must use a token that also names its own project. " +
 			"Dispatch refuses unauthorized writers and credentials without the required session proof with " +
 			"403 STEP_WRITER, even when the plan is unchanged. The project setting proven_sessions does not " +
@@ -35,15 +49,19 @@ var _ = declareRow(func(s *server) routeRow {
 			"and version null for a default plan. A value outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
 			"step whose role a step record refuses naming the step and its role, and an id whose plan is another " +
-			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
 		Handler:  s.putIssuePlanV2,
 		Resource: "plans", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: planRecordInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: model.PlanRecord{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		KeyedFor: func(r *http.Request) (keyedRoute, bool) {
+			return keyedRoute{unkeyed: true}, v2Body[planRecordInput](r).PreviousVersion != nil
+		},
 		IDs: &idRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, issueMissingRefusal, stepWriterRefusal, daemonRecordProofRefusal,
+			runReportForbiddenRefusal, runReportConflictRefusal,
 			{Condition: apicode.PlanInputInvalid, Code: apicode.PlanInput},
 			{Condition: apicode.PlanOfAnotherIssue, Code: apicode.PlanOtherIssue},
 		},

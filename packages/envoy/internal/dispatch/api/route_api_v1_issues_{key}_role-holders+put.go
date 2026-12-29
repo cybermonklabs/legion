@@ -8,14 +8,14 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodPut,
 	Pattern: "/api/v1/issues/{key}/role-holders",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerRoleHolderDaemon},
 	Sight:   sightPath,
 	Description: fmt.Sprintf("Publish the session that holds each role of the issue. An authorized Legion daemon must use a broker token with legion-status that proves its session. "+
 		"A daemon from another project must use a token that also names its own project. An unauthorized actor is 403 ROLE_HOLDER_FORBIDDEN. "+
 		"A credential that does not prove the authorized daemon session is 403 ROLE_HOLDER_NOT_PROVEN, even on replay and regardless of proven_sessions. "+
 		"The body is the whole set; [] clears all holders. Roles are architect, planner, implementer, tester, reviewer, merger, or roles defined by the issue plan. "+
 		"A role matches ^[a-z][a-z0-9-]{0,31}$ and cannot be controller. A session cannot exceed %d bytes. An invalid role or session, duplicate role or session, or missing holders returns 400 INVALID_ROLE_HOLDER. "+
-		"An unknown issue returns 404 ISSUE_NOT_FOUND. A closed issue accepts the write. The replacement holds the issue's owner lock, so concurrent writes never mix their sets. "+
+		"An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer. A closed issue accepts the write. The replacement holds the issue's owner lock, so concurrent writes never mix their sets. "+
 		"An unchanged pair keeps its recorded_at. A change appends issue.role_holders_changed with {key, holders, previous_holders}; an unchanged set appends no event. "+
 		"Returns 200 {issue, holders}, each holder {role, session, recorded_at}, in workflow order for Legion's roles and name order for other roles."+
 		"\n\n"+
@@ -36,17 +36,13 @@ var _ = declareRoute(routeDecl{
 		"backoff.\n\n"+
 		"The daemon queues publication at boot, when a claim becomes ready, and when a claim write changes "+
 		"the session holding a role. This includes registration, replacement or removal of a session, "+
-		"retirement, failure and suspension other than idle release. A claim whose idle pod was released or "+
-		"whose project was paused keeps its session, phase, task and role. The wake and launch that resume it "+
-		"do not change the set. A claim resuming the same session after another kind of suspension appears "+
-		"again as soon as its first queued or launching write commits. This can precede registration. The "+
-		"claim update and the queued publication commit in one transaction.\n\n"+
+		"retirement and failure. The claim update and the queued publication commit in one transaction.\n\n"+
 		"If a claim end fails with a retryable store error, the daemon retries the claim write at the next "+
 		"decision. Publication can follow only once that write commits. Until then the store still holds the "+
 		"live claim.\n\n"+
 		"An ended claim's session remains a holder until the next publication succeeds. If the process did "+
 		"not stop, it can still use its Dispatch bearer in that interval.\n\n"+
-		"If the store permanently refuses an end, it does not take effect. This includes suspension, stop, "+
+		"If the store permanently refuses an end, it does not take effect. This includes stop, "+
 		"failure and retirement of the round's ask on stop. The daemon reloads the claim from the store and "+
 		"rebuilds its in-memory state from that row. The session stays listed while that claim remains live. "+
 		"The daemon logs supervise: a claim write the store refused at Error and waits one probe interval "+
@@ -59,9 +55,10 @@ var _ = declareRoute(routeDecl{
 		"keep causing these refusals until it leaves the set.",
 		maxRoleHolderSessionBytes,
 	),
-	Handler:    (*server).putIssueRoleHolders,
-	Successor:  successorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
-	WriteClass: scopeProject,
+	Handler:     (*server).putIssueRoleHolders,
+	GoingExempt: goingWriteLegionRecord,
+	Successor:   successorIs(http.MethodPut, "/issues/{key}/role-holder-set"),
+	WriteClass:  scopeProject,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: issueRoleHolders{}, Request: issueRoleHoldersInput{},
 	},

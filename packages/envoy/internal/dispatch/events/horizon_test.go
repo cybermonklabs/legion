@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -986,12 +987,21 @@ func TestHorizonResetDiscardsAnObservationInFlight(t *testing.T) {
 		_, err := horizon.Safe(ctx)
 		done <- err
 	}()
-	<-gated.observed
+	testwait.Until(t, "the observation to read the log and commit, or Safe to answer early", func() (bool, bool) {
+		select {
+		case <-gated.observed:
+			return true, true
+		case err := <-done:
+			t.Fatalf("Safe answered before its observation reached the reset gate: %v", err)
+		default:
+		}
+		return false, false
+	})
 	resetEventLog(ctx, t, database)
 	head := commitHorizonEvent(ctx, t, database)
 	horizon.Reset()
 	close(gated.release)
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "Safe across the reset to answer after the gate opens", done); err != nil {
 		t.Fatalf("Safe across the reset: %v", err)
 	}
 	if safe, err := horizon.Await(ctx); err != nil || safe != head {
@@ -2043,6 +2053,256 @@ func TestHorizonStallWarningNamesTheOpenEventWriter(t *testing.T) {
 	t.Log(strings.TrimSpace(warning))
 }
 
+type stallRig struct {
+	database *store.Store
+	horizon  *Horizon
+	logged   *storetest.LockedLog
+}
+
+func newStallRig(ctx context.Context, t *testing.T) stallRig {
+	t.Helper()
+	rig := stallRig{database: storetest.Open(t), logged: &storetest.LockedLog{}}
+	commitHorizonEvent(ctx, t, rig.database)
+	rig.horizon = NewHorizon(rig.database.Pool)
+	rig.horizon.stallAfter, rig.horizon.warnEvery = 0, 0
+	rig.horizon.logger = slog.New(slog.NewJSONHandler(rig.logged, nil))
+	return rig
+}
+
+func (r stallRig) wantWarning(ctx context.Context, t *testing.T, want map[string]any) {
+	t.Helper()
+	var newest string
+	var lacks []string
+	for range 20 {
+		seen := strings.Count(r.logged.String(), StallWarning)
+		testwait.Until(t, "one more stall warning", func() (int, bool) {
+			if _, err := r.horizon.Safe(ctx); err != nil {
+				t.Fatalf("Safe: %v", err)
+			}
+			got := strings.Count(r.logged.String(), StallWarning)
+			return got, got > seen
+		})
+		lines := strings.Split(strings.TrimSpace(r.logged.Lines(StallWarning)), "\n")
+		newest = lines[len(lines)-1]
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(newest), &decoded); err != nil {
+			t.Fatalf("decode the stall warning %s: %v", newest, err)
+		}
+		lacks = nil
+		for field, value := range want {
+			if got := warningField(decoded, field); got != warned(value) {
+				lacks = append(lacks, fmt.Sprintf("%s=%v, want %v", field, got, warned(value)))
+			}
+		}
+		if len(lacks) == 0 {
+			t.Log(newest)
+			return
+		}
+	}
+	slices.Sort(lacks)
+	t.Fatalf("20 stall warnings lack what holds the log back; the newest says\n%s\nin %s", strings.Join(lacks, "\n"), newest)
+}
+
+func warningField(decoded map[string]any, field string) any {
+	var value any = decoded
+	for name := range strings.SplitSeq(field, ".") {
+		group, isGroup := value.(map[string]any)
+		if !isGroup {
+			return nil
+		}
+		value = group[name]
+	}
+	if text, isText := value.(string); isText {
+		if at, err := time.Parse(time.RFC3339Nano, text); err == nil {
+			return warned(at)
+		}
+	}
+	return value
+}
+
+func warned(value any) any {
+	switch value := value.(type) {
+	case time.Time:
+		return value.UTC().Format(time.RFC3339Nano)
+	case uint32:
+		return float64(value)
+	}
+	return value
+}
+
+func (r stallRig) activity(ctx context.Context, t *testing.T, pid uint32) (began, queried, changed time.Time) {
+	t.Helper()
+	if err := r.database.Pool.QueryRow(ctx, `select xact_start, query_start, state_change from pg_stat_activity where pid = $1`, pid).
+		Scan(&began, &queried, &changed); err != nil {
+		t.Fatalf("read what backend %d does: %v", pid, err)
+	}
+	return began, queried, changed
+}
+
+func (r stallRig) unboundedWriter(ctx context.Context, t *testing.T) pgx.Tx {
+	t.Helper()
+	writer, _ := openEventWriter(ctx, t, r.database)
+	if _, err := writer.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+		t.Fatalf("lift the writer's statement timeout: %v", err)
+	}
+	insertHorizonEvent(ctx, t, writer)
+	return writer
+}
+
+func (r stallRig) busyWriter(ctx context.Context, t *testing.T, statement, does string) uint32 {
+	t.Helper()
+	writer := r.unboundedWriter(ctx, t)
+	pid := writer.Conn().PgConn().PID()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := writer.Exec(context.Background(), statement)
+		ended <- err
+	}()
+	t.Cleanup(func() {
+		if _, err := r.database.Pool.Exec(context.Background(), `select pg_cancel_backend($1)`, pid); err != nil {
+			t.Errorf("cancel the writer's statement: %v", err)
+		}
+		testwait.Receive(t, "the writer's statement to end", ended)
+	})
+	testwait.Until(t, "the writer to be busy with "+statement, func() (string, bool) {
+		var doing string
+		var busy bool
+		if err := r.database.Pool.QueryRow(ctx, `
+			select concat_ws(' ', state, wait_event, query), query = $2 and state = 'active' and coalesce(wait_event, '') = $3
+			from pg_stat_activity where pid = $1`, pid, statement, does).Scan(&doing, &busy); err != nil {
+			t.Fatalf("read what the writer does: %v", err)
+		}
+		return doing, busy
+	})
+	return pid
+}
+
+func TestHorizonStallWarningNamesTheLockAndTheBackendThatBlocksTheHolder(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newStallRig(ctx, t)
+	rig.horizon.Named("block_index")
+	if _, err := rig.database.Pool.Exec(ctx, `create table contended (id int)`); err != nil {
+		t.Fatalf("create the table two transactions lock: %v", err)
+	}
+	holder := rig.unboundedWriter(ctx, t)
+	blocker, err := rig.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that blocks: %v", err)
+	}
+	t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
+	if _, err := blocker.Exec(ctx, `lock table contended in access exclusive mode`); err != nil {
+		t.Fatalf("take the lock that blocks: %v", err)
+	}
+	holderPID, blockerPID := holder.Conn().PgConn().PID(), blocker.Conn().PgConn().PID()
+	answered := make(chan error, 1)
+	go func() {
+		_, err := holder.Exec(context.Background(), `lock table contended in access share mode`)
+		answered <- err
+	}()
+	early := false
+	defer func() {
+		_ = blocker.Rollback(context.Background())
+		if !early {
+			testwait.Receive(t, "the holder to take the lock", answered)
+		}
+	}()
+	if err, early = storetest.WaitForQueuedBehind(t, blocker, holderPID, answered); early {
+		t.Fatalf("the holder did not wait for the lock: %v", err)
+	}
+	const statement = `select 'the last statement of the backend that blocks'`
+	if _, err := blocker.Exec(ctx, statement); err != nil {
+		t.Fatalf("give the backend that blocks a statement: %v", err)
+	}
+	began, queried, changed := rig.activity(ctx, t, holderPID)
+	blockerBegan, _, _ := rig.activity(ctx, t, blockerPID)
+	rig.wantWarning(ctx, t, map[string]any{
+		"horizon": "block_index", "pid": holderPID, "xact_start": began, "query_start": queried, "state_change": changed,
+		"wait_event_type": "Lock", "wait_event": "relation", "waits_for": nil,
+		"blocked_by.1.pid": blockerPID, "blocked_by.1.state": "idle in transaction", "blocked_by.1.xact_start": blockerBegan,
+		"blocked_by.1.query": statement, "blocked_by.2": nil,
+	})
+}
+
+func TestHorizonStallWarningSaysThatNoBackendBlocksTheHolder(t *testing.T) {
+	t.Parallel()
+	t.Run("asleep", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		rig := newStallRig(ctx, t)
+		pid := rig.busyWriter(ctx, t, `select pg_sleep(3600)`, "PgSleep")
+		_, queried, changed := rig.activity(ctx, t, pid)
+		rig.wantWarning(ctx, t, map[string]any{
+			"horizon": "events", "pid": pid, "query_start": queried, "state_change": changed,
+			"wait_event_type": "Timeout", "wait_event": "PgSleep", "waits_for": nil, "blocked_by": "no backend",
+		})
+	})
+	t.Run("waiting for its client", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		rig := newStallRig(ctx, t)
+		holder, _ := openEventWriter(ctx, t, rig.database)
+		insertHorizonEvent(ctx, t, holder)
+		rig.wantWarning(ctx, t, map[string]any{
+			"pid": holder.Conn().PgConn().PID(), "state": "idle in transaction",
+			"wait_event_type": "Client", "wait_event": "ClientRead", "waits_for": nil, "blocked_by": "no backend",
+		})
+	})
+	t.Run("prepared", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		rig := newStallRig(ctx, t)
+		writer, xid := openEventWriter(ctx, t, rig.database)
+		if _, err := writer.Exec(ctx, `lock table events in row exclusive mode`); err != nil {
+			t.Fatalf("take the lock of an event writer: %v", err)
+		}
+		gid := fmt.Sprintf("horizon-stall-%d", xid)
+		if _, err := writer.Exec(ctx, "prepare transaction '"+gid+"'"); err != nil {
+			t.Fatalf("prepare the event writer: %v", err)
+		}
+		t.Cleanup(func() { _, _ = rig.database.Pool.Exec(context.Background(), "rollback prepared '"+gid+"'") })
+		rig.wantWarning(ctx, t, map[string]any{
+			"holder": "prepared", "pid": uint32(0), "waits_for": "commit prepared or rollback prepared",
+			"wait_event_type": nil, "query_start": nil, "blocked_by": nil,
+		})
+	})
+}
+
+func TestHorizonStallWarningSaysThatARunningHolderWaitsForNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	rig := newStallRig(ctx, t)
+	pid := rig.busyWriter(ctx, t, `do $$ begin loop end loop; end $$`, "")
+	_, queried, _ := rig.activity(ctx, t, pid)
+	rig.wantWarning(ctx, t, map[string]any{
+		"holder": "backend", "pid": pid, "state": "active", "query_start": queried,
+		"waits_for": "nothing", "wait_event_type": nil, "wait_event": nil, "blocked_by": nil,
+	})
+}
+
+func TestHorizonStallWarningNamesTheWriterThatBeganFirst(t *testing.T) {
+	t.Parallel()
+	for _, dated := range []bool{true, false} {
+		t.Run(fmt.Sprintf("older has a transaction id=%t", dated), func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			rig := newStallRig(ctx, t)
+			write := func(dated bool) uint32 {
+				if !dated {
+					return lockEventsWithNoTransactionID(ctx, t, rig.database, "row exclusive").Conn().PgConn().PID()
+				}
+				writer, _ := openEventWriter(ctx, t, rig.database)
+				insertHorizonEvent(ctx, t, writer)
+				return writer.Conn().PgConn().PID()
+			}
+			older := write(dated)
+			write(!dated)
+			began, _, _ := rig.activity(ctx, t, older)
+			rig.wantWarning(ctx, t, map[string]any{"pid": older, "xact_start": began})
+		})
+	}
+}
+
 func waitForStallWarnings(t *testing.T, logged *storetest.LockedLog, want int) int {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("%d stall warnings in the log", want), func() (int, bool) {
@@ -2991,10 +3251,8 @@ func TestAPreparedTransactionThatWritesNoEventHoldsNoHorizon(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := insertHorizonEvent(ctx, t, writer)
-	var kind, state, application, name, query string
-	var pid int32
-	var started *time.Time
-	if err := database.Pool.QueryRow(ctx, StallHolderSQL).Scan(&kind, &pid, &started, &state, &application, &name, &query); err != nil {
+	var kind, application string
+	if err := database.Pool.QueryRow(ctx, `select kind, application_name from (`+StallHolderSQL+`) holder`).Scan(&kind, &application); err != nil {
 		t.Fatal(err)
 	}
 	if kind != "backend" || application != "actual-event-writer" {

@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { psql, psqlTarget } from "./lib/dispatch-results-rig";
 
 export interface DispatchRun {
   readonly code: number;
@@ -99,19 +100,7 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
     and l.classid = ${leaseNamespace}::oid and l.objid = hashtext('${settlerLease}')::oid
     and a.application_name = '${leaseHolderName}'`;
 
-  async function sql(statement: string): Promise<string> {
-    const child = Bun.spawn(
-      ["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-tA", "-c", statement],
-      { stderr: "pipe", stdout: "pipe" }
-    );
-    const [code, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    if (code !== 0) throw new Error(`psql exited ${code}: ${stderr.trim()}`);
-    return stdout.trim();
-  }
+  const sql = (statement: string) => psql(url, statement);
 
   async function storedState(check: string, head: string): Promise<Stored | undefined> {
     const rows = await sql(`select json_build_object('repo', s.repo, 'state', s.state,
@@ -149,8 +138,9 @@ export function runDatabase(options: RunDatabaseOptions): RunDatabase {
   }
 
   async function holdSettlerLease(): Promise<HeldLease> {
-    const child = Bun.spawn(["psql", url, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
-      env: { ...process.env, PGAPPNAME: leaseHolderName },
+    const target = psqlTarget(url);
+    const child = Bun.spawn(["psql", target.url, "-X", "-q", "-v", "ON_ERROR_STOP=1"], {
+      env: { ...target.env, PGAPPNAME: leaseHolderName },
       stderr: "pipe",
       stdin: "pipe",
       stdout: "pipe",

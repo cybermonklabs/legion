@@ -56,7 +56,7 @@ func TestAMoveBackOfAnEntryRaisedSinceMovesNothing(t *testing.T) {
 					root := stepRoot(t, pool, phase.Admitted)
 					seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", string(roleCase.role))
 					if roleCase.stepType != "" {
-						if _, err := pool.Exec(t.Context(), "update plan_steps set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, roleCase.stepType); err != nil {
+						if _, err := pool.Exec(t.Context(), "update retained_roles set type = $2 where issue = $1 and task = 'a' and position = 2", root.Key, roleCase.stepType); err != nil {
 							t.Fatalf("store the type of %s: %v", roleCase.role, err)
 						}
 					}

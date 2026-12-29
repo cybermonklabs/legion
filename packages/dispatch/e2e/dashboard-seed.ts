@@ -96,6 +96,7 @@ export type SeededClaimState = LegionClaimState | typeof UNLISTED;
 export interface SeededRole {
   readonly role: string;
   readonly state: SeededClaimState;
+  readonly inTurn?: boolean;
 }
 
 export interface LegionStateSeed {
@@ -106,9 +107,10 @@ export interface LegionStateSeed {
 
 export const EVERY_CLAIM_STATE: readonly SeededRole[] = [
   ...LEGION_CLAIM_STATES.map((state) => ({
-    role: `role-${state.replaceAll("_", "-")}`,
+    role: `role-${state.replaceAll(/[_ ]/g, "-")}`,
     state,
   })),
+  { role: "role-running-in-turn", state: "running", inTurn: true },
   { role: "role-unlisted", state: UNLISTED },
 ];
 
@@ -119,6 +121,9 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
   }
   await writeLegionState(key, {
     claims: Object.fromEntries(legion.roles.map(({ role, state }) => [role, state])),
+    inTurn: Object.fromEntries(
+      legion.roles.flatMap(({ role, inTurn }) => (inTurn === undefined ? [] : [[role, inTurn]]))
+    ),
     configured: legion.configured,
     phase: legion.phase,
   });

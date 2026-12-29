@@ -132,6 +132,50 @@ func TestChangedShardTemplateDoesNotAllocatePerShard(t *testing.T) {
 	}
 }
 
+func TestChangedGoGeneratorFileUnderAChdirFlagSelectsItsModel(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":                     "module example.com/root\ngo 1.23\n",
+		"tools/models/README.md":     "",
+		"models/fixture/README.md":   "",
+		"models/fixture/fixture.qnt": "module fixture {\n  invariant mutex = true\n  val bothEntered = false\n}\n",
+		"generators/gen_0.go":        "package main\n",
+		"generators/gen_1.go":        "package main\n",
+		"generators/gen_2.go":        "package main\n",
+		manifest.Path: `{"schema":1,"models":[{"id":"fixture","kind":"quint","dir":"models/fixture","code":[],
+"protocol":"This fixture generates its shards.","owner":"DEMO-1","quint":{"main":"fixture.qnt","module":"fixture","tests":[]},
+"properties":[{"name":"mutex","kind":"hold"},{"name":"bothEntered","kind":"witness"}],"faults":[],
+"inputs":[{"family":"generated","path":"shards/shard_{shard}.qnt","shards":3,"depth":"deep","use":"tlc-main","timeout":"1m",
+"generate":["go","-C","generators","run","gen_{shard}.go"]}],
+"depths":{"ci":{"limit":"1m","simulate":{"seed":"0","samples":1,"steps":1},"exhaustive":{"workers":1,"heap":"1G"}},
+"deep":{"simulate":{"samples":1,"steps":1,"timeout":"1m"},"exhaustive":{"workers":1,"heap":"1G"}}}}]}`,
+	}
+	for name, text := range files {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog, err := manifest.Load(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	models := []Model{{Model: catalog.Models()[0]}}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"generators/gen_1.go", 1},
+		{"generators/other.go", 0},
+	} {
+		if got := Changed(t.Context(), root, models, []string{tc.path}, nil, io.Discard); len(got) != tc.want {
+			t.Errorf("change to %s selected %d model(s), want %d", tc.path, len(got), tc.want)
+		}
+	}
+}
+
 func TestUnrelatedChangesDoNotSelectKnownGoDependencies(t *testing.T) {
 	list := fixturePackages
 	if got := Changed(t.Context(), moduleRoot(t), []Model{{Model: catalog()[0]}}, []string{"unknown.go"}, list, io.Discard); len(got) != 0 {
@@ -341,7 +385,7 @@ func TestDefaultStagesForEachModelKind(t *testing.T) {
 		id     string
 		stages []string
 	}{
-		{"fixture", []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}},
+		{"fixture", []string{"typecheck", "test", "inductive", "simulate", "exhaustive", "go-tests"}},
 		{"airlock", []string{"build", "axioms", "go-tests", "fuzz"}},
 	} {
 		if got[i].ID != want.id || !slices.Equal(got[i].Stages, want.stages) {

@@ -13,10 +13,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -57,7 +57,8 @@ type stepRecordInput struct {
 
 type stepWriteInput struct {
 	stepRecordInput
-	EndCommit *string `json:"end_commit"`
+	EndCommit    *string `json:"end_commit"`
+	StartOrdinal *int64  `json:"start_ordinal" minimum:"1"`
 }
 
 type stepAnswerInput struct {
@@ -116,7 +117,7 @@ func (s *server) putIssueStep(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input stepWriteInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -124,10 +125,11 @@ func (s *server) putIssueStepFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	write := input.write()
+	write.StartOrdinal = input.StartOrdinal
 	if assignee {
 		write.EndCommit = input.EndCommit
 	}
-	s.writeIssueStep(w, r, write, actor, key, assignee, unmade, unchanged)
+	s.writeIssueStep(w, r, write, actor, r.PathValue("key"), assignee, unmade, unchanged)
 }
 
 func (s *server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
@@ -140,10 +142,11 @@ func (s *server) putIssueStepRating(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, input stepRatingInput, unmade apicode.Code, unchanged func(workflowstore.StepRead) bool) {
-	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
+	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
+	key := r.PathValue("key")
 	if input.Rating == nil {
 		writeError(w, r, apicode.StepInput, fmt.Sprintf(
 			"rating is required: the rating route writes a retro's rating, %d to %d, with its rating_reason", contracts.PlanRatingLeast, contracts.PlanRatingMost))
@@ -152,7 +155,7 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
+		write.Rating.Reason = lineending.ToLF(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, false, unmade, unchanged)
 }
@@ -172,10 +175,6 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, provenStepWriterText(key))
-		return
-	}
 	if !requireDaemonStepProof(w, r, actor) {
 		return
 	}
@@ -196,11 +195,12 @@ func (s *server) putIssueStepExperimentFrom(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	key := r.PathValue("key")
+	if !s.requireIssueV2(w, r, key) {
 		return
 	}
 	input := v2Body[stepCommitsInput](r)
-	actor, key, assignee, ok := s.requireStepWriter(w, r, input.Actor)
+	actor, assignee, ok := s.stepWriter(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -286,16 +286,15 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	record := steps[index].Record()
-	s.commitRecordWrite(w, r, tx, actor, set, model.StepRecordedEventType, func(changed []string) any {
+	s.commitRecordWrite(w, r, tx, nil, actor, set, model.StepRecordedEventType, func(changed []string) any {
 		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
 	}, record)
 }
 
-func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any) {
+func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, issue *string, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any, appended ...model.Event) {
 	changed := workflowstore.RecordFields(set)
-	var appended []model.Event
 	if len(changed) > 0 {
-		event, err := s.appendEvent(r.Context(), tx, model.Event{Type: eventType, Actor: actor, Payload: payloadOf(changed)})
+		event, err := s.appendEvent(r.Context(), tx, model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: payloadOf(changed)})
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -322,48 +321,10 @@ func requireDaemonRecordProof(w http.ResponseWriter, r *http.Request, actor mode
 	return false
 }
 
-func (s *server) requireIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
-	actor, ok := s.requireActor(w, r, supplied)
-	if !ok {
-		return model.Actor{}, "", false
-	}
-	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, "only "+issueDaemonText(record, key))
-		return model.Actor{}, "", false
-	}
-	return actor, key, true
-}
-
-func (s *server) requireProvenIssueDaemon(w http.ResponseWriter, r *http.Request, supplied *model.Actor, record string) (model.Actor, string, bool) {
-	actor, ok := s.requireActor(w, r, supplied)
-	if !ok {
-		return model.Actor{}, "", false
-	}
-	key := r.PathValue("key")
-	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
-			"to write %s of %s, use a broker token with the %s scope that proves %s, or proves legion-daemon:<P> and names project P.",
-			record, key, model.ScopeLegionStatus, legionDaemonSessionOf(key)))
-		return model.Actor{}, "", false
-	}
-	if !requireDaemonRecordProof(w, r, actor, record) {
-		return model.Actor{}, "", false
-	}
-	return actor, key, true
-}
-
 func issueDaemonText(record, key string) string {
 	return fmt.Sprintf(
 		"a Legion daemon writes %s of %s: the session %s, on a credential that acts for no person or on the daemon's own broker token, which holds %s and proves that session, or the session legion-daemon:<P> of another project's daemon whose broker token holds %s, names P and proves that session",
 		record, key, legionDaemonSessionOf(key), model.ScopeLegionStatus, model.ScopeLegionStatus)
-}
-
-func provenStepWriterText(key string) string {
-	return fmt.Sprintf(
-		"to write a daemon step record of %s, the credential must prove the daemon session and hold the %s scope. "+
-			"Use a credential that proves %s, or a broker token that proves legion-daemon:<P> and names project P.",
-		key, model.ScopeLegionStatus, legionDaemonSessionOf(key))
 }
 
 const stepAssigneeText = "A credential that acts for a person, a sign-in, a personal agent token or a broker token " +
@@ -380,29 +341,18 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
 	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
 
-func (s *server) requireStepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, key string, assignee, ok bool) {
-	key = r.PathValue("key")
+func (s *server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
 	if s.callerHoldsScope(r, model.ScopePerson) {
 		person, ok := s.actingPerson(w, r)
 		if ok {
-			person, ok = actSessionFromBody(w, r, person, supplied)
+			person, ok = s.actSessionFromBody(w, r, person, supplied)
 		}
-		return person, key, true, ok
+		return person, true, ok
 	}
 	actor, ok = s.requireActor(w, r, supplied)
-	if !ok {
-		return model.Actor{}, "", false, false
-	}
-	if !s.isIssueDaemon(r, actor, key) {
-		writeError(w, r, apicode.StepWriter, fmt.Sprintf(
-			"%s The issue's assignee can write only an acceptance run, with a credential that holds the %s scope.",
-			provenStepWriterText(key), model.ScopePerson))
-		return model.Actor{}, "", false, false
-	}
-	return actor, key, false, true
+	return actor, false, ok
 }
 
-// refuseAllButTheAssignee refuses a person's acceptance (requireStepWriter) of the issue key unless
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, `select assignee from issues where key = $1`, key).Scan(&assignee); err != nil {
@@ -421,52 +371,105 @@ func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor m
 }
 
 func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string) (string, bool) {
-	if err := store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return "", false
+	err := refuseMissingIssue(r.Context(), tx, key)
+	if err == nil {
+		err = store.LockOwnersShared(r.Context(), tx, store.IssueOwner(key))
 	}
 	var project string
-	if err := tx.QueryRow(r.Context(), `
+	if err == nil {
+		err = tx.QueryRow(r.Context(), `
 		select project_key from issues where key = $1
-	`, key).Scan(&project); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", key))
-			return "", false
-		}
-		s.writeHandlerError(w, r, err)
+	`, key).Scan(&project)
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return "", false
 	}
 	return project, true
 }
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	key := r.PathValue("key")
-	steps, err := workflowstore.IssueSteps(r.Context(), s.deps.Store.Pool, key)
+	read, err := s.readIssueSteps(r.Context(), key)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
+	q := s.deps.Store.Pool
+	steps, err := workflowstore.IssueSteps(ctx, q, key)
+	if err != nil {
+		return model.IssueSteps{}, err
 	}
 	if len(steps) == 0 {
 		var held bool
-		if err := s.deps.Store.Pool.QueryRow(r.Context(),
-			`select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if err := q.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
+			return model.IssueSteps{}, err
 		}
 		if !held {
-			s.writeHandlerError(w, r, pgx.ErrNoRows)
-			return
+			return model.IssueSteps{}, pgx.ErrNoRows
 		}
 	}
-	plans, err := workflowstore.IssuesPlans(r.Context(), s.deps.Store.Pool, []string{key})
+	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return model.IssueSteps{}, err
 	}
-	WriteJSON(w, http.StatusOK, issueStepTasks(key, plans[key].Versions, steps))
+	native, err := workflowstore.IssueNativeSteps(ctx, q, key, plans[key].Versions, referenceSeen(ctx))
+	if err != nil {
+		return model.IssueSteps{}, err
+	}
+	read := issueStepTasks(key, plans[key].Versions, steps)
+	tasks, recorded := make(map[string]int), make(map[string]bool)
+	for index, task := range read.Tasks {
+		tasks[task.Task] = index
+		for _, step := range task.Steps {
+			recorded[step.ID] = true
+		}
+	}
+	for _, step := range native {
+		if recorded[step.ID] {
+			continue
+		}
+		index, known := tasks[step.Task]
+		if !known {
+			index = len(read.Tasks)
+			tasks[step.Task] = index
+			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+		}
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
+	}
+	return read, nil
+}
+
+func issuesStepTasks(ctx context.Context, q store.Queryer, keys []string) (map[string]model.IssueSteps, error) {
+	steps, err := workflowstore.IssuesStepReads(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	plans, err := workflowstore.IssuesPlans(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[string]model.IssueSteps, len(keys))
+	for _, key := range keys {
+		read[key] = issueStepTasks(key, plans[key].Versions, steps[key])
+	}
+	return read, nil
+}
+
+func stepRecordsOf(tasks []model.StepTask) []model.StepRecord {
+	runs := 0
+	for _, task := range tasks {
+		runs += len(task.Steps)
+	}
+	records := make([]model.StepRecord, 0, runs)
+	for _, task := range tasks {
+		records = append(records, task.Steps...)
+	}
+	return records
 }
 
 func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workflowstore.StepRead) model.IssueSteps {

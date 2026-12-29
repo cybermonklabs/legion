@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -48,6 +50,8 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type Config struct {
@@ -110,8 +114,9 @@ type Config struct {
 	DispatchSignIn bool
 	// BROKER_EDGE_LISTEN_ADDR: the host:port the broker's edge binds, a fourth port of the same
 	// process, bound and drained with the API's. Its port is a decimal number, and it is refused
-	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR or
-	// BROKER_AIRLOCK_LISTEN_ADDR, each read as the bind reads it, so 013382 is 13382. The edge is
+	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR,
+	// BROKER_AIRLOCK_LISTEN_ADDR or BROKER_AIRLOCK_TLS_LISTEN_ADDR, each read as the bind reads it,
+	// so 013382 is 13382. The edge is
 	// what a caller outside the deployment's private network reaches through a public load
 	// balancer, and it serves three routes and no other: POST /v1/oauth/device_authorization,
 	// POST /v1/oauth/token and GET /healthz; any other method on the two login paths is 405. On
@@ -274,6 +279,16 @@ type Config struct {
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
 	// deployment with neither, or with no profiles file, binds no proxy port.
 	AirlockListenAddr string
+	// BROKER_AIRLOCK_TLS_LISTEN_ADDR, BROKER_AIRLOCK_TLS_CERT_FILE, BROKER_AIRLOCK_TLS_KEY_FILE: a
+	// second airlock port that takes proxy requests inside TLS, with the PEM certificate and key it
+	// presents. An Agent Substrate actor's egress gateway passes our services only as TLS with a
+	// matching server name, so an actor reaches the airlock only here. This port carries only hosts
+	// a grant binds: the actor's egress policy stays its only allowlist. All three are set
+	// together, and only where BROKER_PROFILES_FILE gives the airlock a proxy port; unset, no
+	// second port is bound.
+	AirlockTLSListenAddr string
+	AirlockTLSCertFile   string
+	AirlockTLSKeyFile    string
 	// BROKER_AIRLOCK_PROXY_URL: the URL a command reaches the airlock's proxy port at, which
 	// every release of a name behind the airlock carries, so the command points its HTTPS_PROXY
 	// at it. Required when BROKER_PROFILES_FILE declares a kind or holds a dpop block. With
@@ -635,6 +650,11 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
+	// for Google access-token profiles. Each profile must have a target in
+	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
+	// target's token. Unlisted profiles mint with the broker's default Google credentials.
+	GoogleMintSources map[string]string
 	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
@@ -822,6 +842,9 @@ type Config struct {
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
 	PaneRegistrars []identity.Account
+	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
+	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
+	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -893,7 +916,8 @@ type Config struct {
 	// and each renewal whether it accepts the pod's token now and whom the pod's label names, and
 	// admits the person only while the group of the pod's namespace lists them in a read two hours
 	// old or newer, at every decision. The pod's session is named for its UID, pod/<UID>, and its
-	// grants are bound to that UID. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
+	// grants are bound to that UID, except where BROKER_PERSON_POD_ATTESTED_AFTER proves the
+	// session the pod runs. Needs BROKER_PERSON_POD_ISSUER, BROKER_PERSON_POD_API,
 	// BROKER_PERSON_POD_ACCOUNT, BROKER_PERSON_DOMAIN and BROKER_DIRECTORY_ACCOUNT, and refuses the
 	// namespace trial. It refuses too a BROKER_API_ACCOUNTS, BROKER_EXCHANGE_ACCOUNTS,
 	// BROKER_EXCHANGE_READ_ACCOUNTS, BROKER_EXCHANGE_JOB_ACCOUNTS, BROKER_NATS_SERVICES,
@@ -908,7 +932,10 @@ type Config struct {
 	// and watch-only admission of the Sandbox's recorded session are in force: the broker then
 	// reads the Pod's controller Sandbox (BROKER_PERSON_POD_ACCOUNT needs get on
 	// sandboxes.agents.x-k8s.io there) and attests its UID for a trade under the session the watch
-	// recorded on it (podperson.Persons.PersonOfPodForExchange). Unset, the broker attests nothing.
+	// recorded on it (podperson.Persons.PersonOfPodForExchange). The Pod's enrollment takes that
+	// session as its own name, and its grants follow its person, as the person's own session's
+	// grants do, so the session's live grants come with it from the person's dev box or an earlier
+	// pod of the session. Unset, the broker attests nothing.
 	PersonPodAttestedAfter map[string]time.Time
 	// BROKER_PERSON_POD_ISSUER: the name, in BROKER_K8S_OIDC_ISSUER, of the issuer of the cluster
 	// a person's pods run on: an account of a namespace BROKER_PERSON_ROSTER_GROUPS names is a
@@ -980,26 +1007,34 @@ type Config struct {
 	// pair once no live pod runs as the old account. Unset, no account is paired.
 	SessionAccountPairs [][2]string
 	// BROKER_SESSION_HANDOVERS: declared handovers of retained session names, a JSON list of
-	// objects with exactly the string fields session, from, to and registrar. For example:
+	// objects with the string fields session, from, to and, for a pod's account, registrar. For
+	// example:
 	// [{"session":"example-session","from":"person:ada@example.com","to":"account:system:serviceaccount:example-ns:example-worker","registrar":"system:serviceaccount:example-ns:example-daemon"}].
 	// The token exchange lets the pod of to take session from from only after its existing
 	// registration and key checks prove registrar's live registration of that pod under that
 	// name, and only when the holder read under the name's row lock is exactly from. A later
-	// pod of the same account claims the name as its own. This is the reviewed configuration's
-	// declaration, never the holder's consent: whoever may change and deploy it may declare a
-	// handover from another principal.
+	// pod of the same account claims the name as its own. An entry whose to is a person,
+	// person:<login> with the login lowercased, names no registrar:
+	// [{"session":"example-session","from":"google:example-box@example-project.iam.gserviceaccount.com","to":"person:ada@example.com"}].
+	// Any claim by exactly that person, an enrollment or a token trade, takes the name, again only
+	// when the locked holder is exactly from: it is how a person takes back a name a machine's own
+	// identity, a pod's account or another holder kept, which no rule lets a person take. This is
+	// the reviewed configuration's declaration, never the holder's consent: whoever may change and
+	// deploy it may declare a handover from another principal.
 	//
 	// A handover changes that session name's claim alone. It moves no grant, request, login or
-	// withheld secret, and an enrollment never takes a name by it. Removing an entry after a
-	// swap gives nothing back. It never takes a fixed or reserved name, including a name only a
-	// Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant answer;
-	// when the locked holder is not from, the broker logs that holder at WARN for the operator
-	// alone. A committed handover logs the replaced holder, session and new principal at INFO.
+	// withheld secret, and an enrollment takes a name by an entry to a person alone. Removing an
+	// entry after a swap gives nothing back. It never takes a fixed or reserved name, including a
+	// name only a Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant or
+	// SESSION_HELD answer; when the locked holder is not from, the broker logs that holder at WARN
+	// for the operator alone. A committed handover logs the replaced holder, session and new
+	// principal at INFO.
 	//
-	// The broker refuses a value that is not a JSON list, an element that is not an object,
-	// an unknown or missing field, a non-string or blank value, a to that is not a dedicated
-	// pod account's principal, a registrar that is not a dedicated ServiceAccount subject, an
-	// invalid, fixed or reserved session name, and two entries naming one session. It also
+	// The broker refuses a value that is not a JSON list, an element that is not an object, an
+	// unknown or missing field, a non-string or blank value, a to that is neither a dedicated pod
+	// account's principal nor a person with a lowercased login, a registrar that is not a dedicated
+	// ServiceAccount subject, a registrar beside a person, an entry from a person to that person,
+	// an invalid, fixed or reserved session name, and two entries naming one session. It also
 	// refuses an entry whose to, or whose from when it is a pod principal, BROKER_POD_OPERATORS
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
@@ -1019,7 +1054,8 @@ type Config struct {
 	// or blank, no project is private.
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
-	// pending request expires undecided. Unset, the broker sends nothing. Needs
+	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
@@ -1028,12 +1064,28 @@ type Config struct {
 	// admits every caller's platform token, so no bearer is shared. Required with
 	// BROKER_ENVOY_URL, and read only then.
 	EnvoyAccountTokenFile string
+	// BROKER_ENVOY_WAKE_LANE: brokerwake, the one value it takes, has the broker publish each such
+	// notice itself, on notifications.envoy.brokerwake.<session>, in place of a send through
+	// BROKER_ENVOY_URL. Set it only where the hub's notification stream stores that lane and the
+	// hub lets the broker's account publish there: the broker cannot look at the stream, and a
+	// notice that no stream stores is sent again until it is 72 hours old and then given up. Unset,
+	// each notice goes through BROKER_ENVOY_URL. A notice keeps the way it was first sent, so a
+	// change of this setting moves later notices alone. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	EnvoyWakeOnLane bool
+	// BROKER_ENVOY_WAKE_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount token for
+	// the hub's audience (BROKER_NATS_K8S_AUDIENCE), read afresh at each login, with which it
+	// connects to BROKER_NATS_URLS as the user service to publish on the lane that
+	// BROKER_ENVOY_WAKE_LANE names. Leave it set for 72 hours after that setting is cleared, so the
+	// notices first published on the lane are sent again there. Needs BROKER_NATS_URLS.
+	EnvoyWakeTokenFile string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
-	// auth service the broker
-	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
+	// BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL, BROKER_NATS_LEGION_PROJECTS,
+	// BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS,
+	// BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
+	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
 	// the hub's servers, comma separated, each refused at start, by its place in the list and
@@ -1044,12 +1096,29 @@ type Config struct {
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
-	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
+	// value.
+	// BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS are required while the auth
+	// service runs and read only then: distinct project keys and listener machine ids, whose
+	// protected consumers every issued grant denies unless its owner keeps the call.
+	// Project keys are separated by whitespace or commas.
+	// Machine ids use that form for service ids, or `json=` followed by a JSON array of strings for
+	// static ids with interior spaces or characters a service entry cannot carry.
+	// Only json= selects JSON; a bare [ remains a legacy id.
+	// Every listener, webhook-listener, dispatch and edge-listener entry's machine id must occur
+	// in the machine-id list, and every proof-frontier entry's project in the project list.
+	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
+	// refused. An invalid entry is refused by its list and position, and a seed split across
+	// entries by its list, never with its text.
+	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
+	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
+	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
+	// _INBOX_envoy._broker_wake.> (natsgrant.BrokerWake). Its entry takes no machine id and requires *.
+	// Each broker account needs its own broker-wake/-/* entry. Without one, no broker wake user
+	// is admitted;
 	// jsread is the JetStream reader, whose grant reads every stream's and consumer's names and
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under; proof-frontier reads only
@@ -1085,6 +1154,14 @@ type Config struct {
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
+	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
+	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
+	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
+	// user of its kind's name;
+	// session-move, the tool that moves a session's mail to its other path, which calls
+	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
+	// and requires *, and has no grant, so the hub refuses its connection;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
@@ -1094,7 +1171,9 @@ type Config struct {
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
 	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
-	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// entry is read once at load (ParseNATSServices), which first refuses an entry that holds an
+	// nkey seed by its position, and a seed split across entries, never with its text. An edge
+	// listener's entry,
 	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
 	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
 	// answers that account about, whether or not the broker runs the auth service:
@@ -1127,15 +1206,15 @@ type Config struct {
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
-	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
-	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
+	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the hub's request,
+	// whichever comes first (natsgrant.CalloutUserLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
 	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
 	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
-	// connections, each of which stays open until its user expires, at most 900 seconds after its
-	// decision began and no later than that JWT's expiry, unless the hub's servers restart
+	// connections, each of which stays open until its user expires, at most 900 seconds after the
+	// hub's request and no later than that JWT's expiry, unless the hub's servers restart
 	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
@@ -1162,8 +1241,38 @@ type Config struct {
 	// infra/README.md gives the rotation's steps, the read of what a key signed, and the hand repair
 	// (its step 4). BROKER_NATS_HOLD_POOL_SIZE is the connections of the hold read's own Postgres
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
-	// request waits on.
+	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
+	// paths.
+	//
+	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
+	// (internal/cipher/logindb): the writer hold, the sessions' mail paths and the key of the
+	// connections' labels. It signs in as BROKER_DATABASE_URL does, and its tables stand in the one
+	// schema that its search_path names, or in public. Unset, they stand in the broker's own database.
+	// The broker starts also while this database is away. Until the broker has read it once, the hub
+	// admits the operator alone. The rows of one database do not follow to the other when the setting
+	// changes.
+	//
+	// The last four are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
+	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
+	// legacy, the default; legacy,native, with which the stack offers native; or restore, while the
+	// paths are set again after a restore of the login's database: no session is admitted, no token
+	// names a path, and the operator may set each session's path whatever is stored.
+	// BROKER_NATS_NATIVE_SESSIONS is session ids parted by spaces, at most 256, that the offer holds for
+	// alone; empty, it holds for every session. BROKER_NATS_NEW_SESSION_PATH, legacy by default or
+	// native, is the path of a new session whose program can run it. BROKER_NATS_NATIVE_INSTALL is one
+	// line with the versions of the programs that can run native, which the listener tells the owner of
+	// an older one. The broker refuses to start where native is offered and it has no grant for a
+	// session on native or no install line, where new sessions get native and it is not offered to
+	// every session, and where session ids are named and native is not offered; with restore, only
+	// a value that is wrong on its own is refused.
 	NATS NATSCallout
+	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
+	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
+	// provider's account rules; malformed, duplicate and non-Google entries and the
+	// BROKER_ACTOR_PILOT account refuse startup.
+	// Needs BROKER_GOOGLE_OIDC_AUDIENCE; a verified email token for that audience reads only a
+	// verified hold row, never records, cutovers, writes, another broker API or a NATS service.
+	NATSHoldReaders []identity.Account
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
@@ -1184,6 +1293,15 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
+	// BROKER_TEST_GIVE_UP: an RFC 3339 absolute instant, or none for no added deadline.
+	// Test-issuer, API and judge IO use this give-up instead of their product bounds; earlier
+	// caller, judge-run, Dispatch-phase and assignee parents remain authoritative.
+	// Unset preserves product bounds. Token, proof, grant and hold lifetimes keep their own clocks.
+	// For tests alone: every ordinary build and non-development store refuses it, as does a
+	// cluster unless the existing test-only cluster link permits it.
+	// A diagnostic's declared/default registered backend admits only that process, without
+	// opening a store. Unset imposes no store requirement and preserves ordinary in-pod use.
+	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -1368,13 +1486,17 @@ var ignoredVars = []struct{ name, reason string }{
 type NATSCallout struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
+	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
 	HoldSigningKeys                        []ed25519.PublicKey
-	HoldPoolSize                           int
+	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
+	SessionPaths                           NATSSessionPaths
+	LoginDatabaseURL                       string
+	LoginDatabaseIAM                       bool
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -1642,7 +1764,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal([]byte(value), &entries); err != nil || value[0] != '[' {
-		return nil, fmt.Errorf("%s must be a JSON list of objects with exactly the string fields session, from, to and registrar", setting)
+		return nil, fmt.Errorf("%s must be a JSON list of objects with the string fields session, from, to and, for a pod's account, registrar", setting)
 	}
 	handovers := make([]oauthstore.SessionHandover, 0, len(entries))
 	seen := make(map[string]int, len(entries))
@@ -1655,7 +1777,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		where := fmt.Sprintf("%s entry %d (%s)", setting, i+1, text)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			return nil, fmt.Errorf("%s must be an object with exactly the string fields session, from, to and registrar", where)
+			return nil, fmt.Errorf("%s must be an object with the string fields session, from, to and, for a pod's account, registrar", where)
 		}
 		for _, field := range slices.Sorted(maps.Keys(fields)) {
 			switch field {
@@ -1666,13 +1788,17 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		}
 		var handover oauthstore.SessionHandover
 		for _, field := range []struct {
-			name string
-			dest *string
+			name     string
+			dest     *string
+			optional bool
 		}{
-			{"session", &handover.Session}, {"from", &handover.From},
-			{"to", &handover.To}, {"registrar", &handover.Registrar},
+			{"session", &handover.Session, false}, {"from", &handover.From, false},
+			{"to", &handover.To, false}, {"registrar", &handover.Registrar, true},
 		} {
 			raw, present := fields[field.name]
+			if !present && field.optional {
+				continue
+			}
 			if !present {
 				return nil, fmt.Errorf("%s is missing the field %q", where, field.name)
 			}
@@ -1685,11 +1811,26 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 			}
 			*field.dest = *value
 		}
-		if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
-			return nil, err
-		}
-		if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
-			return nil, err
+		if person, toPerson := strings.CutPrefix(handover.To, "person:"); toPerson {
+			if canonical := record.CanonicalLogin(person); person != canonical || !strings.Contains(person, "@") {
+				return nil, fmt.Errorf("%s field \"to\" must name a person as person:<login>, with the login lowercased and trimmed (%q)", where, "person:"+canonical)
+			}
+			if handover.Registrar != "" {
+				return nil, fmt.Errorf("%s hands the session name to a person and names a registrar; a handover to a person names none, since the person's own claim takes the name", where)
+			}
+			if handover.From == handover.To {
+				return nil, fmt.Errorf("%s hands the session name from a principal to itself", where)
+			}
+		} else {
+			if handover.Registrar == "" {
+				return nil, fmt.Errorf("%s is missing the field %q, which a handover to a pod's account names", where, "registrar")
+			}
+			if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
+				return nil, err
+			}
+			if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
+				return nil, err
+			}
 		}
 		if !exchange.ValidSession(handover.Session) {
 			return nil, fmt.Errorf("%s: %s", where, exchange.SessionRule)
@@ -2583,7 +2724,7 @@ func MintedEntryRules(rules proxyrules.Rules) error {
 			return fmt.Errorf("the profile %s of %s is of kind %s and must have a non-empty allow list, the one list that holds every request of its grant, and it has none", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP)
 		}
 		for _, allow := range block.Allow {
-			if allow.PathPrefix == "" || allow.PathPrefix == "/" {
+			if allow.PathPrefix == "/" || allow.PathPrefix == "" && allow.PathExact == "" {
 				return fmt.Errorf("the profile %s of %s is of kind %s and allows %s on the path prefix %q, which is every path of its host: each allow entry names the routes its grant needs", entry.Name, profilesFileSetting, policy.ProxyBlockKindDPoP, allow.Method, allow.PathPrefix)
 			}
 		}
@@ -2679,11 +2820,35 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 	return d, nil
 }
 
+const testGiveUpInClusterOn = "on"
+
+var testGiveUpInCluster = ""
+
+// LoadTestGiveUp reads the test deadline without loading server or store configuration.
+func LoadTestGiveUp(getenv func(string) string) (clock.Deadline, error) {
+	raw := getenv("BROKER_TEST_GIVE_UP")
+	if raw == "" {
+		return clock.Deadline{}, nil
+	}
+	return parseTestGiveUp(raw, getenv("KUBERNETES_SERVICE_HOST"))
+}
+
+func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) {
+	if kubernetesServiceHost != "" && testGiveUpInCluster != testGiveUpInClusterOn {
+		return clock.Deadline{}, errors.New("BROKER_TEST_GIVE_UP is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+	}
+	giveUp, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return clock.Deadline{}, fmt.Errorf("BROKER_TEST_GIVE_UP: %w", err)
+	}
+	return giveUp, nil
+}
+
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
 const rdsHostSuffix = ".rds.amazonaws.com"
 
-func databaseIAM(databaseURL string) (bool, error) {
+func databaseIAM(setting, databaseURL string) (bool, error) {
 	parsed, err := url.Parse(databaseURL)
 	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
 		return false, nil
@@ -2710,7 +2875,7 @@ func databaseIAM(databaseURL string) (bool, error) {
 		return false, nil
 	}
 	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("BROKER_DATABASE_URL signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", host, why)
+		return false, fmt.Errorf("%s signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", setting, host, why)
 	}
 	conn, err := pgconn.ParseConfig(databaseURL)
 	if err != nil {
@@ -2766,9 +2931,9 @@ func httpURLSetting(name, value string) error {
 	return nil
 }
 
-func databasePlaceholderNamed(databaseURL string) error {
+func databasePlaceholderNamed(setting, databaseURL string) error {
 	if strings.Contains(databaseURL, databasePasswordPlaceholder) {
-		return fmt.Errorf("BROKER_DATABASE_URL names the removed %s placeholder; %s", databasePasswordPlaceholder, noDatabasePassword)
+		return fmt.Errorf("%s names the removed %s placeholder; %s", setting, databasePasswordPlaceholder, noDatabasePassword)
 	}
 	return nil
 }
@@ -2782,14 +2947,14 @@ func requiredSetting(name, value string) error {
 
 func LoadDatabase(getenv func(string) string) (Config, error) {
 	cfg := Config{DatabaseURL: getenv("BROKER_DATABASE_URL")}
-	if err := databasePlaceholderNamed(cfg.DatabaseURL); err != nil {
+	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	if err := requiredSetting("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	var err error
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -2808,7 +2973,7 @@ func Load(getenv func(string) string) (Config, error) {
 			slog.Warn("broker: a removed setting is set, and the broker ignores it", "setting", ignored.name, "reason", ignored.reason)
 		}
 	}
-	if err := databasePlaceholderNamed(getenv("BROKER_DATABASE_URL")); err != nil {
+	if err := databasePlaceholderNamed("BROKER_DATABASE_URL", getenv("BROKER_DATABASE_URL")); err != nil {
 		return Config{}, err
 	}
 	policyInputs, err := LoadPolicyInputs(getenv)
@@ -2843,6 +3008,9 @@ func Load(getenv func(string) string) (Config, error) {
 		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
 		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
 		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
+		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
+		AirlockTLSKeyFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_KEY_FILE")),
 		AirlockProxyURL:                  strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
 		AirlockCACertFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
 		AirlockCAKeyFile:                 strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
@@ -2864,6 +3032,7 @@ func Load(getenv func(string) string) (Config, error) {
 		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		EnvoyWakeTokenFile:               strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_TOKEN_FILE")),
 		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
@@ -2910,7 +3079,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.DatabaseIAM, err = databaseIAM(cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	publicURL, parseErr := url.Parse(cfg.PublicURL)
@@ -3052,6 +3221,19 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
 	}
+	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+	if cfg.GoogleMintSources, err = parseServiceAccountSecrets(googleMintSourceSetting, getenv(googleMintSourceSetting)); err != nil {
+		return Config{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.GoogleMintSources)) {
+		target, ok := inputs.ServiceAccounts[name]
+		if !ok {
+			return Config{}, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
+		}
+		if cfg.GoogleMintSources[name] == target {
+			return Config{}, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
+		}
+	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")
 	}
@@ -3082,6 +3264,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, policyInputs.loginEntries); err != nil {
 		return Config{}, err
 	}
+	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
+		return Config{}, err
+	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {
 		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every person's pod, which no setting may name: a secret could then name it as its owner, so name another service", podperson.LoginService)
 	}
@@ -3109,6 +3294,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
+		if cfg.ActorPilot != nil && entry.account.Kind == google.Kind && entry.account.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS")
+		}
 		account, known := api.AccountFor(entry.caller)
 		if !known {
 			return Config{}, fmt.Errorf("BROKER_API_ACCOUNTS names the caller %q, which this broker does not know, got %q: its callers are %s", entry.caller, entry.text, strings.Join(api.KnownCallers(), ", "))
@@ -3142,8 +3330,39 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
+	if cfg.EnvoyWakeTokenFile != "" && !cfg.NATS.Enabled() {
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_TOKEN_FILE needs BROKER_NATS_URLS, the hub whose wake lane the broker publishes on")
+	}
+	switch lane := strings.TrimSpace(getenv("BROKER_ENVOY_WAKE_LANE")); {
+	case lane == "":
+	case lane != string(native.LaneMessageIDBrokerWake):
+		return Config{}, fmt.Errorf("BROKER_ENVOY_WAKE_LANE must be %s, or unset for wakes through the listener", native.LaneMessageIDBrokerWake)
+	case cfg.EnvoyWakeTokenFile == "":
+		return Config{}, errors.New("BROKER_ENVOY_WAKE_LANE needs BROKER_ENVOY_WAKE_TOKEN_FILE, the broker's own projected ServiceAccount token for the hub's audience")
+	default:
+		cfg.EnvoyWakeOnLane = true
+	}
+	if cfg.ActorPilot != nil {
+		for _, service := range cfg.NATS.Services {
+			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
+				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
+			}
+		}
+	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
+	}
+	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
+		return Config{}, err
+	}
+	for _, reader := range cfg.NATSHoldReaders {
+		if cfg.ActorPilot != nil && reader.Kind == google.Kind && reader.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_HOLD_READERS")
+		}
+		callerKinds[reader.Kind] = true
 	}
 	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
 		return Config{}, err
@@ -3178,6 +3397,11 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err
 	}
+	for _, registrar := range cfg.PaneRegistrars {
+		if cfg.ActorPilot != nil && registrar.Kind == google.Kind && registrar.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_PANE_REGISTRARS")
+		}
+	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err
 	}
@@ -3210,7 +3434,8 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_AIRLOCK_IDLE_SECONDS", &cfg.AirlockIdleSeconds, 300, 10, 3600},
 		{"BROKER_SIGNIN_SESSION_SECONDS", &sessionSeconds, 86400, 1, 86400},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", &cfg.ResultGrantTestSeconds, 0, 1, 900},
-		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 10},
+		{"BROKER_NATS_HOLD_POOL_SIZE", &cfg.NATS.HoldPoolSize, 2, 1, 64},
+		{"BROKER_NATS_PATH_POOL_SIZE", &cfg.NATS.PathPoolSize, 8, 1, 64},
 	}
 	for _, i := range ints {
 		raw := getenv(i.name)
@@ -3231,6 +3456,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.TestSecond, err = parseTestDuration("BROKER_TEST_SECOND", raw, time.Second); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.TestGiveUp, err = LoadTestGiveUp(getenv); err != nil {
+		return Config{}, err
 	}
 	if !cfg.PolicyConfiguration.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {

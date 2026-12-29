@@ -25,8 +25,9 @@ import {
 import type { Actor, GatedStep } from "../web/src/api/types";
 import { issueProject } from "../web/src/lib/issue-key";
 import { fakeBrokerToken, jwkThumbprint } from "./fake-broker-token";
+import { recordRepositoryIds } from "./fake-github-helpers";
 import { usesFakeBroker } from "./harness-broker";
-import { harnessPorts } from "./harness-ports";
+import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -36,10 +37,6 @@ import {
   verifiedPersonOf,
   verifiedSessionCookies,
 } from "./verified-identity";
-
-export function baseUrlOf(env: NodeJS.ProcessEnv = process.env): string {
-  return env.PLAYWRIGHT_BASE_URL || `http://127.0.0.1:${harnessPorts(env).dispatch.port}`;
-}
 
 export const baseUrl = baseUrlOf();
 export const dashboardOrigin = new URL(baseUrl).origin;
@@ -438,12 +435,14 @@ export function getIssueEvents(
   );
 }
 
-export function patchIssue(
+export async function patchIssue(
   key: string,
   input: Body<"/api/v1/issues/{key}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/issues/{key}", { body: input, params: { key } }, options);
+  const answer = await patch("/api/v1/issues/{key}", { body: input, params: { key } }, options);
+  if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
+  return answer;
 }
 
 export function changeIssueStatus(
@@ -608,8 +607,10 @@ export function listSessionAnswers(sessionID: string, options: ApiOptions = {}) 
   );
 }
 
-export function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/issues", { body: input }, options);
+export async function createIssue(input: Body<"/api/v1/issues", "post">, options: ApiOptions = {}) {
+  const answer = await post("/api/v1/issues", { body: input }, options);
+  if (typeof input.repo === "string") await recordRepositoryIds([input.repo]);
+  return answer;
 }
 
 export function createAsk(
@@ -623,16 +624,13 @@ export function createAsk(
 export async function seedAskWithQuestion(
   issue: string,
   input: Body<"/api/v1/issues/{key}/asks", "post">,
-  options: ApiOptions = {}
+  options: ApiOptions = {},
+  opening = "What should this test display?"
 ) {
   if (input.question.length <= DISPATCH_ASK_QUESTION_MAX_UNITS) {
     return createAsk(issue, input, options);
   }
-  const ask = await createAsk(
-    issue,
-    { ...input, question: "What should this test display?" },
-    options
-  );
+  const ask = await createAsk(issue, { ...input, question: opening }, options);
   return editAsk(ask.id, { question: input.question }, options);
 }
 
@@ -917,6 +915,13 @@ export function followAsk(id: string, sessionID: string, actor: Actor) {
     { body: {}, params: { id, session_id: sessionID } },
     { actor, as: "agent" }
   );
+}
+
+export function unfollowAsk(id: string, sessionID: string) {
+  return del("/api/v1/asks/{id}/followers/{session_id}", {
+    body: {},
+    params: { id, session_id: sessionID },
+  });
 }
 
 function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {

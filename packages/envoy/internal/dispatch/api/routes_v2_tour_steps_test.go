@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -21,7 +23,7 @@ func init() { addTourSteps("steps", stepsTourSteps) }
 func stepsTourSteps() []tourStep {
 	issueMissing := tourMissing{Param: "key", Value: "NOPE-404", Code: apicode.IssueNotFound}
 	daemonWriteIssueMissing := issueMissing
-	daemonWriteIssueMissing.As = new(tourPerson("alice"))
+	daemonWriteIssueMissing.As = func(*testing.T, *routeTour, string) tourCaller { return tourBearer("agent-token") }
 	return []tourStep{
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/step-tasks", Status: http.StatusOK,
@@ -200,50 +202,6 @@ func (tour *routeTour) writeTwoTasks(t *testing.T, issue tourIssue) string {
 	run := uuid.NewString()
 	tour.writeStep(t, issue, run, tourTaskStart("a", 1))
 	return run
-}
-
-func stepWriteOf(issue tourIssue, run string, body map[string]any) tourRequest {
-	body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(issue.Key)}
-	return tourRequest{
-		Path: map[string]string{"key": issue.Key, "id": run},
-		Body: body,
-		As:   tourBearer("agent-token"),
-	}
-}
-
-func (tour *routeTour) provenStepWriteOf(t *testing.T, issue tourIssue, run string, body map[string]any) tourRequest {
-	t.Helper()
-	request := stepWriteOf(issue, run, body)
-	request.As = tour.provenDaemon(t, issue)
-	return request
-}
-
-func (tour *routeTour) provenDaemon(t *testing.T, issue tourIssue) tourCaller {
-	t.Helper()
-	caller := newBrokerCaller(t)
-	token := "tour-daemon-" + uuid.NewString()
-	tour.brokerSays(token, liveDaemonTokenOf(caller.jkt, tour.projectOf(t, issue)))
-	return tourCaller{Token: token, Broker: caller}
-}
-
-func (tour *routeTour) writeStep(t *testing.T, issue tourIssue, run string, body map[string]any) model.StepRecord {
-	t.Helper()
-	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}"}),
-		tour.provenStepWriteOf(t, issue, run, body), "")
-	if written.Code != http.StatusOK {
-		t.Fatalf("write step %s of %s: %d %s", run, issue.Key, written.Code, written.Body.String())
-	}
-	return decodeBody[model.StepRecord](t, written)
-}
-
-func (tour *routeTour) writePlan(t *testing.T, issue tourIssue, plan string, body map[string]any) model.PlanRecord {
-	t.Helper()
-	written := tour.send(t, tour.stepRoute(t, tourStep{Method: http.MethodPut, Pattern: "/issues/{key}/plans/{id}"}),
-		tour.provenStepWriteOf(t, issue, plan, body), "")
-	if written.Code != http.StatusOK {
-		t.Fatalf("write plan %s of %s: %d %s", plan, issue.Key, written.Code, written.Body.String())
-	}
-	return decodeBody[model.PlanRecord](t, written)
 }
 
 func refusalWithoutExperiment(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {

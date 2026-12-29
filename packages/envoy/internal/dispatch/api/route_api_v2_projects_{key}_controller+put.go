@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Auth: authAny,
+		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: callerRule{Kind: callerProjectController},
 		Sight: sightProjectSettings,
 		Description: "Publish a Legion controller with status_session for status writes and session for P0 writes and its own project's settings writes. " +
 			"Both fields accept null; two non-null values must name the same session. If status_session is omitted, it takes the value of session. " +
@@ -21,12 +21,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"A lower revision or different bindings at the same revision return 200 with the current record and change nothing. " +
 			"At the same revision, only the same daemon intent can restore the bindings after a manual clear. " +
 			"A change to session also appends a quiet project.controller_changed event.",
-		Handler:   s.putProjectController,
-		Body:      requestBody{Kind: bodyJSON, Type: projectControllerInput{}},
-		Shape:     routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},
-		Scope:     scopeProject,
-		ProjectOf: projectPathProject,
-		Resource:  "controller", Kind: kindSingleton,
+		Handler:     s.putProjectController,
+		GoingExempt: "publishing needs the project's proven daemon, and the bar must not propose a clear either",
+		Body:        requestBody{Kind: bodyJSON, Type: projectControllerInput{}},
+		Shape:       routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},
+		Scope:       scopeProject,
+		ProjectOf:   projectPathProject,
+		Resource:    "controller", Kind: kindSingleton,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, actingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},

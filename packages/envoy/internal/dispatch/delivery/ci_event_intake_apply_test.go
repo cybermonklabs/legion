@@ -6,27 +6,33 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func writingRegistry(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) *cievents.Registry {
-	return cievents.NewRegistry(ciHandler(ciTestKind, "ci_rig_write", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+	return cievents.NewRegistry(writingHandler(calls, answer))
+}
+
+func writingHandler(calls *recordingCI, answer func(context.Context, pgx.Tx, cievents.Message) error) cievents.Handler {
+	return ciHandler(ciTestKind, "ci_rig_write", calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if answer != nil {
 			if err := answer(ctx, tx, msg); err != nil {
 				return err
 			}
 		}
 		return writeRow(ctx, tx, msg)
-	}))
+	})
 }
 
 func TestTheIntakeAcknowledgesOnlyAfterTheCommit(t *testing.T) {
@@ -176,17 +182,14 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 	}
 }
 
-func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.T) {
+func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConflict(t *testing.T) {
 	t.Parallel()
 	calls := &recordingCI{}
 	r := newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true)`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `select pg_sleep(1)`)
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -194,8 +197,8 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 	r.start()
 	r.awaitAckFloor(last)
 	parked, ok := r.parked(r.streamEpoch(), 7)
-	if !ok || parked.reason != cievents.ParkedPoison || !strings.Contains(parked.errText, "statement timeout") {
-		t.Errorf("the message that times out every time is parked as %+v (held %t), want poison with its error", parked, ok)
+	if !ok || parked.reason != cievents.ParkedPoison || !strings.Contains(parked.errText, "the injected failure") {
+		t.Errorf("the message that fails every time is parked as %+v (held %t), want poison with its error", parked, ok)
 	}
 	if rows := r.rows(); len(rows) != 99 {
 		t.Errorf("%d rows stored, want the other 99", len(rows))
@@ -208,6 +211,286 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyError(t *testing.
 	}
 	if delivered < ciRepeatedDeliveries {
 		t.Errorf("the handler saw the failing message %d times, want at least %d before it was parked", delivered, ciRepeatedDeliveries)
+	}
+}
+
+// A message whose apply Postgres ends with a lock conflict (a deadlock 40P01, a serialization
+// failure 40001, a lock not available 55P03, or a statement timeout 57014) on each of its first six
+// deliveries, in a batch on its first four and alone on its fifth and sixth (D6), is handed back each
+// time: while its first successful apply waits before its commit, the broker still holds it
+// unacknowledged and no parked row names it. It is then applied once, and every other message once.
+// The six and the fifth are the test's own, not read from the intake. Mutants: a message applied
+// alone is parked for every error of its apply (parked poison on its fifth delivery; fails); a
+// message applied alone parks a lock conflict no_handler for the replayer to apply (the broker no
+// longer holds it at that apply; fails); every delivery is applied in a batch (deliveries five and
+// six fail in a batch; fails); the intake applies a message alone only from its sixth delivery
+// (delivery five fails in a batch; fails); a failed batch acknowledges its first message (that
+// message stores no row; fails).
+func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies(t *testing.T) {
+	t.Parallel()
+	const conflicts, firstAlone = 6, 5
+	for _, code := range []string{"40P01", "40001", "55P03", "57014"} {
+		t.Run(code, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var batchTx int64
+			var paths []string
+			applying, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			releaseApply := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(releaseApply)
+			calls := &recordingCI{}
+			handler := writingHandler(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+				if msg.ID != "delivery-7" {
+					return nil
+				}
+				var txid int64
+				if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+					return err
+				}
+				mu.Lock()
+				path := "alone"
+				if txid == batchTx {
+					path = "batch"
+				}
+				paths = append(paths, path)
+				try := len(paths)
+				mu.Unlock()
+				if try == conflicts+1 {
+					close(applying)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				if try > conflicts {
+					return nil
+				}
+				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+				return err
+			})
+			handler.Lock = func(ctx context.Context, tx pgx.Tx, msgs []cievents.Message) error {
+				for _, msg := range msgs {
+					if msg.ID != "delivery-7" {
+						continue
+					}
+					var txid int64
+					if err := tx.QueryRow(ctx, `select txid_current()`).Scan(&txid); err != nil {
+						return err
+					}
+					mu.Lock()
+					batchTx = txid
+					mu.Unlock()
+				}
+				return nil
+			}
+			r := newCIRig(t, cievents.NewRegistry(handler), ciRigOptions{})
+			r.rowsTable()
+			naks := make(chan *natsgo.Msg, 1024)
+			sub, err := r.admin.ChanSubscribe("$JS.EVENT.ADVISORY.CONSUMER.MSG_NAKED."+testnatsstream.NotificationsStream+"."+ciRigDurable, naks)
+			if err != nil {
+				t.Fatalf("subscribe to the durable's hand-back advisories: %v", err)
+			}
+			t.Cleanup(func() { _ = sub.Unsubscribe() })
+			if err := r.admin.Flush(); err != nil {
+				t.Fatalf("flush the advisory subscription: %v", err)
+			}
+			last := r.publishDeliveries(ciTestKind, 10)
+			r.start()
+			select {
+			case <-applying:
+			case <-testwait.Context(t).Done():
+				t.Fatalf("the message SQLSTATE %s ended %d times never reached an apply after them", code, conflicts)
+			}
+			if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+				t.Errorf("while its first successful apply waits before its commit, the broker holds no message 7 (%v), want it unacknowledged", err)
+			}
+			if info := r.consumer(); info.AckFloor.Stream >= 7 {
+				t.Errorf("while its first successful apply waits before its commit, the durable's ack floor is %d, want below 7", info.AckFloor.Stream)
+			}
+			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
+				t.Errorf("while its first successful apply waits before its commit, message 7 is parked as %+v, want no parked row", parked)
+			}
+			if t.Failed() {
+				t.FailNow()
+			}
+			var deliveries []uint64
+			testwait.Until(t, "the durable's hand-backs of message 7", func() ([]uint64, bool) {
+				for {
+					select {
+					case msg := <-naks:
+						var nak struct {
+							StreamSeq  uint64 `json:"stream_seq"`
+							Deliveries uint64 `json:"deliveries"`
+						}
+						if err := json.Unmarshal(msg.Data, &nak); err != nil {
+							t.Fatalf("decode a hand-back advisory: %v", err)
+						}
+						if nak.StreamSeq == 7 {
+							deliveries = append(deliveries, nak.Deliveries)
+						}
+					default:
+						return deliveries, len(deliveries) >= conflicts
+					}
+				}
+			})
+			mu.Lock()
+			failed := append([]string(nil), paths[:conflicts]...)
+			mu.Unlock()
+			for i, path := range failed {
+				delivery := uint64(i + 1)
+				if i >= len(deliveries) || deliveries[i] != delivery {
+					t.Errorf("the broker handed back message 7 at deliveries %v, want 1 through %d, one per failed apply", deliveries, conflicts)
+					break
+				}
+				want := "batch"
+				if delivery >= firstAlone {
+					want = "alone"
+				}
+				if path != want {
+					t.Errorf("delivery %d of message 7 failed applied %s, want %s: %v", delivery, path, want, failed)
+				}
+			}
+			if len(deliveries) != conflicts {
+				t.Errorf("the broker handed back message 7 at deliveries %v, want %d hand-backs", deliveries, conflicts)
+			}
+			releaseApply()
+			r.awaitAckFloor(last)
+			if parked, ok := r.parked(r.streamEpoch(), 7); ok {
+				t.Errorf("the message SQLSTATE %s ended %d times is parked as %+v, want it handed back until it applied", code, conflicts, parked)
+			}
+			rows := r.rows()
+			stored := map[string]int{}
+			for _, row := range rows {
+				stored[row.delivery]++
+			}
+			for i := range int(last) {
+				if id := fmt.Sprintf("delivery-%d", i+1); stored[id] != 1 {
+					t.Errorf("%s stored %d rows, want 1: %v", id, stored[id], stored)
+				}
+			}
+			if len(rows) != int(last) {
+				t.Errorf("%d rows stored, want one per published message, %d", len(rows), last)
+			}
+			mu.Lock()
+			got := len(paths)
+			mu.Unlock()
+			if got <= conflicts {
+				t.Errorf("the handler saw the message %d times, want more than its %d failed applies", got, conflicts)
+			}
+		})
+	}
+}
+
+// A message whose apply a deadlock (40P01) ends on every delivery is handed back unacknowledged,
+// alone from its fifth delivery, and parks no row while the intake's clock reads it less than an
+// hour after the stream stored it: at the stream's own time, and at 59 minutes. Once the clock reads
+// it an hour old, its next apply alone that the deadlock ends parks it lock_conflict, or the one
+// after where that apply read the clock before the hour, and the broker no longer holds it; when
+// the deadlock stops, the replayer applies it once, and every other message is applied once. The
+// hour is the test's own, not read from the intake. Mutants: the intake never sets
+// ParkLockConflict (message 7 is handed back three times at the hour; fails); the intake sets it
+// from a message's fifth delivery whatever its age (message 7 is parked at the stream's own time;
+// fails); the intake sets it from 30 deliveries (message 7, delivered about ten times before the
+// hour, is handed back three times at the hour; fails); the replayer reads no_handler rows alone
+// (the lock_conflict row is never applied; fails).
+func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourOld(t *testing.T) {
+	t.Parallel()
+	const parkAge = time.Hour
+	var conflicting atomic.Bool
+	conflicting.Store(true)
+	var mu sync.Mutex
+	var offsets []int64
+	var r *ciRig
+	calls := &recordingCI{}
+	r = newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
+		if msg.ID != "delivery-7" || !conflicting.Load() {
+			return nil
+		}
+		mu.Lock()
+		offsets = append(offsets, r.tuning.offset.Load())
+		mu.Unlock()
+		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		return err
+	}), ciRigOptions{})
+	r.rowsTable()
+	appliesAt := func(offset time.Duration) int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, at := range offsets {
+			if at == int64(offset) {
+				n++
+			}
+		}
+		return n
+	}
+	last := r.publishDeliveries(ciTestKind, 10)
+	epoch := r.streamEpoch()
+	r.start()
+	for _, step := range []struct {
+		name    string
+		offset  time.Duration
+		applies int
+	}{
+		{"at the stream's own time, past its fifth delivery", 0, 7},
+		{"at 59 minutes", parkAge - time.Minute, 3},
+	} {
+		r.tuning.offset.Store(int64(step.offset))
+		testwait.Until(t, fmt.Sprintf("%d failed applies of message 7 %s", step.applies, step.name), func() (int, bool) {
+			if _, ok := r.parked(epoch, 7); ok {
+				return 0, true
+			}
+			n := appliesAt(step.offset)
+			return n, n >= step.applies
+		})
+		if parked, ok := r.parked(epoch, 7); ok {
+			t.Fatalf("message 7 a deadlock ends every time is parked %s as %+v, want it handed back", step.name, parked)
+		}
+		if info := r.consumer(); info.AckFloor.Stream >= 7 {
+			t.Fatalf("%s, the durable's ack floor is %d, want below 7: message 7 is still unacknowledged", step.name, info.AckFloor.Stream)
+		}
+		if _, err := r.js.GetMsg(testnatsstream.NotificationsStream, 7); err != nil {
+			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
+		}
+	}
+	r.tuning.offset.Store(int64(parkAge))
+	testwait.Until(t, "message 7 to be parked, or handed back three times, an hour after the stream stored it", func() (int, bool) {
+		if _, ok := r.parked(epoch, 7); ok {
+			return 0, true
+		}
+		n := appliesAt(parkAge)
+		return n, n >= 3
+	})
+	parked, ok := r.parked(epoch, 7)
+	if !ok {
+		t.Fatalf("message 7 is not parked after %d applies alone that the deadlock ended an hour after the stream stored it, want it parked by the second: only the first can have read the clock before the hour",
+			appliesAt(parkAge))
+	}
+	if parked.reason != cievents.ParkedLockConflict || !strings.Contains(parked.errText, "the injected 40P01") {
+		t.Errorf("message 7 is parked as %+v, want reason %s with the deadlock's text", parked, cievents.ParkedLockConflict)
+	}
+	r.awaitAckFloor(last)
+	conflicting.Store(false)
+	// A replay that failed while the conflict lasted tries again no sooner than its pause.
+	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
+		row, ok := r.parked(epoch, 7)
+		return row, !ok
+	})
+	stored := map[string]int{}
+	rows := r.rows()
+	for _, row := range rows {
+		stored[row.delivery]++
+	}
+	for i := range int(last) {
+		if id := fmt.Sprintf("delivery-%d", i+1); stored[id] != 1 {
+			t.Errorf("%s stored %d rows, want 1: %v", id, stored[id], stored)
+		}
+	}
+	if len(rows) != int(last) {
+		t.Errorf("%d rows stored, want one per published message, %d", len(rows), last)
 	}
 }
 
@@ -390,8 +673,8 @@ func TestAnEqualRepairAnswerStillRecordsItsRead(t *testing.T) {
 // reads the head again: a first check_run delivery of a run at the head marks the issue once; a
 // second delivery of the same run with the same content, under a delivery id of its own, changes
 // nothing the record serves and marks nothing; a delivery of a run at another head marks nothing
-// for the issue. The marks are cleared once the intake has bound, so a mark its bind made is not
-// read as the first delivery's.
+// for the issue. The marks are cleared once the marking of the intake's bind has ended, so its mark
+// is not read as the first delivery's.
 //
 // Mutant: CIIntake.commit does not call cievents.MarkOwed (the first delivery marks nothing; fails).
 func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *testing.T) {
@@ -409,7 +692,7 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 		t.Fatalf("store octo-org/octo-repo#41 at %s: %v", head, err)
 	}
 	r.start()
-	r.awaitBound()
+	awaitOpenHeadsMarked(t, func() []map[string]any { return loggedRecords(r.logs) }, ciLines, 1)
 	marks := func(delivery, body string) int {
 		t.Helper()
 		if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
@@ -436,41 +719,6 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 	}
 }
 
-// The CI intake marks owed the check states of every issue that holds an open pull request when it
-// takes the hold, before it reads one message: the build before it writes the record from the CI
-// lane with no mark, and holds this durable until this process takes it over, so without the mark
-// the settler never reads those heads again (cievents.MarkOpenHeadsOwed, as the delivery intake's take-over
-// makes it).
-//
-// Mutant: tryBind makes no mark (the issue is unmarked once the intake has bound; fails).
-func TestTheIntakeTakingTheHoldMarksEveryOpenHeadOwed(t *testing.T) {
-	t.Parallel()
-	r := newCIRig(t, cievents.Default(), ciRigOptions{})
-	ctx := t.Context()
-	head := strings.Repeat("ef", 20)
-	issue := seedHeadIssue(t, ctx, r.pool, 42)
-	readAt := time.Now()
-	if err := UpsertPullRequestHead(ctx, r.pool, nil, PullRequestHead{
-		Repo: "octo-org/octo-repo", Number: 42, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: "https://github.com/octo-org/octo-repo/pull/42", EventAt: &readAt, CheckedAt: &readAt,
-	}); err != nil {
-		t.Fatalf("store octo-org/octo-repo#42 at %s: %v", head, err)
-	}
-	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
-		t.Fatalf("clear the marks the head's own write made: %v", err)
-	}
-	r.start()
-	r.awaitBound()
-	var count int
-	if err := r.pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
-		t.Fatalf("count the marks of %s: %v", issue, err)
-	}
-	if count == 0 {
-		t.Errorf("the intake that took the hold left %s unmarked, want its open head marked owed", issue)
-	}
-}
-
 // A bind that takes the hold and then cannot bind the durable marks nothing: while NATS cannot
 // answer for the stream, the intake retries its bind every bindEvery, and a mark at each try would
 // write a row and a notification for every issue with an open head each time, and settle each of
@@ -492,8 +740,8 @@ func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store octo-org/octo-repo#43 at %s: %v", head, err)
 	}
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
-		t.Fatalf("delete %s, so no bind can read it: %v", bus.Stream, err)
+	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
+		t.Fatalf("delete %s, so no bind can read it: %v", testnatsstream.NotificationsStream, err)
 	}
 	if _, err := r.pool.Exec(ctx, `delete from check_states_owed`); err != nil {
 		t.Fatalf("clear the marks the head's own write made: %v", err)

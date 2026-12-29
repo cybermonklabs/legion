@@ -1,4 +1,4 @@
-import type { RelativeTimeForm } from "../refs/relative-time";
+import type { RelativeTimeForm } from "../../components/list/relative-time";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

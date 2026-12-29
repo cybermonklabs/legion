@@ -1,4 +1,11 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type HTMLAttributes,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { ArtifactApproval } from "../api/types";
 import {
@@ -11,7 +18,6 @@ import {
   pageStatusDoneText,
   pageWaitingChip,
   statusPill,
-  statusPillDot,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
@@ -21,6 +27,7 @@ import {
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../theme/shell-classes";
+import { dsMinHeight } from "./design-controls";
 import { usePageWords } from "./tooltips";
 
 export type PillTone = "label" | "selected-label" | "status";
@@ -86,15 +93,16 @@ export function Pill({
   children,
   className,
   tone = "label",
-}: {
+  ...attributes
+}: HTMLAttributes<HTMLSpanElement> & {
   children: ReactNode;
-  className?: string;
   tone?: PillTone;
 }): ReactNode {
   const page = usePageWords();
   const { ref, wrapped } = usePillWrapped(page !== null);
   return (
     <span
+      {...attributes}
       className={`${pillClassName(tone, page !== null, page !== null, wrapped)} ${className ?? ""}`}
       ref={ref}
     >
@@ -106,22 +114,13 @@ export function Pill({
 export function LabelPill({
   children,
   selected = false,
-}: {
+  ...attributes
+}: HTMLAttributes<HTMLSpanElement> & {
   children: ReactNode;
   selected?: boolean;
 }): ReactNode {
-  return <Pill tone={selected ? "selected-label" : "label"}>{children}</Pill>;
-}
-
-export function StatusPill({ children }: { children: ReactNode }): ReactNode {
-  const page = usePageWords();
   return (
-    <Pill className="gap-1.5 font-semibold tracking-wide uppercase" tone="status">
-      {}
-      <span
-        aria-hidden="true"
-        className={`size-1.5 rounded-full ${page === null ? statusPillDot : "bg-page-quiet"}`}
-      />
+    <Pill {...attributes} tone={selected ? "selected-label" : "label"}>
       {children}
     </Pill>
   );
@@ -145,9 +144,14 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
 
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
-  size: "compact" | "default" = "default",
+  size: "compact" | "control" | "default" = "default",
   onPage = false
 ): string {
-  const height = size === "compact" ? "min-h-6 py-0 leading-[18px]" : "py-1";
+  const height =
+    size === "control"
+      ? `ds-control ${dsMinHeight} py-1`
+      : size === "compact"
+        ? "min-h-6 py-0 leading-[18px]"
+        : "py-1";
   return `inline-flex min-w-0 items-center rounded-full border px-2 ${height} text-center text-xs font-medium [overflow-wrap:anywhere] ${(onPage ? pageApprovalPill : approvalPill)[approvalTone(state)]}`;
 }

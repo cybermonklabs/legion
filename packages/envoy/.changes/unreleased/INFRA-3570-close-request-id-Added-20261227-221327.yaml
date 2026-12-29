@@ -1,0 +1,6 @@
+kind: Added
+body: >-
+  Dispatch's close read names the request of the newest close in `close_request_id`, so a reader can tell a fold (null) from a parent's reasoned cancellation (its request ID). Both still answer disposition cancelled and `close_sequence`.
+time: 2026-12-27T22:13:27Z
+custom:
+  Issue: INFRA-3570

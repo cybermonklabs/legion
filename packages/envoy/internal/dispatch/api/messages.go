@@ -18,16 +18,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -44,6 +45,7 @@ type createMessageInput struct {
 	Actor          *model.Actor `json:"actor"`
 	sendRequestKey *string
 	liveView       bool
+	returnPending  bool
 	mentionPeople  *[]string
 	recordWith     func(b *store.WriteBatch, messageID string)
 }
@@ -66,9 +68,8 @@ type agentConversationRead struct {
 }
 
 func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input createMessageInput
@@ -82,7 +83,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
 	var err error
 	if !human {
-		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
+		if actor, err = s.bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -93,6 +94,10 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
+	if err := s.refuseMissingIssueOnPool(r.Context(), issueKey); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	var people []string
 	input.mentionPeople = &people
 	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
@@ -137,7 +142,8 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
 		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
-		liveView: hasLiveViewMessageSource(r),
+		liveView:      hasLiveViewMessageSource(r),
+		returnPending: actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit),
 	}
 	delivery, err := validateCreateMessage(&messageInput)
 	if err != nil {
@@ -171,12 +177,19 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
+	CommentID string `json:"comment_id,omitempty"`
 	Delivery  string `json:"delivery"`
 	LiveView  bool   `json:"live_view,omitempty"`
 }
 
 func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point messageRecovery) (model.Message, error) {
+	if point.MessageID == "" && point.CommentID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", point.MessageID)
+	if errors.Is(err, pgx.ErrNoRows) && point.MessageID != "" {
+		return model.Message{}, laterBuildRecovery()
+	}
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -187,6 +200,11 @@ func (s *server) recoveredMessage(ctx context.Context, who model.Actor, point me
 		return model.Message{}, err
 	}
 	return message, nil
+}
+
+func laterBuildRecovery() error {
+	return errorf(apicode.RecoveryUnreadable,
+		"the write under this %s made a post this server does not read: send it again under the same key", contracts.IdempotencyKeyHeader)
 }
 
 func (s *server) replayAgentMessage(w http.ResponseWriter, r *http.Request, point messageRecovery, _ []byte) {
@@ -250,7 +268,11 @@ func (s *server) rereadMessageReply(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	reply, err := s.freshMessage(r.Context(), who, id)
-	if errors.Is(err, pgx.ErrNoRows) && s.replayDefinitionAnswer(w, r, id, status, stored) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		if !s.replayDefinitionAnswer(w, r, id, status, stored) {
+			w.Header().Del(contracts.IdempotencyReplayedHeader)
+			s.sendOnToTheLaterBuild(w, r)
+		}
 		return
 	}
 	if err != nil {
@@ -387,7 +409,7 @@ func (s *server) createStoredMessage(
 	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
-	var indexWrite docs.WriteStep
+	var indexWrite writequeue.Step
 	if !cites && input.InReplyTo == nil && chosenID == "" {
 		plan, err := refs.PlanNewItemIndex(refs.ItemMessage, input.Body, s.deps.Origins, nil)
 		if err != nil {
@@ -528,9 +550,12 @@ func (s *server) createStoredMessage(
 	}
 	if message.Target != nil {
 		message.Deliveries = []model.MessageDelivery{attempt}
-		s.awaitRelayOutcome(ctx,
-			deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs},
-			intentIDs,
+		write := deliveryWrite{PostKind: model.IntentPostMessage, PostID: messageID, IntentIDs: intentIDs}
+		if input.returnPending {
+			s.runAfterDeliveryCommit(ctx, write)
+			return message, advice, nil
+		}
+		s.awaitRelayOutcome(ctx, write, intentIDs,
 			func(ctx context.Context) (bool, error) {
 				settled, err := loadMessageDeliveryAttempt(ctx, s.deps.Store.Pool, messageID, attempt.Attempt)
 				if err != nil {
@@ -792,7 +817,7 @@ func messageTarget(target *string) string {
 }
 
 func (s *server) getMessage(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
+	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return
 	}
 	who, ok := s.actingReader(w, r)
@@ -819,38 +844,58 @@ func (s *server) getMessageThread(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) readableMessageThread(w http.ResponseWriter, r *http.Request) (messageRead, bool) {
-	_, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return messageRead{}, false
-	}
 	if !requireUUIDPath(w, r, "message", apicode.MessageIDInput) {
 		return messageRead{}, false
 	}
-	return s.readableThreadAs(w, r, r.PathValue("id"), strings.TrimSpace(r.URL.Query().Get("session")))
+	return s.readableThreadAs(w, r, r.PathValue("id"), requestSession(r))
+}
+
+func (s *server) refuseNamedConversationSession(ctx context.Context, caller model.Actor, session string) error {
+	if credentialProvesSession(caller) && caller.ID == session {
+		return nil
+	}
+	return s.refuseSessionOfAnotherPerson(ctx, caller.Owner, session)
 }
 
 func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, session string) (messageRead, bool) {
+	ctx := r.Context()
 	var rootID string
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), messageThreadCTE+`
+	if err := s.deps.Store.Pool.QueryRow(ctx, messageThreadCTE+`
 		select id::text from thread where in_reply_to is null
 	`, id).Scan(&rootID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	read, err := s.readMessage(r.Context(), s.requestReader(r), "", rootID, wantsDisplayTrees(r))
+	root, err := s.loadMessage(ctx, s.deps.Store.Pool, "", rootID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return messageRead{}, false
 	}
-	if !s.callerHoldsScope(r, model.ScopePerson) && read.Message.IssueKey == nil {
+	caller, _, ok := s.admittedCaller(w, r)
+	if !ok {
+		return messageRead{}, false
+	}
+	needsParticipant := !caller.Credential.Holds(model.ScopePerson) && root.IssueKey == nil
+	if needsParticipant {
 		if session == "" {
 			writeError(w, r, apicode.SessionRequired,
 				"a direct conversation is read as a session in it: name yours in ?session=")
 			return messageRead{}, false
 		}
+		if err := s.refuseNamedConversationSession(r.Context(), caller, session); err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+	}
+	reads, err := s.hydrateMessageThreads(ctx, s.requestReader(r), []model.Message{root}, wantsDisplayTrees(r))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return messageRead{}, false
+	}
+	read := reads[0]
+	if needsParticipant {
 		if !read.hasSession(session) {
-			replaced, err := s.threadReplacedSession(r, read, session)
+			replaced, err := s.threadReplacedSession(r, read, session, caller)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return messageRead{}, false
@@ -866,21 +911,21 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 	return read, true
 }
 
-func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string) (string, error) {
+func (s *server) threadReplacedSession(r *http.Request, read messageRead, session string, actor model.Actor) (string, error) {
 	route := messageTarget(read.Message.Target)
 	target, err := model.ParseRoute(route)
 	if err != nil || target.Kind != "session" {
 		return "", nil
 	}
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		return "", err
-	}
 	if actor.Proven && (actor.Kind != "session" || actor.ID != session) {
 		return "", nil
 	}
 	actor.Kind, actor.ID = "session", session
-	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, s.callerPrincipal(r))
+	principal, err := s.callerPrincipal(r)
+	if err != nil {
+		return "", err
+	}
+	resolution, err := s.lookUpRoleHolderReply(r.Context(), route, &target.ID, actor, principal)
 	if err != nil || !resolution.allows(route) {
 		return "", err
 	}
@@ -920,13 +965,14 @@ func (s *server) hydrateMessageThreadRows(ctx context.Context, q queryer, who mo
 	if err != nil {
 		return nil, nil, err
 	}
-	replies, err := s.loadMessageReplyChains(ctx, q, rootIDs)
+	replies, scopes, err := s.loadMessageReplyChains(ctx, q, rootIDs, &who)
 	if err != nil {
 		return nil, nil, err
 	}
 	if err := hydrateThreadReplyBlocks(ctx, q, who, roots, replies); err != nil {
 		return nil, nil, err
 	}
+	nameMessageScopes(roots, replies, scopes)
 	return deliveries, replies, nil
 }
 
@@ -947,6 +993,23 @@ func (s *server) hydrateMessageThreads(ctx context.Context, who model.Actor, roo
 	return reads, nil
 }
 
+func nameMessageScopes(roots []model.Message, chains map[string][]model.Message, scopes map[string]commentScopes) {
+	name := func(message *model.Message) {
+		scope := scopes[message.ID]
+		message.Scope = scope.body
+		if message.ReplyBlock != nil {
+			message.ReplyBlock.Scope = scope.block
+		}
+	}
+	for index := range roots {
+		name(&roots[index])
+		chain := chains[roots[index].ID]
+		for reply := range chain {
+			name(&chain[reply])
+		}
+	}
+}
+
 var listIssueRootMessagesQuery = `
 		select ` + messageColumns + `
 		from messages
@@ -954,7 +1017,6 @@ var listIssueRootMessagesQuery = `
 		order by created_at, id
 	`
 
-// answers no page (refuseThreadPageAtCut), and its threads leave out what messagesAtTheCut names.
 func (s *server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 	who, ok := s.actingReader(w, r)
 	if !ok || refuseThreadPageAtCut(w, r) {
@@ -1088,14 +1150,11 @@ var agentConversationPage = agentConversationRootsCTE + `
 	limit $6 offset $7`
 
 func conversationVisibility(ctx context.Context, q store.Queryer) ([]byte, error) {
-	caller, ok := ctx.Value(resolvedCallerKey{}).(resolvedCaller)
+	caller, _, ok := admittedCallerIn(ctx)
 	if !ok {
-		return nil, errNoRequestViewer
+		return nil, errNoAdmittedCaller
 	}
-	if caller.err != nil {
-		return nil, caller.err
-	}
-	viewer, err := access.Resolve(ctx, q, caller.actor)
+	viewer, err := access.Resolve(ctx, q, caller)
 	if err != nil {
 		return nil, err
 	}
@@ -1281,52 +1340,95 @@ func scanMessage(row pgx.Row, extra ...any) (model.Message, error) {
 	return message, nil
 }
 
-func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string) (map[string][]model.Message, error) {
+func (s *server) loadMessageReplyChains(ctx context.Context, q queryer, seedIDs []string, scopeFor *model.Actor) (map[string][]model.Message, map[string]commentScopes, error) {
 	chains := make(map[string][]model.Message, len(seedIDs))
 	for _, id := range seedIDs {
 		chains[id] = []model.Message{}
 	}
 	if len(seedIDs) == 0 {
-		return chains, nil
+		return chains, nil, nil
 	}
-	rows, err := q.Query(ctx, `
-		with recursive replies as (
-			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
-			from messages where in_reply_to = any($1::uuid[])
-			union all
-			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
-			from messages m join replies r on m.in_reply_to = r.id
-		)
-		select `+messageColumns+`, seed_id::text
-		from replies
-		order by created_at, id
-	`, seedIDs)
+	query, arguments := messageReplyChainsQuery, []any{seedIDs}
+	if scopeFor != nil {
+		query, arguments = scopedMessageReplyChainsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
+	}
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	var replyIDs []string
+	var scopes map[string]commentScopes
+	if scopeFor != nil {
+		scopes = make(map[string]commentScopes, len(seedIDs))
+	}
+	var seedID string
+	var seed bool
+	var body, block *string
+	extra := []any{&seedID}
+	if scopeFor != nil {
+		extra = append(extra, &seed, &body, &block)
+	}
 	for rows.Next() {
-		var seedID string
-		reply, err := scanMessage(rows, &seedID)
+		message, err := scanMessage(rows, extra...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		chains[seedID] = append(chains[seedID], reply)
-		replyIDs = append(replyIDs, reply.ID)
+		if scopeFor != nil {
+			scopes[message.ID] = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
+			if seed {
+				continue
+			}
+		}
+		chains[seedID] = append(chains[seedID], message)
+		replyIDs = append(replyIDs, message.ID)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows.Close()
 	deliveries, err := s.loadMessageDeliveries(ctx, q, replyIDs)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, chain := range chains {
 		for index := range chain {
 			chain[index].Deliveries = deliveries[chain[index].ID]
 		}
 	}
-	return chains, nil
+	return chains, scopes, nil
 }
+
+const messageReplyChainsRelation = `
+		with recursive replies as (
+			select id, issue_key, author, body, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, in_reply_to as seed_id
+			from messages where in_reply_to = any($1::uuid[])
+			union all
+			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by, r.seed_id
+			from replies r
+			join lateral (
+				select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
+				from messages m where m.in_reply_to = r.id
+				offset 0
+			) m on true
+		)`
+
+const messageReplyChainsQuery = messageReplyChainsRelation + `
+		select ` + messageColumns + `, seed_id::text
+		from replies
+		order by created_at, id
+	`
+
+var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,
+		listed as (
+			select replies.*, false as seed from replies
+			union all
+			select id, issue_key, author, ''::text, target, in_reply_to, broadcast_id, created_at, replies_to_block, edited_at, deleted_at, deleted_by, id, true
+			from messages where id = any($1::uuid[])
+		)
+		select ` + messageColumns + `, seed_id::text, seed,
+		       ` + refs.ScopeColumn("message", "listed.id", "$2") + `,
+		       ` + refs.ReplyBlockScopeColumn("listed.replies_to_block", "$2") + `
+		from listed
+		order by created_at, id
+	`

@@ -1,4 +1,4 @@
-"""Explicit tools for a test: with_tools_test(name, test, tools), tool_harness_test, tool_step_test.
+"""Explicit tools for a test: with_tools_test(name, test, tools) and tool_harness_test.
 
 with_tools_test makes the test `name`, an sh_test that runs with-tools.sh: the script resolves the
 runfiles of the named tools (tool_attributes), then execs `test`, a wrapped executable, with this
@@ -11,10 +11,8 @@ with-tools.sh puts the tools it declares first. LEGION_PLATFORM keys system runt
 the Debian-format tool repositories also record their resolved host library digests.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
-with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
-running a job's step from the checkout) under with-tools.sh, for a step that runs tools. A step
-or a checkout harness that runs Bun or Playwright over the workspace names bun_checkout, which
-publishes the declared install into that checkout first.
+with-tools.sh, for a harness that runs tools. A checkout harness that runs Bun or Playwright over
+the workspace names bun_checkout, which publishes the declared install into that checkout first.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
@@ -29,7 +27,8 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
   from, LEGION_TEST_OMP for Oh My Pi, and LEGION_TEST_OMP_ROW for the row of the release it holds);
 - dirs: variables set to the absolute path of the directory of a label's file (PGBIN, QUINT_HOME);
 - data: more runfiles the tool reads;
-- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE).
+- env: fixed variables with-tools.sh acts on (source_tree's LEGION_SOURCE_TREE);
+- requires: tools a target must name beside this one, which tool_attributes enforces.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
 from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
@@ -37,10 +36,16 @@ reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/modu
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
 GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or build-cache byte
-comes from the runner.
+comes from the runner. go_legion_release uses the same module input variable. The wrapper sets
+GOPROXY=off and points GOMODCACHE at @legion_release_modules//:modcache, the modules that listing
+cmd/legion and cmd/legiond for each release platform reads (bazel/go/module_cache.bzl). These
+listings fetch and unzip nothing. go_stdlib and go_stdlib_cgo add a seed that a build action compiled
+(bazel/go/stdlib_cache.bzl), which go reads in place through seedcache, a GOCACHEPROG
+(bazel/go/internal/seedcache), so a test that compiles a temporary module reuses the standard
+library entries whose cache keys match; go_stdlib_cgo also seeds zig-cc.sh's Zig cache.
 """
 
-load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "step_args", "test_tags")
+load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
 
 TOOLS = {
     "actionlint": struct(path = ["//bazel/tools:actionlint"]),
@@ -89,6 +94,11 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "dispatch_script_shells": struct(files = {
+        "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
+        "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
+    }),
+    "docker": struct(path = ["//bazel/tools:docker"]),
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
@@ -102,6 +112,12 @@ TOOLS = {
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
     ),
+    "go_legion_release": struct(
+        path = ["//bazel/tools:go"],
+        files = {"LEGION_GO_PROXY": "@legion_release_modules//:modcache"},
+        data = ["//:go_work"],
+        env = {"LEGION_GO_RELEASE_CACHE": "1"},
+    ),
     "go_module_graph": struct(
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy_graph//:proxy"},
@@ -109,11 +125,25 @@ TOOLS = {
     ),
     "go_stdlib": struct(
         path = ["//bazel/tools:go"],
-        files = {"LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache"},
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_stdlib_cache",
+        },
+    ),
+    "go_stdlib_cgo": struct(
+        path = ["//bazel/tools:go"],
+        files = {
+            "LEGION_GO_SEEDCACHE": "//bazel/go/internal/seedcache",
+            "LEGION_GO_STDLIB": "//bazel/tools:go_cgo_stdlib_cache",
+            "LEGION_ZIG_CACHE": "//bazel/tools:go_cgo_stdlib_zig_cache",
+        },
+        requires = ["cc", "go"],
     ),
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    "go_jsonschema": struct(files = {"LEGION_GO_JSONSCHEMA": "//bazel/tools:go-jsonschema"}),
+    "golangci_lint": struct(path = ["//bazel/tools:golangci_lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
@@ -122,6 +152,7 @@ TOOLS = {
         files = {"MODELS_LAKE": "//bazel/tools:lake"},
         data = ["//bazel/tools:lean_toolchain"],
     ),
+    "loopback_libpq": struct(files = {"LOOPBACK_LIBPQ": "@postgresql//:libpq"}),
     "nats_servers": struct(files = {
         "TESTNATS_SERVER_2_10_29": "//bazel/tools:nats_server_2_10_29",
         "TESTNATS_SERVER_2_15_4": "//bazel/tools:nats_server_2_15_4",
@@ -166,6 +197,16 @@ TOOLS = {
         dirs = {"PGBIN": "//bazel/postgres:bin_postgres"},
         data = ["//bazel/postgres:postgres"],
     ),
+    "dispatch_script_postgres": struct(
+        dirs = {
+            "PGBIN": "//bazel/postgres:bin_postgres17_textsearch",
+            "PGBIN16": "//bazel/postgres:bin_postgres16",
+        },
+        data = [
+            "//bazel/postgres:postgres17_textsearch",
+            "//bazel/postgres:postgres16",
+        ],
+    ),
     "prepush_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:prepush_strace"}),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
     "pyyaml": struct(
@@ -178,11 +219,16 @@ TOOLS = {
             "APALACHE_ROW": "//bazel/tools:apalache_dist_row",
             "QUINT": "//bazel/tools:quint",
             "QUINT_EVALUATOR_ROW": "//bazel/tools:quint_evaluator_row",
-            "QUINT_HOME": "//bazel/tools:model_quint_home",
             "QUINT_ROW": "//bazel/tools:quint_row",
         },
-        dirs = {"JAVA_HOME": "//bazel/tools:temurin_jre"},
-        data = ["//bazel/tools:temurin_jre_files"],
+        dirs = {
+            "JAVA_HOME": "//bazel/tools:temurin_jre",
+            "QUINT_HOME": "//bazel/tools:model_quint_home_root",
+        },
+        data = [
+            "//bazel/tools:model_quint_home",
+            "//bazel/tools:temurin_jre_files",
+        ],
     ),
     "quint": struct(
         path = ["//bazel/tools:quint"],
@@ -208,6 +254,7 @@ TOOLS = {
     "wget": struct(path = ["@wget//:wget"]),
     "yq": struct(path = ["//bazel/tools:yq"], data = ["//bazel/tools:yq_row"]),
     "zsh": struct(files = {"LEGION_TEST_ZSH": "@zsh//:zsh"}),
+    "zstd": struct(path = ["@zstd//:zstd"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"
@@ -248,10 +295,22 @@ def linux_tool(name, repository, target, arm64 = True, row = True, macos = False
             visibility = ["//visibility:public"],
         )
 
+def tools_refusal(tools):
+    """Why a target may not name these tools together, or "" if all required tools are present."""
+    for name in tools:
+        for needed in getattr(TOOLS.get(name, struct()), "requires", []):
+            if needed not in tools:
+                return "tool %s needs %s beside it: name %s too" % (name, needed, needed)
+    return ""
+
 def tool_attributes(tools):
     """Returns the data and env with which with-tools.sh runs the named tools. Two named tools
     that set one variable (PGBIN, which postgresql and postgresql_server both set) are refused:
-    the later would silently win, and both bin/ directories would be on PATH."""
+    the later would silently win, and both bin/ directories would be on PATH. So is a tool named
+    without the tools its struct requires (tools_refusal)."""
+    refusal = tools_refusal(tools)
+    if refusal:
+        fail(refusal)
     data = []
     path = []
     files = {}
@@ -317,7 +376,7 @@ def race_memory_attributes(limit_kb):
 _TEST_DOCKER = "//bazel/tools:test-docker.sh"
 
 def image_attributes(images):
-    """The env, inherited variables, data and tags with which with-tools.sh loads images, the
+    """The env, inherited variables, data, tags and tools with which with-tools.sh loads images, the
     oci_load targets (bazel/images) of a requires-docker test, before the test runs: with_tools_test's
     public test takes them, and so does the runner of a Go test's service owner (bazel/go/defs.bzl),
     which runs with-tools.sh after svcinit has started the servers. The test inherits DOCKER_ENV and
@@ -325,9 +384,11 @@ def image_attributes(images):
     nothing outlives a test target but what it started, and the reaper's own image would be one more
     pull. The data holds each loader and _TEST_DOCKER, so the rules that close the test's network
     and the daemon's settings are in its key, and the tags one IMAGE_TAG tag for each image, so a
-    part of the test starts the same ones. images are relative to the calling package."""
+    part of the test starts the same ones. The tools hold docker, the pinned client that each loader
+    and some tests run by name: a test that inherits no PATH finds no client of the machine's.
+    images are relative to the calling package."""
     if not images:
-        return struct(env = {}, env_inherit = [], data = [], tags = [])
+        return struct(env = {}, env_inherit = [], data = [], tags = [], tools = [])
     return struct(
         env = {
             "LEGION_TEST_IMAGES": " ".join(["$(rlocationpath %s)" % image for image in images]),
@@ -336,6 +397,7 @@ def image_attributes(images):
         env_inherit = DOCKER_ENV,
         data = images + [_TEST_DOCKER],
         tags = [IMAGE_TAG + str(native.package_relative_label(image)) for image in images],
+        tools = ["docker"],
     )
 
 def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, deadline = None, data = [], images = [], race_memory_limit_kb = None, **kwargs):
@@ -354,17 +416,17 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs
     before the test, each loading its image into the test's Docker, with image_attributes' env,
-    inherited variables, data and tags. With services, the servers start first, as for tools, and
-    the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
+    inherited variables, data, tags and tools. With services, the servers start first, as for tools,
+    and the owner runs in the runner's network namespace (bazel/go/services.bzl's service_test_tags).
 
     race_memory_limit_kb, a memory cap in kB, runs test under race_memory.py
     (race_memory_attributes)."""
     docker_images_check("with_tools_test " + name, tags, images, env = env)
     if not tools and not images and race_memory_limit_kb == None:
         fail("with_tools_test %s: no tools, no images and no memory cap; make the test %s the target" % (name, test))
-    declared = tool_attributes(tools)
-    capped = race_memory_attributes(race_memory_limit_kb)
     loaded = image_attributes(images)
+    declared = tool_attributes(tools + [tool for tool in loaded.tools if tool not in tools])
+    capped = race_memory_attributes(race_memory_limit_kb)
     test_env = dict(env)
     test_env.update(declared.env)
     test_env.update(capped.env)
@@ -427,26 +489,6 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         tools = tools,
         args = runner_args + args,
         data = runner_data + data + ["//:bazel_pins"],
-        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
-        tags = tags,
-        cacheable = cacheable,
-        **kwargs
-    )
-
-def tool_step_test(name, command, tools, directory = ".", data = [], tags = [], cacheable = False, **kwargs):
-    """A job's step that runs tools: step_test (bazel/sh/defs.bzl), the step's command run by
-    //bazel/sh:checkout.sh from the checkout outside the sandbox, under with-tools.sh, which puts
-    the tools first on PATH and sets their variables before the step. command, directory, data,
-    tags and cacheable are step_test's, and tags must hold no-sandbox; deadline, among kwargs,
-    bounds the whole run (with_tools_test)."""
-    if "no-sandbox" not in tags:
-        fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    with_tools_test(
-        name = name,
-        test = "//bazel/sh:checkout.sh",
-        tools = tools,
-        args = step_args(command, directory),
-        data = data + ["//:bazel_pins"],
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,
