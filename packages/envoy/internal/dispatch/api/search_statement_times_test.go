@@ -66,10 +66,10 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	const small, large = "PTSM", "PTLA"
 	parts := &statementPartClock{}
 	w := newArmsWorld(t, small, testServerOptions{meaningVectorExactWindows: 20, embedBudget: pastTheRun, tracer: parts,
-		clock: clocktest.WithNow(clock.Real(), parts.now)}, NewMeaningVectorResidency())
+		clock: clocktest.WithNow(clock.Real(), parts.now)})
 	w.growProject(t, large, 25)
 	graphs(t, w.database)
-	w.residency.Prewarm(context.Background(), w.database, time.Minute)
+	NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
 	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
@@ -162,7 +162,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 
 	t.Run("the arms off", func(t *testing.T) {
 		parts.armed.Store(false)
-		w.served.deps.MeaningVectors = nil
+		w.served.deps.MeaningVectorArms = false
 		wantNames = []string{"statement_count", "statement_page", "statement"}
 		search(t)
 	})

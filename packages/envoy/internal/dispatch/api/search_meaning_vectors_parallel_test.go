@@ -34,9 +34,9 @@ type armsWorld struct {
 
 const armsAcquireForTest = 10 * time.Second
 
-func newArmsWorld(t *testing.T, project string, options testServerOptions, residency *MeaningVectorResidency) *armsWorld {
+func newArmsWorld(t *testing.T, project string, options testServerOptions) *armsWorld {
 	t.Helper()
-	w := &armsWorld{vectorArmWorld: buildVectorArmWorld(t, project, options, residency)}
+	w := &armsWorld{vectorArmWorld: newVectorArmWorldWith(t, project, options)}
 	w.served.meaningArmsAcquire = armsAcquireForTest
 	w.served.searchScanned = func(response displaymodel.SearchResponse) {
 		encoded, err := json.Marshal(response)
@@ -131,11 +131,11 @@ func armsTarget(route string, query url.Values) string {
 func TestAQueueOnItsHelpersAnswersConn0sRows(t *testing.T) {
 	t.Parallel()
 	const small, large = "PSMA", "PLAR"
-	w := newArmsWorld(t, small, testServerOptions{meaningVectorExactWindows: 20}, NewMeaningVectorResidency())
+	w := newArmsWorld(t, small, testServerOptions{meaningVectorExactWindows: 20})
 	w.growProject(t, large, 25)
 	w.embedder.vectors["reef sounding"] = angledVector(0.7, 6)
 	graphs(t, w.database)
-	w.residency.Prewarm(context.Background(), w.database, time.Minute)
+	NewMeaningVectorResidency().Prewarm(context.Background(), w.database, time.Minute)
 	if resident := residentProjects(t, w.database); !slices.Contains(resident, large) {
 		t.Fatalf("the prewarm records %v resident, want %s among them, so its comment arm walks", resident, large)
 	}
@@ -202,7 +202,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := newArmsWorld(t, "PRAC", testServerOptions{}, NewMeaningVectorResidency())
+			w := newArmsWorld(t, "PRAC", testServerOptions{})
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRAC"}})
 			before := w.inline(t, target)
 			if !strings.Contains(before, w.document) {
@@ -264,7 +264,7 @@ func (w *armsWorld) holdPool(t *testing.T) func() {
 // serves its queue on conn 0 alone: it answers 200 and the rows of conn 0 alone.
 func TestASearchWithNoHelperConnectionServesItsQueueAlone(t *testing.T) {
 	t.Parallel()
-	w := newArmsWorld(t, "PNOC", testServerOptions{}, NewMeaningVectorResidency())
+	w := newArmsWorld(t, "PNOC", testServerOptions{})
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PNOC"}})
 	reference := w.inline(t, target)
 	release := w.holdPool(t)
@@ -285,7 +285,7 @@ func TestASearchWithNoHelperConnectionServesItsQueueAlone(t *testing.T) {
 func TestASearchWhoseExportFailsServesItsQueueAlone(t *testing.T) {
 	t.Parallel()
 	const failing = "select pg_export_snapshot_missing()"
-	w := newArmsWorld(t, "PEXP", testServerOptions{}, NewMeaningVectorResidency())
+	w := newArmsWorld(t, "PEXP", testServerOptions{})
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PEXP"}})
 	reference := w.inline(t, target)
 	w.served.meaningArmsExport = failing
@@ -462,7 +462,7 @@ func armsDegraded(t *testing.T, response *httptest.ResponseRecorder) string {
 // page over arms with no rows would differ from it.
 func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 	t.Parallel()
-	w := newArmsWorld(t, "PFAI", testServerOptions{}, NewMeaningVectorResidency())
+	w := newArmsWorld(t, "PFAI", testServerOptions{})
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PFAI"}})
 	reference := w.inline(t, target)
 	if !strings.Contains(reference, w.document) || !strings.Contains(reference, w.comment) {
@@ -485,7 +485,7 @@ func TestItemsAHelperFailsRunOnConn0(t *testing.T) {
 // reach.
 func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 	t.Parallel()
-	w := newArmsWorld(t, "PBND", testServerOptions{}, NewMeaningVectorResidency())
+	w := newArmsWorld(t, "PBND", testServerOptions{})
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PBND"}})
 	w.served.detached.Wait()
 	endSearchStatementsAt(t, w.served, armsBoundForTest)
@@ -517,7 +517,7 @@ func TestAHelperEndedAtTheBoundEndsTheSearchThere(t *testing.T) {
 func TestAnItemEndsAtTheSearchsBoundAfterAPause(t *testing.T) {
 	t.Parallel()
 	const pause = "1.8"
-	w := newArmsWorld(t, "PRBD", testServerOptions{}, NewMeaningVectorResidency())
+	w := newArmsWorld(t, "PRBD", testServerOptions{})
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PRBD"}})
 	w.served.detached.Wait()
 	endSearchStatementsAt(t, w.served, armsBoundForTest)
@@ -553,7 +553,7 @@ func TestASearchWhoseEmbeddingsAreLockedAnswersWithinItsBound(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := newArmsWorld(t, "PLKD", testServerOptions{}, NewMeaningVectorResidency())
+			w := newArmsWorld(t, "PLKD", testServerOptions{})
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PLKD"}})
 			w.served.detached.Wait()
 			endSearchStatementsAt(t, w.served, armsBoundForTest)
@@ -586,7 +586,7 @@ func TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted(t *test
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := newArmsWorld(t, "PEMB", testServerOptions{}, NewMeaningVectorResidency())
+			w := newArmsWorld(t, "PEMB", testServerOptions{})
 			target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PEMB"}})
 			if row.fails {
 				w.embedder.err = errors.New("the embedder is down")

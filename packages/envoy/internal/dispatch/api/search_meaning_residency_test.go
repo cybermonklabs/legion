@@ -1,47 +1,51 @@
 package api
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-const meaningResidencyCopies = 10001
 
 // TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly holds the issue, ask and message
 // arms to reading exactly a project whose partition may not be walked, however many copies of a
 // kind it holds: the meaning vector fill is done, BIG's partition is attached with no graph built,
-// and it holds meaningResidencyCopies copies of message windows, the windows of one long message.
-// A search of every project and one of BIG answer that message by its meaning alone and are not
-// marked degraded. Its control is an arm that leaves such a project out, as the document and
-// comment arms do: it misses the message.
+// and it holds more copies of message windows, the windows of one long message, than its kind's
+// bound of an exact read, so its message slice's reach is store.MeaningReachMissing. A search of
+// every project and one of BIG run the arms over meaning_vectors, answer that message by its meaning
+// alone and are not marked degraded. Its control is an arm that leaves such a project out, as the
+// document and comment arms do: it misses the message.
 func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) {
 	t.Parallel()
 	const query = "brontalwick"
 	embedder := &fakeEmbedder{vectors: map[string][]float32{query: queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, meaningVectorArms: true})
 	issue := createInteractionIssue(t, handler, "BIG", "A thread of one long message", "Body text.")
 	message := createIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
 	processAllPending(t, database, embedder)
+	graph := meaningGraphKind("message")
+	seedExec(t, database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
 	seedExec(t, database, "the long message's windows", `insert into embeddings
 		  (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 		select 'message_block', 'message/' || $1 || '#w' || n, 'A long message, window ' || n,
 		       md5('w' || n), md5('w' || n), $2, $3::vector, now(),
 		       (select covers from embeddings where kind = 'message_block' and id like 'message/' || $1 || '#%' limit 1)
-		  from generate_series(1, $4) n`, message.ID, embedder.Identity(), embed.Literal(angledVector(0.9, 3)), meaningResidencyCopies)
+		  from generate_series(1, $4) n`, message.ID, embedder.Identity(), embed.Literal(angledVector(0.9, 3)), graph.ExactBound+100)
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
+	seedExec(t, database, "count BIG's copies in its partition's statistics", `analyze `+meaningVectorPartitionOf(t, database, "BIG"))
 	seedExec(t, database, "the meaning vector fill done", `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
-	var copies int
-	var graph bool
-	if err := database.Pool.QueryRow(t.Context(), `select
-		(select count(*) from meaning_vectors where project_key = 'BIG' and kind = 'message_block'),
-		to_regclass('public.' || public.meaning_vectors_partition_name('BIG') || '_hnsw') is not null`).Scan(&copies, &graph); err != nil {
-		t.Fatalf("read BIG's copies and graph: %v", err)
+	reach, err := store.ReadMeaningReach(t.Context(), database.Pool, []string{"BIG"}, []store.MeaningGraphKind{graph})
+	if err != nil {
+		t.Fatalf("read how the message arm reaches BIG: %v", err)
 	}
-	if copies < meaningResidencyCopies || graph {
-		t.Fatalf("BIG's partition holds %d message copies and a graph %t; want at least %d and none", copies, graph, meaningResidencyCopies)
+	slice := reach[graph.Key]["BIG"]
+	if slice.State != store.MeaningReachMissing {
+		t.Fatalf("the message arm reaches BIG as %+v; want more than the %d copies of an exact read and no graph", slice, graph.ExactBound)
 	}
 
 	requireNoKeywordHit(t, handler, "q="+query)
@@ -50,13 +54,14 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 		if response.Degraded != "" {
 			t.Errorf("GET /api/v1/search?%s: Degraded = %q, want empty: a project read exactly is no degraded answer", search, response.Degraded)
 		}
-		found := false
-		for _, result := range response.Results {
-			found = found || result.Kind == "message" && result.ID == message.ID
+		if shape := searchShapeOf(t, served, database, response.SearchID); !strings.HasSuffix(shape, searchShapeVectors) {
+			t.Errorf("GET /api/v1/search?%s ran as %q, so no arm over meaning_vectors answered it", search, shape)
 		}
-		if !found {
+		if !slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {
+			return result.Kind == "message" && result.ID == message.ID
+		}) {
 			t.Errorf("GET /api/v1/search?%s answers %+v; want the message of BIG, whose partition holds %d copies and no graph",
-				search, response.Results, copies)
+				search, response.Results, slice.Copies)
 		}
 	}
 }
