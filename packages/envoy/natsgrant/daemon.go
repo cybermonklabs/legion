@@ -248,19 +248,16 @@ func roleDaemon(project string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	send, err := native.RoleSendSubject(native.RoleCallerDaemon, token, "")
+	role, err := roleCaller(native.RoleCallerDaemon, token, "")
 	if err != nil {
-		return Permissions{}, fmt.Errorf("natsgrant: the role send of project %q: %w", project, err)
+		return Permissions{}, fmt.Errorf("natsgrant: the role service's rights of project %q: %w", project, err)
 	}
 	question, err := native.RoleServiceSubject(native.RoleCallVerbRead, native.RoleCallerDaemon, token, "")
 	if err != nil {
 		return Permissions{}, fmt.Errorf("natsgrant: the question of project %q who holds a role: %w", project, err)
 	}
-	replies, err := native.RoleServiceReplyPrefix(native.RoleCallerDaemon, token, "")
-	if err != nil {
-		return Permissions{}, fmt.Errorf("natsgrant: the role service's replies to project %q: %w", project, err)
-	}
-	return Permissions{Publish: []string{send, question}, Subscribe: []string{replies + ".>"}}, nil
+	role.Publish = append(role.Publish, question)
+	return role, nil
 }
 
 func keepsSourceDenies(source, scoped Permissions) error {
