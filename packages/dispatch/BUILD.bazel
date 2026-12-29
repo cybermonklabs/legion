@@ -79,6 +79,7 @@ filegroup(
         "//packages/contracts:srcs",
         "//packages/design:srcs",
         "//packages/envoy-client:srcs",
+        "//packages/envoy/going:reads_dispatch",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
         "//packages/envoy/internal/dispatch/text:reads_dispatch",
@@ -277,7 +278,10 @@ tool_harness_test(
     name = "acceptance_access_log_test",
     size = "small",
     src = "e2e/acceptance/access-log.test.sh",
-    data = ["e2e/acceptance/lib.sh"],
+    data = [
+        "e2e/acceptance/dispatch-lines.jq",
+        "e2e/acceptance/lib.sh",
+    ],
     tools = ["jq"],
 )
 
@@ -286,6 +290,34 @@ bun_test(
     size = "small",
     srcs = ["e2e/tools/lane-cost-request.test.ts"],
     bun_args = ["e2e/tools/lane-cost-request.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "harness_listeners_test",
+    size = "small",
+    srcs = ["e2e/harness-listeners.test.ts"],
+    bun_args = ["e2e/harness-listeners.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+)
+
+bun_test(
+    name = "listening_addr_test",
+    size = "small",
+    srcs = ["e2e/listening-addr.test.ts"],
+    bun_args = ["e2e/listening-addr.test.ts"],
+    data = _LANE_DATA,
+    script = "test:harness",
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "process_log_fields_test",
+    size = "small",
+    srcs = ["e2e/process-log-fields.test.ts"],
+    bun_args = ["e2e/process-log-fields.test.ts"],
     data = _LANE_DATA,
     script = "test:harness",
 )
@@ -552,6 +584,7 @@ filegroup(
         "e2e/tools/dispatch-browser-built-inputs.sh",
         "e2e/verified-identity.ts",
         "e2e/workspace.ts",
+        "scripts/dispatch-log-line.ts",
         "web/src/api/paths.ts",
         "web/src/components/control-names.ts",
         "web/src/lib/issue-key.ts",
@@ -1872,6 +1905,7 @@ filegroup(
         ],
     ) + [
         "package.json",
+        "scripts/dispatch-log-line.ts",
         "tsconfig.json",
         "//packages/envoy-client:srcs",
         "//packages/proof-editor:srcs",
@@ -1941,8 +1975,17 @@ harness_test(
 all_files()
 
 filegroup(
+    name = "dispatch_listening_lines",
+    srcs = glob(["e2e/fixtures/dispatch-listening/*.stderr"]),
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    srcs = [
+        "scripts/dispatch-log-line.ts",
+        "web/src/features/agent-view/renderable-frame.ts",
+        ":dispatch_listening_lines",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
@@ -2028,4 +2071,13 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["e2e/acceptance/dispatch-lines.jq"],
+    visibility = [
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )

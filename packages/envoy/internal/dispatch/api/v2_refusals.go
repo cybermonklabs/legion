@@ -35,7 +35,7 @@ func envoyListenerRefusals(more ...apicode.Refusal) []apicode.Refusal {
 
 func unsubscribeRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return envoyListenerRefusals(append(more,
-		apicode.Refusal{Condition: apicode.EnvoyUnsubscribeRefused, Code: apicode.EnvoyUnsubscribeFailed},
+		apicode.Refusal{Condition: apicode.UnsubscribeFromEarlierPage, Code: apicode.EarlierPageRefused},
 		apicode.Refusal{Condition: apicode.TopicNotRemovable, Code: apicode.NotRemovable},
 		apicode.Refusal{Condition: apicode.SessionNotSubscribed, Code: apicode.SubscriberNotFound},
 	)...)
