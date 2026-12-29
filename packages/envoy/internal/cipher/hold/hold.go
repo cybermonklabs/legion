@@ -23,7 +23,7 @@ var errDeadlinePassed = errors.New("hold: the answer that the person is not held
 
 const askTimeout = 3 * time.Second
 
-const readReserve = 700 * time.Millisecond
+const readReserve = 500 * time.Millisecond
 
 const DecisionBudget = askTimeout + readReserve
 
