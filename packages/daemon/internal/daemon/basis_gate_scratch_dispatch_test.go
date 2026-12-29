@@ -281,6 +281,9 @@ func (r *personHandoverRig) untoldAtTheLink(root, parent scratchIssue) {
 	t := r.t
 	t.Helper()
 	r.dispatchRowsDone(root.Key)
+	if got := r.record(root.Key); got.Parent == nil || *got.Parent != parent.Key || got.Tree != root.Key {
+		t.Fatalf("the link was not applied to %s's own tree under %s: %+v", root.Key, parent.Key, got)
+	}
 	if told := r.record(root.Key).ToldParent; told == parent.Key {
 		t.Fatalf("%s's record names %s, whose tree is not live, as the parent it was told under", root.Key, parent.Key)
 	}

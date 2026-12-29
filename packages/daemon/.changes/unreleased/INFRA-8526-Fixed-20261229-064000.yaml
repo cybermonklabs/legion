@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a person sets a running issue under another running issue, the daemon again says once, on the issue and to the architect of the other issue's tree, that the issue stays a tree of its own.
+  Such an issue also stops, or starts again, when the same edit or a later one parks it or sets it to `todo`.
+  Linked roots keep their close history and first authorized move to `todo` when a parent changes or is removed.
+time: 2026-12-29T06:40:00Z
+custom:
+  Issue: INFRA-8526
