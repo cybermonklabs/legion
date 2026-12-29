@@ -846,7 +846,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, who, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, who, rows, false); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -1132,7 +1132,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, issueOwner(key), issueSubscriberBases(project, key)...)
 	if !ok {
 		return
 	}

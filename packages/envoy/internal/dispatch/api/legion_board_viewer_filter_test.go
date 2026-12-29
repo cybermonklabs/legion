@@ -85,8 +85,9 @@ func boardIssueNumbers(t *testing.T, handler http.Handler, login string) map[str
 	if board.Telemetry.State != telemetryConfigured {
 		t.Fatalf("%s's read of INFRA's board: telemetry state %q note %v, want configured", login, board.Telemetry.State, board.Telemetry.Note)
 	}
-	for _, key := range []string{"INFRA-1", "VAULT-1"} {
-		legionCard(t, board, key)
+	legionCard(t, board, "INFRA-1")
+	if _, held := legionCardHeld(board, "VAULT-1"); held != (login == "alice") {
+		t.Errorf("INFRA's board holds a card of VAULT-1 for %s: %t, want %t: only alice sees VAULT", login, held, !held)
 	}
 	rows := map[string]int{}
 	for _, segment := range board.Telemetry.Segments {

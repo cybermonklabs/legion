@@ -235,7 +235,7 @@ var _ = declareRoute(routeDecl{
 		"head at that commit, or for " + countWord(wholeDurationUnits(delivery.CommitPullHeldMost/2, time.Hour)) + " to " +
 		countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") + " after the claim, whichever " +
 		"comes first, where Dispatch applied a GitHub pull_request delivery within the last " +
-		countInWords(wholeDurationUnits(delivery.CommitPullHeldMost, time.Hour), "hour") + ", the repository read is no " +
+		countInWords(wholeDurationUnits(delivery.PullRequestEventsHeardWithin, time.Hour), "hour") + ", the repository read is no " +
 		"fork and keeps its name, and GitHub named no pull request of another repository. Otherwise the hold ends " +
 		countInWords(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute), "minute") + " after the claim, or " +
 		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " where it settled. " +

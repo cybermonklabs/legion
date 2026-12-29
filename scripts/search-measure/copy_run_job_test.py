@@ -289,6 +289,7 @@ server.serve_forever()
 
 class JobFixture(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(job.copy_coverage, "COUNT_SECONDS", 1 / 8))
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.scratch = Path(tmp.name)

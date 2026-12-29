@@ -1171,6 +1171,9 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				}
 			}
 			children = appendTextPiece(children, parseTextValue(current, raw, active), active)
+			if soft && keepsLineBreak(current) && !insideImage(current) {
+				hard, soft = true, false
+			}
 			if hard {
 				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}

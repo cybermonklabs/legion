@@ -26,9 +26,21 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/internal/mergestate:go_files",
     "//packages/envoy/internal/store:go_files",
     "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/marks:go_files",
+    "//packages/envoy/marks/markstore:go_files",
     "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
+
+_SUSPENDED_MARKS_LEGS = {
+    "suspended-marks/checks": ["cpu:2"],
+    "suspended-marks/answer-faults": ["cpu:4"],
+    "suspended-marks/list-faults": ["cpu:4"],
+    "suspended-marks/wake-faults": ["cpu:4"],
+    "suspended-marks-small/checks": ["cpu:2"],
+    "suspended-marks-small/loss-faults": ["cpu:4"],
+    "suspended-marks-small/mark-faults": ["cpu:4"],
+}
 
 # keep
 filegroup(
@@ -43,6 +55,8 @@ _MANIFEST_READS = _CATALOG_READS + [
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/store:all_files",
     "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/marks:all_files",
+    "//packages/envoy/marks/markstore:all_files",
     "//packages/envoy/modelreplay/deliverypromise:all_files",
     "//packages/envoy/modelreplay/roleepoch:tree",
 ]
@@ -87,7 +101,7 @@ with_tools_test(
         "validate",
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
-    ] + AGENTSESSION_PART_IDS,
+    ] + AGENTSESSION_PART_IDS + list(_SUSPENDED_MARKS_LEGS),
     data = _CATALOG_VALIDATION_READS + [
         "matrix-leg.sh",
         ":quint_pin_row",
@@ -103,6 +117,37 @@ with_tools_test(
 )
 
 agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + leg.replace("-", "_").replace("/", "_"),
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "run",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            leg,
+        ],
+        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        tags = [
+            "block-network",
+            "exclusive-if-local",
+        ] + tags,
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "jq",
+            "quint",
+            "source_tree",
+        ],
+    )
+    for leg, tags in _SUSPENDED_MARKS_LEGS.items()
+]
 
 # keep
 exports_files(
@@ -203,6 +248,7 @@ filegroup(
         "notice-delivery/**",
         "role-epoch/**",
         "stall-notice-envoy/**",
+        "suspended-marks/**",
     ]),
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
