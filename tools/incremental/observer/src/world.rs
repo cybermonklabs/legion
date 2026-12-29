@@ -14,7 +14,6 @@
 
 use crate::answer::{self, Stamp};
 use crate::cache::Cache;
-use crate::guard::Guard;
 use crate::mem::Whose;
 use crate::own::{Owned, Owner, below, join, split, ups};
 use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, WRITE, right};
@@ -27,7 +26,7 @@ use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::*};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
 const EMPTY: u64 = AT_EMPTY_PATH as u64;
 const RESOLVE_IN_ROOT: u64 = 0x10;
@@ -116,8 +115,8 @@ pub struct World {
     pub calls: AtomicU64,
     /// How many of them asked something that was not asked before.
     pub first: AtomicU64,
-    /// Keeps each call of a process that a signal could end for good. Only a kernel that holds the calls needs one.
-    pub guard: OnceLock<Guard>,
+    /// How many programs set a handler after which a signal ends a call for good.
+    changes: AtomicU64,
     /// Whether some process of the work took rights from itself that the client has.
     gave_away: AtomicBool,
 }
@@ -153,7 +152,7 @@ impl World {
             given,
             calls: AtomicU64::new(0),
             first: AtomicU64::new(0),
-            guard: OnceLock::new(),
+            changes: AtomicU64::new(0),
             gave_away: AtomicBool::new(false),
         }
     }
@@ -1046,17 +1045,23 @@ impl World {
     }
 
     /// Takes one stopped call. A fault of the recorder itself goes into the record, and is never a call that nobody
-    /// read.
-    pub fn take(&self, call: &Call) {
+    /// read. Says whether a signal can end the call for good.
+    pub fn take(&self, call: &Call) -> bool {
         self.calls.fetch_add(1, Relaxed);
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.read(call)))
-            .unwrap_or_else(|_| self.blind(format!("the recorder failed at call {}", call.nr)));
+        let read = || {
+            let can_end = self.state().spans.calls(call.tid);
+            self.read(call);
+            can_end
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
+            self.blind(format!("the recorder failed at call {}", call.nr));
+            true
+        })
     }
 
-    /// A signal can end a call of this process before the recorder has taken it, and nothing makes it again. Such a call says
-    /// what it never says when nobody watches.
-    pub fn is_unguarded(&self, tid: i32) {
-        self.gap(tid, "signal", "one can end a call of a process that the recorder may not trace".to_owned());
+    /// Goes up each time that a signal can end more calls for good than before.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(SeqCst)
     }
 
     fn read(&self, call: &Call) {
@@ -1207,11 +1212,10 @@ impl World {
             SYS_unshare => self.gave_away.store(true, Relaxed),
             SYS_rt_sigaction => match mem::words::<2>(tid, args[1]) {
                 Ok([handler, _]) if handler <= SIG_IGN as u64 => {}
-                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => {}
+                Ok([_, flags]) if flags & SA_RESTART as u64 != 0 => self.state().spans.restarts(tid),
                 Ok(_) => {
-                    if !self.guard.get().is_some_and(|guard| guard.holds(tid)) {
-                        self.is_unguarded(tid);
-                    }
+                    let is_new = self.state().spans.handles(tid);
+                    self.changes.fetch_add(u64::from(is_new), SeqCst);
                 }
                 Err(error) => self.unread(call, error),
             },
@@ -1493,6 +1497,18 @@ impl World {
             }
             Some(peer) => drop(state.bound.insert(peer, target)),
             None => {}
+        }
+    }
+
+    /// A call ended that the recorder never took. Its caller died, or a signal came, and that ends also a call which
+    /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again.
+    /// A process with a handler that has not got that can have gone another way than it goes else.
+    pub fn lost(&self) {
+        let mut state = self.state();
+        for target in state.spans.losers() {
+            let what =
+                "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
+            state.spans.gap(target, "signal", b"", what);
         }
     }
 

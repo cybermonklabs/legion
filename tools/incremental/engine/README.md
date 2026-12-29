@@ -74,30 +74,11 @@ Four questions exist for every language:
 - `{"own": ["<kind>", "<of what>"]}`: your own questions.
   Name them by what they ask, not by who asks or how you came to them.
 
-The engine itself answers these questions.
-Any of them can also be `null`, and every one about a path is `false` where nothing is there, `not readable` where this user may not look, and `no directory` where the path leads through a file.
-
-- `{"file": "data.txt"}`: the SHA-256 of the content in hex, with ` x` after it if its owner may execute the file; for anything but a regular file, what it is, such as `directory`.
-- `{"link": "data.txt"}`: `link` and where the link at this path leads, or what else is there, such as `file`.
-- `{"dir": "lib"}`: a digest of the names in a directory, and of what each is, such as a file.
-- `{"dir_without": ["lib", ["made.txt"]]}`: the same without these names.
-- `{"others_in": ["lib", ["made.txt"]]}`: the same, and where nothing is at the path, the answer for an empty directory.
-- `{"tree": "lib"}`: a digest of all that is below a directory; `null` where a part of it can't be read.
-- `{"may": ["data.txt", "write"]}`: may this user `read`, `write` or `run` it? `yes`, `no`, `nobody may` (it can't be changed) or `nobody may there` (the file system is read-only).
-- `{"variable": "LANG"}`: a digest of the value of an environment variable; `false` where it is not set.
-- `{"variables": null}`: the names of all variables that your program has.
-- `{"arguments": null}`: a digest of the arguments that your program has.
-- `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
-- `{"on_path": "cc"}`: the path of that file alone.
-- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`.
-- `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
-- `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
-- `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
-- `{"made": null}` and `{"load": "project"}`: all that the units of this run made, and all that your load of the project read; name them only among what an answer rests on.
-
-The answer for a file says nothing of the other rights, the owner or the times of the file.
+The engine itself answers `file`, `link`, `dir`, `dir_without`, `others_in`, `tree`, `may`, `variable`, `variables`, `arguments`, `program`, `host` and `output`.
+Its answer for a file is the SHA-256 of the content in hex, with ` x` after it if its owner may execute it.
+It says nothing of the other rights, the owner or the times of the file.
 If a unit writes to a file that is no output of it, or makes or removes something in a directory, ask `{"may": ["data.txt", "write"]}` too: may this user do that?
-For a directory, `read` means to list it, `write` to change the names in it, and `run` to go through it.
+The other two words are `read` and `run`; for a directory they mean to list it and to go through it.
 The kernel answers `may`, so root gets `yes` whatever the mode is.
 A plug-in that asks `may` only after its run gets what is so then.
 So where a right went or came while the unit ran, the engine takes the record as not complete, and the unit runs again.

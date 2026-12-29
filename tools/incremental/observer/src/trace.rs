@@ -12,8 +12,6 @@ use std::time::{Duration, Instant};
 
 const GET_SYSCALL_INFO: c_uint = 0x420e;
 const EVENT_SECCOMP: i32 = 7;
-/// What the kernel says of a thread that is stopped at a call by a filter.
-const AT_SECCOMP: u8 = 3;
 const EVENT_STOP: i32 = 128;
 /// How long a process of the work may still take to end once the first one ended.
 const LINGER: Duration = Duration::from_millis(500);
@@ -32,24 +30,19 @@ struct Info {
     pad2: u32,
 }
 
-/// The call at which a process is stopped. The first way is Linux 5.3; gVisor has only the second. The error is ESRCH where
-/// the thread is no longer stopped, and that only its death does.
-fn stopped_call(tid: i32) -> Result<Call> {
+/// The call at which a process is stopped. The first way is Linux 5.3; gVisor has only the second.
+fn stopped_call(tid: i32) -> Option<Call> {
     let mut info = Info::default();
     if unsafe { ptrace(GET_SYSCALL_INFO as _, tid, size_of::<Info>(), &raw mut info) } > 0 {
-        if info.op != AT_SECCOMP {
-            // Another thread began a program. That ended this one and took its number.
-            return Err(Error::from_raw_os_error(ESRCH));
-        }
-        return Ok(Call { tid, nr: info.nr as i32, arch: info.arch, args: info.args });
+        return Some(Call { tid, nr: info.nr as i32, arch: info.arch, args: info.args });
     }
     let mut regs: user_regs_struct = unsafe { std::mem::zeroed() };
     if unsafe { ptrace(PTRACE_GETREGS, tid, 0, &raw mut regs) } != 0 {
-        return Err(Error::last_os_error());
+        return None;
     }
     let arch = if regs.cs == 0x33 { 0xc000_003e } else { 0 };
     let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
-    Ok(Call { tid, nr: regs.orig_rax as i32, arch, args })
+    Some(Call { tid, nr: regs.orig_rax as i32, arch, args })
 }
 
 /// Serves the stops of this process and of all that it starts. The thread gives how the first process ended, and whether
@@ -71,57 +64,38 @@ pub fn watch(pid: i32, world: Arc<World>) -> Result<JoinHandle<(i32, bool)>> {
     Ok(thread)
 }
 
-/// Serves in rounds: all that have stopped, and only then any of them again. The kernel names the newest thread first, so
-/// threads that ask all the time would else leave an older one no turn.
 fn serve(first: i32, world: &World) -> (i32, bool) {
     let mut ended: Option<(i32, Instant)> = None;
-    let mut round = Vec::new();
     loop {
         let mut status = 0;
-        let is_quick = ended.is_some() || !round.is_empty();
-        let flags = __WALL | __WNOTHREAD | if is_quick { WNOHANG } else { 0 };
+        let flags = if ended.is_some() { __WALL | __WNOTHREAD | WNOHANG } else { __WALL | __WNOTHREAD };
         let tid = unsafe { waitpid(-1, &raw mut status, flags) };
-        if tid > 0 {
-            round.push((tid, status));
-        } else if !round.is_empty() {
-            round.drain(..).for_each(|(tid, status)| {
-                if !WIFSTOPPED(status) && tid == first {
-                    ended = Some((child::code(status), Instant::now()));
-                    crate::mem::disown(first);
-                }
-                stopped(tid, status, world);
-            });
-        } else {
+        if tid <= 0 {
             match (tid, ended) {
                 (0, Some((code, at))) if at.elapsed() > LINGER => return (code, true),
                 (0, _) => std::thread::sleep(Duration::from_micros(200)),
                 _ if Error::last_os_error().raw_os_error() == Some(EINTR) => {}
                 (_, ended) => return (ended.map_or(125, |(code, _)| code), false), // no process is left
             }
+            continue;
         }
-    }
-}
-
-/// Lets a stopped thread go on. A thread that has ended needs nothing.
-fn stopped(tid: i32, status: i32, world: &World) {
-    if !WIFSTOPPED(status) {
-        return;
-    }
-    let (signal, event) = (WSTOPSIG(status), status >> 16);
-    let (mut how, mut deliver) = (PTRACE_CONT, 0);
-    match event {
-        EVENT_SECCOMP => match stopped_call(tid) {
-            Ok(call) => world.take(&call),
-            // The kernel skips the call of a thread that is killed while it is stopped at it.
-            Err(error) if error.raw_os_error() == Some(ESRCH) => {}
-            Err(_) => world.blind("a stopped call could not be read".to_owned()),
-        },
-        EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
-        0 => {
-            deliver = signal;
-            crate::guard::spare(tid, signal, |_| false);
+        if !WIFSTOPPED(status) {
+            if tid == first {
+                ended = Some((child::code(status), Instant::now()));
+            }
+            continue;
         }
-        _ => {}
+        let (signal, event) = (WSTOPSIG(status), status >> 16);
+        let (mut how, mut deliver) = (PTRACE_CONT, 0);
+        match event {
+            EVENT_SECCOMP => match stopped_call(tid) {
+                Some(call) => drop(world.take(&call)),
+                None => world.blind("a stopped call could not be read".to_owned()),
+            },
+            EVENT_STOP if [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(&signal) => how = PTRACE_LISTEN,
+            0 => deliver = signal,
+            _ => {}
+        }
+        unsafe { ptrace(how, tid, 0, deliver as c_ulong) };
     }
-    unsafe { ptrace(how, tid, 0, deliver as c_ulong) };
 }
