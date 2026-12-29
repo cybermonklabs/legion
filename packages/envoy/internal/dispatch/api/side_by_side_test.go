@@ -146,6 +146,8 @@ func sideBySideSettle(t *testing.T, served *server, database *store.Store) []str
 	awaitRelayAndOutboxIdle(t, database)
 	resumed := resumeSideBySideSettlements(t, served, database)
 	awaitSettledDocuments(t, database)
+	// A document's settlement writes events of its own, after the outbox was found idle.
+	awaitRelayAndOutboxIdle(t, database)
 	drainSearchItems(t, context.Background(), database)
 	return resumed
 }

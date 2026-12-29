@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -49,5 +50,33 @@ func TestTheSettleAfterAHookWaitsForTheHookedDocumentService(t *testing.T) {
 	}
 	if versions != 2 || owed {
 		t.Errorf("once the hook's request is settled the document has %d versions and a settlement owed is %v, want 2 and false", versions, owed)
+	}
+}
+
+// A document's settlement writes events of its own once the outbox has been found idle. The settle
+// waits for those too: one it leaves is published while a later request runs, and counts as that one's.
+func TestTheSettleWaitsForTheEventsOfADocumentsSettlement(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{settle: time.Second})
+	issue := createInteractionIssue(t, handler, "LATE", "A question that is reworded", heldTourQuestion)
+	awaitSettled(t, database, issue.PrimaryArtifactID)
+	outsidePerson("alice").must(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Which way is still open?", "with": "Which way stays open?"}},
+	}, http.StatusOK)
+	// Nothing is left to publish until the settlement, and another process holds the outbox past it.
+	if _, err := database.Pool.Exec(t.Context(), `
+		with published as (update events set published_at = now() where published_at is null)
+		insert into duty_holds (name, holder, expires_at)
+		values ('dispatch-outbox', gen_random_uuid(), clock_timestamp() + interval '4 seconds')`); err != nil {
+		t.Fatalf("publish the events so far and hold the outbox: %v", err)
+	}
+	sideBySideSettle(t, served, database)
+	var edited, unpublished int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*) filter (where type = 'ask.edited'), count(*) filter (where published_at is null) from events`).Scan(&edited, &unpublished); err != nil {
+		t.Fatalf("read the events: %v", err)
+	}
+	if edited != 1 || unpublished != 0 {
+		t.Errorf("once the rewording is settled the log holds %d ask.edited events, and %d events are unpublished; want 1 and 0", edited, unpublished)
 	}
 }

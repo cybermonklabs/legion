@@ -42,6 +42,8 @@ type tourStep struct {
 	Unowned bool
 	// File is the file that adds the step (addTourSteps).
 	File string
+	// Compared is whether the side-by-side run alone sends the step (comparedAlone).
+	Compared bool
 }
 
 func (step tourStep) setup(t *testing.T, tour *routeTour) (*routeTour, tourRequest) {
@@ -67,6 +69,19 @@ func addTourSteps(group string, steps func() []tourStep) {
 	tourGroups[group] = tourGroup{file: filepath.Base(file), steps: steps}
 }
 
+// comparedAlone marks steps as the side-by-side run's alone. They send one route again and again, each
+// time in another state, to ask how two servers differ there: the tour holds the route to its rules by
+// other steps, and some of these are refused, which its rules on repeats do not provide for.
+func comparedAlone(steps func() []tourStep) func() []tourStep {
+	return func() []tourStep {
+		compared := steps()
+		for k := range compared {
+			compared[k].Compared = true
+		}
+		return compared
+	}
+}
+
 func (step tourStep) route() string {
 	return step.Method + " /api/v2" + step.Pattern
 }
@@ -82,7 +97,9 @@ func (step tourStep) name() string {
 // side-by-side run alone sends it (sideBySideSteps).
 func (step tourStep) hook() bool { return strings.HasPrefix(step.Pattern, "/_test/") }
 
-func tourSteps() []tourStep { return slices.DeleteFunc(writtenSteps(), tourStep.hook) }
+func tourSteps() []tourStep {
+	return slices.DeleteFunc(writtenSteps(), func(step tourStep) bool { return step.hook() || step.Compared })
+}
 
 func writtenSteps() []tourStep {
 	var steps []tourStep
