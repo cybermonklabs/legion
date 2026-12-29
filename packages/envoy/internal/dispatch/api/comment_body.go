@@ -79,7 +79,7 @@ func (match ifMatch) names(etag string) bool {
 }
 
 func readCommentBody(ctx context.Context, q queryer, id string) (commentBodyV2, error) {
-	stored, err := readItemBlockRows(ctx, q, refs.ItemComment, id)
+	stored, err := scanItemBlockRows(ctx, q.QueryRow(ctx, itemBlockRowsQueries[refs.ItemComment], id), refs.ItemComment, id)
 	if err != nil {
 		return commentBodyV2{}, err
 	}
