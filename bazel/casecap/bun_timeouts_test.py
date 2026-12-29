@@ -1117,9 +1117,10 @@ class BunTimeoutTest(TestCase):
         imports = 'import { setDefaultTimeout, test } from "bun:test";\n'
         setter = "setDefaultTimeout(30000);\n"
 
-        def declaration(name, operand):
+        def declaration(name, operand, marker=None):
             timeout = "" if operand is None else f", {operand}"
-            return f'test("{name}", () => {{}}{timeout});\n'
+            body = "" if marker is None else f' void "{marker}"; '
+            return f'test("{name}", () => {{{body}}}{timeout});\n'
 
         def row(line, name, limit, operand=None, occurrence=1):
             return {"entry": entry, "site": [entry, line, 1], "caller": None, "kind": "row", "name": name,
@@ -1133,22 +1134,61 @@ class BunTimeoutTest(TestCase):
                         {"site": [entry, line, 1], "preload": False, "position": position, "timeout": 30000},
                     ]}]}
 
+        def compare(before, after, old, current):
+            receipts = {target: old}, {target: current}
+            positions = source_positions(*receipts)
+            inputs, before_ids, after_ids = syntax_inputs({entry}, {entry: before}, {entry: after}, positions=positions)
+            launches = {target: (("pkg", args), ())}
+            return list(runtime_findings(receipts, {target: (5000, 5000)}, (before_ids, launches),
+                                         (after_ids, launches), self.parse(inputs)))
+
         for operand, other, occurrence in ((None, "later", 1), (40000, "later", 1), (None, "retained", 2)):
             with self.subTest(operand=operand, other=other):
                 first, last = declaration("retained", operand), declaration(other, None)
-                before, after = {entry: imports + first + setter + last}, {entry: imports + setter + first + last}
                 old = receipt(3, 1, [row(2, "retained", 5000, operand), row(4, other, 30000, occurrence=occurrence)])
                 current = receipt(2, 0, [row(3, "retained", 30000, operand), row(4, other, 30000, occurrence=occurrence)])
-                inputs, before_ids, after_ids = syntax_inputs({entry}, before, after)
-                launches = {target: (("pkg", args), ())}
-                findings = list(runtime_findings(({target: old}, {target: current}), {target: (5000, 5000)},
-                                                 (before_ids, launches), (after_ids, launches), self.parse(inputs)))
+                findings = compare(imports + first + setter + last, imports + setter + first + last, old, current)
                 if operand is None:
                     self.assertEqual(len(findings), 1, findings)
                     self.assertIn("Bun case retained", findings[0])
                     self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
                 else:
                     self.assertEqual(findings, [])
+
+        early = declaration("retained", None, "early")
+        late = declaration("retained", None, "late")
+        lowered = declaration("retained", 5000, "late")
+        explicit = declaration("retained", 40000, "early")
+        normal = declaration("ordinary", None)
+        prior = receipt(3, 1, [row(2, "retained", 5000), row(4, "retained", 30000, occurrence=2)])
+        for label, moved, head in (
+            ("swap", late + setter + early,
+             receipt(3, 1, [row(2, "retained", 5000), row(4, "retained", 30000, occurrence=2)])),
+            ("lower the other case", setter + early + lowered,
+             receipt(2, 0, [row(3, "retained", 30000), row(4, "retained", 30000, 5000, occurrence=2)])),
+            ("remove the old late case", setter + early, receipt(2, 0, [row(3, "retained", 30000)])),
+        ):
+            with self.subTest(shape=label):
+                findings = compare(imports + early + setter + late, imports + moved, prior, head)
+                self.assertEqual(len(findings), 1, findings)
+                self.assertIn("timeout rose from 5000 to 30000 ms", findings[0])
+        self.assertEqual(compare(imports + early + setter + late, imports + setter + late,
+                                 prior, receipt(2, 0, [row(3, "retained", 30000)])), [])
+
+        renamed_early = declaration("retained", None, "unmatched early callback")
+        renamed_late = declaration("retained", None, "unmatched late callback")
+        findings = compare(imports + early + setter + late, imports + renamed_early + setter + renamed_late,
+                           prior, deepcopy(prior))
+        self.assertEqual(len(findings), 1, findings)
+        self.assertTrue(findings[0].startswith("UNKNOWN:"))
+        self.assertIn("cannot align repeated Bun case", findings[0])
+
+        before = receipt(4, 2, [row(2, "retained", 5000, 40000), row(3, "retained", 5000, occurrence=2),
+                                row(5, "ordinary", 30000)])
+        current = receipt(3, 1, [row(2, "retained", 5000), row(4, "retained", 30000, 40000, occurrence=2),
+                                 row(5, "ordinary", 30000)])
+        self.assertEqual(compare(imports + explicit + late + setter + normal,
+                                 imports + late + setter + explicit + normal, before, current), [])
 
     def test_default_phase_requires_all_eager_table_rows(self):
         entry = "pkg/phase.test.ts"

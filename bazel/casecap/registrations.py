@@ -453,11 +453,19 @@ def add_positions(positions, records):
 
 
 def source_positions(base_receipts, head_receipts):
-    """Find source positions for hook declarations, repeated suites and the retained Process row."""
+    """Find source positions needed to match callbacks and scopes."""
     sides = defaultdict(set), defaultdict(set)
     for target in base_receipts.keys() | head_receipts.keys():
         receipts = base_receipts.get(target), head_receipts.get(target)
         repeated = set()
+        repeated_cases = set()
+        if any(record["setters"] for receipt in receipts if receipt is not None
+               for record in receipt.get("defaults", ())):
+            for receipt in receipts:
+                if receipt is not None:
+                    counts = Counter((row["entry"], row["preload"], scope_path(row), row["name"])
+                                     for row in receipt["rows"] if row["kind"] == "row")
+                    repeated_cases.update(case for case, count in counts.items() if count > 1)
         for receipt in receipts:
             if receipt is not None:
                 counts = Counter((scope["entry"], scope_path(scope)[:-1], scope["suite"][-1]["title"])
@@ -476,7 +484,8 @@ def source_positions(base_receipts, head_receipts):
                 if any((descriptor["entry"], scope["title"]) in repeated for scope in descriptor["suite"]):
                     add_positions(positions, descriptor["suite"])
             for row in receipt["rows"]:
-                if (row["kind"] == "hook" or (row["site"] and row["site"][0] == PROCESS_ROW)
+                case = row["entry"], row["preload"], scope_path(row), row["name"]
+                if (row["kind"] == "hook" or case in repeated_cases or (row["site"] and row["site"][0] == PROCESS_ROW)
                         or any((row["entry"], scope["title"]) in repeated for scope in row["suite"])):
                     add_positions(positions, [row, *row["suite"]])
     return sides
@@ -503,14 +512,49 @@ def reserve_budget(index, candidates, owners):
     return False
 
 
-def match_moved_registrations(previous, groups, fallback_limits, process_moves):
-    """Keep the old budget when a retained registration crosses a default setter."""
+def registration_declarations(previous, groups):
     declarations = defaultdict(lambda: ([], []))
     for side, registrations in enumerate((previous, groups)):
         for key in registrations:
             *identity, (_, declaration) = key
             declarations[(*identity, declaration)][side].append(key)
-    for old_keys, new_keys in declarations.values():
+    return declarations.values()
+
+
+def separate_repeated_cases(previous, groups, before_anchors, head_anchors, process_moves, target):
+    for old_keys, new_keys in registration_declarations(previous, groups):
+        if (not old_keys or not new_keys or any(key in process_moves for key in old_keys)
+                or len({key[-1][0] for key in (*old_keys, *new_keys)}) == 1):
+            continue
+        old = [(key, row, site_anchor(row, before_anchors)) for key in old_keys for row in previous[key]]
+        new = [(key, row, site_anchor(row, head_anchors)) for key in new_keys for row in groups[key]]
+        if old[0][1]["kind"] != "row" or max(len(old), len(new)) == 1:
+            continue
+        shared = ({anchor for _, _, anchor in old} & {anchor for _, _, anchor in new}) - {None}
+        unresolved_old = [(key, row, anchor) for key, row, anchor in old if anchor not in shared]
+        unresolved_new = [(key, row, anchor) for key, row, anchor in new if anchor not in shared]
+        if unresolved_old and unresolved_new and max(len(unresolved_old), len(unresolved_new)) > 1:
+            unresolved = unresolved_old + unresolved_new
+            phases = {key[-1][0] for key, _, _ in unresolved}
+            anchors = {anchor for _, _, anchor in unresolved}
+            if len(phases) > 1 and (None in anchors or len(anchors) > 1):
+                if max(ceiling(row) for _, row, _ in unresolved_new) > min(ceiling(row) for _, row, _ in unresolved_old):
+                    row = unresolved_new[0][1]
+                    raise ValueError(f"UNKNOWN: head {target}: {row['entry']}: cannot align repeated Bun case "
+                                     f"{row['name']!r} across default setters")
+        for rows, keys, registrations in ((old, old_keys, previous), (new, new_keys, groups)):
+            for key in keys:
+                del registrations[key]
+            for key, row, anchor in rows:
+                if anchor in shared:
+                    phase, declaration = key[-1]
+                    key = (*key[:-1], (phase, (declaration, anchor)))
+                registrations[key].append(row)
+
+
+def match_moved_registrations(previous, groups, fallback_limits, process_moves):
+    """Keep the old budget when a retained registration crosses a default setter."""
+    for old_keys, new_keys in registration_declarations(previous, groups):
         removed = [key for key in old_keys if len(previous[key]) > len(groups.get(key, ()))]
         added = [key for key in new_keys if len(groups[key]) > len(previous.get(key, ()))]
         if not removed or not added:
@@ -602,6 +646,7 @@ def compare_target(prior, head, prior_default, head_default, before_anchors, hea
         key = registration_key(row, path if path is not None else (None, scope_path(row)), head_hooks, head_evidence)
         groups[key].append(row)
     if before_evidence or head_evidence:
+        separate_repeated_cases(previous, groups, before_anchors, head_anchors, process_moves, target)
         fallback_limits = fallback_limits.copy()
         match_moved_registrations(previous, groups, fallback_limits, process_moves)
     consumed = set()
