@@ -1269,6 +1269,7 @@ case $verb in
           stub-embed) served_keys='embed embed_documents' ;;
           stub-legion) served_keys=legion ;;
           storage) served_keys=file_store ;;
+          session-list) served_keys=session_list ;;
           *) served_keys=unknown ;;
         esac
         no_abandoned=false
@@ -1546,6 +1547,7 @@ case $verb in
           [ -z "${FAKE_COPY_VECTORS:-}" ] || printf '%s\n' "$FAKE_COPY_VECTORS"
         fi
         ;;
+      "cat /work/steps/"*"/roster-sessions.json") cat -- "$FAKE_DIR/runner${cmd[1]}" ;;
       *"/work/loadgen attribution-passes "*)
         printf '%s\n' "${c##*attribution-passes }" >>"$FAKE_DIR/attribution-passes-runs"
         ;;
@@ -1612,6 +1614,11 @@ case $verb in
         fi
         if [[ $c == *"/work/loadgen mix-credentials "* ]]; then
           printf '%s\n' "$c" >>"$FAKE_DIR/mix-credentials-runs"
+        fi
+        if [[ $c == *"/work/loadgen roster-sessions "* ]]; then
+          roster_dir=$FAKE_DIR/runner/work/steps/${cmd[4]#roster-sessions-}
+          mkdir -p "$roster_dir"
+          printf '{"registered":2289,"added":20601,"from_copy":436,"made_up":20165,"added_without_events":20165,"ids":["copy-session"]}\n' >"$roster_dir/roster-sessions.json"
         fi
         if [[ ${cmd[2]} == *'read -r v'* ]]; then
           mkdir -p "$FAKE_DIR/runner/work"
@@ -1964,6 +1971,7 @@ case $verb in
         serving_name=${serving_name%.log}
         [[ $serving_name != "${FAKE_STAND_IN_DOWN:-}" && $serving_name != "${FAKE_STAND_IN_DOWN:-}"-* ]] || exit 1
         ;;
+      "grep -qF loadgen roster-front: serving "*" /work/logs/"*.log) ;;
       "cat /work/logs/"*.rc)
         rc_job=${cmd[1]##*/}
         rc_job=${rc_job%.rc}
