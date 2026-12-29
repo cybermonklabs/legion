@@ -145,7 +145,7 @@ func TestACIDeliveryNamingNoPullRequestGoesOntoTheHeldRecords(t *testing.T) {
 	})
 	t.Run("a held write that a record past its bounds refuses", func(t *testing.T) {
 		logged := captureLog(t)
-		refused := fmt.Errorf("publish: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", bus.ErrTooLarge, heldSHA)
+		refused := fmt.Errorf("%w: %w: head example-org.example-repo.pr9.%s's record would be 395334 bytes, past its 393216-byte bound", contracts.ErrCIRecordBound, bus.ErrTooLarge, heldSHA)
 		recorder := &mockRecorder{heldRecords: held, heldErr: refused}
 		publisher := &mockPublisher{}
 		handler := GitHubHandler("s", "@legion", verdictApp, publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
@@ -293,9 +293,11 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 		wantCopyAttempt bool
 	}{
 		{"written", nil, nil, http.StatusOK, true},
-		{"one record over bounds", bus.ErrTooLarge, nil, http.StatusOK, true},
+		{"one record over bounds", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), nil, http.StatusOK, true},
 		{"copy unavailable", nil, fmt.Errorf("copy unavailable"), http.StatusServiceUnavailable, true},
 		{"store unavailable", fmt.Errorf("store unavailable"), nil, http.StatusServiceUnavailable, false},
+		{"one record unread", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, nil, http.StatusServiceUnavailable, false},
+		{"a size refusal not of the record's bound", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), nil, http.StatusUnprocessableEntity, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := captureLog(t)
@@ -308,8 +310,8 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 			}
 			outcomes := linesStarting(lines, "github delivery outcome ")
 			if !row.wantCopyAttempt {
-				if len(publisher.published) != 0 || len(outcomes) != 0 {
-					t.Fatalf("store failure attempted %d publishes and logged %q", len(publisher.published), outcomes)
+				if len(publisher.published) != 0 || len(outcomes) != 0 || !strings.Contains(lines, row.heldErr.Error()) {
+					t.Fatalf("store failure %q attempted %d publishes and logged:\n%s", row.heldErr, len(publisher.published), lines)
 				}
 				return
 			}
@@ -337,6 +339,49 @@ func TestHeldCIWritePrecedesOptionalCopy(t *testing.T) {
 				t.Fatalf("outcomes = %q, want one ci-recorded outcome with one held record", outcomes)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // captureLog replaces the process's log output.
+func TestAHeldCINoteIsAnsweredByItsErrorBeforeTheCopy(t *testing.T) {
+	for _, note := range []struct {
+		event, action string
+		body          map[string]any
+	}{
+		{"workflow_job", "github CI job attempt", map[string]any{
+			"action": "completed", "repository": heldRepository(),
+			"workflow_job": map[string]any{
+				"id": 500, "run_id": 70, "run_attempt": 2, "head_sha": heldSHA, "status": "completed", "conclusion": "success",
+			},
+		}},
+		{"check_run", "github dropped CI run note", heldRunBody("tester", contracts.GithubActionsAppID, "feature/x", []any{})},
+	} {
+		for _, row := range []struct {
+			name, result string
+			err          error
+			status       int
+			published    int
+		}{
+			{"one record unread", "failed", &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}, http.StatusServiceUnavailable, 0},
+			{"a size refusal not of the record's bound", "refused", fmt.Errorf("key-value write: %w", bus.ErrTooLarge), http.StatusUnprocessableEntity, 0},
+			{"one record over bounds", "refused", fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, bus.ErrTooLarge), http.StatusOK, 2},
+		} {
+			t.Run(note.event+"/"+row.name, func(t *testing.T) {
+				logged := captureLog(t)
+				recorder, publisher := &notingCIRecorder{perPRCIRecorder{errs: map[string]error{"": row.err}}}, &mockPublisher{}
+				handler := GitHubHandler("s", "@legion", "77", publisher, recorder, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies())
+				response, lines := postHeld(t, handler, logged, note.event, note.body)
+				if response.Code != row.status || len(recorder.calls) != 1 {
+					t.Errorf("the delivery = %d %s after %d notes, want %d after one", response.Code, response.Body.String(), len(recorder.calls), row.status)
+				}
+				if failures := linesStarting(lines, note.action+" "+row.result+": "); len(failures) != 1 || !strings.Contains(failures[0], row.err.Error()) {
+					t.Errorf("failure lines = %q, want one %q line naming %q", failures, note.action+" "+row.result, row.err)
+				}
+				if len(publisher.published) != row.published {
+					t.Errorf("the delivery published %+v, want %d envelopes", publisher.published, row.published)
+				}
+			})
+		}
 	}
 }
 
@@ -480,13 +525,24 @@ func TestANamedCIWebhookWritesHealthyRecordsBeforeReturningAnUnreadError(t *test
 //nolint:paralleltest // captureLog replaces the process's log output.
 func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 	logged := captureLog(t)
-	refused := fmt.Errorf("record 7 exceeds its bound: %w", bus.ErrTooLarge)
+	refused := fmt.Errorf("key-value write: %w", bus.ErrTooLarge)
+	bound := fmt.Errorf("%w: %w: one record is past its bound", contracts.ErrCIRecordBound, bus.ErrTooLarge)
 	unread := &bus.UnreadableSubjectError{Stream: "KV_" + bus.CIStateBucket, Subject: "unread-record"}
-	for _, event := range []string{"check_run", "check_suite"} {
+	for _, kind := range []string{"check_run", "check_suite", "workflow_run", "dropped run"} {
+		event := kind
+		if kind == "dropped run" {
+			event = "check_run"
+		}
 		body := githubFixture(t, "recorded/"+event+"-completed")
 		object := body[event].(map[string]any)
 		object["pull_requests"] = []any{map[string]any{"number": 7}, map[string]any{"number": 8}, map[string]any{"number": 9}}
-		if event == "check_suite" {
+		switch kind {
+		case "check_suite":
+			object["app"].(map[string]any)["id"] = 15368
+		case "workflow_run":
+			object["event"] = "pull_request"
+		case "dropped run":
+			object["name"] = "tester"
 			object["app"].(map[string]any)["id"] = 15368
 		}
 		raw, err := json.Marshal(body)
@@ -498,16 +554,20 @@ func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 			errs     map[string]error
 			status   int
 			attempts int
+			recorded int
 		}{
-			{"unread then refusal", map[string]error{"7": unread, "8": refused}, http.StatusServiceUnavailable, 3},
-			{"refusal then unread", map[string]error{"7": refused, "8": unread}, http.StatusServiceUnavailable, 3},
-			{"refusal without unread", map[string]error{"7": refused}, http.StatusUnprocessableEntity, 3},
-			{"refusal then ordinary failure", map[string]error{"7": refused, "8": fmt.Errorf("store unavailable")}, http.StatusServiceUnavailable, 2},
-			{"all records readable", nil, http.StatusOK, 3},
+			{"unread then refusal", map[string]error{"7": unread, "8": refused}, http.StatusServiceUnavailable, 3, 1},
+			{"refusal then unread", map[string]error{"7": refused, "8": unread}, http.StatusServiceUnavailable, 3, 1},
+			{"refusal without unread", map[string]error{"7": refused}, http.StatusUnprocessableEntity, 3, 2},
+			{"refusal then ordinary failure", map[string]error{"7": refused, "8": fmt.Errorf("store unavailable")}, http.StatusServiceUnavailable, 2, 0},
+			{"unread then record bound", map[string]error{"7": unread, "8": bound}, http.StatusServiceUnavailable, 3, 1},
+			{"record bound then unread", map[string]error{"7": bound, "8": unread}, http.StatusServiceUnavailable, 3, 1},
+			{"record bound without unread", map[string]error{"7": bound}, http.StatusOK, 3, 2},
+			{"all records readable", nil, http.StatusOK, 3, 3},
 		} {
-			t.Run(event+"/"+row.name, func(t *testing.T) {
+			t.Run(kind+"/"+row.name, func(t *testing.T) {
 				logged.Reset()
-				recorder := &perPRCIRecorder{errs: row.errs, decisions: map[string]cistore.Decision{"7": cistore.DecisionTransition, "8": cistore.DecisionTransition, "9": cistore.DecisionTransition}}
+				recorder := &notingCIRecorder{perPRCIRecorder{errs: row.errs, decisions: map[string]cistore.Decision{"7": cistore.DecisionTransition, "8": cistore.DecisionTransition, "9": cistore.DecisionTransition}}}
 				publisher := &mockPublisher{}
 				handler := GitHubHandler("s", "@legion", "77", publisher, recorder,
 					bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), withFixtureCICopies(), WithCILane(nil, nil))
@@ -518,8 +578,17 @@ func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 				if len(recorder.calls) != row.attempts {
 					t.Errorf("the delivery attempted %d records, want %d", len(recorder.calls), row.attempts)
 				}
-				if row.errs != nil && !strings.Contains(logged.String(), refused.Error()) {
-					t.Error("the delivery did not log its size refusal")
+				for number, err := range row.errs {
+					if !strings.Contains(logged.String(), err.Error()) {
+						t.Errorf("the delivery did not log the error of record %s: %v", number, err)
+					}
+				}
+				wantRecorded := row.recorded
+				if kind == "dropped run" {
+					wantRecorded = 0
+				}
+				if recorded := linesStarting(logged.String(), "github recorded "); len(recorded) != wantRecorded {
+					t.Errorf("the delivery logged %q as recorded, want %d records", recorded, wantRecorded)
 				}
 				if row.status == http.StatusOK {
 					if len(publisher.published) != 2 {
@@ -528,11 +597,7 @@ func TestANamedUnreadRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 				} else if len(publisher.published) != 0 {
 					t.Error("the failed delivery published an envelope")
 				}
-				if row.errs["7"] == unread || row.errs["8"] == unread {
-					if !strings.Contains(logged.String(), unread.Subject) {
-						t.Error("the failed delivery did not name the unread record")
-					}
-				} else if row.status == http.StatusUnprocessableEntity && !strings.Contains(response.Body.String(), refused.Error()) {
+				if row.status == http.StatusUnprocessableEntity && !strings.Contains(response.Body.String(), refused.Error()) {
 					t.Error("the refusal lost its existing answer")
 				}
 			})

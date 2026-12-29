@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
@@ -121,7 +123,7 @@ func (r *rig) visibility(t *testing.T, key string) string {
 
 func (r *rig) value(t *testing.T, key string) string {
 	t.Helper()
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	entry, err := kv.Get(key)
 	require.NoError(t, err)
@@ -428,7 +430,7 @@ func TestARepairPublishesItsEvent(t *testing.T) {
 
 func (r *rig) takeNoNewKey(t *testing.T) {
 	t.Helper()
-	stream, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	stream, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	stream.Config.MaxMsgs = int64(stream.State.Msgs)
 	_, err = r.admin.UpdateStream(&stream.Config)
@@ -442,24 +444,24 @@ func TestARefusedKeyKeepsNoOtherKeyOnTheList(t *testing.T) {
 	writer := r.restarted(t)
 	writer.pass(t.Context())
 	r.requireKeys(t, "ZED")
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	require.NoError(t, err)
-	require.NoError(t, kv.Delete(bus.PrivateProjectsSyncedKey))
+	require.NoError(t, kv.Delete(envoybustest.PrivateProjectsSyncedKey))
 	r.takeNoNewKey(t)
 	r.setVisibility(t, "ONE", "private")
 	r.setVisibility(t, "ZED", "public")
 	writer.pass(t.Context())
 	require.Contains(t, r.logs.String(), "write ONE in KV bucket", "control: the full bucket takes no key of ONE")
 	r.requireKeys(t)
-	_, err = kv.Get(bus.PrivateProjectsSyncedKey)
+	_, err = kv.Get(envoybustest.PrivateProjectsSyncedKey)
 	require.ErrorIs(t, err, nats.ErrKeyNotFound, "the list is marked complete without the key of a private project, so a listener that starts reads it as public")
-	_, err = kv.Put(bus.PrivateProjectsSyncedKey, []byte("by hand"))
+	_, err = kv.Put(envoybustest.PrivateProjectsSyncedKey, []byte("by hand"))
 	require.NoError(t, err, "control: the full bucket takes the marker")
 }
 
 func TestARepairNeedsNoWriteToTheList(t *testing.T) {
 	r := newPublicRig(t)
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	_, err = kv.Put("ONE", []byte("1 committed"))
 	require.NoError(t, err)
@@ -584,7 +586,7 @@ func TestAPreparedProjectIsOnTheListUntilItsSwitchIsCancelled(t *testing.T) {
 
 func TestAKeyThatIsNoProjectsIsNeverTouched(t *testing.T) {
 	r := newPublicRig(t)
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	revision, err := kv.Put("session.x", []byte("projects"))
 	require.NoError(t, err)
@@ -768,17 +770,17 @@ func TestALostProjectNobodyCanOwnKeepsNoListenerFromTheList(t *testing.T) {
 	r := newPublicRig(t)
 	r.restoredBeforeCreated(t)
 	r.setVisibility(t, "ONE", "private")
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	require.NoError(t, err)
-	require.NoError(t, kv.Delete(bus.PrivateProjectsSyncedKey))
+	require.NoError(t, kv.Delete(envoybustest.PrivateProjectsSyncedKey))
 	writer := r.restarted(t)
 	writer.Admins = nil
 	writer.pass(t.Context())
 	r.requireKeys(t, "LOST", "ONE")
-	marker, err := kv.Get(bus.PrivateProjectsSyncedKey)
+	marker, err := kv.Get(envoybustest.PrivateProjectsSyncedKey)
 	require.NoError(t, err, "the bucket holds each private project's key and no completion marker, so a listener that starts reads every project as public")
 	writer.pass(t.Context())
-	again, err := kv.Get(bus.PrivateProjectsSyncedKey)
+	again, err := kv.Get(envoybustest.PrivateProjectsSyncedKey)
 	require.NoError(t, err)
 	require.Equal(t, marker.Revision(), again.Revision(), "a pass that changed nothing moved the marker")
 }
@@ -800,7 +802,7 @@ func TestALostProjectIsMadeAgainOnceAnAdministratorHasSignedIn(t *testing.T) {
 
 func (r *rig) putByHand(t *testing.T, key string) {
 	t.Helper()
-	kv, err := r.admin.KeyValue(bus.PrivateProjectsBucket)
+	kv, err := r.admin.KeyValue(topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	_, err = kv.Put(key, []byte("private"))
 	require.NoError(t, err)
@@ -883,7 +885,7 @@ func TestAKeyWrittenByHandIsTakenUpOnceWhereTheListRefusesEveryWrite(t *testing.
 
 func (r *rig) boundMessages(t *testing.T, size int32) {
 	t.Helper()
-	stream, err := r.admin.StreamInfo("KV_" + bus.PrivateProjectsBucket)
+	stream, err := r.admin.StreamInfo("KV_" + topology.PrivateProjectsBucket)
 	require.NoError(t, err)
 	stream.Config.MaxMsgSize = size
 	_, err = r.admin.UpdateStream(&stream.Config)
@@ -940,19 +942,19 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 				r.requireKeys(t)
 				visibility = "public"
 			} else if kind == "completion marker" {
-				key = bus.PrivateProjectsSyncedKey
+				key = envoybustest.PrivateProjectsSyncedKey
 			}
-			const stream = "KV_" + bus.PrivateProjectsBucket
-			before, err := r.admin.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: testnats.KVSubject(bus.PrivateProjectsBucket, key)})
+			const stream = "KV_" + topology.PrivateProjectsBucket
+			before, err := r.admin.StreamInfo(stream, &nats.StreamInfoRequest{SubjectsFilter: testnats.KVSubject(topology.PrivateProjectsBucket, key)})
 			require.NoError(t, err)
-			require.Equal(t, uint64(1), before.State.Subjects[testnats.KVSubject(bus.PrivateProjectsBucket, key)],
+			require.Equal(t, uint64(1), before.State.Subjects[testnats.KVSubject(topology.PrivateProjectsBucket, key)],
 				"control: the stream lists the unread subject, including a public project's deletion marker")
-			value, err := r.admin.GetLastMsg(stream, testnats.KVSubject(bus.PrivateProjectsBucket, key))
+			value, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
 			require.NoError(t, err)
 			newest, systemEvents := r.newestRow(t, "ONE"), r.dispatchEvents(t, "ONE")
-			unread := bustest.StartUnreadableKeys(t, r.server, bus.PrivateProjectsBucket)
+			unread := bustest.StartUnreadableKeys(t, r.server, topology.PrivateProjectsBucket)
 			unread.FailWhere(func(read bustest.StoredRead) bool {
-				if read.Kind != bustest.LastRead || read.Subject != testnats.KVSubject(bus.PrivateProjectsBucket, key) {
+				if read.Kind != bustest.LastRead || read.Subject != testnats.KVSubject(topology.PrivateProjectsBucket, key) {
 					return false
 				}
 				current, err := r.admin.GetLastMsg(stream, read.Subject)
@@ -998,7 +1000,7 @@ func TestUnreadPrivacyMetadataNeverChangesTheProjectsDecision(t *testing.T) {
 			require.ErrorAs(t, err, &named)
 			require.Equal(t, []string{key}, named.Keys)
 			require.False(t, result.Compared)
-			stored, err := r.admin.GetLastMsg(stream, testnats.KVSubject(bus.PrivateProjectsBucket, key))
+			stored, err := r.admin.GetLastMsg(stream, testnats.KVSubject(topology.PrivateProjectsBucket, key))
 			require.NoError(t, err)
 			require.Equal(t, value, stored)
 			unread.Heal()

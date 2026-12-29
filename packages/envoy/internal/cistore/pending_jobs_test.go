@@ -215,6 +215,8 @@ func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing
 			t.Fatal(err)
 		}
 	}
+	bounded := head{first.owner, first.repo, "68", first.sha}
+	putRecord(t, writer, bounded, func(st *State) { st.Overflowed = true })
 	if heads := lagging.heldHeads(first.owner, first.repo, first.sha); len(heads) != 0 {
 		t.Fatalf("the stopped copy holds %v, want no record", heads)
 	}
@@ -223,8 +225,8 @@ func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing
 	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, first.key()), -1)
 	job := contracts.JobAttempt{Owner: first.owner, Repo: first.repo, SHA: first.sha, JobID: 6602, Attempt: 2}
 	decision, err := lagging.NoteJobAttempt(testwait.Context(t), job)
-	if !errors.Is(err, bus.ErrUnreadableSubject) || decision != DecisionTransition {
-		t.Errorf("the lagging note = %q (%v), want the healthy head's transition and the unread error", decision, err)
+	if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || decision != DecisionTransition {
+		t.Errorf("the lagging note = %q (%v), want the healthy head's transition and only the unread error, past the bounded record", decision, err)
 	}
 	healthy := leaderStoredRecord(t, writer, second.key())
 	if healthy.state.JobAttempts[6602] != 2 || healthy.revision <= beforeSecond.revision {
@@ -234,8 +236,8 @@ func TestAJobAttemptGoesPastAnUnreadRecordBeforeTheCopySeesItsRecords(t *testing
 		t.Fatal("the unread record changed")
 	}
 	unread.Heal()
-	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); err != nil {
-		t.Fatal(err)
+	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the healed note = %v, want the bounded record's refusal", err)
 	}
 	if firstNow := leaderStoredRecord(t, writer, first.key()); firstNow.state.JobAttempts[6602] != 2 || firstNow.revision <= beforeFirst.revision {
 		t.Fatal("the healed first record did not take the note")
@@ -261,18 +263,20 @@ func TestAJobAttemptGoesPastAnUnreadPendingEntry(t *testing.T) {
 	if _, err := writer.Record(testwait.Context(t), pendingRun(h, "b", 6902)); err != nil {
 		t.Fatal(err)
 	}
+	bounded := head{h.owner, h.repo, "70", h.sha}
+	putRecord(t, writer, bounded, func(st *State) { st.Overflowed = true })
 	unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, pendingJobsKey(h.owner, h.repo, h.sha)), -1)
 	job := earlier
 	job.JobID = 6902
-	if decision, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, bus.ErrUnreadableSubject) || decision != DecisionTransition {
-		t.Errorf("the note beside an unread pending entry = %q (%v), want the record's transition and the unread error", decision, err)
+	if decision, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) || decision != DecisionTransition {
+		t.Errorf("the note beside an unread pending entry = %q (%v), want the record's transition and only the unread error, past the bounded record", decision, err)
 	}
 	if got := leaderStoredRecord(t, writer, h.key()).state.JobAttempts[6902]; got != 2 {
 		t.Errorf("the healthy record has the job in attempt %d, want 2", got)
 	}
 	unread.Heal()
-	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); err != nil {
-		t.Fatal(err)
+	if _, err := lagging.NoteJobAttempt(testwait.Context(t), job); !errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject) {
+		t.Fatalf("the healed pending note = %v, want the bounded record's refusal", err)
 	}
 	pending, err := writer.readPending(testwait.Context(t), h.owner, h.repo, h.sha)
 	if err != nil || pending.Jobs[6901] != 2 || pending.Jobs[6902] != 2 {

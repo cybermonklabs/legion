@@ -659,41 +659,90 @@ func TestANamedRecordNeverCreatesOverAnUnreadKey(t *testing.T) {
 
 func TestAnUnreadableHeldRecordTakesPrecedenceOverASizeRefusal(t *testing.T) {
 	t.Parallel()
-	for _, unreadNumber := range []string{"101", "102"} {
-		t.Run(unreadNumber, func(t *testing.T) {
-			t.Parallel()
-			direct, cleanup := connectNATS(t)
-			t.Cleanup(cleanup)
-			kept := openStore(t, direct)
-			for _, number := range []string{"101", "102", "103"} {
-				h := head{"example-org", "example-repo", number, heldCommit}
-				putRecord(t, kept, h, func(st *State) {
-					if number != unreadNumber && number != "103" {
-						st.RepositoryNodeID = strings.Repeat("<", maxRecordBytes/6)
-					}
+	for _, kind := range []string{"check run", "job attempt", "dropped run"} {
+		for _, unreadNumber := range []string{"101", "102"} {
+			t.Run(kind+"/"+unreadNumber, func(t *testing.T) {
+				t.Parallel()
+				direct, cleanup := connectNATS(t)
+				t.Cleanup(cleanup)
+				kept := openStore(t, direct)
+				for _, number := range []string{"101", "102", "103"} {
+					h := head{"example-org", "example-repo", number, heldCommit}
+					putRecord(t, kept, h, func(st *State) {
+						if number != unreadNumber && number != "103" {
+							if kind == "check run" {
+								st.RepositoryNodeID = strings.Repeat("<", maxRecordBytes/6)
+							} else {
+								st.Overflowed = true
+							}
+						}
+					})
+				}
+				readOnlyThroughTheLeader(t, direct)
+				unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
+				store := openStore(t, testnats.Connect(t, unread.URL()))
+				ctx := testwait.Context(t)
+				if err := store.watcher.WaitReady(ctx); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "three held records", func() bool {
+					return len(store.heldHeads("example-org", "example-repo", heldCommit)) == 3
 				})
-			}
-			readOnlyThroughTheLeader(t, direct)
-			unread := bustest.StartUnreadableKeys(t, testnats.URL(t), bus.CIStateBucket)
-			store := openStore(t, testnats.Connect(t, unread.URL()))
-			ctx := testwait.Context(t)
-			if err := store.watcher.WaitReady(ctx); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Eventually(t, "three held records", func() bool {
-				return len(store.heldHeads("example-org", "example-repo", heldCommit)) == 3
+				h := head{"example-org", "example-repo", "103", heldCommit}
+				before := leaderStoredRecord(t, kept, h.key())
+				write := func() error {
+					var decision Decision
+					var err error
+					switch kind {
+					case "check run":
+						var records []HeldRecord
+						records, err = store.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
+						if len(records) == 0 || records[len(records)-1].Number != h.number {
+							t.Errorf("the delivery = %+v, want the healthy third record", records)
+						}
+					case "job attempt":
+						decision, err = store.NoteJobAttempt(ctx, contracts.JobAttempt{
+							Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 913, Attempt: 2,
+						})
+					case "dropped run":
+						decision, err = store.NoteDroppedRun(ctx, droppedRun(h, "", 917))
+					}
+					if kind != "check run" && decision != DecisionTransition && decision != DecisionRepeat {
+						t.Errorf("the healthy head contributed %q, want its transition or repeat", decision)
+					}
+					return err
+				}
+				unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, Key(h.owner, h.repo, unreadNumber, h.sha)), -1)
+				if err := write(); !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrTooLarge) || errors.Is(err, contracts.ErrCIRecordBound) {
+					t.Fatalf("the delivery = %v, want only the retry-worthy unread error", err)
+				}
+				healthy := leaderStoredRecord(t, kept, h.key())
+				if healthy.revision <= before.revision {
+					t.Fatal("the healthy third record did not take the delivery")
+				}
+				switch kind {
+				case "check run":
+					if healthy.state.Checks["lint"].CheckRunID != 500 {
+						t.Fatal("the healthy record has no delivered check run")
+					}
+				case "job attempt":
+					if healthy.state.JobAttempts[913] != 2 {
+						t.Fatal("the healthy record has no delivered job attempt")
+					}
+				case "dropped run":
+					if !slices.Equal(healthy.state.DroppedRuns["9000"], []checkRunID{917}) {
+						t.Fatal("the healthy record has no delivered dropped run")
+					}
+				}
+				unread.Heal()
+				if err := write(); !errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject) {
+					t.Fatalf("the delivery after healing = %v, want the typed record-bound refusal", err)
+				}
+				if again := leaderStoredRecord(t, kept, h.key()); again.revision != healthy.revision {
+					t.Fatal("the healthy record was written again on redelivery")
+				}
 			})
-			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, Key("example-org", "example-repo", unreadNumber, heldCommit)), -1)
-			records, err := store.RecordHeld(ctx, heldRun("example-org", "example-repo", heldCommit))
-			if !errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrTooLarge) ||
-				len(records) != 1 || records[0].Number != "103" || !records[0].Changed {
-				t.Fatalf("the delivery = %+v (%v), want the healthy third record and only the retry-worthy error", records, err)
-			}
-			unread.Heal()
-			if _, err := store.RecordHeld(ctx, heldRun("example-org", "example-repo", heldCommit)); !errors.Is(err, bus.ErrTooLarge) {
-				t.Fatalf("the delivery after healing = %v, want the size refusal as the control", err)
-			}
-		})
+		}
 	}
 }
 

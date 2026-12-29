@@ -261,6 +261,20 @@ func (r *perPRCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObserva
 	return r.Record(ctx, o)
 }
 
+type notingCIRecorder struct{ perPRCIRecorder }
+
+func (r *notingCIRecorder) RecordSuiteEvent(ctx context.Context, o contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return r.Record(ctx, contracts.CIObservation{Number: o.Number})
+}
+
+func (r *notingCIRecorder) NoteDroppedRun(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	return r.Record(ctx, o)
+}
+
+func (r *notingCIRecorder) NoteJobAttempt(ctx context.Context, _ contracts.JobAttempt) (cistore.Decision, error) {
+	return r.Record(ctx, contracts.CIObservation{})
+}
+
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "record-decisions", time.Hour)
@@ -339,7 +353,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 			recorder := &perPRCIRecorder{decisions: map[string]cistore.Decision{"2": cistore.DecisionRepeat}}
 			handler := GitHubHandler("s", "@legion", "", publisher, recorder,
 				bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-				WithCICopies(setting.copies, func() int64 { return 12345 }, nil), WithStatusApp(ciCopyStatusApp))
+				WithCICopies(setting.copies, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
 			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(head)))
 			req.Header.Set("X-GitHub-Delivery", "d-"+hook)
 			req.Header.Set("X-GitHub-Event", "check_run")
@@ -387,7 +401,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		}
 		handler := GitHubHandler("s", "@legion", "77", publisher, recorder,
 			bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
-			WithCICopies(true, func() int64 { return 12345 }, nil), WithStatusApp(ciCopyStatusApp))
+			WithCICopies(true, func() int64 { return 12345 }, copyEpochAt(12345)), WithStatusApp(ciCopyStatusApp))
 		req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(string(raw)))
 		req.Header.Set("X-GitHub-Delivery", "d-"+hook)
 		req.Header.Set("X-GitHub-Event", "check_run")

@@ -6,13 +6,16 @@ body: |-
   Listeners fully read unchanged streams again after 3 seconds and measure their 30-second grace
   from the last complete full read, never a cache-only refresh.
   A webhook for several pull requests at one commit writes the healthy records past an unread one
-  and returns the read error for retry, even beside a size refusal. A webhook that names no pull
-  request does so only while the listener can serve its copy of the records. Before its first
-  complete read or after its stale allowance expires, it returns 503 without CI-record writes or
-  publication; redelivery can apply it after recovery. Explicit pull-request lists need no commit
-  index. Named records and pending job entries check a missing read against the leader's list
-  before creating anything. A CI record is not created while its commit's pending job attempts
-  are listed but unread, so a replay can still apply them; existing records still take updates.
+  and returns the read error for retry, even beside an acknowledged record-bound refusal.
+  Pending-attempt read errors also take precedence over later record-bound refusals.
+  Bare size refusals remain 422; storage-size refusals remain retryable 503.
+  A webhook that names no pull request does so only while the listener can serve its copy of the
+  records. Before its first complete read or after its stale allowance expires, it returns 503
+  without CI-record writes or publication; redelivery can apply it after recovery.
+  Explicit pull-request lists need no commit index. Named records and pending job entries check
+  a missing read against the leader's list before creating anything. A CI record is not created
+  while its commit's pending job attempts are listed but unread, so a replay can still apply them;
+  existing records still take updates.
   Settlement CAS, verify-stop clearing and revision readback no longer take an unread record
   for a missing one. A cached role-holder registration is judged for private-project access
   even while its cached revision is zero.

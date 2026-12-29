@@ -28,16 +28,21 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // cannot be served. A job's attempt is no fact a settlement names, so the write moves neither the
 // snapshot nor the quiet period; it lets a re-run suite count the job in its newest attempt
 // (suitesWhole). A job of attempt 1 is no write: the rule reads attempt 1 as a run placed nowhere.
+// Nor is a job a record's trim dropped, at or below the trimmed_through of the suite its workflow
+// run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
 // Where the store holds no record of the commit, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
 // written onto every record the stream's leader holds of the commit by now (recordsOnLeader): one of
 // the two places it on any record made while it ran. At a record's bounds the note gives way as a
 // commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error. A pending entry or a record that the leader lists and does not read stops no
-// other record from taking the note: the first such error is answered once the others hold it, so the
-// delivery comes again. The recordsOnLeader scan returns the healthy heads with an unread error;
-// any other scan error returns no heads and ends the note. It returns the strongest completed head
-// decision, excluding pending-only staging: a changed note, an applicable repeat, or no contribution.
+// note answers no error. A record already overflowed refuses a note that would change it
+// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
+// A pending entry or a record that the leader lists and does not read stops no other record
+// from taking the note: the first unread error is answered before those bound refusals once
+// the others hold it, so the delivery comes again. The recordsOnLeader scan returns healthy
+// heads with an unread error; any other scan error returns no heads and ends the note.
+// It returns the strongest completed head decision, excluding pending-only staging and
+// refusing records: a changed note, an applicable repeat, or no contribution.
 func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (Decision, error) {
 	if job.JobID == 0 || job.Attempt <= 1 {
 		return "", nil
@@ -45,6 +50,16 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 	id := checkRunID(job.JobID)
 	note := fmt.Sprintf("job %d in attempt %d", id, job.Attempt)
 	mutate := func(st *State) bool {
+		if st.trimmedRun(job.SuiteID, id) {
+			return false
+		}
+		if job.RunID != "" {
+			for idOfSuite, facts := range st.SuiteFacts {
+				if facts.RunID == job.RunID && st.trimmedRun(idOfSuite, id) {
+					return false
+				}
+			}
+		}
 		if st.JobAttempts[id] == job.Attempt {
 			return false
 		}
@@ -74,7 +89,7 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		heads, unread = listed, cmp.Or(unread, err)
 	}
 	decision, err := s.noteOnto(ctx, heads, note, contracts.RepositoryIDs{}, mutate)
-	if err == nil || errors.Is(err, bus.ErrUnreadableSubject) {
+	if err == nil || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, contracts.ErrCIRecordBound) {
 		err = cmp.Or(unread, err)
 	}
 	return decision, err
@@ -96,6 +111,9 @@ func (s *Store) NoteDroppedRun(ctx context.Context, observation contracts.CIObse
 	id := checkRunID(observation.CheckRunID)
 	note := fmt.Sprintf("dropped run %d of suite %s", id, observation.SuiteID)
 	mutate := func(st *State) bool {
+		if st.trimmedRun(observation.SuiteID, id) {
+			return false
+		}
 		ids := st.DroppedRuns[observation.SuiteID]
 		i, found := slices.BinarySearch(ids, id)
 		if found {
@@ -129,12 +147,16 @@ func (s *Store) noteHeld(ctx context.Context, owner, repo, sha, note string, rep
 
 func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note string, repository contracts.RepositoryIDs, mutate func(*State) bool) (Decision, error) {
 	var decision Decision
-	var unread error
+	var unread, refused error
 	for _, head := range heads {
 		pending := s.noteMutation(note, true, repository, mutate)
 		_, err := s.updateWith(ctx, head.Owner, head.Repo, head.Number, head.SHA, pending)
 		if errors.Is(err, bus.ErrUnreadableSubject) {
 			unread = cmp.Or(unread, err)
+			continue
+		}
+		if errors.Is(err, contracts.ErrCIRecordBound) {
+			refused = withRefusal(refused, err)
 			continue
 		}
 		if err != nil {
@@ -144,7 +166,7 @@ func (s *Store) noteOnto(ctx context.Context, heads []contracts.CIHead, note str
 			decision = pending.decision
 		}
 	}
-	return decision, unread
+	return decision, cmp.Or(unread, refused)
 }
 
 func (s *Store) noteMutation(note string, heldOnly bool, repository contracts.RepositoryIDs, mutate func(*State) bool) *pendingMutation {

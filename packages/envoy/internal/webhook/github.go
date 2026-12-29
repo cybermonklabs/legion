@@ -181,66 +181,72 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Print(text)
 		}
 		notes, _ := ci.(ciSuiteNotes)
-		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
-		recorded := 0
-		var unread error
-		unreadAction := ""
-		refusedStatus, refusedAnswer := 0, ""
 		recordFailed := func(action string, err error) bool {
 			on := failedOn{delivery: delivery, event: event}
-			switch {
-			case errors.Is(err, bus.ErrUnreadableSubject):
-				if unread == nil {
-					unread, unreadAction = err, action
-				}
-			case errors.Is(err, bus.ErrTooLarge):
-				if refusedStatus == 0 {
-					refusedStatus, refusedAnswer = failures.logFailure(action, err, on)
-				}
-			default:
+			if errors.Is(err, contracts.ErrCIRecordBound) {
+				failures.logFailure(action, err, on)
+				return false
+			}
+			if err != nil {
 				failures.deliveryFailed(w, action, err, on)
 				return true
 			}
 			return false
 		}
+		obs := contracts.GithubCIObservations(event, payload, verdictAppID)
+		recorded := 0
+		var unread error
+		unreadAction := ""
+		refusedStatus, refusedAnswer := 0, ""
+		namedRecordFailed := func(action string, err error) bool {
+			switch {
+			case errors.Is(err, bus.ErrUnreadableSubject):
+				if unread == nil {
+					unread, unreadAction = err, action
+				}
+				return false
+			case errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, contracts.ErrCIRecordBound):
+				if refusedStatus == 0 {
+					refusedStatus, refusedAnswer = failures.logFailure(action, err, failedOn{delivery: delivery, event: event})
+				}
+				return false
+			}
+			return recordFailed(action, err)
+		}
 		if len(obs) > 0 {
 			for _, o := range obs {
 				if o.CheckName == "" {
 					decision, err := ci.RecordSuite(answer, o)
-					if err != nil {
-						if recordFailed("github ci suite record", err) {
-							return
-						}
-						continue
+					if namedRecordFailed("github ci suite record", err) {
+						return
 					}
-					line.recorded(decision, false)
-					logRecorded(o, false)
-					recorded++
+					if err == nil {
+						line.recorded(decision, false)
+						logRecorded(o, false)
+						recorded++
+					}
 					continue
 				}
 				if !githubVerdictKept(o, verdictAppID) {
 					if notes != nil {
 						decision, err := notes.NoteDroppedRun(answer, o)
 						line.recorded(decision, false)
-						if err != nil && !errors.Is(err, bus.ErrRefused) {
-							if recordFailed("github dropped CI run note", err) {
-								return
-							}
-							continue
+						if (errors.Is(err, bus.ErrTooLarge) || !errors.Is(err, bus.ErrRefused)) &&
+							namedRecordFailed("github dropped CI run note", err) {
+							return
 						}
 					}
 					continue
 				}
 				decision, err := ci.Record(answer, o)
-				if err != nil {
-					if recordFailed("github ci record", err) {
-						return
-					}
-					continue
+				if namedRecordFailed("github ci record", err) {
+					return
 				}
-				line.recorded(decision, true)
-				logRecorded(o, false)
-				recorded++
+				if err == nil {
+					line.recorded(decision, true)
+					logRecorded(o, false)
+					recorded++
+				}
 			}
 		}
 		recordedEvents := 0
@@ -272,11 +278,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					line.recorded(decision, false)
 				}
 			}
-			if errors.Is(err, bus.ErrRefused) {
+			if errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 				log.Print(failureLine("github ci suite event record", "refused", err, failedOn{delivery: delivery, event: event}))
 				continue
 			} else if err != nil {
-				if recordFailed("github ci suite event record", err) {
+				if namedRecordFailed("github ci suite event record", err) {
 					return
 				}
 				continue
@@ -293,23 +299,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			http.Error(w, refusedAnswer, refusedStatus)
 			return
 		}
-		heldFailed := func(action string, err error) bool {
-			on := failedOn{delivery: delivery, event: event}
-			if errors.Is(err, bus.ErrTooLarge) {
-				failures.logFailure(action, err, on)
-				return false
-			}
-			if err != nil {
-				failures.deliveryFailed(w, action, err, on)
-				return true
-			}
-			return false
-		}
 		if notes != nil {
 			if job, ok := contracts.GithubJobAttempt(event, payload); ok {
 				decision, err := notes.NoteJobAttempt(answer, job)
 				line.recorded(decision, false)
-				if heldFailed("github CI job attempt", err) {
+				if recordFailed("github CI job attempt", err) {
 					return
 				}
 			}
@@ -317,7 +311,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				!githubVerdictKept(o, verdictAppID) {
 				decision, err := notes.NoteDroppedRun(answer, o)
 				line.recorded(decision, false)
-				if heldFailed("github dropped CI run note", err) {
+				if recordFailed("github dropped CI run note", err) {
 					return
 				}
 			}
@@ -341,7 +335,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			if o.CheckName == "" {
 				recordAction = "github ci suite record"
 			}
-			if heldFailed(recordAction, err) {
+			if recordFailed(recordAction, err) {
 				return
 			}
 		}
@@ -358,7 +352,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				if changed > 0 {
 					logRecorded(contracts.CIObservation{SHA: o.SHA, Status: o.State}, false)
 				}
-				if heldFailed("github ci status record", err) {
+				if recordFailed("github ci status record", err) {
 					return
 				}
 				heldRecords = changed
