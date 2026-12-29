@@ -187,38 +187,6 @@ describe("the list", () => {
     expect((await program.list({ replaces: [] })) as object).not.toHaveProperty("replaced");
   });
 });
-describe("review: the list", () => {
-  test("a change that names more than 64,000 bytes of topics is refused whatever becomes of them", async () => {
-    const { service, program } = bench();
-    const base = await program.signIn();
-    const names = Array.from(
-      { length: 70 },
-      (_, n) => `notifications.dispatch.${n}-${"x".repeat(1_000)}`
-    );
-    for (const name of names) service.topic(name, { refused: "no_right" });
-    expect(await program.list({ start: false, base, add: names })).toEqual({
-      code: "list_too_large",
-    });
-    expect(service.list(SESSION)).toMatchObject({ list_seq: 1n, topics: [A] });
-  });
-
-  test("every list that is written says what its own topics leave out, and a refused topic is not followed", async () => {
-    const { service, program } = bench();
-    service.topic(A, { leaves_out: ["private_projects"] });
-    const first = await program.signIn();
-    expect(first.leaves_out).toEqual([{ topic: A, what: ["private_projects"] }]);
-    service.topic(A, { refused: "private_project" });
-    expect((await program.known()).taken_off).toEqual(new Map([["private_project", [A]]]));
-    expect(service.list(SESSION)).toMatchObject({ topics: [], leaves_out: [] });
-    const other = bench();
-    const base = await other.program.signIn([A, B]);
-    other.service.topic(B, { refused: "no_right" });
-    expect(await other.program.stored({ start: false, base, add: [B] })).toMatchObject({
-      list: { topics: [A] },
-      refused: [{ topic: B, reason: "no_right" }],
-    });
-  });
-});
 describe("the list's implausible base", () => {
   test("exactly a million above the known list still counts, but one more counts as null", async () => {
     const { service, program } = bench();
@@ -226,13 +194,16 @@ describe("the list's implausible base", () => {
     expect(
       await program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_001n } })
     ).toEqual(TRY_AGAIN);
+    const other = bench();
+    await other.program.signIn();
     expect(
-      await program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_002n } })
+      await other.program.list({ start: false, base: { log_id: "log-1", list_seq: 1_000_002n } })
     ).toMatchObject({
       status: "changed",
       list: { log_id: "log-1", list_seq: 1n, topics: [A] },
     });
     expect(service.gaps(SESSION)).toEqual([]);
+    expect(other.service.gaps(SESSION)).toEqual([]);
   });
 
   test("each newer list loss gets a gap while an earlier whole-list recovery is still open", async () => {

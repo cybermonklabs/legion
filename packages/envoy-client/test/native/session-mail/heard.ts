@@ -15,6 +15,8 @@ import type { Ledger } from "./ledger";
 import type { Call, Connection, Delivery, ProgramState } from "./types";
 import { readable, requestIdOf } from "./wire";
 
+const HOST_CALLS = 16;
+
 export class Heard {
   constructor(
     readonly ledger: Ledger,
@@ -97,6 +99,7 @@ export class Heard {
     if (live === undefined) return;
     const subject = frame.headers.filter(([name]) => name === "Nats-Subject");
     if (
+      !frame.headers.some(([name]) => name === "Nats-Stream") ||
       subject.length !== 1 ||
       subject[0]?.[1] !== sessionMailboxSubject(connection.session, connection.context)
     )
@@ -106,7 +109,10 @@ export class Heard {
         this.#mailbox(connection, live.mailbox_id, program);
       return;
     }
-    if (!connection.firstPage || connection.pageRest) return;
+    const { hosts, settings } = this.ledger.state;
+    const open = hosts.get(connection.session)?.open.length ?? 0;
+    if (!connection.firstPage || connection.pageRest || open >= (settings.hostCalls ?? HOST_CALLS))
+      return;
     const { copy } = live;
     const first = program.firstList;
     if (
@@ -162,6 +168,7 @@ export class Heard {
   }
 
   #page(call: Call, connection: Connection, page: SessionMailPage, program: ProgramState): void {
+    if (this.#isOld(connection, page.mailbox_id)) return;
     this.#mailbox(connection, page.mailbox_id, program);
     const asked = this.ledger.state.asked.indexOf(call);
     const through = page.through.get(connection.session);
@@ -192,8 +199,15 @@ export class Heard {
       program.refused.push(settled.message_id);
   }
 
+  #isOld({ mailbox, left }: Connection, named: string): boolean {
+    if (named === mailbox) return false;
+    return mailbox === this.ledger.state.mailboxes.id || (left?.includes(named) ?? false);
+  }
+
   #mailbox(connection: Connection, mailbox: string, program: ProgramState): void {
-    if (connection.mailbox === mailbox) return;
+    if (connection.mailbox === mailbox || this.#isOld(connection, mailbox)) return;
+    if (connection.mailbox !== undefined)
+      connection.left = [...(connection.left ?? []), connection.mailbox];
     connection.mailbox = mailbox;
     connection.firstPage = false;
     connection.pageRest = false;

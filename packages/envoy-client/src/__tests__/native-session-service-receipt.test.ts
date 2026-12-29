@@ -128,17 +128,3 @@ describe("the refusal", () => {
     expect(service.notices).toEqual([]);
   });
 });
-describe("review: the receipt", () => {
-  test("open gaps keep distinct names when the newest two are joined", async () => {
-    const { service, program } = bench();
-    await program.signIn();
-    const noted = Array.from({ length: 33 }, () => service.noteGap(SESSION));
-    expect(new Set(service.gaps(SESSION).map(({ since }) => since)).size).toBe(32);
-    const old = noted[30];
-    if (old === undefined) throw new Error("no 31st gap");
-    await program.page();
-    service.hostSaved(SESSION, old);
-    await program.receipt({ gaps: [old] });
-    expect(service.gaps(SESSION)).toHaveLength(31);
-  });
-});

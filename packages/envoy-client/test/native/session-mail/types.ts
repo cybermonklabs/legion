@@ -70,6 +70,8 @@ export interface Settings {
   canWritePresence: boolean;
   canNoteGaps: boolean;
   pageSize: number;
+  /** @internal How many calls the host may have open, 16 where it is not named. */
+  hostCalls?: number;
   seesUpTo?: bigint;
 }
 export type TopicRule =
@@ -137,7 +139,13 @@ export interface SessionRecord {
   told: bigint[];
   handled?: SessionHandled;
   context?: string;
-  whole_wanted?: { readonly log_id: string; readonly above?: bigint; readonly since: number };
+  list_floor?: { readonly log_id: string; readonly list_seq: bigint };
+  whole_wanted?: {
+    readonly log_id: string;
+    readonly above?: bigint;
+    readonly below?: bigint;
+    readonly since: number;
+  };
 }
 export interface RecordStore {
   id: string;
@@ -178,6 +186,8 @@ export interface Connection {
   readonly context: string;
   up: boolean;
   mailbox?: string;
+  /** @internal The mailboxes that were there before. An id never comes again, so an answer that names one is old. */
+  left?: string[];
   firstPage: boolean;
   /** @internal The open reads that are older than one that has its page. What theirs say is left says nothing any more. */
   overtaken: number[];

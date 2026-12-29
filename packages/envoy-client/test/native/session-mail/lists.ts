@@ -22,19 +22,20 @@ export class Lists {
   constructor(readonly ledger: Ledger) {}
 
   #basis(session: string, change: SessionListChange) {
-    const { state, clock } = this.ledger;
+    const { state } = this.ledger;
     const record = this.ledger.record(session);
     const current = this.ledger.current(session);
     const base = change.base?.log_id === state.log.id ? change.base : null;
+    const wanted = record.whole_wanted;
     const lostNewer =
-      base !== null && (current === undefined || base.list_seq > current.list.list_seq);
-    if (lostNewer && (record.whole_wanted?.above ?? 0n) < base.list_seq) {
-      if (!state.settings.canNoteGaps)
-        return { refusal: { code: "unavailable", retry_after_ms: 1_000 } } as const;
-      if (record.whole_wanted === undefined || record.whole_wanted.above !== undefined)
-        this.ledger.note(session);
-      record.whole_wanted = { log_id: state.log.id, above: base.list_seq, since: clock.now() };
-    }
+      base !== null &&
+      base.list_seq !== current?.list.list_seq &&
+      (current === undefined ||
+        base.list_seq > current.list.list_seq ||
+        (wanted?.log_id === base.log_id &&
+          wanted.above !== undefined &&
+          base.list_seq <= wanted.above &&
+          base.list_seq > (wanted.below ?? 0n)));
     const noList =
       current === undefined ||
       current.ended ||
@@ -158,7 +159,6 @@ export class Lists {
     )
       return { code: "list_too_large" };
     const basis = this.#basis(session, change);
-    if (basis.refusal !== undefined) return basis.refusal;
     const { record, current, base, noList, isNew, gapDue } = basis;
     if (noList && !change.whole) return { status: "no_list" };
     if (

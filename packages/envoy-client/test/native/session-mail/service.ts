@@ -357,6 +357,7 @@ export class SessionService {
               kind: item.kind,
               at: item.at,
               request: this.#state.asked[item.call]?.request,
+              refusal: this.#state.asked[item.call]?.refusal,
               fault: item.fault,
             }
           : {

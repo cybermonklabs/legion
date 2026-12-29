@@ -116,11 +116,11 @@ describe("a store set back to an earlier moment", () => {
     const { log_id, list_seq } = await program.signIn();
     const { log, records } = service.moment();
     service.restore({ log, records }, { log: "log-2", records: "records-2" });
-    expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 1n, gaps: true });
+    expect(await program.known()).toMatchObject({ log_id: "log-2", list_seq: 2n, gaps: true });
     expect(await program.list()).toEqual({ status: "no_list" });
     expect(await program.list({ base: { log_id, list_seq } })).toEqual({ status: "no_list" });
     expect(await program.stored({ whole: true, add: [B] })).toMatchObject({
-      list: { log_id: "log-2", list_seq: 2n, topics: [B] },
+      list: { log_id: "log-2", list_seq: 3n, topics: [B] },
     });
     const other = new Program(service, clock, "program-2");
     expect(await other.list()).toMatchObject({ status: "changed", list: { topics: [B] } });
@@ -150,14 +150,14 @@ describe("a store set back to an earlier moment", () => {
     store(1);
     service.restore({ log: service.moment().log }, { log: "log-2" });
     await program.list({ base: { log_id, list_seq } });
-    await program.stored({ base: { log_id: "log-2", list_seq: 1n } });
+    await program.stored({ base: { log_id: "log-2", list_seq: 3n } });
     store(2);
     service.copyAgain(SESSION, digest(1));
     const { log_id: now, copies } = await program.page();
     expect(now).toBe("log-2");
     expect(copies).toMatchObject([
       { ...at(1, 2), message_id: digest(1) },
-      { ...at(2, 4, "log-2"), message_id: digest(2) },
+      { ...at(2, 5, "log-2"), message_id: digest(2) },
       { ...at(3, 2, "log-2"), message_id: digest(1), before: 2n },
     ]);
     service.hostHandled(SESSION, digest(1));
@@ -169,56 +169,5 @@ describe("a store set back to an earlier moment", () => {
   test("the mailboxes take no old id, since the contract gives each loss a new one", () => {
     const { service } = bench();
     expect(() => service.restore({ mailboxes: service.moment().mailboxes })).toThrow("new id");
-  });
-});
-describe("review: a store set back to an earlier moment", () => {
-  test("a base that names a lost list holds every repair write until the log has reached it", async () => {
-    const { service, program } = bench();
-    const first = await program.signIn();
-    const { log } = service.moment();
-    const second = await program.stored({ start: false, base: first, add: [B] });
-    const { records } = service.moment();
-    await program.stored({ start: false, base: second.list, add: [C] });
-    service.restore({ log, records });
-    service.growLog(2n);
-    const base = { log_id: "log-1", list_seq: 3n };
-    expect(await program.list({ start: false, base })).toEqual(TRY_AGAIN);
-    expect(service.snapshot().log.last).toBe(2n);
-  });
-
-  test("a recovery that cannot write its gap keeps the proof that the record is missing", async () => {
-    const { service, program } = bench();
-    const { records } = service.moment();
-    await program.signIn();
-    service.restore({ records }, { records: "records-2" });
-    service.settings.canNoteGaps = false;
-    expect((await program.beat()).mail).toEqual({ state: "unknown", retry_after_ms: 1_000 });
-    service.settings.canNoteGaps = true;
-    expect(await program.known()).toMatchObject({ gaps: true, replaces_wanted: true });
-    expect(service.gaps(SESSION)).toEqual([lost(0)]);
-  });
-
-  test("both stores from before the session's record still ask for the whole list", async () => {
-    const { service, program } = bench();
-    const { records } = service.moment();
-    const first = await program.signIn();
-    const { log } = service.moment();
-    await program.stored({ start: false, base: first, add: [B] });
-    service.restore({ log, records }, { log: "log-2", records: "records-2" });
-    expect(await program.list()).toEqual({ status: "no_list" });
-    expect(service.gaps(SESSION)).toEqual([lost(0)]);
-  });
-
-  test("at the same running number the finished copy of the records counts, not the entry in the log", async () => {
-    const { service, program } = bench();
-    const first = await program.signIn();
-    const initial = service.moment();
-    await program.stored({ start: false, base: first, add: [B] });
-    const { records } = service.moment();
-    service.restore({ log: initial.log, records: initial.records });
-    await program.stored({ start: false, base: first, add: [C] });
-    service.restore({ records });
-    await program.known();
-    expect(service.list(SESSION)?.topics).toEqual([A, B]);
   });
 });

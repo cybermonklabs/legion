@@ -72,9 +72,17 @@ export class Calls {
     let request = readable(decodeSessionListRequest, call.request.body);
     const fail = (code: SessionCallRefusal) => this.refusal("list", request_id, code);
     if (request === undefined) return fail({ code: "bad_request" });
-    if (!("end" in request))
-      request = { ...request, base: this.ledger.base(session, request.base) };
-    if (!("end" in request) && request.start) {
+    if ("end" in request) {
+      if (!this.ledger.settle(session)) return fail({ code: "unavailable", retry_after_ms: 1_000 });
+      const current = this.ledger.current(session);
+      if (current !== undefined && !current.ended && current.list.list_id === request.list_id)
+        this.ledger.write(session, { ...current.list, topics: [] }, current, true);
+      return encodeSessionListAnswer({ request_id, result: { status: "ended" } });
+    }
+    const base = this.ledger.base(session, request.base);
+    const implausible = request.base?.log_id === this.ledger.state.log.id && base === null;
+    request = { ...request, base };
+    if (request.start) {
       if (request.presence?.session_id !== session) return fail({ code: "bad_request" });
       if (!this.ledger.state.settings.canWritePresence)
         return fail({ code: "unavailable", retry_after_ms: 1_000 });
@@ -83,13 +91,17 @@ export class Calls {
         at: this.ledger.clock.now(),
       });
     }
-    if (!this.ledger.settle(session, "end" in request ? undefined : (request.base ?? undefined)))
+    if (!this.ledger.settle(session, request.base ?? undefined))
       return fail({ code: "unavailable", retry_after_ms: 1_000 });
-    if ("end" in request) {
-      const current = this.ledger.current(session);
-      if (current !== undefined && !current.ended && current.list.list_id === request.list_id)
-        this.ledger.write(session, { ...current.list, topics: [] }, current, true);
-      return encodeSessionListAnswer({ request_id, result: { status: "ended" } });
+    if (
+      request.start &&
+      !request.whole &&
+      implausible &&
+      !this.ledger.record(session).gaps.some((gap) => gap.kind === "lost")
+    ) {
+      if (!this.ledger.state.settings.canNoteGaps)
+        return fail({ code: "unavailable", retry_after_ms: 1_000 });
+      this.ledger.note(session);
     }
     const answer = this.lists.change(session, request, context, rights);
     return "code" in answer

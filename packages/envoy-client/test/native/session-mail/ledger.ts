@@ -36,12 +36,15 @@ export class Ledger {
     readonly clock: Clock
   ) {}
 
-  fresh(): SessionRecord {
+  fresh(session: string): SessionRecord {
+    const prior = this.current(session);
+    const missing =
+      prior !== undefined || (this.state.mailboxes.entries.get(session)?.length ?? 0) > 0;
     return {
       mailbox_id: this.state.mailboxes.id,
-      log_id: this.state.log.id,
-      records_id: this.state.records.id,
-      stated_records_id: this.state.records.id,
+      log_id: prior?.writtenLog ?? this.state.log.id,
+      records_id: missing ? "" : this.state.records.id,
+      stated_records_id: missing ? "" : this.state.records.id,
       writtenAt: this.clock.now(),
       place: { seq: 0n, log_id: this.state.log.id, log_seq: 0n },
       refused: [],
@@ -53,7 +56,7 @@ export class Ledger {
   record(session: string): SessionRecord {
     let record = this.state.records.sessions.get(session);
     if (record === undefined) {
-      record = this.fresh();
+      record = this.fresh(session);
       this.state.records.sessions.set(session, record);
     }
     return record;
@@ -212,7 +215,7 @@ export class Ledger {
           : logged;
     const missing =
       existing === undefined && (chosen !== undefined || this.entries(session).length > 0);
-    const record = structuredClone(existing ?? this.fresh());
+    const record = structuredClone(existing ?? this.fresh(session));
     const newLog =
       existing === undefined
         ? missing && chosen?.writtenLog !== undefined && chosen.writtenLog !== log.id
@@ -221,9 +224,17 @@ export class Ledger {
     const identityLoss = newLog || newRecords || record.mailbox_id !== mailboxes.id;
     const rewrite =
       chosen !== undefined &&
-      (logged === undefined || logged.count < chosen.count || logged.write_id !== chosen.write_id);
+      (chosen.writtenLog !== log.id ||
+        logged === undefined ||
+        logged.count < chosen.count ||
+        logged.write_id !== chosen.write_id);
     this.#cut(session, record);
     if (missing) record.stated_records_id = "";
+    record.told = record.told.filter((seq) =>
+      this.entries(session).some(
+        (entry) => entry.seq === seq && (entry.type === "gap" || this.gone(entry))
+      )
+    );
     const untold = this.entries(session).filter(
       (entry) =>
         entry.seq > record.place.seq &&
@@ -261,12 +272,21 @@ export class Ledger {
 
   settle(session: string, floor?: { readonly log_id: string; readonly list_seq: bigint }): boolean {
     this.#expire(session);
+    if (floor?.log_id === this.state.log.id) {
+      const record = this.record(session);
+      if (record.list_floor?.log_id !== floor.log_id || record.list_floor.list_seq < floor.list_seq)
+        record.list_floor = floor;
+    }
     const recovery = this.#recovery(session);
     const { record, chosen, rewrite, identityLoss, listLoss, both, untold } = recovery;
     const { log, records, mailboxes, settings } = this.state;
-    if (floor?.log_id === log.id && log.last < floor.list_seq) return false;
+    const named = record.list_floor?.log_id === log.id ? record.list_floor.list_seq : 0n;
+    if (log.last < named) return false;
     if (rewrite && chosen?.list.log_id === log.id && log.last < chosen.list.list_seq) return false;
-    if ((identityLoss || listLoss || untold.length > 0) && !settings.canNoteGaps) return false;
+    const inForce = chosen?.list.log_id === log.id ? chosen.list.list_seq : 0n;
+    const lostBase = named > inForce && (record.whole_wanted?.above ?? 0n) < named;
+    if ((identityLoss || listLoss || lostBase || untold.length > 0) && !settings.canNoteGaps)
+      return false;
     records.sessions.set(session, record);
     if (identityLoss || listLoss) {
       this.note(session);
@@ -275,6 +295,17 @@ export class Ledger {
     }
     if (record.whole_wanted !== undefined && record.whole_wanted.log_id !== log.id)
       record.whole_wanted = { log_id: log.id, since: record.whole_wanted.since };
+    if (lostBase) {
+      if (record.whole_wanted === undefined || record.whole_wanted.above !== undefined)
+        this.note(session);
+      record.whole_wanted = {
+        log_id: log.id,
+        above: named,
+        below: record.whole_wanted?.below ?? inForce,
+        since: record.whole_wanted?.since ?? this.clock.now(),
+      };
+    }
+    delete record.list_floor;
     record.mailbox_id = mailboxes.id;
     record.log_id = log.id;
     record.records_id = records.id;

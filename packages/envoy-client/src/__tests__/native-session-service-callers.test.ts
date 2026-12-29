@@ -439,6 +439,75 @@ describe("review: what a caller broke", () => {
     expect(rules(service)).toEqual([]);
   });
 
+  test("an old page that names a mailbox from before a restore changes nothing", async () => {
+    const { service, program, store, pass } = bench();
+    await program.signIn();
+    store(1);
+    const { mailboxes } = service.moment();
+    service.plan("mail", { answer: { lateBy: 6_000 } });
+    program.send("mail", program.mailBody());
+    await pass(5_000);
+    service.restore({ mailboxes }, { mailboxes: "mailbox-2" });
+    store(2);
+    await pass(0);
+    await program.page();
+    await pass(1_000);
+    for (const n of [1, 2]) service.hostHandled(SESSION, digest(n));
+    await program.receipt({ mailbox_id: "mailbox-2", place: at(2, 3) });
+    expect(rules(service)).toEqual([]);
+  });
+
+  test("a live copy without `Nats-Stream`, or with a full row at the host, does not extend the reading", async () => {
+    const { service, program, store, pass } = bench();
+    await program.signIn();
+    await program.page();
+    service.planLive(program.connection, { headers: { "Nats-Stream": null } });
+    store(1);
+    await pass(0);
+    await program.page({ after: 1 });
+    expect(rules(service)).toEqual(["beyond_reading"]);
+    const other = bench();
+    await other.program.signIn();
+    for (let n = 1; n <= 16; n += 1) {
+      other.store(n);
+      other.service.hostHas(SESSION, digest(n));
+    }
+    await other.program.page();
+    other.store(17);
+    await other.pass(0);
+    await other.program.page({ after: 17 });
+    expect(rules(other.service)).toEqual(["beyond_reading"]);
+  });
+
+  test("a last handled copy that the mailbox has no more is right", async () => {
+    const { service, program, store } = bench();
+    await program.signIn();
+    store(1);
+    const { mailboxes } = service.moment();
+    store(2);
+    await program.page();
+    for (const n of [1, 2]) service.hostHandled(SESSION, digest(n));
+    service.restore({ mailboxes }, { mailboxes: "mailbox-2" });
+    await program.page();
+    const handled = { log_id: "log-1", log_seq: 3n, message_id: digest(2) };
+    await program.receipt({ mailbox_id: "mailbox-2", handled });
+    expect(rules(service)).toEqual([]);
+  });
+
+  test("a receipt does not have to name a handled copy that the present rights hide", async () => {
+    const { service, clock, program, store } = bench();
+    const base = await program.signIn();
+    for (const n of [1, 2]) store(n);
+    await program.page();
+    for (const n of [1, 2]) service.hostHandled(SESSION, digest(n));
+    const shrunk = new Program(service, clock, program.name, rightsTo());
+    await shrunk.stored({ start: false, base });
+    await shrunk.page();
+    const handled = { log_id: "log-1", log_seq: 2n, message_id: digest(1) };
+    await shrunk.receipt({ place: at(2, 3), handled });
+    expect(rules(service)).toEqual([]);
+  });
+
   test("the second answer to one call leaves a newer call of its kind under way", async () => {
     const { service, program, pass } = bench();
     await program.signIn();

@@ -216,13 +216,13 @@ export class Callers {
       this.break("handled", call);
       return;
     }
+    const standing = entries.filter(
+      (entry) => entry.type === "copy" && entry.copy.message_id === target.message_id
+    );
     if (
-      !entries.some(
-        (entry) =>
-          entry.type === "copy" &&
-          entry.copy.message_id === target.message_id &&
-          entry.log_id === target.log_id &&
-          entry.log_seq === target.log_seq
+      standing.length > 0 &&
+      !standing.some(
+        ({ log_id, log_seq }) => log_id === target.log_id && log_seq === target.log_seq
       )
     ) {
       this.break("handled_number", call);
@@ -233,6 +233,8 @@ export class Callers {
         (entry) =>
           entry.type === "copy" &&
           entry.seq <= connection.owed &&
+          maySee(entry.copy, connection.rights) &&
+          !this.ledger.gone(entry) &&
           entry.copy.message_id !== target.message_id &&
           host.handled.includes(entry.copy.message_id) &&
           (entry.log_id === target.log_id
