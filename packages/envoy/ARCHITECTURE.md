@@ -31,6 +31,36 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict, review-fix and approval facts that only git answers.
   After a repository's first run, it reads pull request facts from the event store alone.
 
+- The audit reader (`cmd/audit-reader`, `internal/auditreader`) runs apart from the servers and stores nothing: it subscribes to the hub's JetStream audit events under a callout kind of its own and writes a line for each answer to a stream's create, update, delete or restore, with who asked and whether that client is one of the makers its deployment lists.
+  The hub keeps no audit event, so an event published while the reader is away is lost.
+  From its first whole minute of reading on, a span in which a running reader did not read shows in a gap line, a heartbeat that counts nothing, or an omitted coverage heartbeat whose failed connection fence is logged, within the two limits its README names:
+  seconds at a gap's start, after a new subscription or at a handover for a running reader, and at most the 10 seconds at the end of a killed or stopped reader's last counted minute.
+  Before that minute, in the minute in which a reader dies and while no process runs, a span shows only as missing heartbeats.
+  Three losses inside the hub show in no line and lie outside both limits: the events that a broken route between two servers hides, one that a route or a server's publication queue still holds when the reader's subscription ends, unless another of its subscriptions receives it, and one that is lost with that route or server.
+  Its lines are an interface under a schema name, which a deployment's alert policies and checks match: `cmd/audit-reader/README.md` is their one description, and a change of a key changes the name.
+  `internal/jsaudit` says which audit events answer a write of a stream, for any reader of those events.
+  Its harness links nats-server and stays out of the image.
+
+- A coverage heartbeat accounts the messages that preceded a PONG of the current connection, asked for after the minute, and those of a connection that a handover retired; an independent close before retirement writes its genuine gap instead, before the heartbeat where that gap starts before the minute ends.
+  Every subscription contributes available events and drops from before confirmation through final disposal, including failed confirmation; its lack of a coverage-proof obligation does not exempt accounting.
+  The reader owns a subscription before it can deliver, and a replacement's remote confirmation never holds ordinary readiness or accounting.
+  Final accounting uses the unmodified client's subscription count and overflow-status history; only uncertain overflow permits a conservative received-minus-taken-minus-queued bound after count access ends.
+  A rising bound spoils every still-undecided minute since the last successful sample, including time elapsed before the actual observation; neither a failed read nor a successful one taken while an ended minute is undecided moves that interval's start.
+  A proved no-new-overflow close adds no drop; its excluded discards must fit the README's five cases and its loss limits.
+  The fifth case covers an independent current-connection miss of the same event under an accepted loss, never a replacement-caused miss or a longer unreported span.
+  A failed terminal fence leaves each minute unproved through final event and drop accounting and connection close, including a minute entered while that work waits.
+  Its diagnostics name only minutes for which that connection owed a proof; a replacement owes one from just before the retired connection's subscription stops, so no span between the two is left unproved.
+  This fence establishes the connection's preceding message prefix, not global publication or route completeness, and does not assume synchronized server and reader clocks.
+  Duplicate protection for a completed overlap ends only after each surviving connection accounts its own proved or closed prefix; it collects no later unique IDs.
+  Only a live, settled event with a readable answer qualifies a connection for reading; its delivery ID still contributes to overlap comparison when its answer cannot be read.
+  Earned reading intervals survive a later independent close or terminal drain, even when output blocks before reconciliation.
+  A failed fence clears readiness and can leave both healthy-hub replicas unready, with the stop alert reporting unestablished coverage and a rollout unable to complete.
+
+- Renewal uses the observed admission interval and JWT expiry precision to schedule conservatively early, and applies a limiting-token condition to the credential actually presented.
+  Reading a token never holds the reader's loop, because a token source has no cancellation and one that does not answer would otherwise stop reading, heartbeats and readiness.
+  At most one such read is outstanding, also after a close or a lame-duck notice, and stopping does not wait for it.
+  The loop judges the token against the connection that is current when the read ends, and an overlap starts only once it accepts that token for a dial.
+
 ### The Dispatch server
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
@@ -241,7 +271,17 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A check state is published from an answer, never from a failure to get one.
   When a read of CI returns an error, the settler keeps the last published state and tries again, since publishing `unknown` and then the same state again floods every reader of the event log.
+  When that read succeeds again and the state is the one last published, no event follows, so the web app reads a results answer that holds `ci_unread` again on a timer.
   A CI record that is missing or overflowed is an answer, and its `unknown` is published.
+
+- The check states settler commits a settle in transactions of at most 50 events, since every live reader of the event log waits for the oldest open event write.
+  Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
+  A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
+  So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
+  Such a transaction leaves the set's Verification stamp alone, since an empty stamp can be all that says that a settle is owed.
+  Only the last transaction deletes the rows of heads that left the issue.
+  Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
@@ -463,6 +503,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So is `launcherwire`, except its reader (`read.go`): the lines of the launcher's local connection, and the files of the requests that the `dispatch` command saves.
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
+  Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
+  The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
@@ -593,7 +635,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, `envoy-probe`, `event-jobs`, `envoy-audit-reader` and the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
