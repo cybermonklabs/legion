@@ -1,0 +1,69 @@
+import io
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+from inventory import check_layer
+
+
+class InventoryTest(unittest.TestCase):
+    def test_checks_every_packaged_path(self):
+        root = "opt/legion/pi-envoy/"
+        hook = "opt/legion/githooks/pre-push"
+        bunx = "usr/local/bin/bunx"
+        codex = "opt/legion/codex/bin/codex"
+        host = "opt/legion/codex/bin/codex-code-mode-host"
+        dispatch = "opt/legion/codex-envoy/bin/dispatch"
+        pi_dispatch = "opt/legion/pi-dispatch/bin/dispatch"
+        executable = {hook, "usr/local/bin/bun", codex, host, dispatch, pi_dispatch}
+        expected = executable | {root + "dist/envoy.js", bunx}
+        cases = (
+            ("missing", expected - {root + "dist/envoy.js"}, "missing: .*envoy.js"),
+            ("stray", expected | {root + "extra.js"}, "unexpected: .*extra.js"),
+            ("stray directory", expected, "unexpected: .*extra-dir"),
+            ("inert hook", expected, "not executable: .*pre-push"),
+            ("inert Codex", expected, "not executable: .*codex/bin/codex"),
+            ("inert code mode host", expected, "not executable: .*codex-code-mode-host"),
+            ("inert Codex Dispatch", expected, "not executable: .*codex-envoy/bin/dispatch"),
+            ("inert Pi Dispatch", expected, "not executable: .*pi-dispatch/bin/dispatch"),
+            ("dangling bunx", expected, "must link to bun"),
+            ("exact", expected, None),
+        )
+        for name, paths, error in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                layer = Path(tmp) / "layer.tar.gz"
+                with tarfile.open(layer, "w:gz") as archive:
+                    if name == "stray directory":
+                        directory = tarfile.TarInfo("./" + root + "extra-dir")
+                        directory.type = tarfile.DIRTYPE
+                        directory.mode = 0o755
+                        archive.addfile(directory)
+                    for path in paths:
+                        member = tarfile.TarInfo("./" + path)
+                        member.mode = 0o755 if path in executable else 0o644
+                        if (name, path) in {
+                            ("inert hook", hook),
+                            ("inert Codex", codex),
+                            ("inert code mode host", host),
+                            ("inert Codex Dispatch", dispatch),
+                            ("inert Pi Dispatch", pi_dispatch),
+                        }:
+                            member.mode = 0o644
+                        if path == bunx:
+                            member.type = tarfile.SYMTYPE
+                            member.linkname = "missing" if name == "dangling bunx" else "bun"
+                            archive.addfile(member)
+                            continue
+                        member.size = 1
+                        archive.addfile(member, io.BytesIO(b"x"))
+                with layer.open("rb") as stream:
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            check_layer(stream, expected)
+                    else:
+                        self.assertEqual(check_layer(stream, expected), sorted(expected))
+
+
+if __name__ == "__main__":
+    unittest.main()

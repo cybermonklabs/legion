@@ -86,6 +86,44 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	}
 }
 
+func TestACounterSuppliesItsDeclaredAndCountedSeriesToAGauge(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_counts_total", "Events the test counts")
+	registry.NewGaugeSetFunc("envoy_test_counts", "Events the test counts", counter.Samples)
+	requireSamples := func(want ...string) {
+		t.Helper()
+		var got []string
+		for line := range strings.Lines(scrape(t, registry)) {
+			if strings.HasPrefix(line, "envoy_test_counts{") {
+				got = append(got, strings.TrimSpace(line))
+			}
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("the counter-backed gauge serves %q; want %q", got, want)
+		}
+	}
+	requireSamples()
+	labels := [][2]string{{"stream", "notifications"}, {"writer", "session"}}
+	counter.Declare(labels...)
+	labels[1][1] = "caller-reused-the-label-slice"
+	requireSamples(`envoy_test_counts{stream="notifications",writer="session"} 0`)
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Add(2, [2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 2`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	counter.Declare([2]string{"stream", "notifications"}, [2]string{"writer", "session"})
+	counter.Inc([2]string{"stream", "notifications"}, [2]string{"writer", "role"})
+	requireSamples(
+		`envoy_test_counts{stream="notifications",writer="role"} 3`,
+		`envoy_test_counts{stream="notifications",writer="session"} 1`)
+	var unset *Counter
+	if samples := unset.Samples(); len(samples) != 0 {
+		t.Fatalf("an unset counter supplies %+v; want no gauge samples", samples)
+	}
+}
+
 func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
 	var value atomic.Uint64
 	r := New()

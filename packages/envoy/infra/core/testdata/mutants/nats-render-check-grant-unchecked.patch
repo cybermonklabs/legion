@@ -1,0 +1,17 @@
+# nats-render-check-grant-unchecked: the render's check passes a listed pair whose account holds a user whose grant publishes a subject both of its imports match.
+# package: ./infra/core/
+# must fail: TestTheRenderCheckRefusesEachDeliveryFault/grant-allows-both
+--- a/packages/envoy/infra/core/accounts.go
++++ b/packages/envoy/infra/core/accounts.go
+@@ -466,11 +466,6 @@
+ 		if !slices.ContainsFunc(d.ClientDeny, func(deny string) bool { return server.SubjectMatchesFilter(meet, deny) }) {
+ 			refuse(clauseDenyCover, d.Second, "its client deny %v does not cover %s, which both imports match", d.ClientDeny, meet)
+ 		}
+-		for _, u := range c.users {
+-			if u.Account == d.Account && publishes(u.Publish, meet) {
+-				refuse(clauseClientGrant, d.Second, "the grant of %s allows a subject of %s, which both imports match", u.Name, meet)
+-			}
+-		}
+ 	}
+ }
+ 

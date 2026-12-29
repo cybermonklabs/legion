@@ -68,14 +68,39 @@ done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar needs --zstd"
 kind_sandbox_install_kind "$work"
 head=$(git -C "$root" rev-parse HEAD)
-image=$(kind_sandbox_worker_image "$head") || fail "No worker image for $head. Dispatch worker-image-build.yaml on a ref at that commit."
+image_commit=$head
+if [ -n "${CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT:-}" ]; then
+  image_commit=$(git -C "$root" rev-parse --verify --quiet "$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT^{commit}") ||
+    fail "CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT names no commit"
+  git -C "$root" merge-base --is-ancestor "$image_commit" "$head" || fail "image commit $image_commit is not an ancestor of $head"
+fi
+changed=$(git -C "$root" diff --no-renames --name-only "$image_commit" "$head") || fail "compare $head with $image_commit"
+outside=$(printf '%s\n' "$changed" | grep -Ev '^$|^packages/daemon/internal/daemon/[^/]+_test\.go$|^scripts/e2e/') ||
+  [ $? -eq 1 ] || fail "filter the files $head changes from $image_commit"
+[ -z "$outside" ] || fail "commit $head differs from image commit $image_commit outside the driver package's Go tests and scripts/e2e: $outside"
+uncommitted=$(git -C "$root" -c core.fsmonitor=false diff --no-renames --name-only HEAD) || fail "compare the checkout with $head"
+[ -z "$uncommitted" ] || fail "the checkout changes $head without a commit, so a receipt naming $head would not name the code that ran: $uncommitted"
+index=$(git -C "$root" ls-files -v) || fail "read the checkout's index"
+hidden=$(printf '%s\n' "$index" | grep -Ev '^$|^H ') || [ $? -eq 1 ] || fail "filter the checkout's index"
+[ -z "$hidden" ] || fail "the checkout's index marks files assume-unchanged, skip-worktree or unmerged, so a comparison with $head would not see their edits: $hidden"
+others=$(git -C "$root" ls-files --others --directory --no-empty-directory) || fail "list the checkout's untracked and ignored files"
+stray=$(printf '%s\n' "$others" | grep -Ev '^$|(^|/)node_modules/') || [ $? -eq 1 ] || fail "filter the checkout's untracked and ignored files"
+[ -z "$stray" ] || fail "the checkout holds untracked or ignored files outside node_modules/, which the proof could build from: $stray"
+embeds=$(git -C "$root" grep -hE '^[[:space:]]*//go:embed([[:space:]]|$)' "$head" -- ':(glob)packages/daemon/internal/daemon/*.go' ':(exclude,glob)packages/daemon/internal/daemon/*_test.go') ||
+  [ $? -eq 1 ] || fail "read the driver package's embed directives"
+while read -r -a embed; do
+  for pattern in "${embed[@]:1}"; do
+    [[ $pattern =~ ^[A-Za-z0-9._-]+$ && $pattern != *_test.go ]] || fail "the driver's package embeds $pattern, which could take in a test file"
+  done
+done <<<"$embeds"
+image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. For a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one; otherwise publish one with gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
-jq -n --arg head "$head" --arg older "$old_image" --arg current "$image" \
+jq -n --arg head "$head" --arg commit "$image_commit" --arg older "$old_image" --arg current "$image" \
   --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
-  '{mode:"proof",head:$head,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
-note "proof checkout $head; older image $old_image; head image $image"
+  '{mode:"proof",head:$head,imageCommit:$commit,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
+note "proof checkout $head; older image $old_image; head image $image of commit $image_commit"
 pass
 
 begin inspect-images
@@ -85,28 +110,29 @@ for arm in older head; do
   dir=$evidence/images/$arm
   docker pull --quiet "$ref" >/dev/null || fail "pull $ref"
   docker image inspect --format '{{json .Config.Labels}}' "$ref" >"$dir/labels.json" || fail "read labels of $ref"
-  docker run --rm --entrypoint /opt/legion/bin/legion "$ref" version >"$dir/version.txt" || fail "read version of $ref"
-  docker run --rm --entrypoint /opt/legion/bin/legion "$ref" version --contracts >"$dir/contracts.txt" || fail "read contracts of $ref"
+  docker run --rm --cpus 1 --memory 512m --entrypoint /opt/legion/bin/legion "$ref" version >"$dir/version.txt" || fail "read version of $ref"
+  docker run --rm --cpus 1 --memory 512m --entrypoint /opt/legion/bin/legion "$ref" version --contracts >"$dir/contracts.txt" || fail "read contracts of $ref"
   for file in pi-legion/package.json claude-code/package.json claude-code/package-lock.json; do
     name=${file//\//-}
-    docker run --rm --entrypoint /bin/cat "$ref" "/opt/legion/$file" >"$dir/$name" || fail "read $ref:/opt/legion/$file"
+    docker run --rm --cpus 1 --memory 512m --entrypoint /bin/cat "$ref" "/opt/legion/$file" >"$dir/$name" || fail "read $ref:/opt/legion/$file"
   done
   awk '$1 == "contract" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$dir/contracts.txt" >"$dir/contract.txt" ||
     fail "the contracts of $ref name no contract"
   jq -er '.dependencies["@anthropic-ai/claude-code"] | select(type == "string" and length > 0)' "$dir/claude-code-package.json" >"$dir/claude-code-pin.txt" || fail "read the Claude Code pin of $ref"
-  docker run --rm --entrypoint /usr/bin/find "$ref" /opt/legion/claude-envoy -maxdepth 6 -printf '%y %p\n' >"$dir/plugin-layout.txt" || fail "list claude-envoy of $ref"
+  docker run --rm --cpus 1 --memory 512m --entrypoint /usr/bin/find "$ref" /opt/legion/claude-envoy -maxdepth 6 -printf '%y %p\n' >"$dir/plugin-layout.txt" || fail "list claude-envoy of $ref"
 done
 [ "$(cat "$evidence/images/older/contract.txt")" = 330 ] || fail "the pinned older image is not contract 330"
 [[ $(cat "$evidence/images/older/version.txt") == *eb2d7c2cf4601f23c71a7e7f0d0b0f3471874406* ]] || fail "the pinned image does not name its approved older commit"
-docker run --rm --entrypoint /bin/sh "$old_image" -ceu '
+docker run --rm --cpus 1 --memory 512m --entrypoint /bin/sh "$old_image" -ceu '
   p=/opt/legion/claude-envoy/legion
   test -f "$p/.claude-plugin/plugin.json" && test -r "$p/.claude-plugin/plugin.json"
   test -f "$p/hooks/hooks.json" && test -r "$p/hooks/hooks.json"
   test ! -e "$p/roles" && test ! -L "$p/roles"
 ' || fail "the pinned older image must hold the legacy manifest and hooks and no legion/roles"
-docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/.claude-plugin/plugin.json >"$evidence/images/older/legion-plugin.json" || fail "read the legacy manifest"
-docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/hooks/hooks.json >"$evidence/images/older/hooks.json" || fail "read the legacy hooks"
-[[ $(cat "$evidence/images/head/version.txt") == *"$head"* ]] || fail "the resolved head image does not name checkout $head"
+docker run --rm --cpus 1 --memory 512m --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/.claude-plugin/plugin.json >"$evidence/images/older/legion-plugin.json" || fail "read the legacy manifest"
+docker run --rm --cpus 1 --memory 512m --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/hooks/hooks.json >"$evidence/images/older/hooks.json" || fail "read the legacy hooks"
+[[ $(cat "$evidence/images/head/version.txt") == *"$image_commit"* ]] || fail "the resolved head image does not name commit $image_commit"
+[ "$(jq -r '."org.opencontainers.image.revision" // empty' "$evidence/images/head/labels.json")" = "$image_commit" ] || fail "the head image's revision label is not $image_commit"
 note "saved labels, contracts, pins, layouts and the older image's actual manifest and hooks before boot"
 pass
 
@@ -117,7 +143,7 @@ CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" .
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
-docker run --rm -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
+docker run --rm --cpus 1 --memory 512m -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
   fail "the host kubectl does not run in the static driver container"
 pass
 

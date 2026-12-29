@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -102,11 +101,14 @@ type ReleasedAsk struct {
 
 type ReleasedClaimEnd string
 
-const ReleasedClaimUnrecorded ReleasedClaimEnd = "unrecorded"
+const (
+	ReleasedClaimStopped    ReleasedClaimEnd = "project_release"
+	ReleasedClaimUnrecorded ReleasedClaimEnd = "unrecorded"
+)
 
 func ReleasedClaimEndOf(c supervise.Claim) ReleasedClaimEnd {
-	if c.State == supervise.StateSuspended {
-		return ReleasedClaimEnd(c.SuspendedBy)
+	if c.ProjectReleased() {
+		return ReleasedClaimStopped
 	}
 	return ReleasedClaimEnd(c.State)
 }
@@ -114,17 +116,12 @@ func ReleasedClaimEndOf(c supervise.Claim) ReleasedClaimEnd {
 var ReleasedClaimEnds = releasedClaimEnds()
 
 func releasedClaimEnds() []ReleasedClaimEnd {
-	states, sources := supervise.States(), supervise.SuspendSources()
-	ends := make([]ReleasedClaimEnd, 0, len(states)+len(sources))
+	states := supervise.States()
+	ends := make([]ReleasedClaimEnd, 0, len(states)+2)
 	for _, state := range states {
-		if state != supervise.StateSuspended {
-			ends = append(ends, ReleasedClaimEnd(state))
-		}
+		ends = append(ends, ReleasedClaimEnd(state))
 	}
-	for _, source := range sources {
-		ends = append(ends, ReleasedClaimEnd(source))
-	}
-	return append(ends, ReleasedClaimUnrecorded)
+	return append(ends, ReleasedClaimStopped, ReleasedClaimUnrecorded)
 }
 
 type ReleasedClaim struct {
@@ -197,12 +194,8 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusConflict, projectReleaseNoWorkflow, ProjectReleaseRunsNoWorkflow)
 		return
 	case errors.As(err, &paused):
-		held := make([]string, len(paused.Held))
-		for i, pod := range paused.Held {
-			held[i] = pod.Issue
-		}
-		s.log.Info("api: refused a project release: a pause holds the project", "dry_run", req.DryRun,
-			"paused", paused.Paused, "pause", paused.Pause.ID, "held", held)
+		s.log.Info("api: refused a project release: the project is paused", "dry_run", req.DryRun,
+			"pause", paused.Pause.ID)
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, releasePausedFailure(paused))
 		return
 	case err != nil:
@@ -218,45 +211,12 @@ func (s *server) startProjectRelease(w http.ResponseWriter, r *http.Request) {
 }
 
 func releasePausedFailure(refused *store.ProjectPausedError) PauseFailure {
-	body := PauseFailure{Failure: Failure{Code: projectPaused}}
-	var why []string
-	if refused.Paused {
-		view := pauseViewOf(refused.Pause)
-		body.Pause = &view
-		why = append(why, "the project is paused ("+describePause(refused.Pause)+")")
+	view := pauseViewOf(refused.Pause)
+	return PauseFailure{
+		Failure: Failure{Code: projectPaused, Error: "project release refused: the project is paused (" + describePause(refused.Pause) +
+			"). A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while the project is paused; nothing was recorded, stopped or deleted. Resume the project first (legion project resume), then run the release again"},
+		Pause: &view,
 	}
-	if len(refused.Held) > 0 {
-		body.HeldPods = make([]PauseHeldPodView, len(refused.Held))
-		pods := make([]string, len(refused.Held))
-		for i, held := range refused.Held {
-			claims := held.Claims
-			if claims == nil {
-				claims = []claim.Token{}
-			}
-			body.HeldPods[i] = PauseHeldPodView{Issue: held.Issue, Pause: held.Pause, HeldAt: held.HeldAt.UTC(), Claims: claims}
-			pods[i] = held.Issue + " (" + heldPodClaimsWords(claims) + ")"
-		}
-		why = append(why, fmt.Sprintf("a pause still holds %d pod(s), each with its claims stored suspended by `released`: %s", len(pods), strings.Join(pods, "; ")))
-	}
-	end := "End each pod's hold by resuming one role of the pod (legion claims resume --claim <token>), whose ready ends the hold, then run the release again"
-	if refused.Paused {
-		end = "Resume the project first (legion project resume); then end the hold of each pod the pause stopped by resuming one role of the pod (legion claims resume --claim <token>), whose ready ends the hold, and run the release again"
-	}
-	body.Error = "project release refused: " + strings.Join(why, ", and ") +
-		". A release reads a pod in which no role runs only through its launcher, which does not count every commit its roles did not push, and deletes it with no role asked to push, so it does not run while a pause holds the project; nothing was recorded, stopped or deleted. " + end +
-		". A hold also ends with no role resumed once nothing needs its pod after the resume, when the daemon's release of a pod no claim owns deletes the pod or an update round replaces it"
-	return body
-}
-
-func heldPodClaimsWords(claims []claim.Token) string {
-	if len(claims) == 0 {
-		return "no claim of it is stored suspended by `released`; legion claims list names its claims"
-	}
-	tokens := make([]string, len(claims))
-	for i, token := range claims {
-		tokens[i] = string(token)
-	}
-	return "resume one of " + strings.Join(tokens, ", ")
 }
 
 func (s *server) readProjectRelease(w http.ResponseWriter, r *http.Request) {

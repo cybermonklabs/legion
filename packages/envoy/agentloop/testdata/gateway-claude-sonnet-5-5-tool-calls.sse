@@ -1,0 +1,132 @@
+event: message_start
+data: {"type":"message_start","message":{"model":"claude-sonnet-5-5","id":"msg_011CiCoeN4yyYtAvSomyxwvx","type":"message","role":"assistant","content":[],"container":null,"stop_reason":null,"stop_sequence":null,"stop_details":null,"usage":{"input_tokens":411,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":0},"output_tokens":2,"service_tier":"standard","inference_geo":"global","speed":"standard"},"diagnostics":null}            }
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}            }
+
+event: ping
+data: {"type": "ping"}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"I'm deciding which file"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" to read first, since"}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" the notes might"}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" give context"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" for the plan. Then"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" I'll read"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" both files,"}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" making"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" two calls in the same block"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"."}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"\n\n"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"CAQSvAcKEAgkGAI4AUIIdGhpbmtpbmcSDNguLCVv1X3hzPqiFxoMUyk+IcxZq35mV0g0IjBzf5rRaJ5yizHSTn5nqnwDiUvdDTgnY2PcHuaHElmztMj8O+Qc7xJMcMeLGyofdfAq2QazItWhYLRSVdbUW8w8sqTZqYp0HNLKiEhMeES9wU9/HDL2lUOTepJRtSDjwlm4LRsAdvYE+jqGdUqK6fzCwRgqgRFa8osUdFNrh5RspC4Lh9QNZRK+ylPX5chO498aO4ViLgWKrqcYiS7PjvlnQdzQj70vDJsanV+WAJ4yPTk6jGs2fL2+nSG4uOQXRPZdoPv1Dsw4jVPIIp5BFJYPR3gwguw7dGN1Lw54v0nEJ9y5mTHLsUoybRfQsDWEtTuDour1929UGqFpxSGnzfMsh5t9LfJVtR4sv0fD+spkvluLWMV0KKkhQOLEd6RdXeAJcwKS0YbhO73Tdr92Cl3R24QJBQ8BtDM7Y2qZUhFYnuPDsSQVWpmj36lJ+Kz4WqEilkftkJ/AnFzI0TaxGT/EICRKyiztq5EHbYkVgWzHYhQ7cl5jLKVlllKXAJtBEoGDoDNY9k3glEfJNTh+J5vJqhI11rP52IIhcR4s4Y7w2v1EVGVWA+reCRBfiqeHUiaoJVVDzlikCej6+wEFCTeIznfNyGgw+9/G6Sh7kIa0FCPWcJYvKTeXGU7aPc/Vgl4jcb4L6LouQlOvI720e6nXd4GAhEInhVtp6B+e8zEwQNOTu5m6wUL9KKo5zogldqCMY+SbGMw/xMIBweFQttx+FeDSnoEr7TKHKZIeMqj37ViVxHn4kgVKjRJozla7ODeIGsApeKfvd6bSL9eOPOysNYD7lqatrxwtqxL7wbG0jO8bpiQFL807ix8pNKzI9ZYTjLsS7xSCM+a3Qec/3Ub6fTcRJfmZWp/DlL8FX4uW5tU+JhdHHqjO8DYCTISNvtRAvdxs4wc4z64x5o12LKFI0KN1F98WKBsBzU8DljT50Tpo6QY1wyOWsKI8mGZyiUPugmrNNHKQxM5Vi4wG8hGdUbnpUTy2jDMBXikFXxjqWQ+wKgt7DSaRGACBR1CvKxEc//3QXcoy9zxdtbBHcYG3jTvUmsENRHW0En6m2wFedQEGQA1eOvGQvEdCFOk6mDoR+zTMsyn0bwQpVKWKL1c863l4ej/aecnUQREbxgHNaO0OdhMLYzIjKBfrL5BjjEkwVSTh53UPpkA9UILr+if8sqGhqfHLl6lVxy1q97NRaXvqUWqZElQMaS2agRgB"}   }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0               }
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"I'll"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" read note.txt first,"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" since not"}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"es often give context that"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" helps with"}      }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" re"}             }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ading a plan. I'll"}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" read plan.txt in"}         }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" the same step"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":", because"}               }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" ne"}              }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"ither call depends on the other."}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1        }
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_017rHEwVH2qCUmJGkqttUbzt","name":"read","input":{},"caller":{"type":"direct"}}            }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":""}        }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"path\""} }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":": \"note"}           }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":".txt\"}"}              }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2     }
+
+event: content_block_start
+data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"toolu_01MY9XWVfDQsUhkk8VuSMQYj","name":"read","input":{},"caller":{"type":"direct"}}       }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":""}  }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":"{\"path\""}    }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":": \"plan"}          }
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":".txt\"}"}              }
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":3        }
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null,"stop_details":null,"container":null},"usage":{"input_tokens":411,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":233,"output_tokens_details":{"thinking_tokens":88}}    }
+
+event: message_stop
+data: {"type":"message_stop"     }
+

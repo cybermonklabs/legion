@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 
 import type { GoingBlockData } from "../../../api/types";
+import { clockWords } from "../../../lib/clock-words";
 import { textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { AgentStatusBlock } from "./AgentStatusBlock";
-import { clockWords } from "./block-cells";
 import { ChartBlock } from "./ChartBlock";
 import { IssueListBlock } from "./IssueListBlock";
 import { MetricBlock } from "./MetricBlock";

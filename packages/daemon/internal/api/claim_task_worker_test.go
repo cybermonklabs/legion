@@ -92,7 +92,7 @@ func TestARequestByRoleOfAnIssueOfSeveralTasksReachesTheAgentOfItsTask(t *testin
 			implementersOfTwoTasks(t, h, tc.aRuns)
 
 			recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209",
-				Role: claim.RoleImplementer, Prompt: "role prompt", PlanTask: tc.planTask})
+				Role: claim.RoleImplementer, OldPrompt: "role prompt", PlanTask: tc.planTask})
 			if tc.controller {
 				recorder = h.request(http.MethodPost, "/legion/v1/agents/retry",
 					ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil)

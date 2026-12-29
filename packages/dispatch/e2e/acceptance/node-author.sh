@@ -139,7 +139,7 @@ expect B2 "the spec's lenses are the one the shared bearer wrote, and no new len
   "$(jq -cn --arg a "$bearer_lens" '[$a]')" '[.lenses[].address]'
 
 
-request agent POST /api/v1/going/requests "$(jq -cn --arg p "$project" '{words: "Who wrote the spec?", project: $p}')"
+request agent POST /api/v2/going-requests "$(jq -cn --arg p "$project" '{words: "Who wrote the spec?", project: $p}')"
 want_status 403 B3 "the going POST refuses the shared bearer as its asker"
 expect B3 "the refusal is GOING_ASKER_NAMES_NOBODY" '"GOING_ASKER_NAMES_NOBODY"' '.code'
 pass B3 "the going POST and the lens write refuse the one bearer, 403 each: $(jq -r '.error' "$work/body")"

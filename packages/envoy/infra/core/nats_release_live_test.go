@@ -59,7 +59,7 @@ func startRelease(t *testing.T, config, store string) *releaseServer {
 func startReleaseConfig(t *testing.T, config string, anonymous bool) (*releaseServer, string) {
 	t.Helper()
 	server := startRelease(t, config, "")
-	conn, err := testnats.ConnectSeed(t, server.URL, "")
+	conn, err := testnats.AwaitConnectSeed(t, server.URL, "")
 	if conn != nil {
 		conn.Close()
 	}

@@ -584,7 +584,14 @@ func (r *Runtime) readRepositoryCache(repo ghrepo.Repository) (CacheStatus, *san
 }
 
 func (r *Runtime) usesRepositoryCache(issue string, repo ghrepo.Repository) bool {
-	return !repo.IsZero() && !r.sandboxConfig.VirtualWorkspace(issue, repo.String())
+	if repo.IsZero() {
+		return false
+	}
+	if !r.sandboxConfig.VirtualWorkspace(issue, repo.String()) {
+		return true
+	}
+	name, err := r.issueSandbox(issue)
+	return err == nil && r.storedScopedVolume(name)
 }
 
 func (r *Runtime) reusesCheckout(issue string, repo ghrepo.Repository) bool {
@@ -634,6 +641,31 @@ func (r *Runtime) CheckIssueRepositoryCache(ctx context.Context, issue string, r
 	ctx, cancel := call(ctx)
 	defer cancel()
 	return r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, !r.reusesCheckout(issue, repo)))
+}
+
+func (r *Runtime) checkScopedDisplacementCache(ctx context.Context, l launch, s *sandbox, pod *corev1.Pod) error {
+	if !ownsScopedVolume(s) || pod == nil || pod.DeletionTimestamp != nil ||
+		pod.Labels[labelWorkspace] == workspaceVirtual || beforeLaunchers(pod) {
+		return nil
+	}
+	liveness := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, true)
+	if !liveness.live || liveness.stuck {
+		return nil
+	}
+	from, named := fetchRepository(pod)
+	repo := l.spec.Repository
+	if !named || from == repo {
+		return nil
+	}
+	ctx, cancel := call(ctx)
+	defer cancel()
+	if err := r.recordCacheWait(repo, r.readCurrentCache(ctx, repo, true)); err != nil {
+		return &runtime.AwaitingPodRound{
+			Pod:    r.locatorFor(l.spec.Claim, l.spec.Role, pod.UID, l.spec.Generation),
+			Reason: fmt.Sprintf("pod %s keeps its checkout of %s while its replacement needs a new clone: %v", pod.Name, from, err),
+		}
+	}
+	return nil
 }
 
 func (r *Runtime) readCurrentCache(ctx context.Context, repo ghrepo.Repository, requireReady bool) error {

@@ -1,0 +1,577 @@
+{
+  "description": "A suspended session's mark and what the services answer about it (src/envoy-native-marks.ts and native's marks.go). Each valid row's decoded value encodes to exactly its encoded text and decodes from it, and bytes is the length of a type's largest value, its MAX_BYTES. Both decoders refuse each refused row, and the refusal holds the text in names. keys holds the five keys with their parts, and texts that are no key.",
+  "types": {
+    "Mark": {
+      "valid": [
+        {
+          "name": "a mark that stands",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"Fix the flaky test\"}",
+          "decoded": {
+            "state": "stands",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "Fix the flaky test"
+          }
+        },
+        {
+          "name": "a mark of a session without a machine label or a title",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "decoded": {
+            "state": "stands",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "",
+            "title": ""
+          }
+        },
+        {
+          "name": "a title of characters that JSON writes in several ways",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"a/b <é>   😀\"}",
+          "decoded": {
+            "state": "stands",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "a/b <é>   😀"
+          }
+        },
+        {
+          "name": "an end: resumed",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"resumed\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "T",
+            "reason": "resumed"
+          }
+        },
+        {
+          "name": "an end: gave_up",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"gave_up\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "T",
+            "reason": "gave_up"
+          }
+        },
+        {
+          "name": "an end: deleted",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"deleted\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "T",
+            "reason": "deleted"
+          }
+        },
+        {
+          "name": "an end: operator",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"operator\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "T",
+            "reason": "operator"
+          }
+        },
+        {
+          "name": "an end: session",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"session\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "T",
+            "reason": "session"
+          }
+        },
+        {
+          "name": "an end: moved",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"ip-10-0-0-1\",\"title\":\"T\",\"reason\":\"moved\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "2026-12-27T22:00:00Z",
+            "host": "ip-10-0-0-1",
+            "title": "T",
+            "reason": "moved"
+          }
+        },
+        {
+          "name": "the largest mark",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"9999-12-31T23:59:59.999999999Z\",\"host\":\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",\"title\":\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\\\"\",\"reason\":\"operator\"}",
+          "decoded": {
+            "state": "ended",
+            "id": "0123456789abcdef0123456789abcdef",
+            "at": "9999-12-31T23:59:59.999999999Z",
+            "host": "\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\",
+            "title": "\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"\"",
+            "reason": "operator"
+          },
+          "bytes": 776
+        }
+      ],
+      "refused": [
+        {
+          "name": "an unknown state",
+          "encoded": "{\"state\":\"paused\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "names": "state"
+        },
+        {
+          "name": "no state",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "names": "state"
+        },
+        {
+          "name": "a mark that names projects of its own",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\",\"projects\":[\"ABC\"]}",
+          "names": "projects"
+        },
+        {
+          "name": "a standing mark with the reason of an end",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\",\"reason\":\"resumed\"}",
+          "names": "reason"
+        },
+        {
+          "name": "an end without a reason",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "names": "reason"
+        },
+        {
+          "name": "an end with an unknown reason",
+          "encoded": "{\"state\":\"ended\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\",\"reason\":\"tired\"}",
+          "names": "reason"
+        },
+        {
+          "name": "an id of 31 characters",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcde\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "names": "id"
+        },
+        {
+          "name": "an id in upper case",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789ABCDEF0123456789ABCDEF\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "names": "id"
+        },
+        {
+          "name": "a time with an offset",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T23:00:00+01:00\",\"host\":\"\",\"title\":\"\"}",
+          "names": "at"
+        },
+        {
+          "name": "the zero time of Go",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"0001-01-01T00:00:00Z\",\"host\":\"\",\"title\":\"\"}",
+          "names": "at"
+        },
+        {
+          "name": "no machine label",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"title\":\"\"}",
+          "names": "host"
+        },
+        {
+          "name": "a machine label of 65 bytes",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh\",\"title\":\"\"}",
+          "names": "host"
+        },
+        {
+          "name": "no title",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\"}",
+          "names": "title"
+        },
+        {
+          "name": "a title that holds a line break",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"a\\nb\"}",
+          "names": "title"
+        },
+        {
+          "name": "a title of 257 bytes",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"}",
+          "names": "title"
+        },
+        {
+          "name": "a value longer than the largest mark",
+          "encoded": "{\"state\":\"stands\",\"id\":\"0123456789abcdef0123456789abcdef\",\"at\":\"2026-12-27T22:00:00Z\",\"host\":\"\",\"title\":\"\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        ",
+          "names": "776"
+        }
+      ]
+    },
+    "Complete": {
+      "valid": [
+        {
+          "name": "a complete",
+          "encoded": "{\"store\":\"4vJ9KF4x\"}",
+          "decoded": {
+            "store": "4vJ9KF4x"
+          }
+        },
+        {
+          "name": "the largest complete",
+          "encoded": "{\"store\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+          "decoded": {
+            "store": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
+          },
+          "bytes": 76
+        }
+      ],
+      "refused": [
+        {
+          "name": "an empty identity",
+          "encoded": "{\"store\":\"\"}",
+          "names": "store"
+        },
+        {
+          "name": "an identity of 65 characters",
+          "encoded": "{\"store\":\"sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\"}",
+          "names": "76"
+        },
+        {
+          "name": "no identity",
+          "encoded": "{}",
+          "names": "store"
+        },
+        {
+          "name": "an unknown field",
+          "encoded": "{\"store\":\"a\",\"at\":\"2026-12-27T22:00:00Z\"}",
+          "names": "at"
+        }
+      ]
+    },
+    "Answer": {
+      "valid": [
+        {
+          "name": "nothing waits, up to a copy",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":812,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "none",
+            "up_to": {
+              "copy": 812,
+              "stores": "fedcba9876543210fedcba9876543210"
+            }
+          }
+        },
+        {
+          "name": "nothing waits, and the session never had a copy",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":0,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "none",
+            "up_to": {
+              "copy": 0,
+              "stores": "fedcba9876543210fedcba9876543210"
+            }
+          }
+        },
+        {
+          "name": "nothing waits for a role",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\"}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "none"
+          }
+        },
+        {
+          "name": "mail waits since a time",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"2026-12-27T22:00:00Z\"}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "waits",
+            "since": "2026-12-27T22:00:00Z"
+          }
+        },
+        {
+          "name": "a mark under an owner that is not the session's",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"refused\",\"reason\":\"not_owner\"}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "refused",
+            "reason": "not_owner"
+          }
+        },
+        {
+          "name": "the largest answer",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":9007199254740991,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "state": "none",
+            "up_to": {
+              "copy": 9007199254740991,
+              "stores": "fedcba9876543210fedcba9876543210"
+            }
+          },
+          "bytes": 134
+        }
+      ],
+      "refused": [
+        {
+          "name": "an answer without the id of a mark",
+          "encoded": "{\"state\":\"none\"}",
+          "names": "id"
+        },
+        {
+          "name": "an unknown state",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"maybe\"}",
+          "names": "state"
+        },
+        {
+          "name": "waits without a time",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\"}",
+          "names": "since"
+        },
+        {
+          "name": "waits with a copy",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"waits\",\"since\":\"2026-12-27T22:00:00Z\",\"up_to\":{\"copy\":1}}",
+          "names": "up_to"
+        },
+        {
+          "name": "nothing waits with a time",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"since\":\"2026-12-27T22:00:00Z\"}",
+          "names": "since"
+        },
+        {
+          "name": "a copy without its stores",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1}}",
+          "names": "stores"
+        },
+        {
+          "name": "a copy that is null",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":null}",
+          "names": "up_to"
+        },
+        {
+          "name": "a copy below 0",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":-1,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "names": "copy"
+        },
+        {
+          "name": "a refusal without a reason",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"refused\"}",
+          "names": "reason"
+        },
+        {
+          "name": "a refusal with an unknown reason",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"refused\",\"reason\":\"full\"}",
+          "names": "reason"
+        },
+        {
+          "name": "stores that are no digest",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1,\"stores\":\"a\"}}",
+          "names": "stores"
+        },
+        {
+          "name": "stores in upper case",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":1,\"stores\":\"FEDCBA9876543210FEDCBA9876543210\"}}",
+          "names": "stores"
+        },
+        {
+          "name": "a copy above the largest number",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"state\":\"none\",\"up_to\":{\"copy\":9007199254740992,\"stores\":\"fedcba9876543210fedcba9876543210\"}}",
+          "names": "copy"
+        }
+      ]
+    },
+    "Projects": {
+      "valid": [
+        {
+          "name": "two projects",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"DSP\",\"INFRA\"]}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "projects": ["DSP", "INFRA"]
+          }
+        },
+        {
+          "name": "a list without a project",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[]}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "projects": []
+          }
+        },
+        {
+          "name": "the largest list",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"P000000000\",\"P000000001\",\"P000000002\",\"P000000003\",\"P000000004\",\"P000000005\",\"P000000006\",\"P000000007\",\"P000000008\",\"P000000009\",\"P000000010\",\"P000000011\",\"P000000012\",\"P000000013\",\"P000000014\",\"P000000015\",\"P000000016\",\"P000000017\",\"P000000018\",\"P000000019\",\"P000000020\",\"P000000021\",\"P000000022\",\"P000000023\",\"P000000024\",\"P000000025\",\"P000000026\",\"P000000027\",\"P000000028\",\"P000000029\",\"P000000030\",\"P000000031\",\"P000000032\",\"P000000033\",\"P000000034\",\"P000000035\",\"P000000036\",\"P000000037\",\"P000000038\",\"P000000039\",\"P000000040\",\"P000000041\",\"P000000042\",\"P000000043\",\"P000000044\",\"P000000045\",\"P000000046\",\"P000000047\",\"P000000048\",\"P000000049\",\"P000000050\",\"P000000051\",\"P000000052\",\"P000000053\",\"P000000054\",\"P000000055\",\"P000000056\",\"P000000057\",\"P000000058\",\"P000000059\",\"P000000060\",\"P000000061\",\"P000000062\",\"P000000063\"]}",
+          "decoded": {
+            "id": "0123456789abcdef0123456789abcdef",
+            "projects": [
+              "P000000000",
+              "P000000001",
+              "P000000002",
+              "P000000003",
+              "P000000004",
+              "P000000005",
+              "P000000006",
+              "P000000007",
+              "P000000008",
+              "P000000009",
+              "P000000010",
+              "P000000011",
+              "P000000012",
+              "P000000013",
+              "P000000014",
+              "P000000015",
+              "P000000016",
+              "P000000017",
+              "P000000018",
+              "P000000019",
+              "P000000020",
+              "P000000021",
+              "P000000022",
+              "P000000023",
+              "P000000024",
+              "P000000025",
+              "P000000026",
+              "P000000027",
+              "P000000028",
+              "P000000029",
+              "P000000030",
+              "P000000031",
+              "P000000032",
+              "P000000033",
+              "P000000034",
+              "P000000035",
+              "P000000036",
+              "P000000037",
+              "P000000038",
+              "P000000039",
+              "P000000040",
+              "P000000041",
+              "P000000042",
+              "P000000043",
+              "P000000044",
+              "P000000045",
+              "P000000046",
+              "P000000047",
+              "P000000048",
+              "P000000049",
+              "P000000050",
+              "P000000051",
+              "P000000052",
+              "P000000053",
+              "P000000054",
+              "P000000055",
+              "P000000056",
+              "P000000057",
+              "P000000058",
+              "P000000059",
+              "P000000060",
+              "P000000061",
+              "P000000062",
+              "P000000063"
+            ]
+          },
+          "bytes": 886
+        }
+      ],
+      "refused": [
+        {
+          "name": "no id",
+          "encoded": "{\"projects\":[]}",
+          "names": "id"
+        },
+        {
+          "name": "no list",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\"}",
+          "names": "projects"
+        },
+        {
+          "name": "a list that is null",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":null}",
+          "names": "projects"
+        },
+        {
+          "name": "projects out of order",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"INFRA\",\"DSP\"]}",
+          "names": "sorted"
+        },
+        {
+          "name": "a project two times",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"DSP\",\"DSP\"]}",
+          "names": "sorted"
+        },
+        {
+          "name": "a key in lower case",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"dsp\"]}",
+          "names": "project key"
+        },
+        {
+          "name": "a key that is null",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[null]}",
+          "names": "project key"
+        },
+        {
+          "name": "65 projects",
+          "encoded": "{\"id\":\"0123456789abcdef0123456789abcdef\",\"projects\":[\"A10\",\"A11\",\"A12\",\"A13\",\"A14\",\"A15\",\"A16\",\"A17\",\"A18\",\"A19\",\"A20\",\"A21\",\"A22\",\"A23\",\"A24\",\"A25\",\"A26\",\"A27\",\"A28\",\"A29\",\"A30\",\"A31\",\"A32\",\"A33\",\"A34\",\"A35\",\"A36\",\"A37\",\"A38\",\"A39\",\"A40\",\"A41\",\"A42\",\"A43\",\"A44\",\"A45\",\"A46\",\"A47\",\"A48\",\"A49\",\"A50\",\"A51\",\"A52\",\"A53\",\"A54\",\"A55\",\"A56\",\"A57\",\"A58\",\"A59\",\"A60\",\"A61\",\"A62\",\"A63\",\"A64\",\"A65\",\"A66\",\"A67\",\"A68\",\"A69\",\"A70\",\"A71\",\"A72\",\"A73\",\"A74\"]}",
+          "names": "64"
+        }
+      ]
+    }
+  },
+  "keys": {
+    "valid": [
+      {
+        "key": "mark.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+        "kind": "mark",
+        "owner": "theorem-session",
+        "session": "ses_aaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "key": "mail.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+        "kind": "mail",
+        "owner": "theorem-session",
+        "session": "ses_aaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "key": "projects.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+        "kind": "projects",
+        "owner": "theorem-session",
+        "session": "ses_aaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "key": "roles.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+        "kind": "roles",
+        "owner": "theorem-session",
+        "session": "ses_aaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "key": "complete.theorem-session",
+        "kind": "complete",
+        "owner": "theorem-session"
+      },
+      {
+        "key": "mark.oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.ses_aaaaaaaaaaaaaaaaaaaa",
+        "kind": "mark",
+        "owner": "oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo",
+        "session": "ses_aaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "refused": [
+      "",
+      "mark",
+      "mark.",
+      "mark.theorem-session",
+      "mark..ses_aaaaaaaaaaaaaaaaaaaa",
+      "mark.theorem-session.",
+      "mark.Theorem.ses_aaaaaaaaaaaaaaaaaaaa",
+      "mark.ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo.ses_aaaaaaaaaaaaaaaaaaaa",
+      "mark.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa.op",
+      "mark.theorem-session.a b",
+      "complete",
+      "complete.",
+      "complete.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+      "end.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa",
+      "markcopy.ses_aaaaaaaaaaaaaaaaaaaa",
+      "MARK.theorem-session.ses_aaaaaaaaaaaaaaaaaaaa"
+    ]
+  }
+}

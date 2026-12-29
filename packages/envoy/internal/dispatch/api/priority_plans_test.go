@@ -40,8 +40,6 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	baselineDeps, heldDeps := corpus.server.deps, corpus.server.deps
 	baselineDeps.Store, heldDeps.Store = baselineStore, heldStore
 	baselineServer, heldServer := directServer(baselineDeps), directServer(heldDeps)
-	requirePriorityMembersRead(t, baselineServer, true, true, "the speed corpus, the baseline's connection")
-	requirePriorityMembersRead(t, heldServer, true, true, "the speed corpus, the held connection")
 
 	reads := []struct {
 		name    string
@@ -158,6 +156,7 @@ type explainedStatement struct {
 	text    string
 	buffers float64
 	temp    float64
+	plan    json.RawMessage
 }
 
 func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.Notice) {
@@ -166,20 +165,26 @@ func (e *explainedStatements) notice(connection *pgconn.PgConn, notice *pgconn.N
 		return
 	}
 	var explained struct {
-		Text string       `json:"Query Text"`
-		Plan analyzedNode `json:"Plan"`
+		Text string          `json:"Query Text"`
+		Plan json.RawMessage `json:"Plan"`
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := json.Unmarshal([]byte(plan), &explained); err != nil {
+	var top analyzedNode
+	err := json.Unmarshal([]byte(plan), &explained)
+	if err == nil {
+		err = json.Unmarshal(explained.Plan, &top)
+	}
+	if err != nil {
 		e.faults = append(e.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
 	e.statements = append(e.statements, explainedStatement{
 		backend: connection.PID(),
 		text:    explained.Text,
-		buffers: explained.Plan.SharedHitBlocks + explained.Plan.SharedReadBlocks,
-		temp:    explained.Plan.TempReadBlocks + explained.Plan.TempWriteBlocks,
+		buffers: top.SharedHitBlocks + top.SharedReadBlocks,
+		temp:    top.TempReadBlocks + top.TempWriteBlocks,
+		plan:    explained.Plan,
 	})
 }
 

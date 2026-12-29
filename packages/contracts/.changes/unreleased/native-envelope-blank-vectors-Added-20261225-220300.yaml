@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The native clients and Go's envelope validator share blank-field vectors,
+  including the next-line character U+0085 and the byte-order mark U+FEFF,
+  so both languages distinguish empty message text from nonblank text alike.
+time: 2026-12-25T22:03:00Z
+custom:
+    Issue: native-envelope-blank-vectors

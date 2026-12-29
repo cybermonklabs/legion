@@ -3,12 +3,12 @@
 // and groups, the groups, and each person's member kind.
 //
 // The rule. A person P with member kind M sees project p when p's owner is P, when p's access
-// list names P, when M is full and a group p's list names has P as a member whose people row is
-// a full member's, or when p is public and M is full. A browser sees what its person sees. An
-// agent credential sees what its person sees and its list covers (CredentialCovers): a full
-// member's list decides only which private projects it sees, so it sees each public project its
-// person sees and the private ones it lists; a restricted member's list narrows what its person
-// sees to the projects it lists, and with no list it sees the public part of what its person sees.
+// list names P, when a group p's list names has P as a member, or when p is public and M is full.
+// A browser sees what its person sees. An agent credential sees what its person sees and its list
+// covers (CredentialCovers): a full member's list decides only which private projects it sees,
+// so it sees each public project its person sees and the private ones it lists. A restricted
+// member's list narrows what its person sees to the projects it lists, and with no list it sees
+// the public part of what its person sees.
 // A credential with no person sees the public projects and the private projects it lists. A viewer
 // is open when it is not a restricted member: it reads every row that belongs to no project, as
 // every caller did before.
@@ -194,6 +194,14 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	// Strings, booleans and lists of strings: json.Marshal has nothing here to fail on.
 	encoded, _ := json.Marshal(argument)
 	return encoded
+}
+
+// SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
+// file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
+// is private, which reads every row as every caller did before projects could be private, whatever
+// its Sees lists.
+func SeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
 }
 
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
@@ -574,7 +582,8 @@ func RoleClause(roleExpr, viewerParam string) string {
 // A conversation that names no party - null parties, a direct message whose node Dispatch does not
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
-// server's once one is, as a node naming neither a project nor parties does (refs' unscoped rule).
+// server's once one is. A node of the graph store that names neither a project nor parties is
+// every reader's instead (StoreNodeClause).
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.

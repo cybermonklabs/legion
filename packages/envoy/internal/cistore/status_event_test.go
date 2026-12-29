@@ -122,6 +122,7 @@ func requireStatus(t *testing.T, what string, record cistore.State, want cistore
 // status, an older failure, the success delivered again, and a newer failure through another App's
 // webhook change nothing.
 func TestAStatusEventGoesOnlyOntoARecordThatAlreadyNamesItsHead(t *testing.T) {
+	t.Parallel()
 	r := newStatusRig(t)
 	r.post(t, "status", "d-success", statusApp, statusDelivery(4020, "success", "2026-11-17T05:00:00+00:00", atTheHead))
 	r.post(t, "status", "d-pending", statusApp, statusDelivery(4021, "pending", "2026-11-17T05:05:00+00:00", atTheHead))
@@ -161,6 +162,7 @@ func TestAStatusEventGoesOnlyOntoARecordThatAlreadyNamesItsHead(t *testing.T) {
 // though the store holds pull request 7's record of that commit. A delivery whose list has a branch
 // at the commit goes onto that record.
 func TestAStatusOnACommitNoBranchHeadsWritesNoPullRequestRecord(t *testing.T) {
+	t.Parallel()
 	r := newStatusRig(t)
 	r.openSeven(t)
 	before := r.recordOfSeven(t)

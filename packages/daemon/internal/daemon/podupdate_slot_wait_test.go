@@ -27,12 +27,17 @@ func TestTwoStartsWhoseSlotsThePodLacksOpenOneRoundNamingEachThroughTheSweep(t *
 	}
 }
 
-func TestThePlansSlotDriftOpensARoundThroughTheSweep(t *testing.T) {
+func TestThePlansSlotDriftOpensARoundOnceItsAgentWaits(t *testing.T) {
 	t.Parallel()
 	reason := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}
 	opens := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{
+		lacks:      map[claim.Role]string{"implementer-2": podUpdatePod},
 		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return runtime.DriftReasons{reason}, nil },
 	}}, readyWorker(claim.RoleImplementer))
+	opens.sweepsSettled(2)
+	opens.wantNoRound("two sweeps while the plan names an agent that no start waits for")
+	opens.startWaitsClaim(claim.RoleImplementer, agentClaimToken(t, podUpdateIssue, "implementer-2"),
+		"the start waits for its issue's pod: implementer of "+podUpdateIssue, true)
 	opens.tick()
 	if c := opens.awaitRound(claim.RoleImplementer, podUpdateRound); !strings.Contains(c.UpdateReasons, reason.Text) {
 		t.Errorf("the round records reasons %q, want the plan's slot drift %q", c.UpdateReasons, reason.Text)

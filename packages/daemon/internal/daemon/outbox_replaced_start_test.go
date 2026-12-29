@@ -48,7 +48,7 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 		Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1, Session: "ses-implementer",
 		SessionFile: "/tmp/implementer.jsonl", LastStartRow: owedRow, DeliveredRows: []int64{owedRow},
 		GivenEntry: firstEntry, ServedEntry: firstEntry, ServingGeneration: issue.Generation,
-	}, "")
+	})
 	if err != nil {
 		t.Fatalf("create the implementer claim: %v", err)
 	}

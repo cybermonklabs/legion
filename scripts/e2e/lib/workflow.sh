@@ -42,9 +42,10 @@ set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{st
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
 claims_list() { "$work/legion" claims list --json --config "$work/legion.yaml" --operator-token-file "$work/operator-token"; }
 issue_phase() { daemon_state | jq -e --arg issue "$1" --arg phase "$2" '.issues[$issue].phase == $phase'; }
-issue_worker_state() {
-  daemon_state | jq -e --arg issue "$1" --arg role "$2" --arg state "$3" \
-    'if $role == "architect" then .issues[$issue].architect.state == $state else .issues[$issue].workers[$role].claim.state == $state end'
+issue_worker_at_rest() {
+  daemon_state | jq -e --arg issue "$1" --arg role "$2" '
+    (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
+    | $claim.state == "running" and $claim.inTurn == false'
 }
 issue_worker_session() {
   daemon_state | jq -er --arg issue "$1" --arg role "$2" '.issues[$issue].workers[$role].claim.session'
@@ -54,16 +55,12 @@ issue_worker_live() {
   local issue=$1 role=$2 not_pane=${3:-}
   daemon_state | jq -e --arg issue "$issue" --arg role "$role" --arg not_pane "$not_pane" '
     (if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end) as $claim
-    | ($claim.session // "") != "" and ($claim.state | IN("ready", "working", "idle"))
+    | ($claim.session // "") != "" and $claim.state == "running"
       and ($not_pane == "" or ($claim.locator.tmux.pane // "") != $not_pane)'
 }
 claim_token() { printf 'legion-%s-%s-%s' "${project,,}" "${1,,}" "$2"; }
 db_value() {
-  if command -v docker >/dev/null; then
-    docker exec "$pg_container" psql -U legion -d legion -tAc "$1"
-  else
-    psql -X -w -tAq "$pg_url/legion?sslmode=disable" -c "$1"
-  fi
+  psql -X -w -tAq "$(pg_dsn legion)" -c "$1"
 }
 
 
@@ -208,23 +205,28 @@ close_run_pull_requests() {
 
 
 
+phase_relation() {
+  db_value "select case when to_regclass('retained_phases') is null then 'phases' else 'retained_phases' end"
+}
 role_handoff() {
-  local issue=$1 role=$2 phases='' p
+  local issue=$1 role=$2 phases='' p relation
+  relation=$(phase_relation) || return 1
   shift 2
   for p in "$@"; do phases="$phases${phases:+, }'$p'"; done
-  db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
+  db_value "select p.handoff_commit from $relation p join issues i on i.key = p.issue
     where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
     order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
 }
 review_round() {
-  local planned
+  local planned relation
   planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
     where p.issue = '$1')")
   if [ "$planned" = t ]; then
     db_value "select coalesce((select (t.backward_moves->>'reviewing-implementing')::int from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
       where t.issue = '$1' and t.state = 'running'), 0)"
   else
-    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
+    relation=$(phase_relation) || return 1
+    db_value "select coalesce((select (backward_moves->>'reviewing-implementing')::int from $relation where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
   fi
 }
 handoff_word() {

@@ -6,44 +6,12 @@ description: >-
   and `bazel-diff`, or their `-aarch64` rows on an arm64 runner), fetched with
   .github/scripts/ci-tools.sh and held to the row's digest.
 
-  Sets up the repository cache and Linux sandbox. With four R2 inputs from a same-repository run
-  that Dependabot did not start, starts bazel-remote on loopback. Its post step waits for queued
-  uploads. With require-remote-cache, such a run that lacks one of the four fails, naming it.
-  For a job that uses the remote cache, LEGION_PLATFORM identifies the system programs and
-  libraries that cacheable tests can read outside their declared tools.
+  Sets up the repository cache and Linux sandbox.
 inputs:
-  cache-r2-endpoint:
-    description: >-
-      The R2 bucket's S3 API host, <account id>.r2.cloudflarestorage.com with no scheme, the secret
-      LEGION_CACHE_R2_ENDPOINT. With the other three R2 inputs set, a job that builds or tests
-      reads and writes the R2 cache. Only the cache decision and the cache's start receive it.
+  restore-repository-cache:
+    description: Restore the shared repository cache. Disable this when the job restores its own repository cache.
     required: false
-    default: ""
-  cache-r2-bucket:
-    description: >-
-      The R2 cache bucket's name, the secret LEGION_CACHE_R2_BUCKET. Only the cache decision and
-      the cache's start receive it.
-    required: false
-    default: ""
-  cache-r2-access-key-id:
-    description: >-
-      The access key id of the R2 key that reads and writes the bucket, the secret
-      LEGION_CACHE_R2_ACCESS_KEY_ID. Only the cache decision and the cache's start receive it.
-    required: false
-    default: ""
-  cache-r2-secret-access-key:
-    description: >-
-      The secret access key of that R2 key, the secret LEGION_CACHE_R2_SECRET_ACCESS_KEY. Only the
-      cache decision and the cache's start receive it.
-    required: false
-    default: ""
-  require-remote-cache:
-    description: >-
-      'true' to fail a run that is neither from a fork nor started by Dependabot when any of the
-      four R2 inputs is empty, naming each empty one; ci.yaml's jobs set it. A fork's run gets no
-      secret and a Dependabot run's store holds none, so both run uncached either way.
-    required: false
-    default: "false"
+    default: "true"
   bazel-diff:
     description: >-
       Install the pinned bazel-diff binary alongside Bazel.
@@ -66,26 +34,6 @@ inputs:
 runs:
   using: composite
   steps:
-    # The cache needs all four R2 inputs and a run that is not from a fork or Dependabot. A fork's
-    # run and a run Dependabot starts (whose secret store holds no cache setting) start no cache and
-    # fail no step for that absence; an empty input does the same unless require-remote-cache is
-    # 'true'. This step and the start step below are the only ones that receive the bucket and the
-    # R2 key.
-    - id: remote-cache
-      name: Decide whether this job uses the remote cache
-      shell: bash
-      env:
-        BUILDS: 'true'
-        REQUIRE_REMOTE_CACHE: ${{ inputs.require-remote-cache }}
-        HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-        REPOSITORY: ${{ github.repository }}
-        ACTOR: ${{ github.actor }}
-        LEGION_CACHE_R2_ENDPOINT: ${{ inputs.cache-r2-endpoint }}
-        LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
-        LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
-        LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
-      run: bash "$GITHUB_ACTION_PATH/remote-cache.sh" decide
-
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -150,6 +98,7 @@ runs:
         echo "setup-bazel: bazelisk $(ci_tools_field "$bazelisk_row" version) as bazel, Bazel $version from its row, repository cache under /tmp/legion-bazel, downloader config $downloader_config"
 
     - name: Restore Bazel repository cache
+      if: inputs.restore-repository-cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/repository-cache
@@ -198,53 +147,3 @@ runs:
           fi
         done
         echo "setup-bazel: user namespaces allowed for linux-sandbox"
-
-    # GitHub runs a JavaScript action's post: at the end of the job, after its other steps, and
-    # does so for one that a composite action uses as a step; this composite action has no post:
-    # of its own. So the drain of every job that uses the remote cache runs from here, registered
-    # before the start so that it runs whatever the steps after this one do.
-    - if: steps.remote-cache.outputs.use == 'true'
-      name: Wait for queued remote cache uploads at the job's end
-      uses: ./.github/actions/remote-cache-drain
-
-    - if: steps.remote-cache.outputs.use == 'true'
-      id: cache
-      name: Start bazel-remote for the bucket
-      shell: bash
-      env:
-        BAZEL_REMOTE_GRPC_ADDRESS: 127.0.0.1:9092
-        BAZEL_REMOTE_HTTP_ADDRESS: 127.0.0.1:9093
-        BAZEL_REMOTE_WAIT_SECONDS: "30"
-        LEGION_CACHE_R2_ENDPOINT: ${{ inputs.cache-r2-endpoint }}
-        LEGION_CACHE_R2_BUCKET: ${{ inputs.cache-r2-bucket }}
-        LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ inputs.cache-r2-access-key-id }}
-        LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ inputs.cache-r2-secret-access-key }}
-      run: |
-        set -euo pipefail
-        # shellcheck source=.github/scripts/ci-tools.sh
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        machine=$(uname -m)
-        case "$machine" in
-          x86_64) bazel_remote_row=bazel-remote ;;
-          aarch64 | arm64) bazel_remote_row=bazel-remote-aarch64 ;;
-          *)
-            echo "::error::setup-bazel: .github/ci-tools.yaml holds no bazel-remote row for a $machine runner" >&2
-            exit 1
-            ;;
-        esac
-        # Not under $RUNNER_TEMP/bazel-remote, the directory bazel-remote keeps its entries in.
-        binary="$RUNNER_TEMP/bazel-remote-bin/bazel-remote"
-        mkdir -p "${binary%/*}"
-        ci_tools_fetch "$bazel_remote_row" "$binary"
-        chmod +x "$binary"
-        bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
-        echo "use=true" >> "$GITHUB_OUTPUT"
-
-    - name: Record the cacheable test platform
-      if: steps.cache.outputs.use == 'true'
-      shell: bash
-      run: |
-        set -euo pipefail
-        identity=$(bash "$GITHUB_WORKSPACE/bazel/sh/platform-identity.sh")
-        [[ "$identity" =~ ^LEGION_PLATFORM=[a-f0-9]{64}$ ]]
-        printf '%s\n' "$identity" >> "$GITHUB_ENV"

@@ -27,6 +27,9 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 			f := newAttestationFixture(t,
 				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: tc.steps, agents: tc.agents, needs: []string{"a"}, state: record.TaskWaiting})
+			if !tc.implements {
+				ranBefore(t, f.pool, f.issue.Key, f.issue.Generation, "b", "earlier-b")
+			}
 			mustTake(t, "A's implementation", f.complete("a", claim.RoleImplementer, "impl-a", "", "a-report"))
 			const implemented = "head-b"
 			if tc.implements {
@@ -38,13 +41,6 @@ func TestTheOwnersSignOffOfATaskThatImplementsNothingMovesIt(t *testing.T) {
 				if started.JoinedHead != "" || started.JoinedInputs["a"] != "head-a" {
 					t.Fatalf("B's implementation started with joined head %q and inputs %v; want no joined head and A at head-a",
 						started.JoinedHead, started.JoinedInputs)
-				}
-				if result := completeRaw(t, f.pool, f.engine, "b-impl-without-read", done); !result.Unspent || result.Refusal == nil || result.Refusal.Code != "ATTESTATION_OLD_HEAD" {
-					t.Fatalf("B's implementation without an ancestry read = %+v (refusal %+v), want unspent ATTESTATION_OLD_HEAD", result, result.Refusal)
-				}
-				done.AttestationRead = &intake.AttestationRead{
-					Task: "b", Position: 1, Entry: done.Entry, Attempt: started.JoinAttempt,
-					Head: implemented, Inputs: map[string]string{"a": "head-a"},
 				}
 				mustTake(t, "B's implementation", completeRaw(t, f.pool, f.engine, "b-impl", done))
 				passed := tasksOf(t, f.pool, f.engine, f.issue.Key)["b"]

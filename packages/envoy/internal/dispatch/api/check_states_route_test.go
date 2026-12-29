@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -68,6 +70,80 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	probeGitHubOf(t, served, "acme/widgets")
 	t.Cleanup(func() { requireNoCIReadOfGitHub(t, upstream, "the results route's reads") })
 	return handler
+}
+
+type routeGitHub struct {
+	mu       sync.Mutex
+	runs     map[string][]map[string]any
+	database *store.Store
+}
+
+func (g *routeGitHub) set(repo, sha string, runs ...map[string]any) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.runs[strings.ToLower(repo)+"@"+sha] = runs
+}
+
+func newLegacyRouteServer(t *testing.T, rig *checkStatesRig) (http.Handler, *routeGitHub) {
+	t.Helper()
+	github := &routeGitHub{runs: map[string][]map[string]any{}, database: rig.database}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, `{"status":"diverged"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		var state, head string
+		err := github.database.Pool.QueryRow(r.Context(),
+			`select state, head_sha from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`, repo, number).Scan(&state, &head)
+		if errors.Is(err, pgx.ErrNoRows) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		payload := map[string]any{"number": number, "state": "open", "merged": state == "merged", "head": map[string]any{"sha": head, "ref": "legion/work"},
+			"base": map[string]any{"ref": "main"}}
+		if state != "open" {
+			payload["state"] = "closed"
+		}
+		body, _ := json.Marshal(payload)
+		_, _ = w.Write(body)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		key := strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo")) + "@" + r.PathValue("sha")
+		github.mu.Lock()
+		runs := github.runs[key]
+		github.mu.Unlock()
+		if page := r.URL.Query().Get("page"); page != "" && page != "1" {
+			runs = nil
+		}
+		body, _ := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
+		_, _ = w.Write(body)
+	})
+	upstream := githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	handler, _, _ := newTestServer(t, testServerOptions{
+		store: rig.database,
+		app:   &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: upstream,
+		stagedCI: true, ciRecords: rig.listener.reader,
+	})
+	return handler, github
 }
 
 func routeSubjects(t *testing.T, handler http.Handler, issue, check, ownRepo string) map[string]stateAt {
@@ -337,6 +413,106 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 		route := newRouteServer(t, rig)
 		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
 		rig.ci.webhook(own, eachHeadH1, checkStatesJob, 903, "completed", "a_conclusion_github_adds_later", ciRunCompletedAt)
+		settleOwed(t, rig)
+		subject := routeSubjects(t, route, rig.issue, "k3", own)[own+"@"+eachHeadH1]
+		if subject.state != "no" || subject.reason != "fail" || subject.ciCase != "a_conclusion_github_adds_later" {
+			t.Fatalf("the results route answers k3 %s/%s ci_case %q, want no/fail with GitHub's own word", subject.state, subject.reason, subject.ciCase)
+		}
+		wantPublished(t, "a conclusion the event's cases do not list", rig, "k3", own, eachHeadH1, stateAt{state: "no", reason: "fail", ciCase: "failure"})
+	})
+}
+
+func TestTheSettlersCIStateAtEachOpenHeadIsTheResultsRoutesSubjectStateInLegacyMode(t *testing.T) {
+	t.Parallel()
+	const own, linked = "acme/widgets", "acme/gadgets"
+	ownRig := func(t *testing.T, verification string) *checkStatesRig {
+		t.Helper()
+		rig := newCheckStatesRigWith(t, verification, checkStatesRigOptions{})
+		rig.exec(t, `update projects set default_repo = $1 where key = $2`, own, ciJobProject)
+		return rig
+	}
+	t.Run("two blocks that name one job", func(t *testing.T) {
+		t.Parallel()
+		rig := ownRig(t, checkStatesBlock("k-recorded", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit tests pass.")+"\n"+
+			checkStatesBlock("k-sibling", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "The unit tests pass, again."))
+		route, github := newLegacyRouteServer(t, rig)
+		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
+		storedResult(t, rig, "k-recorded", "tester", "fail", eachHeadH1, "")
+		rig.listener.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 900, "completed", "success", ciRunCompletedAt)
+		github.set(own, eachHeadH1, completedRun(900, checkStatesJob, "success"))
+		settleOwed(t, rig)
+		wantBoth(t, "the block holding a recorded fail", rig, route, "k-recorded", own, eachHeadH1, own, stateAt{state: "no", reason: "fail"})
+		wantBoth(t, "its sibling", rig, route, "k-sibling", own, eachHeadH1, own, stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}})
+	})
+	conclusions := []struct {
+		status, conclusion string
+		want               stateAt
+	}{
+		{"queued", "", stateAt{state: "no", reason: "no_result", ciCase: ciCaseNotCompleted}},
+		{"in_progress", "", stateAt{state: "no", reason: "no_result", ciCase: ciCaseNotCompleted}},
+		{"completed", "success", stateAt{state: "yes", ciCase: "success", roles: []string{ciResultRole}}},
+		{"completed", "neutral", stateAt{state: "no", reason: "no_result", ciCase: "neutral"}},
+		{"completed", "skipped", stateAt{state: "no", reason: "no_result", ciCase: "skipped"}},
+		{"completed", "cancelled", stateAt{state: "no", reason: "no_result", ciCase: "cancelled"}},
+		{"completed", "failure", stateAt{state: "no", reason: "fail", ciCase: "failure"}},
+		{"completed", "timed_out", stateAt{state: "no", reason: "fail", ciCase: "timed_out"}},
+		{"completed", "action_required", stateAt{state: "no", reason: "fail", ciCase: "action_required"}},
+		{"completed", "startup_failure", stateAt{state: "no", reason: "fail", ciCase: "startup_failure"}},
+		{"completed", "stale", stateAt{state: "no", reason: "fail", ciCase: "stale"}},
+	}
+	t.Run("every conclusion the event's cases list, at one repository's head", func(t *testing.T) {
+		t.Parallel()
+		rig := ownRig(t, checkStatesWithCI)
+		route, github := newLegacyRouteServer(t, rig)
+		for index, run := range conclusions {
+			sha := fmt.Sprintf("%040d", 800+index)
+			number := 80 + index
+			writeHead(t, rig.database, own, number, sha, "open", rig.issue)
+			observed := ""
+			object := pendingRun(int64(8000+index), checkStatesJob, run.status)
+			if run.status == "completed" {
+				observed = ciRunCompletedAt
+				object = completedRun(int64(8000+index), checkStatesJob, run.conclusion)
+			}
+			rig.listener.webhook("acme", "widgets", number, sha, checkStatesJob, uint64(8000+index), run.status, run.conclusion, observed)
+			github.set(own, sha, object)
+		}
+		settleOwed(t, rig)
+		subjects := routeSubjects(t, route, rig.issue, "k3", own)
+		for index, run := range conclusions {
+			wantBothSubjects(t, "a run "+run.status+" "+run.conclusion, rig, subjects, "k3", own, fmt.Sprintf("%040d", 800+index), run.want)
+		}
+	})
+	t.Run("two repositories at one commit, a success beside a failure", func(t *testing.T) {
+		t.Parallel()
+		rig := ownRig(t, checkStatesWithCI)
+		route, github := newLegacyRouteServer(t, rig)
+		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
+		writeHead(t, rig.database, linked, 70, eachHeadH1, "open", rig.issue)
+		rig.listener.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 901, "completed", "success", ciRunCompletedAt)
+		rig.listener.webhook("acme", "gadgets", 70, eachHeadH1, checkStatesJob, 902, "completed", "failure", ciRunCompletedAt)
+		github.set(own, eachHeadH1, completedRun(901, checkStatesJob, "success"))
+		github.set(linked, eachHeadH1, completedRun(902, checkStatesJob, "failure"))
+		settleOwed(t, rig)
+		subjects := routeSubjects(t, route, rig.issue, "k3", own)
+		for _, repo := range []string{own, linked} {
+			subject := subjects[repo+"@"+eachHeadH1]
+			if subject.state != "unknown" || subject.reason != "pass_and_fail" {
+				t.Fatalf("the results route answers k3 at %s %s/%s, want unknown/pass_and_fail", repo, subject.state, subject.reason)
+			}
+			row, held := publishedRow(t, rig.database, rig.issue, repo, eachHeadH1, "k3")
+			if !held || row.state != "unknown" || row.reason != "pass_and_fail" {
+				t.Fatalf("the settler published k3 at %s %s/%s (held %v), want unknown/pass_and_fail", repo, row.state, row.reason, held)
+			}
+		}
+	})
+	t.Run("a conclusion the event's cases do not list", func(t *testing.T) {
+		t.Parallel()
+		rig := ownRig(t, checkStatesWithCI)
+		route, github := newLegacyRouteServer(t, rig)
+		writeHead(t, rig.database, own, 70, eachHeadH1, "open", rig.issue)
+		rig.listener.webhook("acme", "widgets", 70, eachHeadH1, checkStatesJob, 903, "completed", "a_conclusion_github_adds_later", ciRunCompletedAt)
+		github.set(own, eachHeadH1, completedRun(903, checkStatesJob, "a_conclusion_github_adds_later"))
 		settleOwed(t, rig)
 		subject := routeSubjects(t, route, rig.issue, "k3", own)[own+"@"+eachHeadH1]
 		if subject.state != "no" || subject.reason != "fail" || subject.ciCase != "a_conclusion_github_adds_later" {

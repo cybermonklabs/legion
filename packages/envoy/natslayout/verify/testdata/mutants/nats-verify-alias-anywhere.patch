@@ -1,0 +1,13 @@
+# nats-verify-alias-anywhere: jsapi-alias takes an alias under $JS.API.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/alias-under-jsapi
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -978,7 +978,6 @@
+ 			case alias == "":
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "a JetStream API request crosses into a store account under its own name, which the account's own JetStream also answers")
+ 			case natsgrant.SubjectsOverlap(alias, jsAPI+">"):
+-				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s overlaps %s", alias, jsAPI+">")
+ 			case len(tokens) < 4 || tokens[0] != "$JS" || tokens[2] != "API":
+ 				j.refuse(RuleJSAPIAlias, a.Name, i.Subject, "its alias %s lies under no $JS.<alias>.API. prefix", alias)
+ 			case !server.IsValidPublishSubject(tokens[1]):
