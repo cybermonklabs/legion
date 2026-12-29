@@ -473,6 +473,78 @@ def test_the_modules_that_the_host_asks_for_do_not_count(root: pathlib.Path) -> 
     assert not [one for one in modules_of(root, imports) if "plugin" in one]
 
 
+HOOKS = """
+import builtins, importlib, sys
+class Finder:
+    def find_spec(self, name, path=None, target=None):
+        return self.others(name, path, target)
+    def others(self, name, path, target):
+        for finder in sys.meta_path:
+            if finder is not self and (spec := finder.find_spec(name, path, target)):
+                return spec
+real, real_module = builtins.__import__, importlib.import_module
+def imports(name, *given):
+    return real(name, *given)
+def imports_module(name, package=None):
+    return real_module(name, package)
+def late():
+    try:
+        import plugin
+    except ImportError:
+        pass
+builtins.__import__, importlib.import_module = imports, imports_module
+sys.meta_path.insert(0, Finder())
+"""
+
+
+@pytest.mark.parametrize("asks", [TRIES, FINDS, GETS, "import colorsys", "import cProfile"])
+def test_a_host_can_stand_in_the_way_of_each_import(root: pathlib.Path, asks: str) -> None:
+    """Who asks is the one that imports, and not the host whose finder, `__import__` or
+    `import_module` it goes through. What the host imports for itself does not count, here too."""
+    (root / "host").mkdir()
+    (root / "host/hooks.py").write_text(HOOKS)
+    program = f"""
+        import json, os, sys
+        import incremental_watch as watch
+        watch.install(own=[os.getcwd() + "/host"])
+        sys.path.append("host")
+        import hooks
+        for work in (hooks.late, lambda: exec({asks!r}, {{}})):
+            watch.begin(os.getcwd(), "/tmp")
+            work()
+            record = watch.finish_stage()
+            print("plugin.py" in record["links"] or record["before_python"] == ["."])
+    """
+    assert in_a_new_process(program, root).split() == ["False", "True"]
+
+
+def test_what_a_library_keeps_of_an_import_through_the_host(root: pathlib.Path) -> None:
+    (root / "host").mkdir()
+    (root / "host/hooks.py").write_text(HOOKS)
+    text = """
+found = {}
+def use():
+    try:
+        import plugin
+    except ImportError:
+        found["plugin"] = False
+"""
+    program = f"""
+        import json, os, sys, types
+        import incremental_watch as watch
+        watch.install(own=[os.getcwd() + "/host"])
+        sys.path.append("host")
+        import hooks
+        library = sys.modules["keeper"] = types.ModuleType("keeper")
+        exec(compile({text!r}, sys.prefix + "/lib/keeper.py", "exec"), vars(library))
+        for work in (library.use, lambda: None):
+            watch.begin(os.getcwd(), "/tmp")
+            work()
+            print("plugin.py" in watch.finish_stage()["links"])
+    """
+    assert in_a_new_process(program, root).split() == ["True", "True"]
+
+
 def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Path) -> None:
     """The hook that reads it is on the way to that look too, and it keeps nothing of the stage."""
     (root / "tool.sh").write_text("true")

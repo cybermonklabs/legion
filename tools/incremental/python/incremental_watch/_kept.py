@@ -20,7 +20,7 @@ import zlib
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from incremental_watch._hooks import IMPORTS
+from incremental_watch._hooks import IMPORTS, behind
 
 type _Space = Mapping[Any, Any]
 
@@ -74,7 +74,11 @@ class Kept:
         """A library that looks at a file can keep it too: those on the way to the look count.
         `linecache` does not: who takes a line from there looks first whether the file changed. And
         what the import system gives is in the modules."""
-        while frame is not None and not (name := frame.f_code.co_filename).startswith(own):
+        while frame is not None:
+            name = frame.f_code.co_filename
+            if name.startswith(own):
+                frame = behind(frame)
+                continue
             space = frame.f_globals
             is_known = _address(space) in self._libraries or name.startswith(_KEEP_NOTHING)
             if not is_known and not self._is_of_project(name):

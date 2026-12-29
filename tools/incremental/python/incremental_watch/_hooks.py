@@ -8,6 +8,7 @@ get a function of ours before their own.
 from __future__ import annotations
 
 import _collections_abc
+import builtins
 import functools
 import importlib._bootstrap_external
 import importlib.machinery
@@ -127,6 +128,34 @@ def _asker(depth: int = 2) -> str:
     while frame is not None and frame.f_code.co_filename.startswith(STANDARD_LIBRARY):
         frame = frame.f_back
     return "" if frame is None else frame.f_code.co_filename
+
+
+def behind(frame: types.FrameType) -> types.FrameType | None:
+    """The host can stand in the way of each import, as a finder of `sys.meta_path` or in the place
+    of `__import__` or `import_module`. For a frame of the host: who imports through it, or None
+    where the host does."""
+    last = frame
+    while frame.f_code.co_filename.startswith(own) and frame.f_back is not None:
+        last, frame = frame, frame.f_back
+    code, imports = last.f_code, (builtins.__import__, importlib.import_module)
+    is_finder = code.co_name == "find_spec" and frame.f_code.co_filename.startswith(IMPORTS)
+    is_import = any(code is getattr(one, "__code__", None) for one in imports)
+    return frame if is_finder or is_import else None
+
+
+def _is_import_of_host(depth: int) -> bool:
+    frame: types.FrameType | None = caller(depth)
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name.startswith(own):
+            frame = behind(frame)
+            if frame is None:
+                return True
+        elif name.startswith(STANDARD_LIBRARY):
+            frame = frame.f_back
+        else:
+            return False
+    return False
 
 
 def _is_asked_by_project() -> bool:
@@ -330,7 +359,7 @@ def _put_before_modules() -> None:
         if told is not None and not told.hears_all:
             frame = caller(1)
             if frame.f_code is _FINDS:
-                if not _asker(3).startswith(own):
+                if not _is_import_of_host(3):
                     told.look_for(whole(path), frame.f_locals["fullname"])
         return real(path)
 

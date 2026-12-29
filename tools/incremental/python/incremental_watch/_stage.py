@@ -11,6 +11,7 @@ import collections
 import itertools
 import os
 import posix
+import stat
 import sys
 import tempfile
 import time
@@ -680,13 +681,15 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         if path not in left and is_kept and os.path.isfile(path):
             left.append(path)
     whole_files = {*files, *left}
+    dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
+    listed = set(dirs)
     links = [
         path
         for path in {**seen.links, **before.links}
         if path not in whole_files and path not in _dirs and counts(path)
         if not _places.root.startswith(path + "/")  # which is there, since the project is
+        if not (_folder(path) in listed and _is_named(path))
     ]
-    dirs = [path for path in {**seen.lists, **before.lists} if path not in _dirs and counts(path)]
     made_in = collections.defaultdict[str, list[str]](list)
     if dirs:
         for path in sorted({*seen.made, *seen.folders}):
@@ -733,6 +736,13 @@ def _record(seen: Seen, outs: tuple[str, ...]) -> Record:
         },
         "wrote_in": sorted({short(_folder(path)) for path in seen.changed()}),
     }
+
+
+def _is_named(path: str) -> bool:
+    """Whether a list of the names in its directory says all of it: that it is there, and what it
+    is. Where a link points is not in there."""
+    found = there(path, follow=False)
+    return found is not None and not stat.S_ISLNK(found.st_mode)
 
 
 def _folder(path: str) -> str:

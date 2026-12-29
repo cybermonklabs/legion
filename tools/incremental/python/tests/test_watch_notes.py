@@ -234,6 +234,21 @@ def test_a_new_file_beside_a_program_that_nobody_heard_counts_as_it_was_left(
     assert record(root, "U/opt/tool: why", "r~/made")["left"] == ["made"]
 
 
+def test_a_look_in_a_listed_directory_asks_nothing_more(root: pathlib.Path) -> None:
+    """The names there and what each is are compared with the directory. Where a link points is
+    not, and neither is a name that the stage itself gave."""
+    (root / "notes/deep").mkdir(parents=True)
+    for name in ("one.txt", "own.txt", "deep/two.txt"):
+        (root / "notes" / name).write_text("x")
+    (root / "notes/link").symlink_to("one.txt")
+    looks = ["one.txt", "deep", "gone.txt", "link", "own.txt", "deep/two.txt"]
+    found = record(root, "w~/notes/own.txt", "d~/notes", *(f"l~/notes/{name}" for name in looks))
+    assert found["dirs"] == ["notes"] and found["made_in"] == {"notes": ["own.txt"]}
+    assert found["links"] == ["notes/deep/two.txt", "notes/gone.txt", "notes/link"]
+    found = record(root, *(f"l~/notes/{name}" for name in ("one.txt", "gone.txt")))
+    assert found["links"] == ["notes/gone.txt", "notes/one.txt"]
+
+
 def test_a_module_that_a_started_python_looked_for(root: pathlib.Path) -> None:
     for name in ("pack/__init__.py", "pack/json.py", "words.py"):
         (root / name).parent.mkdir(exist_ok=True)
