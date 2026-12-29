@@ -2,10 +2,10 @@
 
 - `plan-guidance.sh`
 
-  a deployment's plan guidance reaches the launch of an owner and of no other agent, driven against the real Dispatch server this checkout builds and the whole daemon booted with `dispatch_url` at it and `plan_guidance` naming a file of planted text, over the package's fake runtime:
-  the architect of a person's issue is launched with the guidance after its addressing, the planner with none, the daemon's settings serve the file's path, and `legion config check` names it;
-  the control, run first, is the same run with `plan_guidance` unset.
-  No GitHub API, no cluster or model route
+  Checks the system prompts the whole daemon supplies at launch against real scratch Dispatch.
+  The first owner receives the boot copy, the next owner receives the edited file without a daemon restart, and the planner receives no guidance.
+  The daemon's settings and `legion config check` report the configured file.
+  The control runs first with the setting unset.
 
 ```sh
 LEGION_OMP_PATH=/absolute/path/to/pinned/omp \
@@ -26,29 +26,27 @@ first the control, a test binary of `TestPlanGuidanceControlLive`, then the proo
 The control is the script again, run as a shell of its own with `--control`, so that run's exit trap and end mark are its own ([`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh)), and a control that fails ends the script with its status before the proof starts.
 Any other argument is refused with exit 2.
 
-The rig is the step-records rig (`newStepRecordsRigWith`, in `internal/daemon/step_records_rig_test.go`):
-the real Dispatch server on a database of its own, a project of the run's own (`SR<6 hex>`) with one issue a person creates, in progress with the `legion` label, seeded in the daemon's store at `admitted` with its design gate approved, and the whole daemon booted through `run` with `dispatch_url` at that server.
-The boot launches the issue's architect and the admission pass its planner, the agent of the issue's first step.
-The runtime is the package's fake one, which records each launch's spec, and each check composes the launch's prompt from that spec with `runtime.ComposePrompt`, the function every runtime writes an agent's prompt file with.
+The owner-steps fixture (`seededOwnerStepsRig`) creates a project and issue in scratch Dispatch and seeds the admitted issue before the daemon boots.
+The daemon launches its architect from that record.
+The test uses the operator claim API to launch the planner and the next issue's architect.
+The runtime records each launch specification and captures the composed system prompt during the launch.
 
 | step | read back as |
 | :--- | :--- |
-| `owner-has-guidance` | the architect's launch reads `<state_dir>/plan-guidance.md`, and its composed prompt holds `# Plan guidance of this deployment (<project>)` and the planted text once each, after the launch's own addressing |
-| `worker-has-none` | the planner's launch reads no guidance, and its composed prompt holds neither |
+| `owner-has-guidance` | The architect's launch names `<state_dir>/plan-guidance.md`. Its system prompt holds the complete headed copy once between the launch addressing and the deployment instructions. |
+| `owner-after-edit-has-new-guidance` | The next architect's prompt holds the edited copy and omits the old text. The first architect's captured prompt stays the same, and the daemon has one boot. |
+| `worker-has-none` | The planner's launch has no guidance path, and its system prompt has no guidance heading or planted text. |
 | `settings-serve-the-key` | `GET /legion/v1/state`, the route `legion state --json` prints, serves `settings.plan_guidance`, the guidance file's path |
 | `check-config-names-it` | `legion config check`, built from this checkout, on a `legion.yaml` that names the same file, exits 0 and prints `plan_guidance: <path> — each owner's system prompt carries this guidance after its addressing; Legion requires none of it` |
 
 The config-check child uses `tmuxBootEnviron` with the same `state_dir` that its YAML names, so its own launcher directory leads its `PATH`.
 It inherits the real OMP and native tool paths that the script supplied and keeps the daemon's config validation unchanged.
 
-The control prints each step as `control-<step>`:
-with `plan_guidance` unset, `owner-has-guidance`, `settings-serve-the-key` and `check-config-names-it` must fail and `worker-has-none` must hold, so each of the three checks that need the key fails the control when it would hold whatever the deployment sets.
-Both the guided and unset-guidance config checks must exit 0.
-The control's successful command prints no `plan_guidance` line, which fails that check's guidance assertion as required.
-A nonzero config-check exit fails the whole test in either arm, rather than satisfying the unset-guidance control.
-The live proof cannot show `worker-has-none` failing, since no deployment it runs gives a worker the guidance:
-the unit test `TestOnlyAnOwnersPromptHoldsThePlanGuidance` holds that fault.
-What the proof stands in for:
-the broker is a native `nats-server`; GitHub, the Apps' tokens and Envoy's listener are the step-records rig's stand-ins;
-and no agent runs, so the proof reads the prompt each launch was given, not what an agent did with it.
+With `plan_guidance` unset, `control-owner-has-none` and `control-worker-has-none` inspect both launches and their system prompts.
+The owner check also requires the copy to be absent from the state directory.
+`control-settings-omit-the-key` requires the state response's settings object to omit `plan_guidance`.
+`control-check-config-omits-it` requires a successful config check with no `plan_guidance:` line.
+
+The run uses a native NATS server, a standalone Dispatch server, and the fixture's local GitHub and Envoy stand-ins.
+The runtime observes the launched system prompt at composition. Agent execution is outside this check.
 `PLAN_GUIDANCE_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps, under `control/` and `run/`, each run's transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.
