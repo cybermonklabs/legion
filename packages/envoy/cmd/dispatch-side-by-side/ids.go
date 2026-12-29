@@ -90,13 +90,13 @@ func inPlaceOf(recorded map[string]any, written []map[string]any) (string, bool)
 	for _, row := range written {
 		alike := 0
 		for column, value := range recorded {
-			if other, held := row[column]; held && column != "id" && render(other) == render(value) {
+			if other, held := row[column]; held && column != "id" && sidebyside.RenderComparisonValue(other) == sidebyside.RenderComparisonValue(value) {
 				alike++
 			}
 		}
 		switch {
 		case alike > best:
-			best, alone, own = alike, true, plain(row["id"])
+			best, alone, own = alike, true, sidebyside.PlainComparisonValue(row["id"])
 		case alike == best:
 			alone = false
 		}
@@ -126,8 +126,8 @@ func (s *sideServers) learn(recorded *sidebyside.Answer, got answer) {
 			}
 		}
 	}
-	mine, merr := decodeJSON(recorded.Body)
-	theirs, terr := decodeJSON(got.Body)
+	mine, merr := sidebyside.DecodeComparisonJSON(recorded.Body)
+	theirs, terr := sidebyside.DecodeComparisonJSON(got.Body)
 	if merr != nil || terr != nil {
 		s.learnText(string(recorded.Body), string(got.Body))
 		return
@@ -162,16 +162,16 @@ func (s *sideServers) learnText(recorded, got string) {
 	if recorded == got {
 		return
 	}
-	mine, theirs := segments(recorded), segments(got)
+	mine, theirs := sidebyside.ComparisonTextSegments(recorded), sidebyside.ComparisonTextSegments(got)
 	if len(mine) != len(theirs) {
 		return
 	}
 	for k := range mine {
-		if mine[k].kind == "" || mine[k].kind != theirs[k].kind || mine[k].text == theirs[k].text {
+		if mine[k].Kind == "" || mine[k].Kind != theirs[k].Kind || mine[k].Text == theirs[k].Text {
 			continue
 		}
-		if _, known := s.ids[mine[k].text]; !known {
-			s.ids[mine[k].text] = theirs[k].text
+		if _, known := s.ids[mine[k].Text]; !known {
+			s.ids[mine[k].Text] = theirs[k].Text
 		}
 	}
 }

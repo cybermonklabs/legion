@@ -26,7 +26,7 @@ func TestTheReportNamesWhatTheRunDidNotCover(t *testing.T) {
 		},
 		Changed: map[string]bool{"asks": true, "events": true, "duty_holds": true},
 		Owed:    map[string]map[string]bool{"POST /api/v2/asks": {"search_items_queue": true}},
-		Differences: []difference{
+		Differences: []sidebyside.ComparisonDifference{
 			{Request: 2, Where: "table asks column words", Row: "id=1", Base: `"a"`, Head: `"b"`},
 		},
 	}
@@ -80,7 +80,7 @@ func TestASubjectLimitsWhatTheReportNamesAsNotCoveredButNotItsDifferences(t *tes
 	run := &runLog{
 		Requests:    []sidebyside.Request{{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie", Writes: true}},
 		Changed:     map[string]bool{},
-		Differences: []difference{{Request: 0, Where: "table issues column title", Row: "key=A-1", Base: `"a"`, Head: `"b"`}},
+		Differences: []sidebyside.ComparisonDifference{{Request: 0, Where: "table issues column title", Row: "key=A-1", Base: `"a"`, Head: `"b"`}},
 	}
 	of, err := readSubject(writeSubject(t, `{"name":"asks","routes":["ANY /api/v2/asks"],"tables":["asks"]}`), input)
 	if err != nil {
@@ -168,9 +168,9 @@ func TestTheReportChargesABootDifferenceToItsWorldAndGivesTheRecordersReason(t *
 			{World: "writes", Mount: "GET /api/v2/asks", Step: "one by its slug", Reason: "its tour step failed"},
 			{World: "hooks", Mount: "GET /api/v2/asks", Reason: "its drive failed"},
 		},
-		Differences: []difference{
-			{Request: atBoot, World: "writes, test hooks off", Where: "table issues column title", Base: `"a"`, Head: `"b"`},
-			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: absent},
+		Differences: []sidebyside.ComparisonDifference{
+			{Request: sidebyside.ComparisonAtBoot, World: "writes, test hooks off", Where: "table issues column title", Base: `"a"`, Head: `"b"`},
+			{Request: 1, World: "reads, test hooks off", Where: "table made_later", Base: "inserted", Head: sidebyside.ComparisonAbsent},
 		},
 	}
 	got := newReport(input, nil, run, scope{})
@@ -209,10 +209,10 @@ func TestTheReportLeadsWithTheFirstDifferenceAndCountsTheCascadeAfterIt(t *testi
 		},
 		Changed: map[string]bool{},
 		Owed:    map[string]map[string]bool{},
-		Differences: []difference{
-			{Request: 1, Where: "body /write_recipients/event_ids/0", Base: "57", Head: absent},
-			{Request: 1, Where: "event ask.follower_added #3 of issue T-1", Base: "written", Head: absent},
-			{Request: 1, Where: "table graph_tuples", Row: "seq=1457", Base: "inserted", Head: absent},
+		Differences: []sidebyside.ComparisonDifference{
+			{Request: 1, Where: "body /write_recipients/event_ids/0", Base: "57", Head: sidebyside.ComparisonAbsent},
+			{Request: 1, Where: "event ask.follower_added #3 of issue T-1", Base: "written", Head: sidebyside.ComparisonAbsent},
+			{Request: 1, Where: "table graph_tuples", Row: "seq=1457", Base: "inserted", Head: sidebyside.ComparisonAbsent},
 			{Request: 2, Where: "published outbox /0/dedupe_key", Base: `"dispatch-58"`, Head: `"dispatch-57"`},
 			{Request: 2, Where: "table graph_tuples column source_event", Row: "seq=1460", Base: "58", Head: "57"},
 			{Request: 2, Where: "table graph_tuples column source_event", Row: "seq=1461", Base: "58", Head: "57"},

@@ -20,7 +20,7 @@ import (
 // numbers its rows from a sequence takes this side's next number, since the side's sequence has not
 // run in step with the recorder's; each later replayed row that names that number, as a foreign key
 // or as the key of an update, names this side's number instead.
-func (s *sideServers) replay(ctx context.Context, rows []sidebyside.Change, shapes map[string]tableShape) ([]string, error) {
+func (s *sideServers) replay(ctx context.Context, rows []sidebyside.Change, shapes map[string]sidebyside.ComparisonTable) ([]string, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin the replay: %w", err)
@@ -84,7 +84,7 @@ func writableColumns(ctx context.Context, tx pgx.Tx, table string) (tableColumns
 }
 
 // replayRow writes one row, and answers whether the side held the row an update or a delete names.
-func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape tableShape) (bool, error) {
+func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.Change, columns tableColumns, shape sidebyside.ComparisonTable) (bool, error) {
 	name := qualified(row.Table)
 	if row.Op == "TRUNCATE" {
 		_, err := tx.Exec(ctx, "truncate "+name)
@@ -136,7 +136,7 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 // sideImage answers a row image as this side writes it: each generated id rewritten to this side's
 // own, and each sequence's number too. Where inserted, a column numbered from a sequence takes this
 // side's next number, which each later image that names the recorder's number names instead.
-func (s *sideServers) sideImage(ctx context.Context, tx pgx.Tx, recorded json.RawMessage, inserted bool, columns tableColumns, shape tableShape) (map[string]json.RawMessage, error) {
+func (s *sideServers) sideImage(ctx context.Context, tx pgx.Tx, recorded json.RawMessage, inserted bool, columns tableColumns, shape sidebyside.ComparisonTable) (map[string]json.RawMessage, error) {
 	if recorded == nil {
 		return nil, nil
 	}

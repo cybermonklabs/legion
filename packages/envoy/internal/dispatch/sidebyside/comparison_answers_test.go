@@ -1,4 +1,4 @@
-package main
+package sidebyside
 
 import (
 	"encoding/hex"
@@ -9,14 +9,12 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var runStart = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
 
-func onePlainRequest() *comparer {
-	run := newComparer()
+func onePlainRequest() *ComparisonContext {
+	run := NewComparisonContext()
 	run.window(base, 0, runStart, runStart.Add(time.Second))
 	run.window(head, 0, runStart.Add(2*time.Second), runStart.Add(3*time.Second))
 	return run
@@ -32,7 +30,7 @@ func TestAnAnswerThatDiffersInOneBodyFieldIsNamedByItsPointer(t *testing.T) {
 	got := run.answers(0,
 		jsonAnswer(200, `{"key":"ACME-1","fields":{"title":"one","labels":["a","b"]},"count":3}`),
 		jsonAnswer(200, `{"key":"ACME-1","fields":{"title":"one","labels":["a","c"]},"count":3}`))
-	want := []difference{{Request: 0, Where: "body /fields/labels/1", Base: `"b"`, Head: `"c"`}}
+	want := []ComparisonDifference{{Request: 0, Where: "body /fields/labels/1", Base: `"b"`, Head: `"c"`}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -42,7 +40,7 @@ func TestAMemberOneSideLacksIsNamed(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
 	got := run.answers(0, jsonAnswer(200, `{"a":1,"b":2}`), jsonAnswer(200, `{"a":1}`))
-	want := []difference{{Request: 0, Where: "body /b", Base: "2", Head: "(absent)"}}
+	want := []ComparisonDifference{{Request: 0, Where: "body /b", Base: "2", Head: "(absent)"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -52,7 +50,7 @@ func TestAStatusThatDiffersIsNamed(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
 	got := run.answers(0, jsonAnswer(201, `{}`), jsonAnswer(200, `{}`))
-	want := []difference{{Request: 0, Where: "status", Base: "201", Head: "200"}}
+	want := []ComparisonDifference{{Request: 0, Where: "status", Base: "201", Head: "200"}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -70,7 +68,7 @@ func TestTheDateAndTraceHeadersAreLeftOutAndEveryOtherHeaderIsCompared(t *testin
 	right.Header.Set("Cache-Control", "no-store")
 	right.Header.Set("Vary", "Cookie")
 	got := run.answers(0, left, right)
-	want := []difference{
+	want := []ComparisonDifference{
 		{Request: 0, Where: "header Cache-Control", Base: "private, no-cache", Head: "no-store"},
 		{Request: 0, Where: "header Vary", Base: "(absent)", Head: "Cookie"},
 	}
@@ -96,7 +94,7 @@ func TestAGeneratedIDMatchesThroughOneMapAcrossAnswers(t *testing.T) {
 		t.Fatalf("the answer that creates the id: %+v, want no difference", created)
 	}
 	read := run.answers(1, jsonAnswer(200, `{"run":"`+baseID+`"}`), jsonAnswer(200, `{"run":"`+otherID+`"}`))
-	want := []difference{{Request: 1, Where: "body /run", Base: `"` + baseID + `"`, Head: `"` + otherID + `"`}}
+	want := []ComparisonDifference{{Request: 1, Where: "body /run", Base: `"` + baseID + `"`, Head: `"` + otherID + `"`}}
 	if !slices.Equal(read, want) {
 		t.Fatalf("a later answer that names another id: got %+v, want %+v", read, want)
 	}
@@ -139,7 +137,7 @@ func TestTwoBaseIDsCannotMeetOneHeadID(t *testing.T) {
 	got := run.answers(0,
 		jsonAnswer(200, `["5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01","c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"]`),
 		jsonAnswer(200, `["9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902","9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"]`))
-	want := []difference{{Request: 0, Where: "body /1", Base: `"c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"`, Head: `"9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"`}}
+	want := []ComparisonDifference{{Request: 0, Where: "body /1", Base: `"c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b"`, Head: `"9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"`}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -158,7 +156,7 @@ func TestAnIDBothSidesAnsweredAlikeCannotLaterMeetAnother(t *testing.T) {
 		t.Fatalf("the same id on both sides: got %+v, want no difference", got)
 	}
 	got := run.answers(1, jsonAnswer(200, `{"parent":"`+seeded+`"}`), jsonAnswer(200, `{"parent":"`+other+`"}`))
-	want := []difference{{Request: 1, Where: "body /parent", Base: `"` + seeded + `"`, Head: `"` + other + `"`}}
+	want := []ComparisonDifference{{Request: 1, Where: "body /parent", Base: `"` + seeded + `"`, Head: `"` + other + `"`}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -166,7 +164,7 @@ func TestAnIDBothSidesAnsweredAlikeCannotLaterMeetAnother(t *testing.T) {
 
 func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
 	t.Parallel()
-	run := newComparer()
+	run := NewComparisonContext()
 	run.bootWindow(base, runStart.Add(-time.Minute), runStart.Add(-50*time.Second))
 	run.bootWindow(head, runStart.Add(-58*time.Second), runStart.Add(-40*time.Second))
 	run.window(base, 0, runStart, runStart.Add(time.Second))
@@ -184,7 +182,7 @@ func TestATimeEachServerMadeAtItsBootMatches(t *testing.T) {
 // started, lies within any slack of the head's request 1, and must still be placed in request 0.
 func TestATimeIsPlacedInTheRequestWhoseWindowHoldsItHoweverShortTheWindows(t *testing.T) {
 	t.Parallel()
-	run := newComparer()
+	run := NewComparisonContext()
 	ms := func(n int) time.Time { return runStart.Add(time.Duration(n) * time.Millisecond) }
 	run.window(base, 0, ms(0), ms(22))
 	run.window(head, 0, ms(23), ms(53))
@@ -212,7 +210,7 @@ func TestATimeMadeInTheSameRequestOnEachSideMatches(t *testing.T) {
 	other := run.answers(1,
 		jsonAnswer(200, `{"made":"2026-12-27T10:00:00.5Z"}`),
 		jsonAnswer(200, `{"made":"2026-12-27T10:00:06.5Z"}`))
-	want := []difference{{Request: 1, Where: "body /made", Base: `"2026-12-27T10:00:00.5Z"`, Head: `"2026-12-27T10:00:06.5Z"`}}
+	want := []ComparisonDifference{{Request: 1, Where: "body /made", Base: `"2026-12-27T10:00:00.5Z"`, Head: `"2026-12-27T10:00:06.5Z"`}}
 	if !slices.Equal(other, want) {
 		t.Fatalf("a time made in request 0 on the base and in request 1 on the head: got %+v, want %+v", other, want)
 	}
@@ -271,7 +269,7 @@ func TestABodyThatIsNotJSONIsComparedAsText(t *testing.T) {
 	run := onePlainRequest()
 	left := answer{Status: 200, Header: http.Header{"Content-Type": {"text/markdown"}}, Body: []byte("# One\n\nline\n")}
 	right := answer{Status: 200, Header: http.Header{"Content-Type": {"text/markdown"}}, Body: []byte("# One\n\nother line\n")}
-	want := []difference{{Request: 0, Where: "body", Base: "# One\n\nline\n", Head: "# One\n\nother line\n"}}
+	want := []ComparisonDifference{{Request: 0, Where: "body", Base: "# One\n\nline\n", Head: "# One\n\nother line\n"}}
 	if got := run.answers(0, left, right); !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -282,7 +280,7 @@ func TestABodyThatIsNotJSONIsComparedAsText(t *testing.T) {
 // the other; the envelope is still compared, member by member, in the read that returned it.
 func TestAnEnvelopesPublishMomentIsLeftOutAndItsOtherMembersCompared(t *testing.T) {
 	t.Parallel()
-	run := newComparer()
+	run := NewComparisonContext()
 	ms := func(n int64) time.Time { return runStart.Add(time.Duration(n) * time.Millisecond) }
 	run.window(base, 0, ms(0), ms(17))
 	run.window(head, 0, ms(20), ms(84))
@@ -292,9 +290,9 @@ func TestAnEnvelopesPublishMomentIsLeftOutAndItsOtherMembersCompared(t *testing.
 		return json.RawMessage(`{"issued_at":` + strconv.FormatInt(ms(issued).UnixMilli(), 10) + `,"topic":"` + topic + `"}`)
 	}
 	got := run.published(1,
-		sidebyside.Published{Outbox: []json.RawMessage{envelope(92, "notifications.dispatch.issue.ACME-1")}},
-		sidebyside.Published{Outbox: []json.RawMessage{envelope(100, "notifications.dispatch.issue.ACME-2")}})
-	want := []difference{{Request: 1, Where: "published outbox /0/topic", Base: `"notifications.dispatch.issue.ACME-1"`, Head: `"notifications.dispatch.issue.ACME-2"`}}
+		Published{Outbox: []json.RawMessage{envelope(92, "notifications.dispatch.issue.ACME-1")}},
+		Published{Outbox: []json.RawMessage{envelope(100, "notifications.dispatch.issue.ACME-2")}})
+	want := []ComparisonDifference{{Request: 1, Where: "published outbox /0/topic", Base: `"notifications.dispatch.issue.ACME-1"`, Head: `"notifications.dispatch.issue.ACME-2"`}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -304,14 +302,14 @@ func TestAnEnvelopeOnlyOneSidePublishedIsNamedByItsLaneAndPlace(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
 	got := run.published(0,
-		sidebyside.Published{Outbox: []json.RawMessage{
+		Published{Outbox: []json.RawMessage{
 			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.comment","payload":{"body":"hello"}}`),
 			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.updated","payload":{}}`),
 		}},
-		sidebyside.Published{Outbox: []json.RawMessage{
+		Published{Outbox: []json.RawMessage{
 			json.RawMessage(`{"topic":"notifications.dispatch.issue.ACME-1.comment","payload":{"body":"hello"}}`),
 		}})
-	want := []difference{{Request: 0, Where: "published outbox /1",
+	want := []ComparisonDifference{{Request: 0, Where: "published outbox /1",
 		Base: `{"payload":{},"topic":"notifications.dispatch.issue.ACME-1.updated"}`, Head: absent}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -327,15 +325,15 @@ func TestASettlementOnlyOneSideHadToResumeIsADifference(t *testing.T) {
 	const where, begun = "the settlement of a document", "begun by the server"
 	for name, sides := range map[string]struct {
 		base, head []string
-		want       []difference
+		want       []ComparisonDifference
 	}{
 		"neither":               {},
 		"both, one document":    {base: []string{base1}, head: []string{head1}},
 		"both, in two orders":   {base: []string{base1, base2}, head: []string{head2, head1}},
-		"the base alone":        {base: []string{base1}, want: []difference{{Where: where, Base: "resumed for " + base1, Head: begun}}},
-		"the head alone":        {head: []string{head1}, want: []difference{{Where: where, Base: begun, Head: "resumed for " + head1}}},
-		"the head one more":     {base: []string{base1}, head: []string{head2, head1}, want: []difference{{Where: where, Base: begun, Head: "resumed for " + head2}}},
-		"each another document": {base: []string{base1}, head: []string{head2}, want: []difference{{Where: where, Base: "resumed for " + base1, Head: begun}, {Where: where, Base: begun, Head: "resumed for " + head2}}},
+		"the base alone":        {base: []string{base1}, want: []ComparisonDifference{{Where: where, Base: "resumed for " + base1, Head: begun}}},
+		"the head alone":        {head: []string{head1}, want: []ComparisonDifference{{Where: where, Base: begun, Head: "resumed for " + head1}}},
+		"the head one more":     {base: []string{base1}, head: []string{head2, head1}, want: []ComparisonDifference{{Where: where, Base: begun, Head: "resumed for " + head2}}},
+		"each another document": {base: []string{base1}, head: []string{head2}, want: []ComparisonDifference{{Where: where, Base: "resumed for " + base1, Head: begun}, {Where: where, Base: begun, Head: "resumed for " + head2}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -343,13 +341,13 @@ func TestASettlementOnlyOneSideHadToResumeIsADifference(t *testing.T) {
 			if !run.sameString(base1, head1) || !run.sameString(base2, head2) {
 				t.Fatal("the documents of the two sides do not pair")
 			}
-			if got := run.published(0, sidebyside.Published{Resumed: sides.base}, sidebyside.Published{Resumed: sides.head}); !slices.Equal(got, sides.want) {
+			if got := run.published(0, Published{Resumed: sides.base}, Published{Resumed: sides.head}); !slices.Equal(got, sides.want) {
 				t.Errorf("got %+v, want %+v", got, sides.want)
 			}
 		})
 	}
 	run := onePlainRequest()
-	if got := run.published(0, sidebyside.Published{Resumed: []string{base1}}, sidebyside.Published{Resumed: []string{head1}}); got != nil {
+	if got := run.published(0, Published{Resumed: []string{base1}}, Published{Resumed: []string{head1}}); got != nil {
 		t.Errorf("a document no row named before differs: %+v", got)
 	}
 }
@@ -359,20 +357,20 @@ func hexOf(text string) string { return `\x` + hex.EncodeToString([]byte(text)) 
 func TestAStoredAnswerOfBytesIsComparedAsTheJSONItHolds(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()
-	stored := func(id, at, state string) change {
-		return change{Table: "request_keys", Op: "INSERT", New: row("key", "k1",
+	stored := func(id, at, state string) ComparisonChange {
+		return ComparisonChange{Table: "request_keys", Op: "INSERT", New: row("key", "k1",
 			"response", hexOf(`{"id":"`+id+`","at":"`+at+`","state":"`+state+`"}`))}
 	}
-	shapes := map[string]tableShape{"request_keys": {Key: []string{"key"}}}
+	shapes := map[string]ComparisonTable{"request_keys": {Key: []string{"key"}}}
 	same := run.rows(0, shapes,
-		[]change{stored("5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "2026-12-27T10:00:00.5Z", "open")},
-		[]change{stored("9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "2026-12-27T10:00:02.5Z", "open")})
+		[]ComparisonChange{stored("5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "2026-12-27T10:00:00.5Z", "open")},
+		[]ComparisonChange{stored("9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902", "2026-12-27T10:00:02.5Z", "open")})
 	if len(same) != 0 {
 		t.Fatalf("the same answer stored as bytes, its id and time each side's own: got %+v, want no difference", same)
 	}
 	other := run.rows(0, shapes,
-		[]change{stored("c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "2026-12-27T10:00:00.5Z", "open")},
-		[]change{stored("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "2026-12-27T10:00:02.5Z", "closed")})
+		[]ComparisonChange{stored("c3f1a2b4-5d6e-4f70-8a9b-0c1d2e3f4a5b", "2026-12-27T10:00:00.5Z", "open")},
+		[]ComparisonChange{stored("0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "2026-12-27T10:00:02.5Z", "closed")})
 	if len(other) != 1 || other[0].Where != "table request_keys column response" {
 		t.Fatalf("an answer stored with another state: got %+v, want one difference in the response column", other)
 	}
@@ -397,8 +395,8 @@ func TestADurationTheServerMeasuredIsLeftOut(t *testing.T) {
 		t.Fatalf("durations each server measured: got %+v, want no difference", got)
 	}
 	got := run.rows(0, nil,
-		[]change{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 5, "tokens": 3}})}},
-		[]change{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 1, "tokens": 4}})}})
+		[]ComparisonChange{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 5, "tokens": 3}})}},
+		[]ComparisonChange{{Table: "ask_rewrites", Op: "INSERT", New: row("calls", []any{map[string]any{"elapsed_ms": 1, "tokens": 4}})}})
 	if len(got) != 1 || got[0].Where != "table ask_rewrites column calls" {
 		t.Fatalf("a stored call that differs in its tokens: got %+v, want one difference in calls", got)
 	}
@@ -424,7 +422,7 @@ func TestANotModifiedAnswerMatchesItsTagAsTheBodyBeforeItDid(t *testing.T) {
 	if found := run.answers(0, tagged(304, baseTag, ""), tagged(304, headTag, "")); len(found) != 0 {
 		t.Errorf("each side's own tag: %+v, want no difference", found)
 	}
-	want := []difference{{Request: 0, Where: "header Etag", Base: baseTag, Head: otherTag}}
+	want := []ComparisonDifference{{Request: 0, Where: "header Etag", Base: baseTag, Head: otherTag}}
 	if found := run.answers(0, tagged(304, baseTag, ""), tagged(304, otherTag, "")); !slices.Equal(found, want) {
 		t.Errorf("a tag that no body had: %+v, want %+v", found, want)
 	}

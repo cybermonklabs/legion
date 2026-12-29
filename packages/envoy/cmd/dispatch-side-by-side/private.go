@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 // privateStep is one step of how a table's row reaches the project it belongs to: a column of the
@@ -128,7 +130,7 @@ func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]p
 	for which, s := range b.sides {
 		var err error
 		if paths[which], err = privatePaths(ctx, s.pool); err != nil {
-			return paths, fmt.Errorf("the %s: %w", side(which), err)
+			return paths, fmt.Errorf("the %s: %w", sidebyside.ComparisonSide(which), err)
 		}
 		for _, table := range b.tables {
 			path, ok := paths[which][table]
@@ -138,7 +140,7 @@ func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]p
 			}
 			count, err := privateRows(ctx, s.pool, table, path)
 			if err != nil {
-				return paths, fmt.Errorf("the %s: %w", side(which), err)
+				return paths, fmt.Errorf("the %s: %w", sidebyside.ComparisonSide(which), err)
 			}
 			private := log.Private[table]
 			private[which] = count > 0
@@ -150,7 +152,7 @@ func (b *both) privateSeeds(ctx context.Context, log *runLog) ([2]map[string][]p
 
 // privateTables answers each table not yet marked so that written put a row of in a private project
 // on one side.
-func (r *runner) privateTables(ctx context.Context, which side, written []change) ([]string, error) {
+func (r *runner) privateTables(ctx context.Context, which sidebyside.ComparisonSide, written []sidebyside.ComparisonChange) ([]string, error) {
 	var tables []string
 	for _, row := range written {
 		path, ok := r.private[which][row.Table]

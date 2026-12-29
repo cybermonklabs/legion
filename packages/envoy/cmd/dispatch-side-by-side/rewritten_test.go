@@ -19,40 +19,42 @@ import (
 func TestARowWrittenAnotherNumberOfTimesIsNoDifferenceWhereEverythingEndsTheSame(t *testing.T) {
 	t.Parallel()
 	const id, other = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
-	shapes := map[string]tableShape{
+	shapes := map[string]sidebyside.ComparisonTable{
 		"asks":   {Name: "asks", Key: []string{"id"}},
 		"events": {Name: "events", Key: []string{"id"}, Serial: map[string]string{"id": "events.id"}},
 	}
-	ask := func(id, question, asked, xact string, was ...string) change {
-		return change{Table: "asks", Op: "UPDATE", Xact: xact, Old: row("id", id, "question", was[0], "asked", was[1]), New: row("id", id, "question", question, "asked", asked)}
+	ask := func(id, question, asked, xact string, was ...string) sidebyside.ComparisonChange {
+		return sidebyside.ComparisonChange{Table: "asks", Op: "UPDATE", Xact: xact, Old: row("id", id, "question", was[0], "asked", was[1]), New: row("id", id, "question", question, "asked", asked)}
 	}
-	event := func(seq string) change {
-		return change{Table: "events", Op: "INSERT", Xact: "7", New: map[string]any{"id": json.Number(seq), "issue_key": "A-1", "seq": json.Number(seq), "type": "ask.edited", "payload": map[string]any{}}}
+	event := func(seq string) sidebyside.ComparisonChange {
+		return sidebyside.ComparisonChange{Table: "events", Op: "INSERT", Xact: "7", New: map[string]any{"id": json.Number(seq), "issue_key": "A-1", "seq": json.Number(seq), "type": "ask.edited", "payload": map[string]any{}}}
 	}
-	twice := []change{ask(id, "Again?", "1", "7", "First?", "1"), ask(id, "Again?", "2", "7", "Again?", "1"), event("1")}
-	once := func(changes ...change) []change {
-		return append([]change{ask(other, "Again?", "2", "7", "First?", "1")}, changes...)
+	twice := []sidebyside.ComparisonChange{ask(id, "Again?", "1", "7", "First?", "1"), ask(id, "Again?", "2", "7", "Again?", "1"), event("1")}
+	once := func(changes ...sidebyside.ComparisonChange) []sidebyside.ComparisonChange {
+		return append([]sidebyside.ComparisonChange{ask(other, "Again?", "2", "7", "First?", "1")}, changes...)
 	}
 	for _, tc := range []struct {
 		name       string
-		base, head []change
+		base, head []sidebyside.ComparisonChange
 		answers    [2]string
 		rewritten  bool
 		passing    bool
 	}{
 		{"written once instead of twice", twice, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, true, false},
 		{"written twice instead of once", once(event("1")), twice, [2]string{`{"ok":1}`, `{"ok":1}`}, true, false},
-		{"with another value at the end", twice, []change{ask(other, "Again?", "1", "7", "First?", "1"), event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
+		{"with another value at the end", twice, []sidebyside.ComparisonChange{ask(other, "Again?", "1", "7", "First?", "1"), event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
 		{"with one event more", twice, once(event("1"), event("2")), [2]string{`{"ok":1}`, `{"ok":1}`}, false, true},
 		{"with one byte more in the answer", twice, once(event("1")), [2]string{`{"ok":1}`, `{"ok":11}`}, false, true},
-		{"in two transactions, so that a reader can see the first", []change{twice[0], ask(id, "Again?", "2", "8", "Again?", "1"), event("1")}, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
-		{"with the row left as it was", twice, []change{event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
+		{"in two transactions, so that a reader can see the first", []sidebyside.ComparisonChange{twice[0], ask(id, "Again?", "2", "8", "Again?", "1"), event("1")}, once(event("1")), [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
+		{"with the row left as it was", twice, []sidebyside.ComparisonChange{event("1")}, [2]string{`{"ok":1}`, `{"ok":1}`}, false, false},
 	} {
 		r := &runner{cmp: onePlainRequest(), shapes: shapes, log: newRunLog(nil)}
 		request := sidebyside.Request{Mount: "POST /asks/{id}/again", Method: http.MethodPost, Target: "/asks/1/again", Writes: true}
-		r.compare(0, request, [2]served{{answer: jsonAnswer(201, tc.answers[0]), changes: tc.base}, {answer: jsonAnswer(201, tc.answers[1]), changes: tc.head}})
+		if err := r.compare(0, request, [2]served{{answer: jsonAnswer(201, tc.answers[0]), changes: tc.base}, {answer: jsonAnswer(201, tc.answers[1]), changes: tc.head}}); err != nil {
+			t.Fatal(err)
+		}
 		if !tc.rewritten {
-			if len(r.log.Rewritten) != 0 || !slices.ContainsFunc(r.log.Differences, func(found difference) bool { return strings.HasPrefix(found.Where, "table asks") }) {
+			if len(r.log.Rewritten) != 0 || !slices.ContainsFunc(r.log.Differences, func(found sidebyside.ComparisonDifference) bool { return strings.HasPrefix(found.Where, "table asks") }) {
 				t.Errorf("%s: %+v let pass, differences %+v; want none let pass and the row's writes among the differences", tc.name, r.log.Rewritten, r.log.Differences)
 			}
 			for _, found := range r.log.Differences {
@@ -112,7 +114,7 @@ func TestASideThatNeverSettlesIsADifferenceAndEndsItsWorld(t *testing.T) {
 			right.settling = func(context.Context) { tc.settling(t, right) }
 			reopen := sidebyside.Request{World: "writes", Mount: "POST /reopen", Method: http.MethodPost, Target: "/reopen", Writes: true, Answer: &sidebyside.Answer{Status: http.StatusOK}}
 			requests := []sidebyside.Request{reopen, reopen, reopen}
-			right.which = head
+			right.which = sidebyside.ComparisonHead
 			shapes, err := tableShapes(t.Context(), left.pool)
 			if err != nil {
 				t.Fatal(err)

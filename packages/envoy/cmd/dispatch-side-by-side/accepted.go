@@ -48,7 +48,7 @@ func (a acceptance) String() string {
 	if a.Step != "" {
 		place += " step " + a.Step
 	}
-	return fmt.Sprintf("one more row of %s, %s, on the head at %s", a.Table, render(a.Row), place)
+	return fmt.Sprintf("one more row of %s, %s, on the head at %s", a.Table, sidebyside.RenderComparisonValue(a.Row), place)
 }
 
 // acceptedCount is an accepted difference and how many rows it let pass.
@@ -59,42 +59,14 @@ type acceptedCount struct {
 
 // acceptsRow answers whether an accepted difference lets the head write a row the base did not, and
 // counts it. One entry lets one row pass at a request.
-func (c *comparer) acceptsRow(table string, written change) bool {
+func (c *comparer) acceptsRow(table string, written sidebyside.ComparisonChange) bool {
 	at := slices.IndexFunc(c.here, func(k int) bool {
-		return c.accepted[k].Table == table && written.Op == "INSERT" && c.holdsValues(written.New, c.accepted[k].Row)
+		return c.accepted[k].Table == table && written.Op == "INSERT" && c.HoldsValues(written.New, c.accepted[k].Row)
 	})
 	if at < 0 {
 		return false
 	}
 	c.counted[c.here[at]]++
 	c.here = slices.Delete(slices.Clone(c.here), at, at+1)
-	return true
-}
-
-func (c *comparer) holdsValues(row, given map[string]any) bool {
-	for column := range given {
-		if _, held := row[column]; !held {
-			return false
-		}
-	}
-	for column, value := range row {
-		want, named := given[column]
-		if !named {
-			text, _ := value.(string)
-			made, ok := parseTime(text)
-			if during := c.windows[head][c.request]; !ok || made.Before(during.start.Add(-windowSlack)) || made.After(during.end.Add(windowSlack)) {
-				return false
-			}
-			continue
-		}
-		if text, ok := value.(string); ok && render(want) != render(value) {
-			if held, bytes := decodedBytes(text); bytes {
-				value, _ = decodeJSON(held)
-			}
-		}
-		if render(want) != render(value) {
-			return false
-		}
-	}
 	return true
 }

@@ -19,7 +19,7 @@ import (
 // work in after the settle.
 type runLog struct {
 	Requests    []sidebyside.Request
-	Differences []difference
+	Differences []sidebyside.ComparisonDifference
 	Changed     map[string]bool
 	Owed        map[string]map[string]bool
 	// Unbuilt is each drive, or tour step, the recorder sent nothing of on a world, with its reason.
@@ -52,7 +52,7 @@ type runLog struct {
 	// Answered is what the base answered each line of Requests, zero for a line that is no request.
 	Answered []baseAnswer
 	// Rewritten is each row the two sides wrote in other steps, which is no difference.
-	Rewritten []rewritten
+	Rewritten []sidebyside.ComparisonRewrite
 	// Stopped is set where the run of the world ended before its last request; Requests ends there too.
 	Stopped *stoppedWorld
 	// Accepted counts, for each difference the subject accepts, the rows it let pass.
@@ -115,7 +115,7 @@ type routeCount struct {
 // located is a difference with the request it is charged to: a drive's own request, or the Setup-th
 // request its Setup sent before it.
 type located struct {
-	difference
+	sidebyside.ComparisonDifference
 	Route  string `json:"route"`
 	Step   string `json:"step,omitempty"`
 	Setup  int    `json:"setup,omitempty"`
@@ -142,7 +142,7 @@ func placeOf(where string) string {
 	if strings.HasPrefix(where, "event ") {
 		return eventPlace.ReplaceAllString(where, "event $1$2")
 	}
-	return anyIndex.ReplaceAllString(where, "/*$1")
+	return sidebyside.ComparisonPointer(where)
 }
 
 type report struct {
@@ -354,7 +354,7 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	}
 	slices.SortStableFunc(r.NotSent, func(a, b notCovered) int { return cmp.Compare(a.What, b.What) })
 	for _, table := range tables {
-		if _, out := leftOutTables[table]; !out && !run.Changed[table] && of.table(table) {
+		if _, out := sidebyside.ProcessTables[table]; !out && !run.Changed[table] && of.table(table) {
 			r.UnchangedTables = append(r.UnchangedTables, table)
 		}
 	}
@@ -366,57 +366,57 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 			continue
 		case run.NoPath[table]:
 			why = "its rows reach no project"
-		case !private[base] && !private[head]:
+		case !private[sidebyside.ComparisonBase] && !private[sidebyside.ComparisonHead]:
 			why = "no row in a private project on the base or the head before the requests, from the seed or a Setup"
-		case !private[base]:
+		case !private[sidebyside.ComparisonBase]:
 			why = "no row in a private project on the base before the requests, from the seed or a Setup"
-		case !private[head]:
+		case !private[sidebyside.ComparisonHead]:
 			why = "no row in a private project on the head before the requests, from the seed or a Setup"
 		default:
 			continue
 		}
 		r.NoPrivateRows = append(r.NoPrivateRows, notCovered{What: table, Why: why})
 	}
-	for name, why := range traceHeaders {
+	for name, why := range sidebyside.TraceHeaders {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
 	}
-	for name, why := range leftOutHeaders {
+	for name, why := range sidebyside.LeftOutHeaders {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
 	}
-	for name, why := range derivedHeaders {
+	for name, why := range sidebyside.DerivedHeaders {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
 	}
-	for table, why := range leftOutTables {
+	for table, why := range sidebyside.ProcessTables {
 		if of.table(table) {
 			r.LeftOut = append(r.LeftOut, notCovered{What: "table " + table, Why: why})
 		}
 	}
-	for table, why := range unorderedTables {
+	for table, why := range sidebyside.UnorderedTables {
 		if of.table(table) {
 			r.LeftOut = append(r.LeftOut, notCovered{What: "the order of the rows of table " + table, Why: why})
 		}
 	}
-	for member, why := range leftOutAnswerMembers {
+	for member, why := range sidebyside.LeftOutAnswerMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of an answer", Why: why})
 	}
-	for member, why := range leftOutEnvelopeMembers {
+	for member, why := range sidebyside.LeftOutEnvelopeMembers {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of a published envelope", Why: why})
 	}
-	for column, why := range leftOutColumns {
+	for column, why := range sidebyside.LeftOutColumns {
 		if of.table(column) {
 			r.LeftOut = append(r.LeftOut, notCovered{What: "column " + column, Why: why})
 		}
 	}
-	for column, members := range leftOutColumnMembers {
+	for column, members := range sidebyside.LeftOutColumnMembers {
 		for member, why := range members {
 			if of.table(column) {
 				r.LeftOut = append(r.LeftOut, notCovered{What: "member " + member + " of column " + column, Why: why})
 			}
 		}
 	}
-	for column, spec := range segmentedColumns {
+	for column, spec := range sidebyside.SegmentedColumns {
 		if of.table(column) {
-			r.LeftOut = append(r.LeftOut, notCovered{What: "the transaction ids in column " + column, Why: spec.why})
+			r.LeftOut = append(r.LeftOut, notCovered{What: "the transaction ids in column " + column, Why: spec.Why})
 		}
 	}
 	slices.SortFunc(r.LeftOut, func(a, b notCovered) int { return cmp.Compare(a.What, b.What) })
@@ -425,24 +425,24 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		r.Background = append(r.Background, notCovered{What: route, Why: "leaves work owed in " + strings.Join(owed, ", ") + " after the settle"})
 	}
 	r.NotCovered = run.NotCovered
-	for _, member := range slices.Sorted(maps.Keys(computedTimes)) {
-		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: computedTimes[member] + computedMatch})
+	for _, member := range slices.Sorted(maps.Keys(sidebyside.ComputedTimes)) {
+		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: sidebyside.ComputedTimes[member] + sidebyside.ComputedMatch})
 	}
-	for _, name := range slices.Sorted(maps.Keys(computedColumns)) {
+	for _, name := range slices.Sorted(maps.Keys(sidebyside.ComputedColumns)) {
 		if table, _, _ := strings.Cut(name, "."); of.table(table) {
-			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: computedColumns[name] + computedMatch})
+			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.ComputedColumns[name] + sidebyside.ComputedMatch})
 		}
 	}
-	for _, member := range slices.Sorted(maps.Keys(ages)) {
-		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: ages[member] + agesMatch})
+	for _, member := range slices.Sorted(maps.Keys(sidebyside.Ages)) {
+		r.Matched = append(r.Matched, notCovered{What: "member " + member + " of an answer", Why: sidebyside.Ages[member] + sidebyside.AgesMatch})
 	}
-	for _, column := range slices.Sorted(maps.Keys(sealedTokens)) {
-		if name := connectionsTable + "." + column; of.table(name) {
-			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sealedMatch})
+	for _, column := range slices.Sorted(maps.Keys(sidebyside.SealedTokens)) {
+		if name := sidebyside.ConnectionsTable + "." + column; of.table(name) {
+			r.Matched = append(r.Matched, notCovered{What: "column " + name, Why: sidebyside.SealedMatch})
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(timesLeft)) {
-		r.Matched = append(r.Matched, notCovered{What: "header " + name, Why: timesLeft[name] + timesLeftMatch})
+	for _, name := range slices.Sorted(maps.Keys(sidebyside.TimesLeft)) {
+		r.Matched = append(r.Matched, notCovered{What: "header " + name, Why: sidebyside.TimesLeft[name] + sidebyside.TimesLeftMatch})
 	}
 	for _, mount := range input {
 		if order, listed := idOrdered[mount.Name()]; listed {
@@ -458,13 +458,13 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 	for _, found := range run.Differences {
 		switch {
 		case found.Request < 0:
-			r.Differences = append(r.Differences, located{difference: found, Route: "(the servers' boot)"})
+			r.Differences = append(r.Differences, located{ComparisonDifference: found, Route: "(the servers' boot)"})
 		case found.Request >= len(run.Requests):
-			r.Differences = append(r.Differences, located{difference: found, Route: "(after the last request)"})
+			r.Differences = append(r.Differences, located{ComparisonDifference: found, Route: "(after the last request)"})
 		default:
 			request := run.Requests[found.Request]
 			found.World = request.World
-			r.Differences = append(r.Differences, located{difference: found, Route: request.Mount, Step: request.Step, Setup: request.Setup,
+			r.Differences = append(r.Differences, located{ComparisonDifference: found, Route: request.Mount, Step: request.Step, Setup: request.Setup,
 				Caller: request.Caller, Target: request.Method + " " + request.Target})
 			if request.Replay != nil {
 				r.Differences[len(r.Differences)-1].Target = "the Setup's store writes, replayed"

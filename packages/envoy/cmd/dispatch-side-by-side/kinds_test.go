@@ -174,9 +174,9 @@ func TestASideIsSentTheLongBodyAndItsCompressedAnswerIsRead(t *testing.T) {
 		_ = packed.Close()
 	}))
 	testcleanup.Add(t, served.Close)
-	side := newSide(base)
-	side.servers = map[string]string{"": served.URL}
-	got, err := side.send(t.Context(), newClient(), sidebyside.Request{Method: http.MethodPost, Target: "/", Body: []byte(`{"a":1}`),
+	oneSide := newSide(sidebyside.ComparisonBase)
+	oneSide.servers = map[string]string{"": served.URL}
+	got, err := oneSide.send(t.Context(), newClient(), sidebyside.Request{Method: http.MethodPost, Target: "/", Body: []byte(`{"a":1}`),
 		Pad: &sidebyside.Pad{At: 1, Count: 3, Filler: " "}, Header: http.Header{"Accept-Encoding": {"gzip"}}}, "")
 	if err != nil {
 		t.Fatal(err)

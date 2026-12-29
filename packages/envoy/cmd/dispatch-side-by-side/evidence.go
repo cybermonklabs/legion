@@ -55,8 +55,8 @@ type sideEvidence struct {
 	// List is the whole of the list the answer is a page of, on a route of idOrdered.
 	List []any `json:"list,omitempty"`
 	// Changes are the rows the side wrote, each as often as it wrote it.
-	Changes   []change             `json:"changes"`
-	Published sidebyside.Published `json:"published"`
+	Changes   []sidebyside.ComparisonChange `json:"changes"`
+	Published sidebyside.Published         `json:"published"`
 	// Unsettled is what the side still did where it had not settled in time. Its Changes are then those
 	// up to there, and what it published is not read.
 	Unsettled string `json:"unsettled,omitempty"`
@@ -73,7 +73,7 @@ type sentRequest struct {
 }
 
 // keep writes what the run saw of a request at which the two sides differ or wrote a row in other steps.
-func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []difference, rewritten bool) error {
+func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, differences []sidebyside.ComparisonDifference, rewritten bool) error {
 	if r.evidence == nil || len(differences) == 0 && !rewritten {
 		return nil
 	}
@@ -85,16 +85,16 @@ func (r *runner) keep(at int, request sidebyside.Request, sides [2]served, diffe
 	return nil
 }
 
-func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences []difference) evidence {
+func evidenceOf(at int, request sidebyside.Request, sides [2]served, differences []sidebyside.ComparisonDifference) evidence {
 	kept := evidence{Request: at, World: request.World, Mount: request.Mount, Step: request.Step, Caller: request.Caller, Setup: request.Setup, Differences: []parting{}}
 	for _, found := range differences {
 		kept.Differences = append(kept.Differences, parting{Where: found.Where, Row: found.Row, Base: found.Base, Head: found.Head, Passing: found.Passing})
 	}
-	for which, into := range map[side]*sideEvidence{base: &kept.Base, head: &kept.Head} {
+	for which, into := range map[sidebyside.ComparisonSide]*sideEvidence{sidebyside.ComparisonBase: &kept.Base, sidebyside.ComparisonHead: &kept.Head} {
 		done := sides[which]
 		*into = sideEvidence{List: done.list, Changes: done.changes, Published: done.published, Unsettled: done.unsettled}
 		if into.Changes == nil {
-			into.Changes = []change{}
+			into.Changes = []sidebyside.ComparisonChange{}
 		}
 		if request.Sent() {
 			into.Sent = &sentRequest{Method: done.sent.Method, Target: done.sent.Target, Host: done.sent.Host, Header: done.sent.Header, Body: done.sent.Body}

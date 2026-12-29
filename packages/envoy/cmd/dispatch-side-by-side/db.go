@@ -152,14 +152,14 @@ func prepareClone(ctx context.Context, pool *pgxpool.Pool) error {
 }
 
 // readChanges answers the changes the cursor has not read, in the order they were logged.
-func readChanges(ctx context.Context, pool *pgxpool.Pool, cursor *sidebyside.ChangeCursor) ([]change, error) {
+func readChanges(ctx context.Context, pool *pgxpool.Pool, cursor *sidebyside.ChangeCursor) ([]sidebyside.ComparisonChange, error) {
 	logged, err := cursor.Next(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
-	changes := make([]change, 0, len(logged))
+	changes := make([]sidebyside.ComparisonChange, 0, len(logged))
 	for _, row := range logged {
-		written := change{Table: row.Table, Op: row.Op, Xact: row.Xact}
+		written := sidebyside.ComparisonChange{Table: row.Table, Op: row.Op, Xact: row.Xact}
 		if written.Old, err = decodeRow(row.Old); err != nil {
 			return nil, err
 		}
@@ -189,19 +189,19 @@ var eventNumbers = []string{
 	"answer_agreements.answer_event_id", "block_index_event_cursors.event_id", "comment_fallback_copies.event_id", "delivery_intents.event_id",
 	"delivery_intents.receipt_event_id", "graph_backfill_horizon.event_id", "graph_nodes.source_event", "graph_tuples.source_event",
 	"issue_last_event.last_event_id", "merge_bot_person_order_journal.answer_event_id", "outbox_role_copy_expiries.event_id",
-	"outbox_role_undelivered_notes.event_id", "priority_nodes.source_event", "priority_tuples.source_event", "project_access_changes.event_id",
+	"outbox_role_undelivered_notes.event_id", "person_answers.event_id", "priority_nodes.source_event", "priority_tuples.source_event", "project_access_changes.event_id",
 	"pull_request_closes.entry_event", "search_text_versions.event_id", "search_text_versions_fill.event_id", "suggestion_outcome_cursor.event_id",
 	"word_questions.event_id", "word_records_cursor.event_id", "workflow_nodes.source_event", "workflow_tuples.source_event",
 }
 
 // tableShapes reads each table's primary key, and the columns that hold a sequence's number: a
 // column a sequence fills, a column of one column's foreign key to such a column, and one of eventNumbers.
-func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]tableShape, error) {
-	shapes := map[string]tableShape{}
-	shape := func(table string) tableShape {
+func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]sidebyside.ComparisonTable, error) {
+	shapes := map[string]sidebyside.ComparisonTable{}
+	shape := func(table string) sidebyside.ComparisonTable {
 		found, ok := shapes[table]
 		if !ok {
-			found = tableShape{Name: table, Serial: map[string]string{}}
+			found = sidebyside.ComparisonTable{Name: table, Serial: map[string]string{}}
 		}
 		return found
 	}
@@ -258,7 +258,7 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]tableShape
 		where n.nspname = 'public' and c.relkind in ('r', 'p') and a.attnum > 0 and not a.attisdropped
 		  and a.atttypid in ('xid'::regtype, 'xid8'::regtype)
 		union
-		select c.relname, a.attname::text, '`+eventsTable+`.id'
+		select c.relname, a.attname::text, '`+sidebyside.ComparisonEventsTable+`.id'
 		from pg_attribute a
 		join pg_class c on c.oid = a.attrelid
 		join pg_namespace n on n.oid = c.relnamespace
@@ -282,8 +282,8 @@ func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]tableShape
 
 // snapshot answers every row of each of tables, each as an insert, for a comparison of two whole
 // databases.
-func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]change, error) {
-	var rows []change
+func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]sidebyside.ComparisonChange, error) {
+	var rows []sidebyside.ComparisonChange
 	for _, table := range tables {
 		read, err := pool.Query(ctx, `select to_jsonb(t) from public.`+pgx.Identifier{table}.Sanitize()+` t`)
 		if err != nil {
@@ -300,7 +300,7 @@ func snapshot(ctx context.Context, pool *pgxpool.Pool, tables []string) ([]chang
 				read.Close()
 				return nil, err
 			}
-			rows = append(rows, change{Table: table, Op: "INSERT", New: values})
+			rows = append(rows, sidebyside.ComparisonChange{Table: table, Op: "INSERT", New: values})
 		}
 		read.Close()
 		if err := read.Err(); err != nil {
@@ -315,7 +315,7 @@ var owedTables = regexp.MustCompile(`(_queue|_owed|_pending)$|_owed_|_pending_`)
 
 // stillOwed answers the tables among changed that still hold a row: work the settle did not see
 // done.
-func stillOwed(ctx context.Context, pool *pgxpool.Pool, changed []change) ([]string, error) {
+func stillOwed(ctx context.Context, pool *pgxpool.Pool, changed []sidebyside.ComparisonChange) ([]string, error) {
 	tables := map[string]bool{}
 	for _, written := range changed {
 		if owedTables.MatchString(written.Table) {

@@ -212,13 +212,13 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	if err != nil {
 		return report{}, err
 	}
-	if err := buildServer(ctx, opts.base, binaries[base], overlay, buildLog); err != nil {
+	if err := buildServer(ctx, opts.base, binaries[sidebyside.ComparisonBase], overlay, buildLog); err != nil {
 		return report{}, err
 	}
 	if headTree == baseTree {
-		binaries[head] = binaries[base]
+		binaries[sidebyside.ComparisonHead] = binaries[sidebyside.ComparisonBase]
 		say(progress, "built the server once: the base and the head hold one tree")
-	} else if err := buildServer(ctx, opts.head, binaries[head], "", buildLog); err != nil {
+	} else if err := buildServer(ctx, opts.head, binaries[sidebyside.ComparisonHead], "", buildLog); err != nil {
 		return report{}, err
 	}
 	sameCode, err := oneServer(ctx, opts, baseTree == headTree)
@@ -229,7 +229,7 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		say(progress, "both sides are the same code: the run judges no change")
 	}
 	env := append(os.Environ(), "DISPATCH_TEST_DATABASE_URL="+opts.databaseURL, testSlots)
-	list, err := listMounts(ctx, binaries[base], opts, env)
+	list, err := listMounts(ctx, binaries[sidebyside.ComparisonBase], opts, env)
 	if err != nil {
 		return report{}, err
 	}

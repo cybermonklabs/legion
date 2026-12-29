@@ -1,4 +1,4 @@
-package main
+package sidebyside
 
 import (
 	"encoding/json"
@@ -8,10 +8,10 @@ import (
 
 const lackingAge = "how many seconds the oldest item that lacks a vector has waited"
 
-// ages are the members of an answer's JSON that hold an age in whole seconds, rounded down, which the
+// Ages are the members of an answer's JSON that hold an age in whole seconds, rounded down, which the
 // server counts from its clock when it answers, by their JSON pointer with each array index written *,
 // each with what it is the age of.
-var ages = map[string]string{
+var Ages = map[string]string{
 	"/asks/*/age_seconds":                          "the ask's age in seconds",
 	"/total/oldest_lacking_seconds":                lackingAge,
 	"/kinds/issue/oldest_lacking_seconds":          lackingAge,
@@ -21,21 +21,21 @@ var ages = map[string]string{
 	"/kinds/ask_part/oldest_lacking_seconds":       lackingAge,
 }
 
-const agesMatch = ": the moment it is counted to, by the answer's as_of where it states one and else by the time each side answered, " +
+const AgesMatch = ": the moment it is counted to, by the answer's as_of where it states one and else by the time each side answered, " +
 	"must be one moment for a row made before the run, and lie at the same step of the run for a row made in it"
 
-// timesLeft are the headers that hold the whole milliseconds left until a moment, which the server
+// TimesLeft are the headers that hold the whole milliseconds left until a moment, which the server
 // counts from its clock when it answers, each with what ends then.
-var timesLeft = map[string]string{
+var TimesLeft = map[string]string{
 	"X-Dispatch-Snippet-Validity-Ms": "the milliseconds left until the snippet expires",
 }
 
-const timesLeftMatch = ": the moment it ends, by the time each side answered, must be one moment, or lie as far past the run on both sides, " +
+const TimesLeftMatch = ": the moment it ends, by the time each side answered, must be one moment, or lie as far past the run on both sides, " +
 	"give or take how far apart the sides ran a request"
 
 // readFrom sets the moment each side counts the ages of an answer from: the one its as_of states, by the
 // clock that stamped the rows, or else some moment between the request and the end of its answer.
-func (c *comparer) readFrom(left, right window, lbody, rbody any) {
+func (c *ComparisonContext) readFrom(left, right window, lbody, rbody any) {
 	c.readAt, c.slack = [2]window{left, right}, windowSlack
 	l, lok := asOf(lbody)
 	r, rok := asOf(rbody)
@@ -51,7 +51,7 @@ func asOf(body any) (time.Time, bool) {
 }
 
 // sameAge holds two ages to be counted to the same moment of the run (ages).
-func (c *comparer) sameAge(left, right any) bool {
+func (c *ComparisonContext) sameAge(left, right any) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
@@ -73,7 +73,7 @@ func countedTo(at window, age any) (window, bool) {
 }
 
 // sameTimeLeft holds two headers of timesLeft to end at the same moment.
-func (c *comparer) sameTimeLeft(left, right string, lasked, rasked window) bool {
+func (c *ComparisonContext) sameTimeLeft(left, right string, lasked, rasked window) bool {
 	l, lerr := strconv.ParseInt(left, 10, 64)
 	r, rerr := strconv.ParseInt(right, 10, 64)
 	if lerr != nil || rerr != nil {
@@ -89,7 +89,7 @@ func (c *comparer) sameTimeLeft(left, right string, lasked, rasked window) bool 
 // sameMoment holds a span of each side to hold one moment, as sameTime holds two times: the same
 // moment before the run, the same step in it, or as far past it. slack is how far apart the clocks the
 // two spans are read from may be.
-func (c *comparer) sameMoment(left, right window, slack time.Duration) bool {
+func (c *ComparisonContext) sameMoment(left, right window, slack time.Duration) bool {
 	if c.sameStep(left, right) {
 		return true
 	}

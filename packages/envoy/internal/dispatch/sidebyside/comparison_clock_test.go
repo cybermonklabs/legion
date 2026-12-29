@@ -1,4 +1,4 @@
-package main
+package sidebyside
 
 import (
 	"crypto/aes"
@@ -14,11 +14,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
-func namedOnly(t *testing.T, got []difference, want ...string) {
+func namedOnly(t *testing.T, got []ComparisonDifference, want ...string) {
 	t.Helper()
 	var where []string
 	for _, found := range got {
@@ -75,10 +73,10 @@ func TestAFieldTheServersClockFillsIsLeftOutAndTheFieldsBesideItAreCompared(t *t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shapes := map[string]tableShape{tc.table: {Name: tc.table, Key: []string{"id"}}}
+			shapes := map[string]ComparisonTable{tc.table: {Name: tc.table, Key: []string{"id"}}}
 			tc.left["id"], tc.right["id"] = "one", "one"
-			namedOnly(t, onePlainRequest().rows(0, shapes, []change{{Table: tc.table, Op: "INSERT", New: tc.left}},
-				[]change{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.still)
+			namedOnly(t, onePlainRequest().rows(0, shapes, []ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.left}},
+				[]ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.still)
 		})
 	}
 }
@@ -103,16 +101,16 @@ func TestTheWindowAReadComputesFromNowMatchesByItsDistanceBeforeTheRequest(t *te
 // columns, and where the hook's read answers one, such a time matches by its distance before the request, and in no other.
 func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
 	t.Parallel()
-	shapes := map[string]tableShape{
+	shapes := map[string]ComparisonTable{
 		"github_repository_visibility": {Name: "github_repository_visibility", Key: []string{"repository"}},
 		"github_pending_links":         {Name: "github_pending_links", Key: []string{"person"}},
 	}
 	base, head := runStart.Add(100*time.Millisecond), runStart.Add(2*time.Second+300*time.Millisecond)
-	aged := func(table, key, column string, at time.Time) []change {
+	aged := func(table, key, column string, at time.Time) []ComparisonChange {
 		was := row(key, "acme/widgets", column, "2026-12-20T10:00:00Z", "seeded_at", "2026-12-20T10:00:00Z")
 		now := maps.Clone(was)
 		now[column] = at.Format(time.RFC3339Nano)
-		return []change{{Table: table, Op: "UPDATE", Old: was, New: now}}
+		return []ComparisonChange{{Table: table, Op: "UPDATE", Old: was, New: now}}
 	}
 	for _, column := range [][3]string{{"github_repository_visibility", "repository", "validated_at"}, {"github_pending_links", "person", "created_at"}} {
 		left := aged(column[0], column[1], column[2], base.Add(-time.Hour))
@@ -134,7 +132,7 @@ func TestATimeAHookCountsBackMatchesByItsDistanceBeforeTheRequest(t *testing.T) 
 func TestATimeNamedToTheWholeSecondMatchesWhereItsSecondHoldsTheRequest(t *testing.T) {
 	t.Parallel()
 	claimed := func(at string) answer { return jsonAnswer(409, `{"error":"alice claimed this issue at `+at+`"}`) }
-	run := newComparer()
+	run := NewComparisonContext()
 	at := func(d time.Duration) time.Time { return runStart.Add(d) }
 	run.window(base, 0, at(0), at(500*time.Millisecond))
 	run.window(head, 0, at(20*time.Millisecond), at(520*time.Millisecond))
@@ -147,9 +145,9 @@ func TestATimeNamedToTheWholeSecondMatchesWhereItsSecondHoldsTheRequest(t *testi
 	namedOnly(t, run.answers(2, claimed("2026-12-27T09:00:05Z"), claimed("2026-12-27T09:00:06Z")), "body /error")
 }
 
-func tokenRow(id, prefix, token string) change {
+func tokenRow(id, prefix, token string) ComparisonChange {
 	sum := sha256.Sum256([]byte(token))
-	return change{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
+	return ComparisonChange{Table: "agent_tokens", Op: "INSERT", New: row("id", id, "prefix", prefix, "token_hash", `\x`+hex.EncodeToString(sum[:]))}
 }
 
 // A personal token is random, and its prefix and its hash with it. The pair of tokens the two sides
@@ -159,23 +157,23 @@ func TestATokensPrefixAndHashMatchOnlyWhereTheTokenItselfDoes(t *testing.T) {
 	rest := strings.Repeat("r", 35)
 	baseToken, headToken, otherToken := "dsp_smo791x7"+rest, "dsp_JRWr2U_X"+rest, "dsp_c-mU3Jw5"+rest
 	const baseID, headID = "5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", "9d7e3b14-21c3-4a6f-8e2d-77c1b0a4f902"
-	shapes := map[string]tableShape{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
+	shapes := map[string]ComparisonTable{"agent_tokens": {Name: "agent_tokens", Key: []string{"id"}}}
 	created := func(token string) answer {
 		return jsonAnswer(201, `{"prefix":"`+token[4:12]+`","token":"`+token+`"}`)
 	}
 	run := onePlainRequest()
 	run.pairTokens(created(baseToken), created(headToken))
-	namedOnly(t, run.rows(0, shapes, []change{tokenRow(baseID, baseToken[4:12], baseToken)}, []change{tokenRow(headID, headToken[4:12], headToken)}))
+	namedOnly(t, run.rows(0, shapes, []ComparisonChange{tokenRow(baseID, baseToken[4:12], baseToken)}, []ComparisonChange{tokenRow(headID, headToken[4:12], headToken)}))
 	namedOnly(t, run.answers(0, created(baseToken), created(headToken)))
 	namedOnly(t, run.answers(0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"JRWr2U_X"}]}`)))
 	namedOnly(t, run.answers(0, jsonAnswer(200, `{"items":[{"prefix":"smo791x7"}]}`), jsonAnswer(200, `{"items":[{"prefix":"c-mU3Jw5"}]}`)), "body /items/0/prefix")
 
 	wrong := onePlainRequest()
 	wrong.pairTokens(created(baseToken), created(headToken))
-	namedOnly(t, wrong.rows(0, shapes, []change{tokenRow(baseID, baseToken[4:12], baseToken)}, []change{tokenRow(headID, headToken[4:12], otherToken)}),
+	namedOnly(t, wrong.rows(0, shapes, []ComparisonChange{tokenRow(baseID, baseToken[4:12], baseToken)}, []ComparisonChange{tokenRow(headID, headToken[4:12], otherToken)}),
 		"table agent_tokens column token_hash")
 	unseen := onePlainRequest()
-	namedOnly(t, unseen.rows(0, shapes, []change{tokenRow(baseID, baseToken[4:12], baseToken)}, []change{tokenRow(headID, headToken[4:12], headToken)}),
+	namedOnly(t, unseen.rows(0, shapes, []ComparisonChange{tokenRow(baseID, baseToken[4:12], baseToken)}, []ComparisonChange{tokenRow(headID, headToken[4:12], headToken)}),
 		"table agent_tokens column prefix", "table agent_tokens column token_hash")
 }
 
@@ -203,7 +201,7 @@ func TestAQuestionMapsTagIsOpenedAndWhatItHoldsCompared(t *testing.T) {
 	tagged := func(state string) answer {
 		answered := jsonAnswer(200, `{"questions":[]}`)
 		tag := sealedMap(t, key, aad, state)
-		plain, err := sidebyside.OpenQuestionMapTag(key, aad, tag)
+		plain, err := OpenQuestionMapTag(key, aad, tag)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -288,8 +286,8 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 	}
 	t.Run("an envelope's publish moment", func(t *testing.T) {
 		t.Parallel()
-		envelope := func(text string) sidebyside.Published {
-			return sidebyside.Published{Outbox: []json.RawMessage{json.RawMessage(text)}}
+		envelope := func(text string) Published {
+			return Published{Outbox: []json.RawMessage{json.RawMessage(text)}}
 		}
 		namedOnly(t, onePlainRequest().published(0, envelope(`{"issued_at":1798365600000}`), envelope(`{}`)), "published outbox /0/issued_at")
 		namedOnly(t, onePlainRequest().published(0, envelope(`{"issued_at":1798365600000}`), envelope(`{"issued_at":null}`)), "published outbox /0/issued_at")
@@ -309,19 +307,19 @@ func TestALeftOutFieldIsStillHeldToItsPresenceItsCountAndItsKind(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			shapes := map[string]tableShape{tc.table: {Name: tc.table, Key: []string{"id"}}}
+			shapes := map[string]ComparisonTable{tc.table: {Name: tc.table, Key: []string{"id"}}}
 			tc.left["id"], tc.right["id"] = "one", "one"
-			namedOnly(t, onePlainRequest().rows(0, shapes, []change{{Table: tc.table, Op: "INSERT", New: tc.left}},
-				[]change{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.want)
+			namedOnly(t, onePlainRequest().rows(0, shapes, []ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.left}},
+				[]ComparisonChange{{Table: tc.table, Op: "INSERT", New: tc.right}}), tc.want)
 		})
 	}
 	t.Run("a column an update turned null", func(t *testing.T) {
 		t.Parallel()
-		shapes := map[string]tableShape{"search_term_totals": {Name: "search_term_totals", Key: []string{"project_key"}}}
+		shapes := map[string]ComparisonTable{"search_term_totals": {Name: "search_term_totals", Key: []string{"project_key"}}}
 		was := row("project_key", "ACME", "snapshot", "700:701:")
 		namedOnly(t, onePlainRequest().rows(0, shapes,
-			[]change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", "771:772:")}},
-			[]change{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", nil)}}),
+			[]ComparisonChange{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", "771:772:")}},
+			[]ComparisonChange{{Table: "search_term_totals", Op: "UPDATE", Old: was, New: row("project_key", "ACME", "snapshot", nil)}}),
 			"table search_term_totals column snapshot")
 	})
 }

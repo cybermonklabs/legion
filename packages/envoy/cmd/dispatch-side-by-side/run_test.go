@@ -176,7 +176,7 @@ func startNotes(t *testing.T, ctx context.Context, server notesServer) *sideServ
 		_, _ = w.Write([]byte(`{}`))
 	}))
 	testcleanup.Add(t, control.Close)
-	s := newSide(base)
+	s := newSide(sidebyside.ComparisonBase)
 	s.servers, s.control, s.pool = map[string]string{"": served.URL}, control.URL, pool
 	return s
 }
@@ -227,8 +227,8 @@ func runRequests(t *testing.T, left, right notesServer, requests []sidebyside.Re
 func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) *runLog {
 	t.Helper()
 	ctx := t.Context()
-	sides[head].which = head
-	shapes, err := tableShapes(ctx, sides[base].pool)
+	sides[sidebyside.ComparisonHead].which = sidebyside.ComparisonHead
+	shapes, err := tableShapes(ctx, sides[sidebyside.ComparisonBase].pool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,7 +273,7 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 		}
 		if marked != 1 || tagged != 1 || woken != 1 || events != 2 {
 			t.Fatalf("the %s holds %d marks of its own note, %d tag rows, %d woken rows and %d events, want one, one, one and two: "+
-				"the mark's trigger runs once and the replayed event takes the side's next number", side(which), marked, tagged, woken, events)
+				"the mark's trigger runs once and the replayed event takes the side's next number", sidebyside.ComparisonSide(which), marked, tagged, woken, events)
 		}
 	}
 	if replayed := newReport(nil, nil, log, scope{}).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {
@@ -294,7 +294,7 @@ func TestWorkAReplayStartsIsChargedToTheReplay(t *testing.T) {
 		{World: "notes", Mount: "GET /health", Caller: "cookie", Method: http.MethodGet, Target: "/health"},
 	}
 	log := runRequests(t, alike, faulty, requests)
-	want := []difference{{Request: 0, Where: "table digests column words", Row: "note=5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", Base: "5", Head: "6"}}
+	want := []sidebyside.ComparisonDifference{{Request: 0, Where: "table digests column words", Row: "note=5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", Base: "5", Head: "6"}}
 	if !slices.Equal(log.Differences, want) {
 		t.Fatalf("differences: %+v, want %+v", log.Differences, want)
 	}
@@ -377,9 +377,9 @@ func TestAnEventAWriteLeavesOutIsNamedByTheRequest(t *testing.T) {
 	faulty := alike
 	faulty.event = false
 	log := runNotes(t, alike, faulty)
-	want := []difference{
-		{Request: 0, Where: "event note.created #1 of issue ACME-1", Base: "written", Head: absent},
-		{Request: 2, Where: "event note.created #2 of issue ACME-1", Base: "written", Head: absent},
+	want := []sidebyside.ComparisonDifference{
+		{Request: 0, Where: "event note.created #1 of issue ACME-1", Base: "written", Head: sidebyside.ComparisonAbsent},
+		{Request: 2, Where: "event note.created #2 of issue ACME-1", Base: "written", Head: sidebyside.ComparisonAbsent},
 	}
 	if !slices.Equal(log.Differences, want) {
 		t.Fatalf("differences: %+v, want %+v", log.Differences, want)
@@ -402,9 +402,9 @@ func TestAnAnswerFieldThatDiffersIsNamedByItsRequestAndPointer(t *testing.T) {
 	faulty := alike
 	faulty.answers = func(id, made string) any { return map[string]any{"id": id, "made": made, "draft": true} }
 	log := runNotes(t, alike, faulty)
-	want := []difference{
-		{Request: 0, Where: "body /draft", Base: absent, Head: "true"},
-		{Request: 2, Where: "body /draft", Base: absent, Head: "true"},
+	want := []sidebyside.ComparisonDifference{
+		{Request: 0, Where: "body /draft", Base: sidebyside.ComparisonAbsent, Head: "true"},
+		{Request: 2, Where: "body /draft", Base: sidebyside.ComparisonAbsent, Head: "true"},
 	}
 	if !slices.Equal(log.Differences, want) {
 		t.Fatalf("differences: %+v, want %+v", log.Differences, want)

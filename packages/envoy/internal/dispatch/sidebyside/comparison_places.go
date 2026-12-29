@@ -1,4 +1,4 @@
-package main
+package sidebyside
 
 import (
 	"encoding/json"
@@ -15,7 +15,7 @@ type movedText struct {
 }
 
 // learnTexts notes the sizes of two texts that say the same, and where a time in them moves the rest.
-func (c *comparer) learnTexts(left, right string) {
+func (c *ComparisonContext) learnTexts(left, right string) {
 	c.textSizes[[2]string{strconv.Itoa(len(left)), strconv.Itoa(len(right))}] = true
 	l, r := segments(left), segments(right)
 	if len(l) != len(r) {
@@ -47,7 +47,7 @@ func (text movedText) place(at int) int {
 // placedBlocks answers right with the places of left where both are the blocks of one document
 // (model.ArtifactBlock), whose from and to are bytes of its text, and one moved text accounts for every
 // place of the answer. Otherwise it answers right as it is.
-func (c *comparer) placedBlocks(left, right []any) []any {
+func (c *ComparisonContext) placedBlocks(left, right []any) []any {
 	if len(c.movedTexts) == 0 || len(left) != len(right) {
 		return right
 	}

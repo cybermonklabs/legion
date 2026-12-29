@@ -53,7 +53,7 @@ func newStub(t *testing.T, schema string) *stub {
 	if _, err := sidebyside.InstallChangeLog(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
-	s := &stub{sideServers: newSide(base), mux: http.NewServeMux()}
+	s := &stub{sideServers: newSide(sidebyside.ComparisonBase), mux: http.NewServeMux()}
 	server := httptest.NewServer(s.mux)
 	testcleanup.Add(t, server.Close)
 	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +225,7 @@ func TestAStateASetupSetOutsideTheDatabaseIsSetOnEachSide(t *testing.T) {
 			s.answers(w, r, http.StatusCreated, `insert into checks (issue_key) values ('A-1') returning convert_to(jsonb_build_object('id', id)::text, 'utf8')`)
 		})
 	}
-	log := sendTo(t, sides[base], sides[head],
+	log := sendTo(t, sides[sidebyside.ComparisonBase], sides[sidebyside.ComparisonHead],
 		sidebyside.Request{Mount: "POST /rebuild", Setup: 1, Method: http.MethodPost, Target: "/documents", Writes: true,
 			Answer: &sidebyside.Answer{Status: http.StatusCreated, Body: []byte(`{"id":"` + recordedCheck + `"}`)}},
 		sidebyside.Request{Mount: "POST /rebuild", Setup: 1, State: &sidebyside.State{Evicted: recordedCheck}},
@@ -238,7 +238,7 @@ func TestAStateASetupSetOutsideTheDatabaseIsSetOnEachSide(t *testing.T) {
 		}
 		want := []string{"/settle", `/state {"evicted":"` + own + `"}`, "/settle", `/state {"secret":{"method":"GET","path":"/v1/pending","status":200,"body":"{}"}}`, "/settle"}
 		if !slices.Equal(s.told, want) {
-			t.Errorf("the %s was told %q, want %q", side(which), s.told, want)
+			t.Errorf("the %s was told %q, want %q", sidebyside.ComparisonSide(which), s.told, want)
 		}
 	}
 	if replayed := newReport(nil, nil, log, scope{}); replayed.Requests != 1 {
@@ -412,18 +412,18 @@ func TestTheWorldsRunsAreNumberedThroughAsOne(t *testing.T) {
 			log.Requests = append(log.Requests, sidebyside.Request{World: name, Mount: mount})
 		}
 		for _, request := range at {
-			log.Differences = append(log.Differences, difference{Request: request, World: name, Where: "status"})
+			log.Differences = append(log.Differences, sidebyside.ComparisonDifference{Request: request, World: name, Where: "status"})
 		}
 		log.ServedOtherwise = []servedOtherwise{{Request: requests - 1}}
 		log.Changed[name], log.Private["asks"] = true, [2]bool{name == "reads", name == "writes"}
 		return worldRun{log: log, tables: []string{"asks", name}, windows: map[string]any{}}
 	}
-	whole := joinRuns([]worldRun{world("reads", "GET /a", 3, atBoot, 2, 3), {log: newRunLog(nil)}, world("writes", "PUT /b", 2, 0, 1, 2)})
+	whole := joinRuns([]worldRun{world("reads", "GET /a", 3, sidebyside.ComparisonAtBoot, 2, 3), {log: newRunLog(nil)}, world("writes", "PUT /b", 2, 0, 1, 2)})
 	var at []int
 	for _, found := range whole.log.Differences {
 		at = append(at, found.Request)
 	}
-	if want := []int{atBoot, 2, 5, 3, 4, 5}; !slices.Equal(at, want) {
+	if want := []int{sidebyside.ComparisonAtBoot, 2, 5, 3, 4, 5}; !slices.Equal(at, want) {
 		t.Errorf("the differences are charged to %v, want %v", at, want)
 	}
 	if served := whole.log.ServedOtherwise; len(served) != 2 || served[0].Request != 2 || served[1].Request != 4 {
@@ -538,7 +538,7 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 	t.Parallel()
 	const recorded, seeded = "2026-12-27T10:01:00Z", "2026-12-20T09:00:00Z"
 	var asked [2][]string
-	listening := func(which side) *stub {
+	listening := func(which sidebyside.ComparisonSide) *stub {
 		s := newStub(t, "")
 		s.mux.HandleFunc("POST /found", func(_ http.ResponseWriter, r *http.Request) {
 			body, _ := io.ReadAll(r.Body)
@@ -549,11 +549,11 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 	request := sidebyside.Request{Mount: "POST /found", Method: http.MethodPost, Target: "/found?from=2026-12-20T09%3A00%3A00Z&to=2026-12-27T10%3A01%3A00Z",
 		Body: []byte(`{"through":"` + recorded + `"}`), Clock: []sidebyside.ClockTime{{Text: recorded, Offset: time.Minute, Layout: time.RFC3339}}}
 	sent := time.Now()
-	log := sendTo(t, listening(base), listening(head), request, request)
-	if !slices.Equal(asked[base], asked[head]) || len(asked[base]) != 6 {
-		t.Fatalf("the base was asked %q and the head %q, want both the same, twice", asked[base], asked[head])
+	log := sendTo(t, listening(sidebyside.ComparisonBase), listening(sidebyside.ComparisonHead), request, request)
+	if !slices.Equal(asked[sidebyside.ComparisonBase], asked[sidebyside.ComparisonHead]) || len(asked[sidebyside.ComparisonBase]) != 6 {
+		t.Fatalf("the base was asked %q and the head %q, want both the same, twice", asked[sidebyside.ComparisonBase], asked[sidebyside.ComparisonHead])
 	}
-	to, from, body := asked[base][0], asked[base][1], asked[base][2]
+	to, from, body := asked[sidebyside.ComparisonBase][0], asked[sidebyside.ComparisonBase][1], asked[sidebyside.ComparisonBase][2]
 	moved, err := time.Parse(time.RFC3339, to)
 	if err != nil || moved.Sub(sent) < 58*time.Second || moved.Sub(sent) > 90*time.Second {
 		t.Errorf("the window ends at %s, want a minute from when it was sent, %s", to, sent)
@@ -561,8 +561,8 @@ func TestATimeADriveReadFromTheRecordersClockMovesToTheSidesOwn(t *testing.T) {
 	if from != seeded || body != `{"through":"`+to+`"}` {
 		t.Errorf("the window starts at %s and the body is %s, want %s and the moved end", from, body, seeded)
 	}
-	if !slices.Equal(asked[base][:3], asked[base][3:]) {
-		t.Errorf("the second request asks %q, want what the first did: %q", asked[base][3:], asked[base][:3])
+	if !slices.Equal(asked[sidebyside.ComparisonBase][:3], asked[sidebyside.ComparisonBase][3:]) {
+		t.Errorf("the second request asks %q, want what the first did: %q", asked[sidebyside.ComparisonBase][3:], asked[sidebyside.ComparisonBase][:3])
 	}
 	if found := newReport(nil, nil, log, scope{}); found.MovedTimes != 2 || !strings.Contains(found.markdown(), "2 requests named a time") {
 		t.Errorf("the report counts %d requests with a moved time, want 2, and says so", found.MovedTimes)

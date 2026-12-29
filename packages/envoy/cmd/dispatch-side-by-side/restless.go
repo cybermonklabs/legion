@@ -65,7 +65,7 @@ func (s *sideServers) still(ctx context.Context, done served, does string) (stri
 	return does, nil
 }
 
-func rowsByTable(written []change) string {
+func rowsByTable(written []sidebyside.ComparisonChange) string {
 	if len(written) == 0 {
 		return "nothing"
 	}
@@ -82,28 +82,34 @@ func rowsByTable(written []change) string {
 
 // stop ends the world at a request that a side did not settle after. The answers are compared; the rows
 // and the events are not, since no side's are complete until it settles.
-func (r *runner) stop(at int, requests []sidebyside.Request, sides [2]served) {
+func (r *runner) stop(at int, requests []sidebyside.Request, sides [2]served) error {
 	stopped := &stoppedWorld{Request: at, Unsent: len(requests) - at - 1, unsent: map[string]bool{}}
-	found := difference{Request: at, Where: "settle", Base: "settled", Head: "settled"}
-	for which, does := range map[side]*string{base: &found.Base, head: &found.Head} {
+	found := sidebyside.ComparisonDifference{Request: at, Where: "settle", Base: "settled", Head: "settled"}
+	for which, does := range map[sidebyside.ComparisonSide]*string{sidebyside.ComparisonBase: &found.Base, sidebyside.ComparisonHead: &found.Head} {
 		if sides[which].unsettled != "" {
 			*does = sides[which].unsettled
 		}
 	}
 	for which := range sides {
 		if sides[which].unsettled != "" {
-			stopped.Never = append(stopped.Never, side(which).String())
+			stopped.Never = append(stopped.Never, sidebyside.ComparisonSide(which).String())
 		}
 	}
 	for _, request := range requests[at+1:] {
 		stopped.unsent[request.Mount] = true
 	}
 	if requests[at].Sent() {
-		r.cmp.route, r.cmp.here = requests[at].Mount, nil
-		r.cmp.pairTokens(sides[base].answer, sides[head].answer)
-		r.log.Differences = append(r.log.Differences, r.cmp.answers(at, sides[base].answer, sides[head].answer)...)
+		r.cmp.setRequest(requests[at].Mount, at)
+		r.cmp.here = nil
+		r.cmp.PairTokens(sides[sidebyside.ComparisonBase].answer.comparison(), sides[sidebyside.ComparisonHead].answer.comparison())
+		replies, err := r.cmp.answers(at, sides[sidebyside.ComparisonBase].answer, sides[sidebyside.ComparisonHead].answer)
+		if err != nil {
+			return err
+		}
+		r.log.Differences = append(r.log.Differences, replies...)
 	}
 	r.log.Differences = append(r.log.Differences, found)
-	r.log.Answered = append(r.log.Answered, answeredBy(sides[base].answer))
+	r.log.Answered = append(r.log.Answered, answeredBy(sides[sidebyside.ComparisonBase].answer))
 	r.log.Requests, r.log.Stopped = requests[:at+1], stopped
+	return nil
 }

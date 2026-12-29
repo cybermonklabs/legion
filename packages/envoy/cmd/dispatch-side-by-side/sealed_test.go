@@ -42,11 +42,11 @@ func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 	baseMint, another, headMint := "ghu_"+strings.Repeat("16", 18), "ghu_"+strings.Repeat("99", 18), "ghu_"+strings.Repeat("77", 18)
 	key, other := strings.Repeat("k", 32), strings.Repeat("o", 32)
 	seal := func(token string) string { return sealedToken(t, key, "access", owner, token) }
-	stored := func(access any) []change {
-		return []change{{Table: "github_connections", Op: "INSERT", New: row("issuer", "https://accounts", "subject", "alice-id", "github_user_id", json.Number("4242"),
+	stored := func(access any) []sidebyside.ComparisonChange {
+		return []sidebyside.ComparisonChange{{Table: "github_connections", Op: "INSERT", New: row("issuer", "https://accounts", "subject", "alice-id", "github_user_id", json.Number("4242"),
 			"access_token", access)}}
 	}
-	shapes := map[string]tableShape{"github_connections": {Name: "github_connections", Key: []string{"issuer", "subject"}}}
+	shapes := map[string]sidebyside.ComparisonTable{"github_connections": {Name: "github_connections", Key: []string{"issuer", "subject"}}}
 	const column = "table github_connections column access_token"
 	for _, tc := range []struct {
 		name        string
@@ -67,16 +67,16 @@ func TestASealedTokenIsOpenedAndTheTokenItHoldsCompared(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			run := onePlainRequest()
-			run.gitHubTokenKey = []byte(key)
-			namedOnly(t, run.rows(0, shapes, stored(tc.left), stored(tc.right)), tc.want...)
+			run.SetGitHubTokenKey([]byte(key))
+			namedOnly(t, run.Rows(0, shapes, stored(tc.left), stored(tc.right)), tc.want...)
 		})
 	}
 	t.Run("a minted token that later names another", func(t *testing.T) {
 		t.Parallel()
 		run := onePlainRequest()
-		run.gitHubTokenKey = []byte(key)
-		namedOnly(t, run.rows(0, shapes, stored(seal(baseMint)), stored(seal(headMint))))
-		namedOnly(t, run.rows(0, shapes, stored(seal(baseMint)), stored(seal(another))), column)
+		run.SetGitHubTokenKey([]byte(key))
+		namedOnly(t, run.Rows(0, shapes, stored(seal(baseMint)), stored(seal(headMint))))
+		namedOnly(t, run.Rows(0, shapes, stored(seal(baseMint)), stored(seal(another))), column)
 	})
 }
 
@@ -121,8 +121,8 @@ func runQuestionMapPair(t *testing.T, left, right *stub, requests []sidebyside.R
 	t.Helper()
 	ctx := t.Context()
 	sides := [2]*sideServers{left.sideServers, right.sideServers}
-	sides[head].which = head
-	shapes, err := tableShapes(ctx, sides[base].pool)
+	sides[sidebyside.ComparisonHead].which = sidebyside.ComparisonHead
+	shapes, err := tableShapes(ctx, sides[sidebyside.ComparisonBase].pool)
 	if err != nil {
 		t.Fatal(err)
 	}
