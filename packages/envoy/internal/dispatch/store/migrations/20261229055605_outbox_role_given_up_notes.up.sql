@@ -1,4 +1,4 @@
--- 20261228151240_outbox_role_given_up_notes.up.sql
+-- 20261229055605_outbox_role_given_up_notes.up.sql
 --
 -- The stretches of roles' kept lanes that Envoy gave up unread, which the outbox tells each role's
 -- live holder of (internal/dispatch/outbox/role_given_up_notes.go). The outbox reads each
@@ -25,7 +25,7 @@
 -- one neither reads nor writes the table, which is what a rolling update requires of a migration
 -- (`internal/dispatch/store/README.md`).
 --
--- Before rolling back past `20261228151240_outbox_role_given_up_notes`, run this query and roll
+-- Before rolling back past `20261229055605_outbox_role_given_up_notes`, run this query and roll
 -- back only when it answers `0`, or let the outbox post first:
 --
 --     select count(*) from outbox_role_given_up_notes where posted_at is null;
