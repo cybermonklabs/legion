@@ -88,6 +88,8 @@ type composedWorkerReportInput struct {
 	ExpectClosedStream                      bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *api.ReviewSubmitRequest
+	ObservedModel                           string
+	ObserveReportRefusal                    bool
 }
 
 type composedWorkerRefusal struct {
@@ -103,6 +105,7 @@ type composedWorkerMessage struct {
 	ReplayReceipt *report.Receipt           `json:"replay_receipt,omitempty"`
 	Refusal       *composedWorkerRefusal    `json:"refusal,omitempty"`
 	Review        *api.ReviewSubmitResponse `json:"review,omitempty"`
+	ReportError   string                    `json:"report_error,omitempty"`
 	Error         string                    `json:"error,omitempty"`
 }
 
@@ -391,6 +394,11 @@ func TestComposedWorkerRuntimeProvesOnlyTheStoppedGeneration(t *testing.T) {
 
 func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.Role, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
+	return f.workerForTask(r, issue, role, "", excluding...)
+}
+
+func (f *composedOutside) workerForTask(r *personHandoverRig, issue string, role claim.Role, task string, excluding ...claim.Token) composedWorker {
+	f.t.Helper()
 	ctx := f.t.Context()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -401,7 +409,8 @@ func (f *composedOutside) worker(r *personHandoverRig, issue string, role claim.
 	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon's "+string(role)+" process start for "+issue, func() bool {
 		for _, candidate := range f.workerRuntimes[r].launchesFor(issue) {
 			if candidate.spec.Role != role || slices.Contains(excluding, candidate.spec.Claim) ||
-				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
+				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" ||
+				task != "" && candidate.task != task {
 				continue
 			}
 			saved, found, err := launchStore.LatestTaskLaunch(ctx, issue, candidate.task, candidate.attempt)
@@ -769,6 +778,17 @@ func composedWorkerProcess(t *testing.T) error {
 				return err
 			}
 		}
+		if submission.ObservedModel != "" {
+			frame, err := json.Marshal(map[string]any{"type": "message_end", "message": map[string]string{
+				"role": "assistant", "provider": composedRecordModel, "model": submission.ObservedModel,
+			}})
+			if err != nil {
+				return err
+			}
+			if err := stream.writer.WriteFrame(shimwire.Raw{Type: "message_end", JSON: frame}); err != nil {
+				return err
+			}
+		}
 		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
 		path := runPath + "/reports"
 		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: submission.Facts})
@@ -829,6 +849,13 @@ func composedWorkerProcess(t *testing.T) error {
 			return err
 		}
 		if status != http.StatusOK {
+			if submission.ObserveReportRefusal {
+				refusal := composedWorkerRefusal{Status: status, Session: setup.Session}
+				if err := json.Unmarshal(answer, &refusal); err != nil {
+					return fmt.Errorf("read Dispatch's report refusal HTTP %d: %q: %w", status, answer, err)
+				}
+				return output.Encode(composedWorkerMessage{Refusal: &refusal, ReportError: string(answer)})
+			}
 			return fmt.Errorf("worker's direct Dispatch report for %s/%s at %s got HTTP %d: %s", start.Issue, start.Task, strconv.FormatUint(start.Launch, 10), status, answer)
 		}
 		if headers.Get(dispatch.IdempotencyKeyHeader) != key || headers.Get(dispatch.IdempotencyReplayedHeader) != "" {
