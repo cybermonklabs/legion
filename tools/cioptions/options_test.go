@@ -92,6 +92,7 @@ var (
 	expanded       = regexp.MustCompile(`\$\{[^}]*\}`)
 	ciTest         = bazelInvocation{phase: "test", verb: "test"}
 	sandboxLine    = regexp.MustCompile(`(?m)^sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\nif \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\nfi\n`)
+	sharedFlagName = regexp.MustCompile(`\b(?:bazel_flags|patterns)\b`)
 	leavesAnalysis = regexp.MustCompile(`^(config|jobs|keep_going|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
 		`build_event_json_file|execution_log_compact_file|experimental_ui_max_stdouterr_bytes)$`)
 )
@@ -163,6 +164,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 	}
 
 	var calls []workflowInvocation
+	expandedArgs := map[*syntax.Word]bool{}
 	syntax.Walk(tree, func(node syntax.Node) bool {
 		if err != nil {
 			return false
@@ -172,6 +174,17 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 			if n.Name != nil && isShared(n.Name.Value) &&
 				(shared[n.Name.Value] != n || n.Append || n.Index != nil) {
 				err = fmt.Errorf("cannot resolve assignment to %s at %s", n.Name.Value, n.Pos())
+			}
+		case *syntax.Word:
+			if expandedArgs[n] {
+				return false
+			}
+			if name := sharedFlagName.FindString(rawWord(n)); name != "" {
+				err = fmt.Errorf("cannot account for use of %s at %s", name, n.Pos())
+			}
+		case *syntax.Lit:
+			if isShared(n.Value) && (shared[n.Value] == nil || shared[n.Value].Name != n) {
+				err = fmt.Errorf("cannot account for use of %s at %s", n.Value, n.Pos())
 			}
 		case *syntax.CallExpr:
 			args := n.Args
@@ -215,6 +228,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 						err = fmt.Errorf("cannot read bazel_flags at %s", arg.Pos())
 						return false
 					}
+					expandedArgs[arg] = true
 					for _, elem := range flags.Array.Elems {
 						if elem.Index != nil || elem.Value == nil {
 							err = fmt.Errorf("cannot read bazel_flags element at %s", elem.Pos())
@@ -228,6 +242,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 						err = fmt.Errorf("cannot read patterns at %s", arg.Pos())
 						return false
 					}
+					expandedArgs[arg] = true
 					call.args = append(call.args, rawWord(patterns.Value))
 				default:
 					call.args = append(call.args, raw)
@@ -543,6 +558,7 @@ func TestAnUnreadBuildInvocationIsReported(t *testing.T) {
 func TestConditionalBuildOptionsAreCompared(t *testing.T) {
 	workflow := ciWorkflows[0]
 	files := readCIFiles(t)
+	delete(files, ciWorkflows[1])
 	if found := analysisDifferences(files, workflow); len(found) != 0 {
 		t.Fatalf("ordinary build forms should agree, got %v", found)
 	}
@@ -564,6 +580,36 @@ func TestConditionalBuildOptionsAreCompared(t *testing.T) {
 		}
 		if found := analysisDifferences(files, workflow); len(found) != want {
 			t.Errorf("conditional build with added option %q gave %v, want %d differences", extra, found, want)
+		}
+		options, unread := ciOptions(files, bazelInvocation{phase: "test-build", verb: "build"})
+		if len(unread) != 0 || slices.Contains(options, [2]string{workflow, "--action_env=FIXTURE=1"}) != (want == 1) {
+			t.Errorf("the options of the conditional build with added option %q were misread, unread %v", extra, unread)
+		}
+	}
+}
+
+func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
+	workflow := ciWorkflows[0]
+	files := readCIFiles(t)
+	const start = `ci_bazel_phase=test-build bazel build "${bazel_flags[@]}"`
+	const end = `--build_event_json_file="$BEP_DIR/test-build.json" || status=$?`
+	text := files[workflow]
+	if strings.Count(text, start) != 1 || strings.Count(text, end) != 1 {
+		t.Fatal("could not find the test prebuild")
+	}
+	for _, example := range []struct {
+		setup, invocation string
+		wantError         bool
+	}{
+		{":", start, false},
+		{`unset 'bazel_flags[4]'`, start, true},
+		{"bazel_bin=bazel", strings.Replace(start, "bazel build", `"$bazel_bin" build --action_env=FIXTURE=1`, 1), true},
+	} {
+		changed := strings.Replace(text, start, "( "+example.setup+"; "+example.invocation, 1)
+		files[workflow] = strings.Replace(changed, end,
+			`--build_event_json_file="$BEP_DIR/test-build.json" ) || status=$?`, 1)
+		if found := analysisDifferences(files, workflow); (len(found) > 0) != example.wantError {
+			t.Errorf("prebuild with %q gave %v", example.setup, found)
 		}
 	}
 }
