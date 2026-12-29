@@ -68,7 +68,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	if len(noCountPlans) == 0 {
 		t.Fatal("no-count read reported no plans")
 	}
-	rowSQL := issueRowStatementAt(ctx, true)
+	rowSQL := issueRowStatements[issueRowForm{progress: true}]
 	foundRow := false
 	checked := 0
 	for _, plan := range noCountPlans {
