@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
@@ -855,6 +857,146 @@ func TestAPlaceholderGrantReadThatFailedWritesItsLineByWhatEndedIt(t *testing.T)
 				t.Fatalf("placeholderGrant = %q; want none, since the read failed", grant)
 			}
 			wantOneLine(t, lineOf(t, logs, placeholderGrantCallerEnded, placeholderGrantFailed), row.message, row.level, row.cause)
+		})
+	}
+}
+
+// TestAHoldCutEndsTheLookupsItsCallWaitsOn: a call the proxy carries joins the watch before the
+// proxy asks anything for it, so a hold the watch reads ends what the call waits on as well as the
+// call: GitHub's owner lookup of the repository id a bound App's call names (bindGitHubAccount),
+// and the exchange of the grant's federated token for the access token of a placeholder this pod
+// holds no token of (azureAccess). In each row the stand-in endpoint holds the proxy's request open
+// until that request's context ends; Dispatch then holds ada, and the gate's clock moves past its
+// cache. The endpoint's side of the request ends within cutWait, the watch interval being
+// watchFast; the watch logs one cut of the call, 403 in the gate's words; and the command is
+// answered 403 MEMBERSHIP_HELD.
+//
+// The call is a GET on an HTTP/2 stream in both runs of the suite. On HTTP/1.1 the cut's read
+// deadline in the past (commandSide.stop) ends net/http's background read of the connection, which
+// a request with no body starts before its handler, and that end cancels the request's own
+// context: a question asked on that context ends with the cut all the same, and the row cannot
+// tell the two contexts apart. On an HTTP/2 stream the deadline ends that stream's body alone, and
+// the request's own context lasts until the handler returns or the command ends the stream.
+//
+// The control: serveBound asking either question on the request's own context (r.Context()) and
+// not on the call's (carried); the endpoint's side outlives the cut, and that row fails naming it.
+// If this test fails because it is brittle, delete it.
+func TestAHoldCutEndsTheLookupsItsCallWaitsOn(t *testing.T) {
+	// heldOpen answers path at r's stand-in endpoint by holding the proxy's request open until its
+	// context ends, and every other path by otherwise. reached receives once that request has
+	// arrived, and ended its context's error once that context has ended. When the row ends, a
+	// request still held is let go, answered 503, so the proxy's handler returns before the rig
+	// shuts down.
+	heldOpen := func(t *testing.T, r *rig, path string, otherwise proxyrulestest.Answer) (reached <-chan struct{}, ended <-chan error) {
+		arrived, gone, release := make(chan struct{}, 1), make(chan error, 1), make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		r.answerWith(func(w http.ResponseWriter, request *http.Request, seen proxyrulestest.Request) bool {
+			if seen.Path != path {
+				return otherwise(w, request, seen)
+			}
+			select {
+			case arrived <- struct{}{}:
+			default:
+			}
+			select {
+			case <-request.Context().Done():
+				select {
+				case gone <- request.Context().Err():
+				default:
+				}
+			case <-release:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			return true
+		})
+		return arrived, gone
+	}
+	for _, row := range []struct {
+		name string
+		// start builds the row's rig on o, its grant acting for holdPerson and its client speaking
+		// HTTP/2, and starts the call that waits on the question: reached and ended are heldOpen's
+		// for the question's endpoint, and done is the call's outcome.
+		start func(t *testing.T, o Options) (r *rig, reached <-chan struct{}, ended <-chan error, done <-chan called)
+	}{
+		{"the GitHub owner lookup", func(t *testing.T, o Options) (*rig, <-chan struct{}, <-chan error, <-chan called) {
+			rr := newRoutedRigWith(t, newFakeGrants(), o, routedStand(), appGrant(routedApp, "acme"))
+			rr.protocol = protocolH2
+			conn := rr.grants.connections[rr.password]
+			conn.Operator = holdPerson
+			rr.grants.setConnection(rr.password, conn)
+			// The call names acme/a by its id, 101, alone, so the proxy asks GitHub whose it is.
+			reached, ended := heldOpen(t, rr.rig, "/repositories/101", rr.stand.Answer)
+			done := rr.callInBackground(rr.client(rr.password), http.MethodGet, "https://"+boundHost+"/repositories/101/issues", "",
+				"Authorization", "token "+rr.holder(routedApp, "acme"))
+			return rr.rig, reached, ended, done
+		}},
+		{"the Azure token exchange", func(t *testing.T, o Options) (*rig, <-chan struct{}, <-chan error, <-chan called) {
+			r, stand := newAzureRig(t, o)
+			r.protocol = protocolH2
+			// The placeholder of an access slot whose token this pod holds none of, as a second
+			// pod's: the pod exchanges the federated token for it at the slot's endpoint.
+			slot := azureAccessSlot(azureExchange{Endpoint: "https://" + boundHost + azureTokenPath, Scope: azureScope, ClientID: azureClientID})
+			access := placeholder.Prefix + "azureAccessazureAccessazureAcc01"
+			conn := r.grants.connections[azureFederatedPlaceholder]
+			conn.Operator = holdPerson
+			conn.Names[azureName].Slots[slot] = access
+			r.grants.setConnection(azureFederatedPlaceholder, conn)
+			reached, ended := heldOpen(t, r, azureTokenPath, stand.Answer)
+			done := r.callInBackground(r.client(azureFederatedPlaceholder), http.MethodGet, "https://"+boundHost+"/v1/subscriptions", "",
+				"Authorization", "Bearer "+access)
+			return r, reached, ended, done
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			clock := &testClock{now: time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)}
+			dispatch := projectaccesstest.NewServer(t, nil, map[string]string{holdPerson: projectaccess.MemberFull})
+			client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+			client.UseClock(clock.read)
+			gate := hold.New(hold.Config{Access: client, Log: slog.New(slog.DiscardHandler), Now: clock.read})
+			r, reached, ended, done := row.start(t, Options{Hold: gate, Watch: watchFast})
+			cutsOfTheCall := func() []logLine {
+				var naming []logLine
+				for _, line := range r.logs.cuts() {
+					if line.fields["grant"] == testGrantID {
+						naming = append(naming, line)
+					}
+				}
+				return naming
+			}
+
+			testwait.Receive(t, row.name+" to reach its endpoint", reached)
+			select {
+			case err := <-ended:
+				t.Fatalf("%s ended at its endpoint before ada was held (%v); want it held open", row.name, err)
+			default:
+			}
+			dispatch.SetHeld(holdPerson, true)
+			clock.set(clock.read().Add(projectaccess.CacheTTL + time.Second))
+			if _, gone := testwait.Within(ended, cutWait); !gone {
+				if len(cutsOfTheCall()) == 0 {
+					t.Fatalf("the watch did not cut ada's call within %v of her hold, the watch interval being %v, and %s is still open at its endpoint", cutWait, watchFast, row.name)
+				}
+				t.Fatalf("the watch cut ada's call, and %s was still open at its endpoint %v after her hold, the watch interval being %v: it is not asked on the call's context, which the cut ends", row.name, cutWait, watchFast)
+			}
+
+			cuts := testwait.Until(t, "the watch's line of the cut of ada's call", func() ([]logLine, bool) {
+				lines := cutsOfTheCall()
+				return lines, len(lines) > 0
+			})
+			if len(cuts) != 1 || cuts[0].fields["status"] != int64(http.StatusForbidden) || cuts[0].fields["reason"] != adaHeld {
+				t.Fatalf("the watch logged the cuts %s of ada's call; want one, 403 in the gate's words", describe(cuts))
+			}
+			got := testwait.Receive(t, "the command's answer to its cut call", done)
+			if got.err != nil {
+				t.Fatalf("the cut call: %v; want its refusal", got.err)
+			}
+			answered := answeredBy(got.answer, got.body)
+			if want := "airlock: " + adaHeld + " (answer " + answered.id() + ")\n"; answered.status != http.StatusForbidden || answered.body != want {
+				t.Fatalf("the cut call was answered %d %q; want 403 %q", answered.status, answered.body, want)
+			}
+			if records := linesNaming(r.logs.refusals(), answered.id()); len(records) != 1 || records[0].fields["code"] != hold.CodeHeld {
+				t.Fatalf("the cut call wrote the refusal records %s; want one coded %s", describe(records), hold.CodeHeld)
+			}
 		})
 	}
 }
