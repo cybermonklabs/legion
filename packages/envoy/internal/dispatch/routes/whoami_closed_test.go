@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -51,15 +52,26 @@ func serveWhoamiOn(t *testing.T, handler http.Handler, ctx context.Context) <-ch
 	return answered
 }
 
+// faultLines are the access lines of logged whose status is a 5xx.
+func faultLines(logged string) []string {
+	var faults []string
+	for _, line := range accesslogtest.Lines(logged) {
+		if strings.HasPrefix(accessLineField(line, "status"), "5") {
+			faults = append(faults, line)
+		}
+	}
+	return faults
+}
+
 func whoamiLineStatus(t *testing.T, logged *logBuffer) int {
 	t.Helper()
 	lines := routeLines(logged, "/auth/whoami")
 	if len(lines) != 1 {
 		t.Fatalf("one whoami wrote %d access-log lines, want one:\n%s", len(lines), logged.String())
 	}
-	status, named := accesslogtest.Status(lines[0])
-	if !named {
-		t.Fatalf("the access-log line %q names no status", lines[0])
+	status, err := strconv.Atoi(accessLineField(lines[0], "status"))
+	if err != nil {
+		t.Fatalf("the access-log line %q names no status: %v", lines[0], err)
 	}
 	return status
 }
@@ -93,7 +105,7 @@ func TestAWhoamiWhoseClientLeftDuringTheSessionReadIsLoggedClosed(t *testing.T) 
 		t.Errorf("the access-log line of a whoami whose client left during its session read reads status=%d, want %d: a client's leaving is no server fault",
 			status, accesslog.StatusClientClosed)
 	}
-	if faults := accesslogtest.FaultLines(logged.String()); len(faults) > 0 {
+	if faults := faultLines(logged.String()); len(faults) > 0 {
 		t.Errorf("a client's leaving wrote %d access-log lines of a 5xx, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 	}
 }

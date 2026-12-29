@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -28,20 +30,49 @@ func agentsListAnswer(t *testing.T, handler http.Handler, ctx context.Context, a
 	return answer
 }
 
+// accessLineField is what an access line holds under name, in the text form and in the JSON form.
+func accessLineField(line, name string) string {
+	var members map[string]json.RawMessage
+	if json.Unmarshal([]byte(line), &members) == nil {
+		var text string
+		if json.Unmarshal(members[name], &text) == nil {
+			return text
+		}
+		return string(members[name])
+	}
+	_, after, found := strings.Cut(line, " "+name+"=")
+	if !found {
+		return ""
+	}
+	value, _, _ := strings.Cut(after, " ")
+	return value
+}
+
+// faultLines are the access lines of logged whose status is a 5xx.
+func faultLines(logged string) []string {
+	var faults []string
+	for _, line := range accesslogtest.Lines(logged) {
+		if strings.HasPrefix(accessLineField(line, "status"), "5") {
+			faults = append(faults, line)
+		}
+	}
+	return faults
+}
+
 func agentsListLine(t *testing.T, logged *logBuffer, agent string) (line string, status int) {
 	t.Helper()
 	var named []string
 	for _, line := range routeLines(t, logged, http.MethodGet, "/api/v1/agents") {
-		if strings.Contains(line, " user_agent="+agent+" ") {
+		if accessLineField(line, "user_agent") == agent {
 			named = append(named, line)
 		}
 	}
 	if len(named) != 1 {
 		t.Fatalf("the request of %s wrote %d access-log lines, want one:\n%s", agent, len(named), logged.String())
 	}
-	status, ok := accesslogtest.Status(named[0])
-	if !ok {
-		t.Fatalf("the access-log line %q names no status", named[0])
+	status, err := strconv.Atoi(accessLineField(named[0], "status"))
+	if err != nil {
+		t.Fatalf("the access-log line %q names no status: %v", named[0], err)
 	}
 	return named[0], status
 }
@@ -83,7 +114,7 @@ func TestAnAgentsListWhoseClientLeftWhileItWaitedIsLoggedClosed(t *testing.T) {
 	if line, status := agentsListLine(t, logged, waited); status != http.StatusOK {
 		t.Errorf("the access-log line of the client that waited reads status=%d, want 200\n%s", status, line)
 	}
-	if faults := accesslogtest.FaultLines(logged.String()); len(faults) > 0 {
+	if faults := faultLines(logged.String()); len(faults) > 0 {
 		t.Errorf("a client's leaving wrote %d access-log lines of a 5xx, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 	}
 }
@@ -161,10 +192,10 @@ func TestAnAnswerWhoseClientLeftBeforeItsLastFlushIsLoggedClosed(t *testing.T) {
 	testwait.Receive(t, "the answer to end", ended)
 
 	line := oneRouteLine(t, logged, http.MethodGet, path)
-	if status, ok := accesslogtest.Status(line); !ok || status != accesslog.StatusClientClosed || strings.Contains(line, " aborted=") {
+	if accessLineField(line, "status") != strconv.Itoa(accesslog.StatusClientClosed) || accessLineField(line, "aborted") != "" {
 		t.Errorf("the access-log line reads %q, want status=%d and no aborted", line, accesslog.StatusClientClosed)
 	}
-	if faults := accesslogtest.FaultLines(logged.String()); len(faults) > 0 {
+	if faults := faultLines(logged.String()); len(faults) > 0 {
 		t.Errorf("a client's leaving wrote %d access-log lines of a 5xx, want none:\n%s", len(faults), strings.Join(faults, "\n"))
 	}
 }

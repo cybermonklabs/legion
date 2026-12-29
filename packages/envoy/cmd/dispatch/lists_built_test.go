@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -108,12 +107,14 @@ func (p *dispatchProcess) personalToken(t *testing.T, login string, scopes ...st
 
 func (s *builtServer) statements(t *testing.T, answer builtAnswer) (int64, string) {
 	t.Helper()
-	marks := []string{`msg="` + accesslog.Message + `"`, " user_agent=" + answer.userAgent + " "}
+	text, member := " user_agent="+answer.userAgent+" ", `"user_agent":"`+answer.userAgent+`"`
 	line := testwait.Until(t, "the access-log line of the request "+answer.userAgent, func() (withOutput[string], bool) {
-		if lines := s.process.logLines(marks...); len(lines) > 0 {
-			return readWith(lines[0], s.process.Output), true
+		for _, line := range accesslogtest.Lines(s.process.Output.String()) {
+			if strings.Contains(line, text) || strings.Contains(line, member) {
+				return readWith(line, s.process.Output), true
+			}
 		}
-		return readWith("no line holds "+strings.Join(marks, " and "), s.process.Output), false
+		return readWith("no access line names it", s.process.Output), false
 	}).read
 	line = strings.TrimSpace(line)
 	return accesslogtest.Timings(t, line)[1], line

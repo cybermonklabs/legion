@@ -432,7 +432,16 @@ func (walk *callerWalk) row(t *testing.T, pattern string, row callerRow) {
 	}
 }
 
+// accessLineField is what an access line holds under name, in the text form and in the JSON form.
 func accessLineField(line, name string) string {
+	var members map[string]json.RawMessage
+	if json.Unmarshal([]byte(line), &members) == nil {
+		var text string
+		if json.Unmarshal(members[name], &text) == nil {
+			return text
+		}
+		return string(members[name])
+	}
 	_, after, found := strings.Cut(line, " "+name+"=")
 	if !found {
 		return ""
@@ -463,7 +472,7 @@ func (walk *callerWalk) judge(t *testing.T, pattern string, row callerRow, probe
 		return
 	}
 	line := testwait.Next(t, at+": its access-log line", walk.logged.Stream(), func(line string) bool {
-		return strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " user_agent="+answer.agent+" ")
+		return len(accesslogtest.Lines(line)) == 1 && accessLineField(line, "user_agent") == answer.agent
 	})
 	kind := accessLineField(line, "caller_kind")
 	switch {
@@ -614,7 +623,7 @@ func (rig *callerRig) readWithLine(t *testing.T, logged *logBuffer, credential c
 	credential.present(t, request)
 	response := rig.serve(request)
 	line := testwait.Next(t, "the access-log line of GET "+path+" with "+credential.name, logged.Stream(), func(line string) bool {
-		return strings.Contains(line, `msg="`+accesslog.Message+`"`) && strings.Contains(line, " user_agent="+request.UserAgent()+" ")
+		return len(accesslogtest.Lines(line)) == 1 && accessLineField(line, "user_agent") == request.UserAgent()
 	})
 	return response, accesslogtest.Timings(t, line)[1]
 }
