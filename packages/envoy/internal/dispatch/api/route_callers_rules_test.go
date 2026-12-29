@@ -20,19 +20,19 @@ import (
 
 func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
 	t.Helper()
-	seen, _ := w.served.seenTargetOf(mount.route, nil)
-	if mount.socket || seen == nil || access.SeesEveryRow(call.viewer) {
+	hides, _ := w.served.seenTargetOf(mount.route, nil)
+	if mount.socket || hides == nil || access.SeesEveryRow(call.viewer) {
 		return false
 	}
 	asked := presented.Clone(presented.Context())
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	found, sees, err := seen(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
+	hidden, err := hides(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
 	if err != nil {
 		t.Fatalf("read whether %s's caller sees what its path names: %v", mount.name(), err)
 	}
-	return found && !sees
+	return hidden
 }
 
 func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
