@@ -2542,7 +2542,7 @@ describe("what a start gives back", () => {
     expect(savedFollows(await world.view()).state).toBeUndefined();
   });
 
-  test("the whole list has the session's own topics first, and stays asked for until it is over", async () => {
+  test("the whole list has the session's own topics first, and is saved once as changes and as nothing else", async () => {
     const world = new World(follows("zeta", OWN_TOPIC, "alpha"));
     const { host } = (await world.start()).mail;
     const writes = world.writes;
@@ -2552,11 +2552,11 @@ describe("what a start gives back", () => {
     if (answer === "not-known") return;
     expect(answer.map(({ topic }) => topic)).toEqual([OWN_TOPIC, "alpha", "zeta"]);
     const next = await world.start();
-    expect(next.mail.options.listWasAsked).toBe(true);
+    expect(next.mail.options.listWasAsked).toBe(false);
     expect(next.mail.options.changes).toEqual(answer);
+    const saved = world.writes;
     expect(await next.mail.host.wholeList()).toEqual(answer);
-    await next.mail.host.save(news({ listAskIsOver: true }));
-    expect((await world.start()).mail.options.listWasAsked).toBe(false);
+    expect(world.writes).toBe(saved);
   });
 
   test("a topic that Envoy's list had lost is told and stays an open change, also after a kill", async () => {
@@ -2582,6 +2582,7 @@ describe("what a start gives back", () => {
       const next = (await world.start()).mail;
       await world.settle();
       expect(next.options.savedList).toEqual({ at, topics: ["alerts"] });
+      expect(next.options.listWasAsked).toBe(false);
       expect(next.options.changes.map(({ id }) => id)).toEqual(asked.map(({ id }) => id));
       expect(marked(next.options.changes)).toEqual(["alerts"]);
       expect(world.read).toEqual([followedAgain("deploys")]);
@@ -2724,7 +2725,7 @@ describe("what a start gives back", () => {
       expect(await cut).toBe("AbortError");
 
       const { host, options } = (await world.start()).mail;
-      expect(options.listWasAsked).toBe(when === "after");
+      expect(options.listWasAsked).toBe(false);
       expect(options.changes[0]).toEqual(waiting);
       expect(options.changes.slice(1).map(({ topic }) => topic)).toEqual(
         when === "after" ? ["alerts", "deploys"] : []
@@ -2738,13 +2739,12 @@ describe("what a start gives back", () => {
     }
   });
 
-  test("a whole list is over by the library's word, and unknown follows are said to be unknown", async () => {
+  test("unknown follows are said to be unknown, and nothing is saved for them", async () => {
     const world = new World();
     const { host } = (await world.start()).mail;
+    const writes = world.writes;
     expect(await host.wholeList()).toBe("not-known");
-    expect((await world.view()).native.wholeListAsked).toBe(true);
-    await host.save(news({ listAskIsOver: true }));
-    expect((await world.view()).native.wholeListAsked).toBe(false);
+    expect(world.writes).toBe(writes);
   });
 
   test("a remembered list that goes out counts as asked for until the library's word, also after a kill", async () => {
@@ -2765,7 +2765,9 @@ describe("what a start gives back", () => {
 
   test("two own gaps on two pages both name the topics, although the program stops between them", async () => {
     const world = new World(follows("alerts", "deploys"));
-    await (await world.start()).mail.host.wholeList();
+    const { host } = (await world.start()).mail;
+    await host.save(news({ listWasAsked: true }));
+    await host.wholeList();
     for (const [last_lost, since] of [
       [5n, T0],
       [6n, T0 + HOUR],

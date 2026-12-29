@@ -268,7 +268,10 @@ export function stepOfWishes(
 export function wholeListStep(
   view: RecordView,
   newId: () => string
-): { readonly step: NativeStep; readonly answer: readonly TopicChange[] | "not-known" } {
+): {
+  readonly step: NativeStep | undefined;
+  readonly answer: readonly TopicChange[] | "not-known";
+} {
   const { sessionId } = view.binding;
   const saved = savedFollows(view).state;
   const newest = newestChanges(view);
@@ -284,10 +287,7 @@ export function wholeListStep(
   });
   const changes = answer.filter(({ id }) => !view.native.changes.has(id));
   return {
-    step: {
-      kind: "native-session",
-      payload: { wholeList: "asked", ...(changes.length === 0 ? {} : { changes }) },
-    },
+    step: changes.length === 0 ? undefined : { kind: "native-session", payload: { changes } },
     answer: saved === undefined ? "not-known" : answer,
   };
 }

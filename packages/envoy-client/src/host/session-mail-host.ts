@@ -1420,7 +1420,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     wholeList: () =>
       inOrder(async () => {
         const { step, answer } = wholeListStep(await view(), newId);
-        await keep(step);
+        if (step !== undefined) await keep(step);
         return answer;
       }),
   };
