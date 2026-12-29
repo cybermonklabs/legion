@@ -192,7 +192,8 @@ Where the table is there and only the name finds the session, the launcher logs 
 It starts Oh My Pi with `--resume=<that row's path>`, which also resumes a session whose recorded directory no longer exists.
 A table that holds no such row is that session gone, and the claim forgets it and starts the fresh agent above in the same try.
 Where the session is found, the claim records its file again at the agent's registration.
-The daemon names an id only to a launcher whose hello said `resumesBySession`.
+The next launch names that file (`resumeFile`) and the session's id beside it (`resumeSessionId`), and the launcher tells the agent's shim the id; an older launcher ignores it.
+The daemon names an id alone only to a launcher whose hello said `resumesBySession`.
 A launcher from before that member runs only in a pod made before the daemon's boot on this release, because the daemon API contract moved with it and the image probe holds every newer pod to it.
 Through such a launcher the daemon names no session and no file, and the agent's own command carries `--resume=<session id>`, which Oh My Pi looks up in the table itself.
 That launcher reads no row and tells the agent that its workspace was not recreated, so the daemon's own prompt for that launch says that the workspace may have been recreated since the session last ran.

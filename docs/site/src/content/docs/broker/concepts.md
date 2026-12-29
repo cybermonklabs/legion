@@ -105,8 +105,10 @@ A passed not-held deadline remains a separate unavailable outcome, and a live he
 The absolute `exp` and `not_held_until` fields describe the answer but set no local admission timer.
 NATS still uses those fields to bound its user's protocol expiry.
 The NATS auth service also ends every user it admits, a session's or a service's, at most 900 seconds after the hub's own time of its request.
+It ends the role service's user at most 600 seconds after that time (`natsgrant.MailLoginLife`).
 It works out the time that is left by its own clock and adds it to the hub's time, since the hub ends the user by the hub's clock.
 An earlier token expiry, `not_held_until` or operator limit still ends the user sooner, and no token-lifetime setting widens the 900 seconds.
+Both users of the read service end at most 600 seconds after the decision began (`natsgrant.MailLoginLife`).
 
 The same listed resource servers can read many access tokens through `POST /v1/oauth/introspect/batch`.
 The body contains a `tokens` array of at most 50,000 strings, within a 32 MiB JSON body.

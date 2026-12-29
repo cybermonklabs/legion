@@ -57,7 +57,7 @@ Each package below belongs to one part or is shared by several; its line names t
   Different issues reconcile independently.
   The daemon recovers its own launches from runtime records.
 
-- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the Dispatch server and the secrets broker, three servers released in one image.
+- [`packages/envoy/ARCHITECTURE.md`](packages/envoy/ARCHITECTURE.md) covers the Go module of the Envoy listener, the role service, the Dispatch server and the secrets broker, four servers released in one image.
 
 - [`packages/envoy/infra/ARCHITECTURE.md`](packages/envoy/infra/ARCHITECTURE.md) covers the separately released Pulumi components, the `envoy-infra` command and the pinned AWS provider build.
 
@@ -122,12 +122,15 @@ Each package below belongs to one part or is shared by several; its line names t
 - Deploys come only from `main`: a merge releases what it changed, and no long-lived deployment branch exists.
   `.github/workflows/release.yaml` releases the `legion` binary, which embeds the role prompts, the Oh My Pi and Claude Code plugins on npm, and the worker image with the pair of Oh My Pi plugins that `legion` links.
   `.github/workflows/worker-image.yaml` publishes the Legion worker payload as a separate distribution image so another image can copy it onto its own base.
-  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the Dispatch server with the web app's build, the broker and `agent-secrets`.
+  `.github/workflows/release-envoy-listener.yaml` releases the Envoy image, which holds the listener, the role service `envoy-role-service`, the Dispatch server with the web app's build, the broker and `agent-secrets`.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
-  A run whose source `release.yaml`'s `admission` job finds to be a strict ancestor of a newer main push with a non-completed run ends in that job, outside every queue; `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max` while a read-only job checks that again and freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
+  Automatic runs of `release.yaml` go one after another, and no newer push stops one that has started.
+  Only the newest push run waits; it carries the changes of the waiting runs it replaced, and it can wait for the whole run before it.
+  Each manual test-image run is in a concurrency group of its own, apart from the automatic releases.
+  `.github/workflows/release-plan-reserve.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while a read-only job freezes the seven automatic-version plans and a dependency-free job reserves their exact source tags.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
-  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside every queue; the worker and Listener jobs run their own exact-tag check first.
+  The worker image's commit and version tags, the Legion release and distribution image, the Listener's commit indexes and the PostgreSQL fixture are written once per commit or per version, outside the signers' queues; the worker and Listener jobs run their own exact-tag check first.
   A skipped plugin supplies its previous public version; a superseded or deferred plugin cannot be embedded in a Legion release or worker image.
   Bare tags, drafts and prereleases reserve names but never establish that changes shipped.
   Proven workflow drift defers an automatic family; other reservation refusals fail.

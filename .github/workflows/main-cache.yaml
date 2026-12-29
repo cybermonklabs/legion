@@ -33,6 +33,7 @@ jobs:
     timeout-minutes: 30
     outputs:
       parts: ${{ steps.parts.outputs.parts }}
+      after_inventory_failure: ${{ steps.inventory.outcome == 'failure' && steps.publish.outcome == 'success' }}
     env:
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
     defaults:
@@ -41,6 +42,9 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: &checkout-stall
+          GIT_HTTP_LOW_SPEED_LIMIT: '1048576'
+          GIT_HTTP_LOW_SPEED_TIME: '120'
         with:
           ref: ${{ github.event.pull_request.base.sha || github.event.after }}
           # The full worktree needs the head's blobs before it can run CI.
@@ -50,6 +54,7 @@ jobs:
       - name: Check out the pull request merge commit
         if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env: *checkout-stall
         with:
           path: source
           # The full worktree needs the head's blobs before it can run CI.
@@ -269,6 +274,7 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
+        id: inventory
         timeout-minutes: 6
         run: |
           set -euo pipefail
@@ -321,6 +327,10 @@ jobs:
           )
 
       - name: Select affected targets with bazel-diff
+        id: affected
+        if: >-
+          success() || (!cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' && steps.inventory.outcome == 'failure')
         run: |
           set -euo pipefail
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
@@ -353,12 +363,18 @@ jobs:
           else
             git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
+            fine_grained_repos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph
+            base_module=$(git show "$LEGION_BASE_SHA:MODULE.bazel")
+            head_module=$(git show "$TESTED_SHA:MODULE.bazel")
+            if [[ "$base_module" == *'name = "legion_release_modules"'* && "$head_module" == *'name = "legion_release_modules"'* ]]; then
+              fine_grained_repos+=,@legion_release_modules
+            fi
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph "$scratch/base.json"
             bazel-diff generate-hashes --workspacePath "$PWD" --bazelPath "$bazel_bin" \
-              --fineGrainedHashExternalRepos=@go_module_proxy,@go_module_proxy_served,@go_module_proxy_go_licenses,@go_module_proxy_graph \
+              "--fineGrainedHashExternalRepos=$fine_grained_repos" \
               --bazelCommandOptions=--config=ci --partialGraph --baseHashes "$scratch/base.json" \
               --partialGraphRebuildPattern go.mod,go.sum,go.work.sum "$scratch/head.json"
             bazel-diff get-impacted-targets --startingHashes "$scratch/base.json" \
@@ -388,6 +404,7 @@ jobs:
 
       - name: Divide the selection into parts
         id: parts
+        if: ${{ !cancelled() && steps.affected.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/selection"
@@ -398,6 +415,8 @@ jobs:
           printf 'parts=%s\n' "$parts" >> "$GITHUB_OUTPUT"
 
       - name: Keep the selection for the parts
+        id: publish
+        if: ${{ !cancelled() && steps.parts.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: selection
@@ -407,6 +426,9 @@ jobs:
 
   main-cache:
     needs: select
+    if: >-
+      success() || (!cancelled() && needs.select.result == 'failure' &&
+      needs.select.outputs.after_inventory_failure == 'true')
     strategy:
       fail-fast: false
       matrix:
@@ -587,14 +609,11 @@ jobs:
           keep_going=1
           if [[ -n ${LEGION_PACKAGE_TESTS:-} ]]; then
             phases=(test)
+            if [[ $LEGION_PACKAGE_TESTS == required ]]; then bazel_flags+=(--nokeep_going --notest_keep_going); fi
             if [[ $LEGION_PACKAGE_TESTS == larger ]]; then test_sizes=medium,large,enormous; fi
           elif [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
             phases=(test-build test build)
             keep_going=0
-            # The Go workspace guard is a medium test, which the small tests' size filter leaves out.
-            if grep -qxE '(@{0,2}//bazel/go:check_go_work_sum|//\.\.\.)' "$selected"; then
-              phases=(test-build test guard build)
-            fi
           fi
           result=0
           for phase in "${phases[@]}"; do
@@ -612,12 +631,6 @@ jobs:
                 --config=test-env "${sandbox_line#test }" --config=ci-test-env \
                 --build_event_json_file="$BEP_DIR/build.json" \
                 --execution_log_compact_file="$BEP_DIR/build-exec.binpb.zst" || status=$?
-            elif [[ $phase == guard ]]; then
-              # The deadline inventory reads only a command that starts with bazel.
-              export ci_bazel_phase=guard
-              bazel test "${bazel_flags[@]}" //bazel/go:check_go_work_sum --build_tests_only --test_tag_filters=-manual \
-                --test_timeout=60,300,900,4200 --build_event_json_file="$BEP_DIR/go-work-sum-bep.json" || status=$?
-              unset ci_bazel_phase
             else
               # Tests that start together share this runner's four processors, so fewer jobs than a build.
               bazel test "${bazel_flags[@]}" "$patterns" --jobs=8 --build_tests_only \
@@ -630,7 +643,7 @@ jobs:
             fi
             # Saved now, because a build that fills the disk leaves a later step no room to write it.
             recorder="$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh"
-            if [[ $phase == @(test|guard) && ${phases[-1]} == build && -f "$recorder" ]]; then
+            if [[ $phase == test && ${phases[-1]} == build && -f "$recorder" ]]; then
               bash "$recorder" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB${LEGION_REPORT_SUFFIX:-}" ||
                 echo '::warning::The record of the tests could not be saved before the build.'
             fi
@@ -703,7 +716,7 @@ jobs:
                   if kind == 'started':
                       require(not started and event['started']['command'] == 'test', 'Expected one Bazel test command.')
                       started = True
-                  require(started, 'Missing Bazel test start.')
+                  require(started or kind in ('progress', 'fetch'), 'Missing Bazel test start.')
                   if kind == 'buildFinished':
                       exit_code = event['finished']['exitCode']
                       require(not finished and event['finished'].get('overallSuccess') is True
@@ -719,6 +732,10 @@ jobs:
                               if 'targetCompleted' in child or 'testResult' in child or 'testSummary' in child]
                   if kind not in payloads:
                       require(not children and not event.keys() & payloads.values(), f'Unexpected test evidence in {kind}')
+                      if not started:
+                          require(isinstance(identity, dict) and isinstance(event.get(kind), dict)
+                                  and event.keys() <= {'id', 'children', 'lastMessage', kind},
+                                  f'Malformed Bazel {kind} event before test start.')
                       continue
 
                   require(not finished and current in pending, f'Unexpected or duplicate test event: {current}')

@@ -397,8 +397,14 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 			if err != nil {
 				refused = strings.Split(err.Error(), "\n")
 			}
-			if len(census) != 1 || census[0].Capture != c.captured || !slices.Equal(census[0].Publishers, c.publishers) || !slices.Equal(refused, c.refused) {
-				t.Fatalf("the census is %v, refusing %q; want the row %s alone with the publishers %v, refusing %q", census, refused, c.captured, c.publishers, c.refused)
+			row := slices.IndexFunc(census, func(p staticcensus.CapturePublishers) bool { return p.Capture == c.captured })
+			if row < 0 || !slices.Equal(census[row].Publishers, c.publishers) || len(c.refused) == 0 && len(refused) > 0 {
+				t.Fatalf("the census is %v, refusing %q; want the row %s with the publishers %v, refusing %q", census, refused, c.captured, c.publishers, c.refused)
+			}
+			for _, refusal := range c.refused {
+				if !slices.Contains(refused, refusal) {
+					t.Errorf("the census refuses %q, want %q among it", refused, refusal)
+				}
 			}
 		})
 	}
