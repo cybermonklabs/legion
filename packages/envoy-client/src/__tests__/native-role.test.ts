@@ -1563,3 +1563,119 @@ describe("a role with something to do that stands still", () => {
     }
   });
 });
+
+describe("an answer that comes late or out of order", () => {
+  const byOther = (session: string, epoch: bigint) =>
+    ({ result: "lease", holder: holder(session), holder_epoch: epoch }) as const;
+  const lostTo = (session: string) =>
+    ({ result: "refused", reason: "held_by_other", holder: holder(session) }) as const;
+  const REFUSED = { result: "refused", reason: "not_allowed" } as const;
+  const NOBODY = { result: "no_lease" } as const;
+
+  test("A1: a page that says superseded after the refusal leaves the library at rest", () => {
+    const rig = new Rig().holds().on({ kind: "rights" });
+    rig.answer("claim", REFUSED).answer("catchup", { result: "superseded" });
+    rig.answer("read", byOther("s2", 8n));
+    expect(rig.wait(10 * SECOND).since()).toContain("told not-allowed");
+  });
+
+  test("A1: a late grant after a refusal is given back, and the host hears no held", () => {
+    const rig = new Rig().start().wait(5 * SECOND);
+    rig.answer("claim", REFUSED).answer("claim", HELD, 1).answer("read", mine(7n));
+    const seen = rig.since();
+    expect(seen).toContain("release 7");
+    expect(seen).not.toContain("told held");
+    expect(seen.filter((what) => what.startsWith("catchup"))).toEqual([]);
+  });
+
+  test("A1: a page under rights that are back waits for held", () => {
+    const rig = new Rig().holds(1).word("m1", "handled").answer("receipt", DONE);
+    rig.on({ kind: "rights" }).answer("catchup", { result: "not_allowed" });
+    rig.on({ kind: "rights" }).since();
+    const sent = rig.timesOf("catchup").length;
+    if (sent > 2) rig.answer("catchup", page([2]));
+    expect(rig.since()).not.toContain("give m2");
+    rig.answer("claim", HELD);
+    if (sent === 2) rig.answer("catchup", page([2]));
+    expect(rig.since().filter((what) => /^(told|give)/.test(what))).toEqual([
+      "told held",
+      "give m2",
+    ]);
+  });
+
+  test("C4: an old refusal after claim_again for a newer epoch says nothing", () => {
+    const rig = new Rig()
+      .start()
+      .wait(5 * SECOND)
+      .answer("claim", { ...HELD, holder_epoch: 3n });
+    rig
+      .answer("catchup", page([1]))
+      .word("m1", "handled")
+      .answer("receipt", { result: "claim_again" });
+    rig.since();
+    const claims = rig.timesOf("claim").length;
+    rig.answer("claim", lostTo("s2"), claims - 1).wait(SECOND);
+    rig.answer("claim", { ...HELD, holder_epoch: 4n });
+    const seen = rig.since();
+    expect(seen).toContain("receipt 4 m1");
+    expect(seen.filter((what) => /^(told lost|release)/.test(what))).toEqual([]);
+  });
+
+  test("rule 8: a late grant of the same epoch does not weaken the no_lease of a newer read", () => {
+    const rig = new Rig().holds(1).on({ kind: "down" }).on({ kind: "up" }).wait(4_500);
+    rig.on({ kind: "who", ask: 1 }).wait(700);
+    expect(rig.timesOf("read")).toHaveLength(1);
+    rig.answer("claim", HELD).answer("read", NOBODY).word("m1", "handled").wait(SECOND);
+    expect(rig.since()).not.toContain("receipt 7 m1");
+  });
+
+  test("section 2: a look during a named wait of the claim names the next holder too", () => {
+    const rig = new Rig().holds(1).word("m1", "handled").on({ kind: "want" });
+    rig.answer("receipt", { result: "superseded" }).answer("read", byOther("s2", 8n));
+    rig.answer("claim", { result: "unavailable", retry_after_ms: 30 * MINUTE }).since();
+    rig
+      .wait(90 * SECOND)
+      .on({ kind: "beat" })
+      .answer("read", byOther("s3", 9n));
+    expect(rig.since()).toContain("told lost");
+  });
+
+  test("rule 11: the looks go on while the release is told to wait and a claim can still win", () => {
+    const rig = new Rig()
+      .start()
+      .wait(5 * SECOND)
+      .answer("claim", HELD)
+      .answer("catchup", page([]));
+    rig.on({ kind: "let-go", mode: "release" });
+    rig.answer("release", { result: "unavailable", retry_after_ms: 30 * MINUTE }).since();
+    rig.wait(MINUTE).on({ kind: "beat" });
+    expect(rig.since()).toContain("read");
+  });
+
+  test("C4: an old refusal says nothing after the release of a newer epoch and a new wish", () => {
+    const rig = new Rig()
+      .start()
+      .wait(5 * SECOND)
+      .answer("claim", { ...HELD, holder_epoch: 3n });
+    rig.on({ kind: "let-go", mode: "release" }).answer("release", DONE).on({ kind: "want" });
+    rig.answer("read", NOBODY).since();
+    rig.answer("claim", lostTo("s2"), rig.timesOf("claim").length - 1);
+    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual([]);
+    rig.answer("claim", { ...HELD, holder_epoch: 4n });
+    expect(rig.since()).toContain("told held");
+  });
+
+  test("C4: an old refusal says nothing after a read has named a newer holder", () => {
+    const rig = new Rig().holds().on({ kind: "down" }).on({ kind: "up" });
+    rig.answer("catchup", { result: "superseded" }).answer("read", byOther("s3", 9n)).since();
+    rig.answer("claim", lostTo("s2")).wait(SECOND);
+    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual([]);
+  });
+
+  test("C4: an old refusal says nothing after a newer read has found nobody", () => {
+    const rig = new Rig().start().on({ kind: "let-go", mode: "release" }).wait(5_300);
+    rig.answer("read", NOBODY).on({ kind: "want" }).since();
+    rig.answer("claim", lostTo("s2"), rig.timesOf("claim").length - 1).wait(SECOND / 2);
+    expect(rig.since().filter((what) => what.startsWith("told"))).toEqual([]);
+  });
+});

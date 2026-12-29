@@ -48,6 +48,13 @@ export class RoleJudge {
   previous: string | undefined;
   wasOurs = false;
   isRefused = false;
+  refusedAt: number | undefined;
+  handedOver: { readonly mode: RoleReleaseMode; readonly word: number } | undefined;
+  isHeard = false;
+  moves = 0;
+  lastRead = 0;
+  readonly readMoves = new Map<number, number>();
+  look: { readonly at: number; readonly moves: number } | undefined;
   endedAt: number | undefined;
   claimedAt = Number.NEGATIVE_INFINITY;
   claimOwedAt: number | undefined;
@@ -103,6 +110,7 @@ export class RoleJudge {
     const { isAllowed, isFree } = this.#service;
     const canWin = kind === "want" ? isFree : seen !== undefined;
     this.words += 1;
+    this.moves += 1;
     this.told = undefined;
     this.word = {
       kind,
@@ -114,6 +122,8 @@ export class RoleJudge {
     };
     if (kind === "want" || kind === "take") return;
     this.mode = kind;
+    this.handedOver = { mode: kind, word: this.words };
+    this.isHeard = false;
     this.claimOwedAt = undefined;
   }
 
@@ -131,6 +141,11 @@ export class RoleJudge {
         break;
       case "read":
         this.reads += 1;
+        if (this.look?.at === now && this.look.moves === this.moves) {
+          this.fail("the same look goes again at once, and nothing has moved");
+        }
+        this.lastRead = flight.id;
+        this.readMoves.set(flight.id, this.moves);
         break;
       case "receipt":
       case "refuse":
@@ -153,6 +168,9 @@ export class RoleJudge {
       if (word?.kind !== "take" || word.seen !== seen) {
         this.fail("a claim by force goes against a newer word of the host");
       } else if (word.isEnded) this.fail("a claim by force goes for a wish that has ended");
+      if (seen !== undefined && this.known.has(seen) && !this.over.has(seen)) {
+        this.fail("a claim by force goes against the session's own hold");
+      }
       if (seen === undefined && word !== undefined && word.claims > 0) {
         this.fail("a claim by force without an epoch goes twice for one wish");
       }
@@ -189,6 +207,13 @@ export class RoleJudge {
       }
       return;
     }
+    const { handedOver, refusedAt } = this;
+    if (refusedAt !== undefined && flight.request.verb === "release") {
+      const isLater = handedOver !== undefined && handedOver.word > refusedAt;
+      const mode = isLater ? handedOver.mode : "release";
+      const went = flight.request.request.mode;
+      if (went !== mode) this.fail(`a refused role goes by ${went} and not by ${mode}`);
+    }
     const isRepeat = this.#calls
       .of("release")
       .some((other) => other.id !== flight.id && epochOf(other) === epochOf(flight));
@@ -220,7 +245,16 @@ export class RoleJudge {
     const isOver = ["superseded", "claim_again"].includes(answer.result) || verb === "release";
     if (isOver && epoch !== undefined) this.over.add(epoch);
     if (verb === "claim") this.claimOwedAt = undefined;
+    if (verb === "read") {
+      const isDefinite = answer.result !== "unavailable";
+      this.look = isDefinite ? { at: now, moves: this.readMoves.get(flight.id) ?? 0 } : undefined;
+    } else {
+      const isSecond = isRefusal && this.isRefused && flight.id < this.lastRead;
+      if (!isSecond) this.moves += 1;
+    }
     if (isRefusal) {
+      this.isHeard = false;
+      if (verb !== "read") this.refusedAt = words;
       if (verb !== "read") this.mode = this.isWish ? "release" : undefined;
       this.isRefused = true;
       this.claimOwedAt = undefined;
@@ -267,7 +301,11 @@ export class RoleJudge {
   }
 
   hears(notice: RoleNotice, now: number): void {
-    if (notice.kind === "silent") this.silentAt = now;
+    if (notice.kind === "silent") {
+      this.silentAt = now;
+      if (this.isRefused)
+        this.fail("the host hears silent for a role that its rights do not reach");
+    }
     if (notice.kind === "silent" || notice.kind === "answers" || notice.kind === "newer") return;
     const { kind } = notice;
     const holder = kind === "lost" ? notice.holder : undefined;
@@ -275,6 +313,10 @@ export class RoleJudge {
     if (kind === "held" && this.told?.kind === "held") {
       this.fail("the host hears held twice for one wish");
     }
+    if (kind === "lost" && this.told?.kind === "lost" && this.told.holder === holder) {
+      this.fail("the host hears twice that the role is lost");
+    }
+    this.isHeard = kind === "held";
     this.told = { kind, holder };
     const { word } = this;
     if (kind !== "lost" || word === undefined) return;
@@ -284,6 +326,7 @@ export class RoleJudge {
   }
 
   asks(ask: number, now: number): void {
+    this.moves += 1;
     this.question = { ask, reads: this.reads, wasBusy: this.#calls.busyUntil() > now };
   }
 
@@ -319,6 +362,7 @@ export class RoleJudge {
         busy,
         this.upAt,
         named("claim"),
+        this.isRefused ? named("release") + 1_000 : 0,
         this.#isBlind ? named("read") : 0
       );
       const isWaiting = !word.isEnded && word.claims === 0 && !isReleasing;
@@ -346,6 +390,7 @@ export class RoleJudge {
     const { ours } = this.#service;
     const { endedAt } = this;
     if (ours === undefined || ours.handedBack || endedAt === undefined) return;
+    if (this.upAt > overAt) return;
     if (!this.isLetGo && !this.isOwed) return;
     const isMissing = (verb: Verb) =>
       !this.#calls.hasGone(verb, ours.epoch) && (this.named.get(verb) ?? 0) < overAt;

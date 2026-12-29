@@ -765,6 +765,76 @@
         "claim arrives",
         "claim served"
       ]
+    },
+    {
+      "name": "section 2: no mail of a role that the host wants again comes before it hears held",
+      "events": [
+        "want",
+        "claim served",
+        "put off",
+        "release",
+        "release told to wait",
+        "want",
+        "claim lost",
+        "time"
+      ]
+    },
+    {
+      "name": "section 2: nor does a late grant for a role that the host wants again bring mail before it",
+      "events": ["want", "time", "release", "claim served", "want"]
+    },
+    {
+      "name": "rule 11: a claim and a page that are refused bring one look",
+      "events": [
+        "want",
+        "claim served",
+        "put off",
+        "release",
+        "release told to wait",
+        "pages are slow",
+        "rights go",
+        "want",
+        "claim served",
+        "a page comes",
+        "read served"
+      ]
+    },
+    {
+      "name": "A1: a hand-back after the refusal counts, also once the host wants the role",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release told to wait",
+        "hand back",
+        "want"
+      ]
+    },
+    {
+      "name": "section 2: two wishes in one moment bring one lost",
+      "events": ["want", "want", "other takes"]
+    },
+    {
+      "name": "P14: a role that the rights refuse is not silent while the connection is away",
+      "events": [
+        "want",
+        "claim served",
+        "rights go",
+        "claim served",
+        "release served",
+        "read served",
+        "connection breaks",
+        "time"
+      ]
+    },
+    {
+      "name": "E3: a claim by force with the epoch that the session holds is a soft one",
+      "events": ["want", "claim served", "take what it holds"]
+    },
+    {
+      "name": "A1: rights that come back at once bring no mail before held",
+      "events": ["want", "claim served", "put off", "rights go", "rights come", "time"]
     }
   ],
   "endings": [

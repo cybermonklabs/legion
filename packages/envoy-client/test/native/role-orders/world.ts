@@ -13,6 +13,7 @@ const LONG_NAMED_MS = 600_000;
 const ARRIVES_AT_LAST_MS = 605_000;
 const REST_MS = 18 * 60_000;
 const MOST_CALLS = 400;
+const MOST_STEPS_AT_ONCE = 100;
 const ENDS_SOON_MS = 1_000;
 const ENDS_MS = 10_000;
 
@@ -24,9 +25,11 @@ const OTHER_EVENTS = [
   "want after another session",
   "take",
   "take blind",
+  "take what it holds",
   "release",
   "hand back",
   "handled",
+  "put off",
   "ask",
   "ends soon",
   "ends",
@@ -40,6 +43,7 @@ const OTHER_EVENTS = [
   "rights go",
   "rights come",
   "connection",
+  "connection breaks",
   "push",
   "beat",
   "time",
@@ -51,6 +55,8 @@ const OTHER_EVENTS = [
   "old claim arrives",
   "old claim answers",
   "claim arrives again",
+  "pages are slow",
+  "a page comes",
 ] as const;
 
 export type OrderEvent =
@@ -84,6 +90,7 @@ export class OrderWorld {
   #timer: Timer | undefined;
   #give: ((word: RoleWord) => void) | undefined;
   #asks = 0;
+  #arePagesSlow = false;
   #inside: "release" | "end" | undefined;
   #until: EndTimes | undefined;
   #overAt: number | undefined;
@@ -132,6 +139,7 @@ export class OrderWorld {
   }
 
   rest(): void {
+    if (this.#isDown && this.#overAt === undefined) this.play("connection");
     if (this.#overAt === undefined) this.#run();
     if (this.#overAt !== undefined) this.#judgeEnd(this.#overAt);
     else if (this.calls.all.length <= MOST_CALLS) this.judge.rested();
@@ -149,7 +157,7 @@ export class OrderWorld {
       isLost: false,
     });
     this.judge.sent(flight, this.#now, this.#until?.receipts ?? Number.POSITIVE_INFINITY);
-    if (request.verb === "catchup") {
+    if (request.verb === "catchup" && !this.#arePagesSlow) {
       this.#later.push(() => {
         if (this.calls.isHere(flight)) this.#deliver(flight);
       });
@@ -204,6 +212,7 @@ export class OrderWorld {
       return;
     }
     if (judge.isLetGo) judge.fail("the host gets a message of a role that it has let go");
+    else if (!judge.isHeard) judge.fail("the host gets a message before it has heard held");
     this.#give = item.answer;
     judge.isWithHost = true;
   }
@@ -265,6 +274,13 @@ export class OrderWorld {
         if (isEnding || hold === undefined || service.ours !== undefined) return false;
         this.#says("take", hold.epoch);
         return true;
+      case "take what it holds": {
+        const { ours } = service;
+        if (isEnding || ours === undefined || ours.handedBack) return false;
+        if (!judge.known.has(ours.epoch) || judge.over.has(ours.epoch)) return false;
+        this.#says("take", ours.epoch);
+        return true;
+      }
       case "take blind":
         if (isEnding) return false;
         this.#says("take");
@@ -280,6 +296,14 @@ export class OrderWorld {
         this.#give = undefined;
         Object.assign(judge, { isWithHost: false, isHandled: true, isPassedOn: judge.isOfOther });
         answer("handled");
+        return true;
+      }
+      case "put off": {
+        const answer = this.#give;
+        if (answer === undefined) return false;
+        this.#give = undefined;
+        judge.isWithHost = false;
+        answer("not-now");
         return true;
       }
       case "ask":
@@ -325,7 +349,7 @@ export class OrderWorld {
         return this.#rights(event === "rights come");
       case "connection": {
         const { length } = calls.all;
-        this.#actor.on({ kind: "down" });
+        if (!this.#isDown) this.#actor.on({ kind: "down" });
         this.#connects();
         const isDue = !isEnding && judge.isLookDue(this.#now);
         this.#actor.on({ kind: "up" });
@@ -334,15 +358,21 @@ export class OrderWorld {
         }
         return true;
       }
+      case "connection breaks":
+        if (this.#isDown) return false;
+        calls.connection += 1;
+        judge.upAt = Number.POSITIVE_INFINITY;
+        this.#actor.on({ kind: "down" });
+        return true;
       case "push": {
         const epoch = judge.believed;
-        if (epoch === undefined || !judge.isWish || isEnding) return false;
+        if (epoch === undefined || !judge.isWish || isEnding || this.#isDown) return false;
         const { length } = calls.all;
         this.#actor.on({ kind: "push", epoch });
         return calls.all.length !== length;
       }
       case "beat":
-        return !isEnding && this.#beat();
+        return !isEnding && !this.#isDown && this.#beat();
       case "time": {
         const at = this.#next();
         if (at === undefined) return false;
@@ -375,6 +405,16 @@ export class OrderWorld {
         service.answer(flight.request, flight.isAllowed, this.#now, true);
         const { hold: won } = service;
         if (won !== undefined) won.isAgain = true;
+        return true;
+      }
+      case "pages are slow":
+        if (this.#arePagesSlow) return false;
+        this.#arePagesSlow = true;
+        return true;
+      case "a page comes": {
+        const page = calls.first("catchup");
+        if (page === undefined) return false;
+        this.#deliver(page);
         return true;
       }
       default:
@@ -415,6 +455,7 @@ export class OrderWorld {
     if (service.isAllowed === isAllowed) return false;
     service.isAllowed = isAllowed;
     judge.isRefused = false;
+    judge.refusedAt = undefined;
     const { word } = judge;
     if (judge.isLetGo && (word?.kind === "release" || word?.kind === "hand_back")) {
       judge.mode = word.kind;
@@ -436,7 +477,12 @@ export class OrderWorld {
     return true;
   }
 
+  get #isDown(): boolean {
+    return this.judge.upAt === Number.POSITIVE_INFINITY;
+  }
+
   #connects(): void {
+    this.judge.moves += 1;
     this.calls.connection += 1;
     this.judge.upAt = this.#now;
   }
@@ -444,6 +490,7 @@ export class OrderWorld {
   #beat(): boolean {
     const { length } = this.calls.all;
     const isDue = this.judge.isLookDue(this.#now);
+    this.judge.moves += 1;
     this.#actor.on({ kind: "beat" });
     if (isDue && !this.judge.hasAskedSince(length)) {
       this.judge.fail("no look goes with the heartbeat");
@@ -460,11 +507,18 @@ export class OrderWorld {
   }
 
   #advance(to: number): void {
-    for (let turn = 0; turn < 2_000; turn += 1) {
+    let steps = 0;
+    for (;;) {
       const due = this.#next();
       const isLast = due === undefined || due > to;
       const at = isLast ? to : Math.max(due, this.#now);
       this.judge.passes(this.#now, at);
+      steps = at === this.#now ? steps + 1 : 0;
+      if (steps > MOST_STEPS_AT_ONCE) {
+        this.judge.fail("the library does not come to rest");
+        this.#overAt = at;
+        return;
+      }
       this.#now = at;
       const timer = this.#timer;
       if (timer !== undefined && timer.at <= at) {
@@ -474,12 +528,12 @@ export class OrderWorld {
       this.#settle();
       if (isLast || this.#overAt !== undefined) return;
     }
-    this.judge.fail("the clock stands still");
   }
 
   #run(): void {
     const { calls } = this;
     this.#inside = undefined;
+    this.#arePagesSlow = false;
     const until = this.#now + REST_MS;
     let beatAt = this.#now + HEARTBEAT_MS;
     for (let turn = 0; turn < 600 && this.#overAt === undefined; turn += 1) {
@@ -532,13 +586,35 @@ export class OrderWorld {
         word: judge.words - flight.word,
         epoch: epochOf(flight),
       }));
-    const facts = { ...judge, faults: undefined, words: undefined, reads: undefined };
+    const { words, moves, look, handedOver, refusedAt, readMoves, lastRead } = judge;
+    const reads = calls.of("read").filter((read) => calls.isHere(read));
+    const sinceReads = reads.map(({ id }) => [moves - (readMoves.get(id) ?? 0), id === lastRead]);
+    const isStill = look !== undefined && look.moves === moves && look.at === this.#now;
+    const goesBy = handedOver && [handedOver.mode, handedOver.word > (refusedAt ?? words)];
+    const counts = {
+      words: undefined,
+      moves: undefined,
+      reads: undefined,
+      refusedAt: refusedAt === undefined,
+      readMoves: sinceReads,
+      lastRead: undefined,
+    };
+    const facts = { ...judge, ...counts, faults: undefined, look: isStill, handedOver: goesBy };
     const question = judge.question && {
       ...judge.question,
       ask: undefined,
       reads: judge.reads - judge.question.reads,
     };
-    const state = [role, flights, service, facts, question, this.#inside, this.#until];
+    const state = [
+      role,
+      flights,
+      service,
+      facts,
+      question,
+      this.#inside,
+      this.#until,
+      this.#arePagesSlow,
+    ];
     return JSON.stringify([...state, this.#overAt, calls.busyUntil()], (name, value) =>
       this.#plain(name, value, role.calls)
     );
