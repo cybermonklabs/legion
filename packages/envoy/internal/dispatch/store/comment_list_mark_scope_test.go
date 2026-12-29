@@ -179,14 +179,13 @@ func requireScopeCalls(t *testing.T, database *Store, seeds any, want []scopeMar
 	if _, err := tx.Exec(ctx, `select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds); err != nil {
 		t.Fatalf("mark scope with recorded calls: %v", err)
 	}
-	// The least of three explained calls, each after the recorder is cleared: one cache
-	// invalidation the backend takes in between statements raises at most two calls in a row
-	// (measureScopeMarkBuffers). The calls recorded are the last call's. Each call's count is
-	// logged, so a failed run shows whether one call alone read more.
+	// The least of three explained calls, each after the recorder is cleared, as
+	// measureScopeMarkBuffers takes it. The calls recorded are the last call's. Each call's count
+	// is logged, so a failed run shows whether one call alone read more.
 	var calls []float64
 	for range 3 {
 		if _, err := tx.Exec(ctx, `delete from pg_temp.scope_mark_calls`); err != nil {
-			t.Fatalf("clear the warming calls: %v", err)
+			t.Fatalf("clear the recorded scope calls: %v", err)
 		}
 		var raw []byte
 		if err := tx.QueryRow(ctx, `explain (analyze, buffers, format json) select public.comment_list_mark_scope($1::text[]::uuid[])`, seeds).Scan(&raw); err != nil {
@@ -321,9 +320,11 @@ func growScopeUnrelatedComments(t *testing.T, database *Store, first, last int) 
 // warm-up. A call reads hundreds of catalog buffers more when its backend first takes in other
 // sessions' cache invalidations: a VACUUM or ANALYZE of a table the call writes, or the reset of
 // every cache that an overflow of the server's shared invalidation queue forces, as other tests'
-// migrations on the same server do. One such event raises at most two calls in a row: the call
-// that takes it in, and the next, which plans again what the first was running. A function whose
-// reads grow with unrelated comments reads them in every call, so the least of the three grows too.
+// migrations on the same server do. In a local replay of such a reset, one call or two in a row
+// read more (761 to 769; 1510; 1170 then 755). The three calls run the same statement with the
+// same seeds on one connection over the same rows, as the two earlier calls roll back, so a
+// function whose reads grow with unrelated comments reads them in each call, and the least of the
+// three grows too. Two resets in one measurement can still raise all three calls.
 func measureScopeMarkBuffers(t *testing.T, database *Store) float64 {
 	t.Helper()
 	ctx := context.Background()
