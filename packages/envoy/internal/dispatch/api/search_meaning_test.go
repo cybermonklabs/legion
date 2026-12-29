@@ -101,7 +101,7 @@ func issueEmbeddingText(title, spec string) string {
 	return title + "\n\n" + spec + "\n"
 }
 
-func processAllPending(t testing.TB, database *store.Store, embedder embed.Embedder) {
+func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
 	deps := embedqueue.Deps{Store: database, Embedder: embedder}
 	for {

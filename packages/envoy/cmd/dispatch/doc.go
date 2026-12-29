@@ -27,6 +27,9 @@
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
+// A start waits at most five seconds for the first comparison of the list of private projects with
+// the database before it serves, so a NATS outage delays a start and stops none.
+//
 // nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //
@@ -262,9 +265,9 @@
 //
 // A role hold waits for a session. It does not count as a publish failure.
 //
-// A mention waits behind an earlier event of its owner that its recipient may take first, until
-// model.IntentMaxRetryAge at the latest. Each failed attempt to publish that earlier event logs
-// dispatch outbox: publish event at ERROR.
+// A mention waits behind an earlier event of its owner that its recipient may take first, until its
+// own bound at the latest (model.DeliveryIntent.RetryDeadline). Each failed attempt to publish that
+// earlier event logs dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements of
 // readable documents made without a version guard. Dispatch accepts them until every deployed
@@ -381,7 +384,8 @@
 // and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
 // fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
 // latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
-// The labels are installation (numeric), resource, source="response", and window_slot. Slots are
+// The labels are installation (numeric), resource, source="response", and window_slot, and no
+// app: the budget is the installation's, whichever App's token paid it. Slots are
 // local to this process. Pair them with the reset value and the scrape target, never with a slot
 // from another process. Each reset stays for five minutes after it ends. window_overflow is 1
 // by installation, resource and source when a reset did not fit; the observed peak is then only
@@ -389,15 +393,30 @@
 // cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
 // headers supplies no budget measurement.
 //
-// last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
-// resource, source and class (primary or secondary), independent of the window slots. The
-// installation label is omitted when unknown, and an unknown resource is labelled unknown.
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation, app,
+// resource, source and class, independent of the window slots, and refusals_total counts them
+// under the same labels from the process's start, served at 0 for every class from a source's
+// first observed answer, so its first refusal counts in increase(). A refusal in a source's first
+// answer, or before the first scrape, still opens its series above 0, so a check that reads zero
+// refusals also reads the github_quota_refusal lines or last_refusal_timestamp_seconds, which no
+// refusal-free source holds. inspection_gaps_total counts, under the same labels but class, the
+// answers whose body the refusal rule needed and could not read whole. The installation label is
+// unknown for a credential the process cannot name, and is app-<id> for a call signed with the
+// App's JSON Web Token, which no installation's budget pays for and no window slot holds; app is
+// the App that minted the token or signed the call, where the process knows it; an unknown
+// resource is labelled unknown.
+// The class follows the refusal rule (githubrate.ReadAnswer). A 429 is a refusal. A 403 is one
+// unless its body's message is "Resource not accessible by integration" or "Must have admin
+// rights", whatever its headers say. A GraphQL HTTP 200 is one when its errors name a rate limit,
+// by type RATE_LIMITED or by a documented rate message. The class is primary for
+// X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit the body's
+// documented message names, else unclassified, which a reader counts as unknown. A successful
+// reply or an existing hold is not a refusal.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
-// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
-// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
-// A successful reply or an existing hold is not a refusal.
-// github_quota_inspection_gap records response identity and time when the body cannot be
-// classified. The observation still retains independently valid header evidence.
+// github_quota_inspection_gap records response identity and time when the body cannot be read
+// whole; the refusal is then classed by its headers alone. The first answer of each source in each
+// clock hour writes github_quota_seen, so a reader can tell an hour with no refusal from an hour
+// the process never saw the credential.
 // A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
@@ -469,9 +488,10 @@
 // gives each database it makes the same default, and each test that takes its store there runs
 // under it.
 //
-// The operator passes envoy-dispatch census --store and envoy-dispatch delivery-audit run their
-// read-only transactions with set local statement_timeout = 0. With a store present, the census
-// closes its graph-store snapshot before reading the decisions census in a separate snapshot.
+// The operator passes envoy-dispatch census --store, envoy-dispatch census --issue-lists and
+// envoy-dispatch delivery-audit run their read-only transactions with set local
+// statement_timeout = 0. With a store present, census --store closes its graph-store snapshot
+// before reading the decisions census in a separate snapshot.
 // dispatch-seed runs its bulk vacuum (analyze) with statement_timeout off, on a dedicated
 // connection that closes after it. The command's context still cancels the vacuum, and pooled
 // connections keep their own timeouts.
@@ -562,6 +582,10 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 4 min, SearchIndexStepTimeout: a step that joins segments of a bm25 index
+//     (store/search_index_compaction.go, CompactSearchIndex), its lock waits included. It is no
+//     measured bound: a concurrent index build of any table waits for a running step, and gives up
+//     after pgmigrate.IndexBuildLockTimeout, five minutes.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -636,10 +660,11 @@
 //   - The owner lock (store.LockOwner, LockOwners, LockOwnersShared, LockOwnerAndRead,
 //     LockOwnersAndRead and QueueLockOwner), and so docs' lockArtifactOwner and api's
 //     lockIssueOwners. A try (TryLockOwners) waits for nothing.
-//   - The decision step's boot lock (docs/decision_step.go), a room's append lock
-//     (docs/room_appends.go) and lockRoom's waiting room lock (docs/persistence.go, for
-//     withRoomLock writers and a failed room's eviction through passRoomLock or writeCompaction),
-//     all session-level.
+//   - The decision step's boot lock (docs/decision_step.go) and a prune's room lock on a connection
+//     of its own (docs/persistence.go, PruneAfter), both session-level.
+//   - A room's append lock (docs/room_appends.go) and withRoomTx's waiting room lock
+//     (docs/persistence.go, for its writers and a failed room's eviction through passRoomLock or
+//     writeCompaction), both transaction-level.
 //   - In docs: a document's room (lockDocumentRoom), a project's documents (LockProjectArtifacts), a
 //     project's copied asks (lockProjectCopies), a document's conditional edit queue
 //     (lockConditionalEditQueue) and a settlement's take of the document's revision fence row
@@ -707,7 +732,8 @@
 // lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
 // (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
-// (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
+// (guardedDropTextTreePartition), a search index compaction step its own 40 s lock_timeout
+// (store.SearchIndexStepLockTimeout) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
 // pgmigrate.LockTimeout. The write phase's owner lock (store.QueueLockOwner) waits past the
 // default like every lock-only statement, and returns at once where the read phase holds it.
@@ -719,80 +745,13 @@
 // TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
 // transaction's own bound still ends its lock waits.
 //
-// The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
-// runs, holds the server's source to this section. A statement that it reads as taking a lock that
-// waits must reach Postgres through one of the helpers above, which it checks at the calls that
-// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
-// that names that statement with its reason, such as the reasons this section gives. A new lock
-// that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
-// a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
-// in PastTheRolesDefault; the analyzer judges that in the pass that holds the package's test files,
-// so review holds a helper-site package with no test file of its own to it.
-//
-// The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
-// package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
-// its function declares once and sets only from literals or constants, once for each value the
-// local can take. It also reads a statement whose only work is to call a function of the server's
-// migrations whose body does nothing but take a lock that waits, such as
-// public.priority_members_lock(): the analyzer reads no file but its package's Go files, so it
-// reads those functions from lockwaits.LockFunctions, which
-// TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
-// holds to the migrations. It misses these forms:
-//
-//   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
-//     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
-//   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
-//     as internal/pgmigrate's own statement-kind text `lock table`.
-//   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
-//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
-//     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
-//     literals, because its text is known only at run time.
-//   - An advisory or row lock written without select or perform (such as
-//     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
-//     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
-//     comment: the analyzer requires select or perform beside those clauses, matches only literal
-//     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of the default build and of every linux
-//     tag set code_rules_vet vets: no compile of the package holds that file.
-//   - A lock-only function in a schema other than public or none, or with a double-quoted name or
-//     a $ in its name: the migration scan reads only unquoted names in schema public or with no
-//     schema.
-//   - A lock-only function whose body is not dollar-quoted (such as a single-quoted body, a begin
-//     atomic body or a return body), or whose language is neither plpgsql nor sql: the scan reads
-//     only a dollar-quoted body in plpgsql or sql.
-//   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
-//     or perform calls of waiting advisory locks or known lock functions (such as a declare
-//     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check admits only those statements and cannot prove that a declare or
-//     other statement does no work.
-//   - A lock-only function whose name a later migration defines again with different argument
-//     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
-//     by name alone and deletes the name on the later definition.
-//   - A lock-only function renamed or moved with alter function (such as alter function … rename
-//     to): the scan reads only create or create or replace function statements.
-//   - A procedure (create procedure and call): the scan reads only create function and select or
-//     perform.
-//   - A lock-only function whose body calls another lock function defined in a later statement or
-//     migration: the scan reads migrations in one forward pass in version order.
-//   - A lock-only function defined anywhere outside internal/dispatch/store/migrations/*.up.sql, or
-//     dynamically inside a do block: the scan reads only top-level create function statements in
-//     those forward migrations.
-//   - A call to a lock function in any form other than one bare select f(…) or perform f(…) in
-//     schema public or none (such as select * from f(), select f(); select 1, select f(), g(),
-//     select pg_catalog.f(), a quoted name, or a call inside with or do): the scan checks only a
-//     single bare select or perform of an unquoted name in schema public or none.
-//
-// The server's migrations hold one of these forms: priority_members_lock_shared()
-// (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
-// (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
-// so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
-// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
-// grant, and passes from its token case), so the analyzer does not see that row lock, and no
-// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
-// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
-// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
+// Review, not a code rule, holds the server's source to this section: a statement that takes a
+// lock that waits reaches Postgres through one of the helpers above, or this section names it
+// with its reason. api/going_grant.go's goingTokenCaller takes its token row's lock clause as a
+// parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the grant,
+// and passes from its token case); it reads its answer (the token's owner, name, scopes,
+// projects, revocation and expiry, in a materialized with) under the role's default, as the row
+// locks above that do other work do.
 //
 // # Caller share of database time
 //

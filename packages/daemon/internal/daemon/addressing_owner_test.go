@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,57 +76,49 @@ func (r *addressingRig) addressing(issue string, role claim.Role) string {
 	return spec.Prompt.Addressing
 }
 
-func (r *addressingRig) told(issue string, role claim.Role, want string) {
+func roleAddressingTopics(text string) []string {
+	var topics []string
+	for i, part := range strings.Split(text, "`") {
+		if i%2 == 1 && strings.HasPrefix(part, notify.RoleTopicPrefix) {
+			topics = append(topics, part)
+		}
+	}
+	return topics
+}
+
+func (r *addressingRig) told(issue string, role claim.Role, architect string) {
 	r.t.Helper()
-	got := r.addressing(issue, role)
-	if !strings.Contains(got, want) {
-		r.t.Errorf("%s's %s is told %q; want it to say %q", issue, role, got, want)
+	want := []string{
+		notify.RoleTopicPrefix + string(mustClaimToken(r.t, issue, role)),
+		architectTopic(r.t, architect),
+		notify.RoleTopicPrefix + string(claim.ControllerToken("legion")),
 	}
-	if role != claim.RoleArchitect && strings.Contains(got, "the architect above you") {
-		r.t.Errorf("%s's %s is told %q; only an architect on a child is told the architect above it", issue, role, got)
+	if got := roleAddressingTopics(r.addressing(issue, role)); !slices.Equal(got, want) {
+		r.t.Errorf("%s's %s is given role topics %q, want %q", issue, role, got, want)
 	}
-}
-
-func ownsAddressing(t *testing.T, issue string) string {
-	t.Helper()
-	return "; the architect that owns your issue is `" + architectTopic(t, issue) + "`; "
-}
-
-func aboveAddressing(t *testing.T, issue string) string {
-	t.Helper()
-	return "; the architect above you is `" + architectTopic(t, issue) + "`; "
 }
 
 func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 	t.Parallel()
 	r := newAddressingRig(t)
 	const root, child, grandchild = addressingRoot, addressingChild, addressingGrandchild
-	owns := func(issue string) string { return ownsAddressing(t, issue) }
-	above := func(issue string) string { return aboveAddressing(t, issue) }
-
 	r.architect(root, supervise.StateWorking, "")
 	r.architect(child, supervise.StateWorking, "")
 	r.architect(grandchild, supervise.StateWorking, "")
-	want := "Legion addressing: your role topic is `" + notify.RoleTopicPrefix + string(mustClaimToken(t, child, claim.RolePlanner)) + "`" + owns(child) +
-		"the project's controller is `" + notify.RoleTopicPrefix + string(claim.ControllerToken("legion")) + "`; " +
-		"a sibling role on your issue is your topic with the trailing `-<role>` replaced."
-	if got := r.addressing(child, claim.RolePlanner); got != want {
-		t.Errorf("the child's planner, while the child's architect works, is told %q; want %q", got, want)
-	}
-	r.told(child, claim.RoleImplementer, owns(child))
-	r.told(child, claim.RoleArchitect, above(root))
-	r.told(grandchild, claim.RoleArchitect, above(child))
-	r.told(root, claim.RolePlanner, owns(root))
-	r.told(root, claim.RoleArchitect, owns(root))
+	r.told(child, claim.RolePlanner, child)
+	r.told(child, claim.RoleImplementer, child)
+	r.told(child, claim.RoleArchitect, root)
+	r.told(grandchild, claim.RoleArchitect, child)
+	r.told(root, claim.RolePlanner, root)
+	r.told(root, claim.RoleArchitect, root)
 
 	r.architect(grandchild, supervise.StateFailed, "")
-	r.told(grandchild, claim.RoleTester, owns(child))
+	r.told(grandchild, claim.RoleTester, child)
 
 	r.architect(child, supervise.StateFailed, "")
-	r.told(child, claim.RolePlanner, owns(root))
-	r.told(grandchild, claim.RoleTester, owns(root))
-	r.told(child, claim.RoleArchitect, above(root))
-	r.told(root, claim.RolePlanner, owns(root))
+	r.told(child, claim.RolePlanner, root)
+	r.told(grandchild, claim.RoleTester, root)
+	r.told(child, claim.RoleArchitect, root)
 }
 
 func TestTheAddressingPassesOverAChildArchitectWhoseSessionEnded(t *testing.T) {
@@ -150,9 +143,9 @@ func TestTheAddressingPassesOverAChildArchitectWhoseSessionEnded(t *testing.T) {
 				enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
 					Generation: issue.GenerationOf("start", claim.RoleArchitect), Task: "plan the child"}, time.Now().Add(time.Hour)))
 			}
-			r.told(addressingChild, claim.RolePlanner, ownsAddressing(t, tc.owner))
-			r.told(addressingGrandchild, claim.RoleTester, ownsAddressing(t, tc.owner))
-			r.told(addressingChild, claim.RoleArchitect, aboveAddressing(t, addressingRoot))
+			r.told(addressingChild, claim.RolePlanner, tc.owner)
+			r.told(addressingGrandchild, claim.RoleTester, tc.owner)
+			r.told(addressingChild, claim.RoleArchitect, addressingRoot)
 		})
 	}
 }

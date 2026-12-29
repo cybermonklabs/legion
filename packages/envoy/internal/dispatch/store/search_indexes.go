@@ -188,7 +188,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
 	}()
-	ranking, err := s.searchRanking(ctx, conn)
+	ranking, err := s.SearchRanking(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +514,7 @@ func (set SearchIndexSet) Has(name string) bool {
 // where every one is built (the zero set), and every one where search_items is not there. A search
 // of the present reads the same set (SearchRead) and reads around its indexes.
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
-	ranking, err := s.searchRanking(ctx, s.Pool)
+	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
 		return 0, err
 	}
@@ -547,7 +547,7 @@ func missingSearchIndexes(ctx context.Context, q Queryer, ranking SearchRanking)
 // where it holds, and the background build's task ends on it; a search of the present reads an
 // index of another definition under the name all the same (MissingSearchIndexes).
 func (s *Store) SearchIndexesReady(ctx context.Context) (bool, error) {
-	ranking, err := s.searchRanking(ctx, s.Pool)
+	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
 		return false, err
 	}

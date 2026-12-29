@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -117,6 +118,16 @@ func writePrioritiesReadCorpus(t *testing.T, databaseURL string, multiple int, i
 		return fmt.Errorf("open the corpus's template: %w", err)
 	}
 	defer database.Pool.Close()
+	var tables int
+	var first string
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*), coalesce(min(relname::text), '') from pg_class
+		where relnamespace = 'public'::regnamespace and relkind in ('r', 'p')`).Scan(&tables, &first); err != nil {
+		return fmt.Errorf("read the tables of the corpus's database: %w", err)
+	}
+	if tables > 0 {
+		return fmt.Errorf("the public schema of the corpus's database holds %d tables, %s among them: name an empty database", tables, first)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the corpus's template: %w", err)
 	}
@@ -124,6 +135,43 @@ func writePrioritiesReadCorpus(t *testing.T, databaseURL string, multiple int, i
 		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
 	}
 	return populatePrioritiesReadCorpus(t, ctx, database, multiple, true, inspect)
+}
+
+// TestThePrioritiesReadCorpusRefusesADatabaseInUse gives the corpus's builder a database whose
+// public schema holds one table, as TestBuildThePrioritiesReadCorpusInto gives it the one that
+// DISPATCH_PRIORITIES_CORPUS_URL names. The builder answers with an error that names the table, and
+// the database holds the same relations, extensions and rows after it as before.
+func TestThePrioritiesReadCorpusRefusesADatabaseInUse(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	url := storetest.Empty(t)
+	connection, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatalf("connect to the database in use: %v", err)
+	}
+	defer func() { _ = connection.Close(context.WithoutCancel(ctx)) }()
+	if _, err := connection.Exec(ctx, `create table in_use (note text); insert into in_use values ('kept')`); err != nil {
+		t.Fatalf("put the database in use: %v", err)
+	}
+	contents := func() (held string) {
+		if err := connection.QueryRow(ctx, `
+			select concat_ws('; ',
+			       (select string_agg(relnamespace::regnamespace || '.' || relname, ' ' order by relnamespace, relname) from pg_class
+			        where relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace, 'pg_toast'::regnamespace)),
+			       (select string_agg(extname, ' ' order by extname) from pg_extension),
+			       (select string_agg(note, ' ') from in_use))`).Scan(&held); err != nil {
+			t.Fatalf("read what the database holds: %v", err)
+		}
+		return held
+	}
+	before := contents()
+	err = writePrioritiesReadCorpus(t, url, 1, func(*store.Store, int) {})
+	if err == nil || !strings.Contains(err.Error(), "in_use") {
+		t.Errorf("the corpus's builder answered %v for a database that holds the table in_use, want a refusal that names it", err)
+	}
+	if after := contents(); after != before {
+		t.Errorf("the refused database holds %.300s, want what it held before: %s", after, before)
+	}
 }
 
 func populatePrioritiesReadCorpus(t *testing.T, ctx context.Context, database *store.Store, multiple int, fullHistory bool, inspect func(*store.Store, int)) error {
@@ -302,14 +350,6 @@ func (c readCorpusCensus) hold(t *testing.T) {
 	}
 }
 
-const priorityMembersFieldsDifferingCount = `select count(*) from priority_members m join issues i on i.key = m.issue_key
-        where (m.project_key, m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq,
-               m.newest_event_hour)
-              is distinct from (i.project_key, i.status, i.closed_at, i.claimed_by is not null,
-                                i.last_seq, i.last_event_at, i.last_event_at_seq,
-                                case when i.last_seq > 0 and i.last_event_at_seq = i.last_seq
-                                     then date_bin('1 hour', i.last_event_at, timestamptz '2000-01-01 00:00:00+00') end)`
-
 const readCorpusCensusQuery = `with recursive stated as (
 	select newest.from_id as key, newest.to_id as priority
 	from (
@@ -375,7 +415,6 @@ select (select count(*) from issues),
        (select count(*) from kept),
        (select count(*) from ((select * from walked except select * from kept)
                               union all (select * from kept except select * from walked)) differing),
-       (` + priorityMembersFieldsDifferingCount + `),
        pg_database_size(current_database())`
 
 func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
@@ -386,9 +425,14 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 		&c.walkRows, &c.pairs, &c.largestPriority, &c.smallestPriority, &c.parked, &c.unplaced, &c.backlogSeeds,
 		&c.events, &c.eventsMedian, &c.eventsMean, &c.eventsMost,
 		&c.heapPages, &c.toastPages, &c.rowBytes, &c.collation,
-		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.fieldsDiffering, &c.databaseBytes); err != nil {
+		&c.unordered, &c.lastSeqOff, &c.stored, &c.storedDiffering, &c.databaseBytes); err != nil {
 		t.Fatalf("read the corpus's counts: %v", err)
 	}
+	members, err := graphcensus.CensusPriorityMembers(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("take the census of the corpus's priority_members: %v", err)
+	}
+	c.fieldsDiffering = int(members.FieldsDiffering)
 	return c
 }
 
@@ -491,8 +535,9 @@ func sumCounts(counts map[string]int) int {
 }
 
 // TestBuildThePrioritiesReadCorpusInto builds the seed a server is timed over, the corpus of
-// production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names, which
-// its caller made empty: writePrioritiesReadCorpus migrates it, writes the corpus and settles it.
+// production's counts at multiple 1, into the database DISPATCH_PRIORITIES_CORPUS_URL names:
+// writePrioritiesReadCorpus refuses one whose public schema holds a table, and migrates an empty one,
+// writes the corpus and settles it.
 // The database stays when the test ends. It prints the corpus's census and fails where a count
 // differs from the corpus's (readCorpusCensus.hold): 17,646 issues, 14 live priorities, 11,225
 // issues that advance a priority, 899 of them by their own relation and 12,273 pairs, among the

@@ -20,6 +20,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+func seedRunningRootAt(t *testing.T, store *Store, generation int, at phase.Phase) {
+	t.Helper()
+	putRunIssue(t, store, record.Issue{Key: rootIssue, Tree: rootIssue, Project: "LEGION", Title: "root", Phase: at,
+		Generation: uint64(generation), Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
+}
+
+func openRunningTree(t *testing.T, store *Store) {
+	t.Helper()
+	openRunningTreeAt(t, store, phase.Implementing)
+}
+
+func openRunningTreeAt(t *testing.T, store *Store, at phase.Phase) {
+	t.Helper()
+	if _, err := store.OpenTreeLifecycle(context.Background(), "legion", rootIssue, "workflow"); err != nil {
+		t.Fatalf("open lifecycle of %s: %v", rootIssue, err)
+	}
+	seedRunningRootAt(t, store, 1, at)
+}
+
 func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
@@ -87,7 +106,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	}
 }
 
-func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t *testing.T) {
+func TestTheIdleViewReadsTheTurnStartAndTheRunningHoldStreak(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
 	ctx := context.Background()
@@ -101,35 +120,26 @@ func TestTheIdleViewReadsTheDeclinedReleaseTheTurnStartAndTheRunningHoldStreak(t
 	}
 
 	view := idleViewOf(t, st, rootIssue)
-	if view.Declined != (pods.IdleDecline{}) || view.Holding {
-		t.Fatalf("view = %+v, want no declined release and no running streak", view)
+	if view.Holding {
+		t.Fatalf("view = %+v, want no running streak", view)
 	}
 	if len(view.Claims) != 1 || !view.Claims[0].LastTurnStart.Equal(turn) {
 		t.Fatalf("claims = %+v, want the architect's turn start %s", view.Claims, turn)
 	}
 
-	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, IdleReleaseDecline{At: now, Role: claim.RoleArchitect,
-		Reason: pods.DeclineUnpushedWork, Head: "abc", Commits: 1, PodUID: "pod-a"}); err != nil {
-		t.Fatalf("decline the close of %s: %v", rootIssue, err)
-	}
-	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "unpushed_work", At: now}); err != nil {
+	if err := st.RecordPodHold(ctx, PodHold{Project: "legion", Issue: rootIssue, Reason: "paused", At: now}); err != nil {
 		t.Fatalf("record a hold of %s: %v", rootIssue, err)
 	}
 	view = idleViewOf(t, st, rootIssue)
-	want := pods.IdleDecline{At: now, CheckedAt: now, Reason: pods.DeclineUnpushedWork, StartedRow: 12, PodUID: "pod-a"}
-	if !view.Declined.At.Equal(want.At) || !view.Declined.CheckedAt.Equal(want.CheckedAt) || view.Declined.Reason != want.Reason ||
-		view.Declined.StartedRow != want.StartedRow || view.Declined.PodUID != want.PodUID || view.PodUID != "" || !view.Holding {
-		t.Fatalf("view = %+v, want the decline %+v, no pod of the runtime's (the daemon's pass reads that), and the running streak", view, want)
+	if view.PodUID != "" || !view.Holding {
+		t.Fatalf("view = %+v, want no runtime pod UID and a running streak", view)
 	}
 
 	if err := st.EndPodHoldStreaks(ctx, "legion", rootIssue); err != nil {
 		t.Fatalf("end the hold streaks of %s: %v", rootIssue, err)
 	}
-	if err := st.ForgetIdleDecline(ctx, "legion", rootIssue); err != nil {
-		t.Fatalf("forget the declined release of %s: %v", rootIssue, err)
-	}
-	if view := idleViewOf(t, st, rootIssue); view.Declined != (pods.IdleDecline{}) || view.Holding {
-		t.Fatalf("view = %+v, want the forgotten decline and the ended streak gone from it", view)
+	if view := idleViewOf(t, st, rootIssue); view.Holding {
+		t.Fatalf("view = %+v, want no running streak after it ends", view)
 	}
 }
 
@@ -201,11 +211,11 @@ func TestReleaseIdleIssueWritesTheRowsItsDecisionNames(t *testing.T) {
 	closed, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
+			{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !closed {
-		t.Fatalf("ReleaseIdleIssue = %t, %v; want the close's check queued", closed, err)
+		t.Fatalf("ReleaseIdleIssue = %t, %v; want the close's rows queued", closed, err)
 	}
 	if len(seen.Claims) != 1 || seen.Claims[0].Role != claim.RoleImplementer {
 		t.Fatalf("the decision saw %+v, want the issue's one claim", seen.Claims)
@@ -219,8 +229,8 @@ func TestReleaseIdleIssueWritesTheRowsItsDecisionNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(kinds, []string{"issue_bundle"}) {
-		t.Fatalf("queued rows = %v, want the close's workspace check", kinds)
+	if !slices.Equal(kinds, []string{"issue_suspend"}) {
+		t.Fatalf("queued rows = %v, want the close's suspension", kinds)
 	}
 }
 
@@ -231,7 +241,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	const theirs = "OTHERPROJECT-9"
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
+			{Kind: "issue_suspend", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if !errors.Is(err, claim.ErrKeyOfAnotherProject) || marked {
@@ -248,7 +258,7 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	openRunningTree(t, st)
 	ours, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
+			{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !ours {

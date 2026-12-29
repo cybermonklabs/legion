@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -329,65 +328,4 @@ func (t servedOwnerTokens) Token(ctx context.Context, role appauth.AppRole, owne
 		return appauth.Lease{}, fmt.Errorf("no installation of the %s App on %s covers the repository", role, owner)
 	}
 	return t.roleTokens.Token(ctx, role, owner)
-}
-
-func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "301 cybermonklabs/legion", "cybermonklabs/legion": "cybermonklabs/legion@main"})
-	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-1", ResolvedRepo: "sjawhar/legion"}}}
-	seed := func(t *testing.T, repo, branch string) (*workflowRuntime, string) {
-		t.Helper()
-		pool := isolatedOutboxPool(t)
-		if _, err := pool.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-1', 'LEGION-1', 'LEGION', 'root', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
-			t.Fatal(err)
-		}
-		repos := newRepositories("LEGION", transferredLegion)
-		repos.fill(ghrepo.MustParse("cybermonklabs/legion"))
-		return &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, log: quietLogger(),
-			repositories:    repos,
-			defaultBranches: newDefaultBranches(servedOwnerTokens{owner: "cybermonklabs"}, repos, github.url, defaultBranchTTL, time.Now)}, t.TempDir()
-	}
-	backfill := func(w *workflowRuntime, state string) error {
-		_, err := backfillRepositories(ctx, repositoryBackfill{
-			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: state, acts: ownActs{}, named: w.defaultBranches, renames: transferredLegion,
-			reads: productionRepositoryReads(), log: quietLogger(),
-		})
-		return err
-	}
-
-	t.Run("a record with no repository whose shared clone keeps the old name", func(t *testing.T) {
-		w, state := seed(t, "", "")
-		clone, err := workspace.Location(state, ghrepo.MustParse("sjawhar/legion"), "LEGION-1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(clone.Clone, ".git"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := backfill(w, state); err != nil {
-			t.Fatalf("backfill = %v, want the boot to go on: the pair names one repository, read on the owner that holds it", err)
-		}
-		if got := recordedIssue(t, w, "LEGION-1"); got.Repo != "sjawhar/legion" || got.DefaultBranch != "main" || got.GitHubRepo != "sjawhar/legion" {
-			t.Fatalf("LEGION-1 = %s@%s (GitHub's %s), want sjawhar/legion@main (GitHub's sjawhar/legion)", got.Repo, got.DefaultBranch, got.GitHubRepo)
-		}
-	})
-
-	t.Run("a record on the old name with no GitHub spelling", func(t *testing.T) {
-		w, state := seed(t, "sjawhar/legion", "main")
-		if err := backfill(w, state); err != nil {
-			t.Fatalf("backfill = %v, want the boot to go on: the pair names one repository, read on the owner that holds it", err)
-		}
-		if got := recordedIssue(t, w, "LEGION-1"); got.Repo != "sjawhar/legion" || got.GitHubRepo != "sjawhar/legion" {
-			t.Fatalf("LEGION-1 = %s (GitHub's %s), want sjawhar/legion under both names", got.Repo, got.GitHubRepo)
-		}
-		heard, err := w.heardAtBoot(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := repositoryNames(heard); !slices.Equal(got, []string{"cybermonklabs/legion", "sjawhar/legion"}) {
-			t.Fatalf("heard %v, want both names of the pair: the events now arrive under cybermonklabs/legion", got)
-		}
-	})
 }

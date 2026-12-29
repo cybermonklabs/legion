@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -804,4 +806,85 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 			t.Errorf("control: the check offers the owner of %s %v, want an item of it", beforeArmsHidden, items)
 		}
 	})
+}
+
+// A search that runs its meaning statement draws a plan's snippet from the text that its reader may
+// read, as a search by keywords alone does (TestCurrentBlockAndPastSearchConcealANowPrivatePlanBinding),
+// and so does a related check whose meaning stage answered: a need of an issue in a project made
+// private is gone from the snippet and its tree for a reader outside that project, and stays for a
+// reader inside. Control: the same answer holds an issue that shares no word with the query, so the
+// meaning statement drew the page.
+//
+//nolint:paralleltest // the document writer's staged schema setting is process-wide.
+func TestASearchByMeaningConcealsANowPrivatePlanBinding(t *testing.T) {
+	t.Cleanup(pmdoc.CreateStagedForTest())
+	const query, meant = "orrery", "Lantern keeping"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{
+		query: queryVector(), issueEmbeddingText(meant, ""): angledVector(0.9, 2),
+	}}
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour, embedder: embedder})
+	producer := rig.issue(t, privateTestProject, "First producer", nil)
+	public := rig.issue(t, brokerTestProject, "Second producer", nil)
+	consumer := rig.issue(t, brokerTestProject, "Assembly plan", nil)
+	byMeaning := rig.issue(t, brokerTestProject, meant, nil)
+	createIssueDocument(t, rig.handler, producer, "plan.md",
+		":::plan_task{#hidden-input role=\"implementer\"}\nPrepare the first input.\n:::\n")
+	createIssueDocument(t, rig.handler, public, "plan.md",
+		":::plan_task{#public-input role=\"implementer\"}\nPrepare the second input.\n:::\n")
+	privateRef := "dispatch://" + producer + "/artifact/plan-md#b-hidden-input"
+	publicRef := "dispatch://" + public + "/artifact/plan-md#b-public-input"
+	const prose = "ledger before assembly."
+	plan := createIssueDocument(t, rig.handler, consumer, "plan.md",
+		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\"}\nRecord the orrery "+prose+"\n:::\n")
+	settleServed(t, rig.served)
+	processAllPending(t, rig.database, embedder)
+	refreshTermStats(t, rig.database, brokerTestProject)
+
+	get := func(t *testing.T, token, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		request := rig.caller.presenting(t, http.MethodGet, path, token, nil)
+		request.Header.Set("Dispatch-Trees", "1")
+		response := rig.serve(request)
+		requireTaken(t, "read "+path, response, http.StatusOK)
+		return response
+	}
+	check := func(t *testing.T, token string, seesPrivate bool) {
+		t.Helper()
+		requireSnippet := func(name, snippet, tree string) {
+			t.Helper()
+			for part, text := range map[string]string{"snippet": snippet, "snippet tree": tree} {
+				if !strings.Contains(text, prose) || !strings.Contains(text, publicRef) {
+					t.Errorf("%s: the %s lost the plan's prose or its visible need %q: %s", name, part, publicRef, text)
+				}
+				if seesPrivate && !strings.Contains(text, privateRef) {
+					t.Errorf("%s: the %s lost the need %q that its reader may read: %s", name, part, privateRef, text)
+				}
+				if !seesPrivate && (strings.Contains(text, producer) || strings.Contains(text, "hidden-input")) {
+					t.Errorf("%s: the %s names the need of a now private issue, %q: %s", name, part, privateRef, text)
+				}
+			}
+		}
+		response := get(t, token, "/api/v1/search/results?q="+query)
+		found := decodeBody[displaymodel.SearchResponse](t, response)
+		hit := searchResultOf(found, "document", plan.ID)
+		if hit == nil || searchResultOf(found, "issue", byMeaning) == nil || found.Degraded != "" {
+			t.Fatalf("the search answered no plan %s beside the issue %s found by meaning: %s", plan.ID, byMeaning, response.Body)
+		}
+		requireSnippet("the search", hit.Snippet, string(hit.SnippetTree))
+
+		response = get(t, token, "/api/v1/projects/"+brokerTestProject+"/related?title="+query)
+		related := decodeBody[displaymodel.Suggestions](t, response)
+		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
+			return item.Kind == "document" && item.ID == plan.ID
+		})
+		if at < 0 || related.Search != relatedMeaningAndKeywords {
+			t.Fatalf("the related check did not find the plan %s with its meaning stage: %s", plan.ID, response.Body)
+		}
+		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))
+	}
+	t.Run("before-privacy-change", func(t *testing.T) { check(t, scopedToken, true) })
+	rig.makePrivate(t)
+	settleServed(t, rig.served)
+	t.Run("authorized-after-privacy-change", func(t *testing.T) { check(t, namingToken, true) })
+	t.Run("outsider-after-privacy-change", func(t *testing.T) { check(t, scopedToken, false) })
 }

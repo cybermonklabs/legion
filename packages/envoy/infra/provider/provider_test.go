@@ -236,10 +236,10 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
-		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
+		"natsComputeClassName", "priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
 		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
 		"tailnet", "tailnetAuthKey", "tailnetIdentity",
-		"staticPublishDeny", "protectedConsumers",
+		"staticPublishDeny", "protectedConsumers", "loginLevel",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -247,7 +247,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for name, in := range hub.InputProperties {
 		require.Equal(t, name == "kubeconfig" || name == "tailnetAuthKey", in.Secret, "only kubeconfig and tailnetAuthKey are secret inputs, not %s", name)
 	}
-	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb"} {
+	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "loginLevel"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
@@ -456,6 +456,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)
 	require.False(t, dispatch.InputProperties["issueCreateScope"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "issueCreateScope")
+	outsideTake := dispatch.InputProperties["requireOutsideTaskArchitectSession"]
+	require.Equal(t, "boolean", outsideTake.Type)
+	require.True(t, outsideTake.Plain)
+	require.False(t, outsideTake.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
 	require.NotContains(t, dispatch.InputProperties, "nativeRemovalStep")
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)
@@ -501,11 +506,13 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, connectionBudget.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "connectionBudget")
 	budget := s.Types["envoy-infra:gcp:DispatchConnectionBudget"]
-	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses"}, slices.Collect(maps.Keys(budget.Properties)))
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses", "previousReplicas"}, slices.Collect(maps.Keys(budget.Properties)))
 	require.Equal(t, "integer", budget.Properties["maxConnections"].Type)
 	require.Equal(t, "integer", budget.Properties["otherDatabases"].Type)
-	require.Equal(t, "object", budget.Properties["roles"].Type)
-	require.Equal(t, "integer", budget.Properties["roles"].AdditionalProperties.Type)
+	for _, field := range []string{"roles", "previousReplicas"} {
+		require.Equal(t, "object", budget.Properties[field].Type, field)
+		require.Equal(t, "integer", budget.Properties[field].AdditionalProperties.Type, field)
+	}
 	require.Equal(t, "array", budget.Properties["otherProcesses"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchProcess", budget.Properties["otherProcesses"].Items.Ref)
 	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles"}, budget.Required)

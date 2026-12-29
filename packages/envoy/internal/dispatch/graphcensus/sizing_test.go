@@ -1277,8 +1277,7 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	}
 }
 
-// The sizing needs nothing of the store: R4 takes its readings before the branch's first
-// migration, on a database that holds no graph_nodes, no graph_tuples and no node column on any
+// The sizing needs nothing of the store: no graph_nodes, no graph_tuples and no node column on any
 // projection. The test takes the sizing of a seeded history, then takes every object of the store
 // out of the same database and takes it again: the census says the store is absent and reads no
 // kind, the sizing passes, and every term reads what it read with the store there.
@@ -1319,16 +1318,22 @@ func TestTheSizingRunsOnADatabaseWithNoStore(t *testing.T) {
 // owedDocumentsLine is the sizing's count of the documents owed a block index.
 var owedDocumentsLine = regexp.MustCompile(`(?m)^census: sizing backlog owed_documents=(\d+) `)
 
-// The sizing reads a database the version form's migrations have not reached. It migrates nothing
-// (`census --store --sizing`, cmd/dispatch's README), so it can read the database the release
-// before left: one that holds the block index's mark and none of the columns and functions that
-// give a document version its form, where a statement written for this release's schema fails on
+// The sizing reads a database the version form's migrations have not reached: one that holds the
+// block index's mark and document_block_history (errNoBlockHistory), and none of the columns and
+// functions that give a document version its form, where a statement written for that form fails on
 // a column that is not there. So the sizing reads the form from the catalogue (versions.ReadForm)
 // and writes its two reads of a version for it: the replay of the moved parents, which reads each
 // version's text, and the dates of the backlog, which reads which versions hold document text.
 func TestTheSizingReadsADatabaseBeforeTheVersionForm(t *testing.T) {
 	ctx := context.Background()
 	before, head := storetest.OpenBeforeVersionForm(t), storetest.Open(t)
+	view, err := store.MigrationText(20261228084004)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := before.Pool.Exec(ctx, view); err != nil {
+		t.Fatalf("make document_block_history in the database before the version form: %v", err)
+	}
 	for _, c := range []struct {
 		name     string
 		database *store.Store

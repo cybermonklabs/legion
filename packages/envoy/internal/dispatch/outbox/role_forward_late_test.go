@@ -8,32 +8,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type heldForward struct {
-	*bus.Client
+	*envoybustest.Client
 	subject string
 	entered chan struct{}
 	release chan struct{}
 	taken   atomic.Bool
 }
 
-func (p *heldForward) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *heldForward) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return heldForwardWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
 }
 
 type heldForwardWindow struct {
-	bus.Sender
+	envoybustest.Sender
 	publisher *heldForward
 }
 
-func (w heldForwardWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
+func (w heldForwardWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
 	if subject != w.publisher.subject || !w.publisher.taken.CompareAndSwap(false, true) {
 		return w.Sender.Request(subject, item, opts)
 	}
@@ -51,7 +50,7 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 	rig := newRoleRig(t)
 	const role, first, second = "forward-stored-late", "ses_stored_late_first", "ses_stored_late_second"
 	rig.silent(t, contracts.RoleTopicPrefix+role)
-	rig.claim(t, role, first, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, first, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.receiver(t, first)
 	next := rig.receiver(t, second)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
@@ -68,8 +67,8 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 		outbox.scan(ctx, unfenced{})
 	}()
 	testwait.Receive(t, "the forward to the first holder to reach the window", publisher.entered)
-	rig.claim(t, role, second, session.SessionEntry{SelfSubscribed: true})
-	offset.Store(int64(roles.ForwardFenceAge + roleForwardAckTimeout + 10*time.Minute))
+	rig.claim(t, role, second, roleresolution.SessionEntry{SelfSubscribed: true})
+	offset.Store(int64(roleresolution.ForwardFenceAge + roleForwardAckTimeout + 10*time.Minute))
 	close(publisher.release)
 	testwait.Receive(t, "the scan to return once the held forward is released", scanned)
 
@@ -77,7 +76,7 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 		t.Fatalf("the event was published at %v, though its forward was stored too late to count as delivered", at)
 	}
 	if _, failure, destinations := eventState(t, rig.database, event.ID); failure == nil ||
-		!strings.Contains(*failure, roles.ErrForwardStoredTooLate.Error()) || strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
+		!strings.Contains(*failure, roleresolution.ErrForwardStoredTooLate.Error()) || strings.Contains(strings.Join(destinations, ","), contracts.RoleTopicPrefix) {
 		t.Fatalf("publish_error %v, published_destinations %v: want the role route left pending, naming the late store", failure, destinations)
 	}
 

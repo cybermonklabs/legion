@@ -313,8 +313,8 @@ type accessTransitionAnswerer struct {
 }
 
 func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Request, emit func(going.Event) error) error {
-	hits, err := request.Search(ctx, projectAccessWord)
-	a.first <- accessTransitionResult{hits: hits, err: err}
+	found, err := request.Search(ctx, projectAccessWord)
+	a.first <- accessTransitionResult{hits: found.Hits, err: err}
 	if err != nil {
 		return err
 	}
@@ -323,8 +323,8 @@ func (a *accessTransitionAnswerer) Run(ctx context.Context, request going.Reques
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	hits, err = request.Search(ctx, projectAccessWord)
-	a.second <- accessTransitionResult{hits: hits, err: err}
+	found, err = request.Search(ctx, projectAccessWord)
+	a.second <- accessTransitionResult{hits: found.Hits, err: err}
 	if err != nil {
 		return err
 	}

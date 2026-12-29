@@ -45,7 +45,13 @@ type takenSearchItems struct {
 func stampSearchWrites(config *pgx.ConnConfig) {
 	pgdsn.SetRuntimeParam(config.RuntimeParams, searchWriteStampsSetting, "on")
 	pgdsn.SetRuntimeParam(config.RuntimeParams, "client_min_messages", "notice")
-	config.OnNotice = noteQueuedSearchItem
+	onNotice := config.OnNotice
+	config.OnNotice = func(conn *pgconn.PgConn, notice *pgconn.Notice) {
+		noteQueuedSearchItem(conn, notice)
+		if onNotice != nil {
+			onNotice(conn, notice)
+		}
+	}
 	config.Tracer = multitracer.New(config.Tracer, searchWriteStamps{})
 }
 

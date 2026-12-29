@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -39,21 +38,7 @@ func Start(ctx context.Context, req Request) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	sender := proxylessOverHTTP()
-	defer sender.CloseIdleConnections()
-	return start(ctx, req, dependencies{kube: client, http: sender, clock: clock.Real(), rule: natsversion.CurrentHubRule()})
-}
-
-func proxylessOverHTTP() *http.Client {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	proxy := transport.Proxy
-	transport.Proxy = func(request *http.Request) (*url.URL, error) {
-		if request.URL.Scheme == "http" {
-			return nil, nil
-		}
-		return proxy(request)
-	}
-	return &http.Client{Transport: transport}
+	return start(ctx, req, dependencies{kube: client, http: &http.Client{}, clock: clock.Real(), rule: natsversion.CurrentHubRule()})
 }
 
 func requestRefusal(req Request) *Reason {
@@ -290,7 +275,11 @@ func finish(ctx context.Context, req Request, deps dependencies, before safety, 
 	reading.GuardLookbackNanos = strconv.FormatInt(int64(endedAt.Sub(before.started)), 10)
 	reason = judgeInventory(req.StatefulSetName, after.hub, reading)
 	if reason == nil {
-		reason = evaluate(reading, req.DropKinds, req.DropUsers, deps.rule)
+		var holdListing *natsversion.HubRule
+		if req.HoldID != "" {
+			holdListing = &deps.rule
+		}
+		reason = evaluate(reading, req.DropKinds, req.DropUsers, holdListing)
 	}
 	if reason != nil {
 		return Result{NoReading: reason, Health: health}, nil

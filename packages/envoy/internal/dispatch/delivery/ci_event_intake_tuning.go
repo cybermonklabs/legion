@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,8 @@ type ciIntakeTuning struct {
 	log                                         *slog.Logger
 	offset                                      atomic.Int64
 	beforeCommit                                atomic.Pointer[func() error]
+	beforeFetchRecord                           atomic.Pointer[func() error]
+	afterFetch                                  atomic.Pointer[func(ctx context.Context, n int, err error)]
 	fetched                                     atomic.Pointer[func(n int)]
 	watched                                     atomic.Pointer[func()]
 	beforePublish                               atomic.Pointer[func() error]
@@ -85,7 +88,7 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
 			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",
-			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison)"),
+			"CI-lane messages the CI intake parked, by kind and reason (undecodable, no_handler, poison, lock_conflict)"),
 		applied: registry.NewCounter("envoy_dispatch_ci_intake_applied_total",
 			"Messages applied by the CI intake, by kind"),
 		replayed: registry.NewCounter("envoy_dispatch_ci_intake_replayed_total",

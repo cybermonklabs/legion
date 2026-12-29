@@ -9,8 +9,6 @@ type serverRouteState struct {
 	routeIndex      []routeIndexEntry
 	routeIndexV2    []routeIndexV2Entry
 	openAPI         servedOpenAPI
-	going           GoingCatalogue
-	goingV2         GoingCatalogue
 	referenceReads  *http.ServeMux
 	routeRegistries routeRegistries
 }

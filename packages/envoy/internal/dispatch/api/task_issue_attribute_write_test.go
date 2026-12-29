@@ -9,16 +9,6 @@ import (
 
 const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
 
-func taskAttributeVersions(t *testing.T, name string) pmdoc.BlockElementVersions {
-	t.Helper()
-	attribute := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: name}
-	versions, declared := attribute.Versions()
-	if !declared {
-		t.Fatalf("the manifest declares no %s", attribute)
-	}
-	return versions
-}
-
 func TestThisBuildWritesATasksIssueIntoAPlanThatHoldsNone(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{})

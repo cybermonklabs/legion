@@ -30,8 +30,6 @@ func TestEachCLIEnvelopeVectorJudgesAsTheGateJudgedIt(t *testing.T) {
 		"malformed-handler-clock-yields-no-reading":                         ReasonHoldUnreadable,
 		"handler-only-clock-field-rename-yields-no-reading":                 ReasonHoldUnreadable,
 		"inconsistent-handler-effective-phase-yields-no-reading":            ReasonHoldUnreadable,
-		"malformed-handler-effective-timestamp-yields-no-reading":           ReasonHoldUnreadable,
-		"release-cli-ignores-synthetic-marked-build-environment":            ReasonServerBuild,
 		"the-readers-forged-row-gives-the-routes-refusal":                   ReasonHoldUnreadable,
 	}
 	paths, err := filepath.Glob(filepath.Join("testdata", "cli-envelopes", "*.json"))
@@ -47,7 +45,7 @@ func TestEachCLIEnvelopeVectorJudgesAsTheGateJudgedIt(t *testing.T) {
 			t.Parallel()
 			output, err := os.ReadFile(filepath.Join("testdata", "cli-envelopes", name+".json"))
 			require.NoError(t, err)
-			reason := judgeOutput(string(output), provenance, []string{"dispatch"}, []string{"members"}, fixtureRule())
+			reason := JudgeOutput(string(output), provenance, []string{"dispatch"}, []string{"members"})
 			if want == "" {
 				require.Nil(t, reason, "the gate passed %s", name)
 				return

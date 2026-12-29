@@ -276,12 +276,12 @@ func (a *scriptedAnswerer) Run(ctx context.Context, request going.Request, emit 
 		searching = deadline
 	}
 	for _, words := range a.searches[request.Words] {
-		hits, err := request.Search(searching, words)
+		found, err := request.Search(searching, words)
 		a.mu.Lock()
 		if a.found == nil {
 			a.found = map[string][]going.Hit{}
 		}
-		a.found[words] = hits
+		a.found[words] = found.Hits
 		a.mu.Unlock()
 		if err != nil {
 			return emit(going.Fault(contracts.GoingErrorAnswerFailed))
@@ -1234,19 +1234,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 			handler.ServeHTTP(recorder, request)
 			answered <- recorder
 		}()
-		pid, early := statementWaitsOrSearchAnswers(t, database, trace, mark, meaning, answered)
-		if early != nil {
-			t.Fatalf("the search of %q answered %d %s before its meaning statement waited on embeddings", words, early.Code, early.Body.String())
-		}
-		if hedgeAfter > 0 {
-			testwait.Until(t, "the keyword statement the hedge started to answer beside the held meaning statement", func() (string, bool) {
-				return "it has not answered", statementTraceAt(trace.recorded()[mark:], keyword, true) >= 0
-			})
-		}
-		var cancelled bool
-		if err := database.Pool.QueryRow(t.Context(), `select pg_cancel_backend($1)`, int64(pid)).Scan(&cancelled); err != nil || !cancelled {
-			t.Fatalf("cancel the meaning statement on backend %d: cancelled %t, %v", pid, cancelled, err)
-		}
+		endHeldMeaningStatement(t, database, trace, mark, meaning, keyword, hedgeAfter > 0, answered)
 		answer := testwait.Receive(t, "the search to answer", answered)
 		after := time.Now()
 		release()

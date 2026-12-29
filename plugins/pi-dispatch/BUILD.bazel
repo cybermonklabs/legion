@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -15,7 +15,7 @@ _SRCS = glob(
 _PACK_DATA = _SRCS + [
     "README.md",
     "//:bun_install_inputs",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:test_support",
     "//packages/test-fixtures:srcs",
@@ -65,22 +65,13 @@ bun_script_test(
     tools = ["node"],
 )
 
-bun_build(
+alias(
     name = "dispatch_cli_bundle",
-    srcs = [
-        "package.json",
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
-    command = [
-        "bash",
-        "../../packages/envoy-client/scripts/build-dispatch-cli.sh",
-        "bundle",
-    ],
-    out_dir = "bundle",
+    actual = "//packages/dispatch-client:dispatch_cli_bundle",
     visibility = [
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
     ],
 )
 
@@ -98,7 +89,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()

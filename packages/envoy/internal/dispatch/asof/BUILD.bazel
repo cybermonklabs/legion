@@ -10,6 +10,7 @@ go_library(
         "decorator.go",
         "doc.go",
         "event_log.go",
+        "one_trip.go",
         "pool_reads.go",
         "shadows.go",
         "shadows_asks.go",
@@ -22,6 +23,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/platform/absent",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/pgmigrate",

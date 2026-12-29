@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,22 +75,22 @@ func IsCommandLine(body string) bool {
 	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
 }
 
-// CommentMentionIdempotencyKey is the idempotency key every send of a comment's mention of target
-// goes under, <comment>:<target>:<mention mode>. mentionMode is the mode the comment recorded on
-// that mention (comment_mentions.delivery), never the mode of the attempt being sent: the
-// mention's first attempt is opened in it (writeComment in internal/dispatch/api), so this is
-// one key per mention, the same for its automatic send, for the delivery sweep's resend and for a
-// dashboard Retry in any mode. Whichever copy reaches the recipient second therefore repeats the
-// key of the one that landed and is recognised as the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS
-// in packages/contracts). An attempt a Retry overtook is sent after that Retry whenever the Retry
-// failed (MentionAttemptStandsSQL), and a Retry recorded failed may still have reached the session
-// - a receipt timeout says so itself - so one key per mention is what makes that send safe: the
-// session keeps one copy whichever of the two arrives first. The consequence is that a Retry in
-// any mode of a mention whose earlier attempt reached the session is recorded duplicate and
-// delivers nothing. The API sends the mention under it, and the outbox keys the copy it publishes
-// to a session whose mention failed by the same send's dedupe key (contracts.AgentSendDedupeKey).
-func CommentMentionIdempotencyKey(commentID, target, mentionMode string) string {
-	return commentID + ":" + target + ":" + mentionMode
+// CommentMentionIdempotencyKey is the idempotency key every send of one attempt of a comment's
+// mention of target goes under: <comment>:<target>:<mention mode> for attempt 1, and that with
+// :<attempt> after it for each later one. mentionMode is the mode the comment recorded on that
+// mention (comment_mentions.delivery), never the mode the attempt goes in. Whichever send of one
+// attempt reaches the recipient second repeats the key of the one that landed and is recognised as
+// the repeat it is (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). A Retry opens an attempt
+// of its own, so it goes out whatever became of the attempts before it, and a recipient that an
+// earlier attempt reached is shown the comment again. The API sends the mention under it, and the
+// outbox keys the copy it publishes to a session whose mention failed by that attempt's dedupe key
+// (contracts.AgentSendDedupeKey).
+func CommentMentionIdempotencyKey(commentID, target, mentionMode string, attempt int) string {
+	key := commentID + ":" + target + ":" + mentionMode
+	if attempt > 1 {
+		key += ":" + strconv.Itoa(attempt)
+	}
+	return key
 }
 
 // MessageIdempotencyKey is the idempotency key every send of a targeted message's attempt goes
@@ -183,9 +184,13 @@ func DeliveryClaimSinceSQL(param string) string {
 }
 
 func mentionLaterAttemptSQL(row, condition string) string {
+	return mentionLaterAttemptOfSQL(row+`.comment_id`, row+`.target`, row+`.attempt`, condition)
+}
+
+func mentionLaterAttemptOfSQL(comment, target, attempt, condition string) string {
 	return `(exists (select 1 from comment_deliveries later
-		where later.comment_id = ` + row + `.comment_id and later.target = ` + row + `.target
-		  and later.attempt > ` + row + `.attempt and ` + condition + `))`
+		where later.comment_id = ` + comment + ` and later.target = ` + target + `
+		  and later.attempt > ` + attempt + ` and ` + condition + `))`
 }
 
 // MentionAttemptStandsSQL is true of the comment_deliveries row named row when no later attempt
@@ -196,13 +201,12 @@ func mentionLaterAttemptSQL(row, condition string) string {
 // attempt whose frame the session plainly received (replyComment in internal/dispatch/api). The
 // mention is this attempt's to send again all the same - the sweep owes it
 // (OwedMentionAttemptSQL), a sender bound to it sends it, and the outbox waits on it as the
-// mention's (MentionAttemptIsTheMentionsSQL) - because every attempt of one mention sends under
-// the mention's one idempotency key (CommentMentionIdempotencyKey), whatever mode the attempt
-// itself went in: should that failed later attempt have landed, this send repeats its key and
-// the recipient's host drops it. Only a later attempt that delivered the comment takes the send
-// over for good (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending
-// neither is settled, and the attempt it overtook is left pending for whichever of the two
-// outcomes follows (claimCommentDeliveryAttempt in internal/dispatch/api).
+// mention's (MentionAttemptIsTheMentionsSQL) - because the comment may have reached nobody.
+// Should that failed later attempt have landed, the recipient is shown the comment again. Only a
+// later attempt that delivered the comment takes the send over for good
+// (MentionAttemptDeliveredLaterSQL); while a later attempt is still pending neither is settled,
+// and the attempt it overtook is left pending for whichever of the two outcomes follows
+// (claimCommentDeliveryAttempt in internal/dispatch/api).
 func MentionAttemptStandsSQL(row string) string {
 	return `(not ` + mentionLaterAttemptSQL(row, `later.state <> 'failed'`) + `)`
 }
@@ -214,7 +218,14 @@ func MentionAttemptStandsSQL(row string) string {
 // (supersedeCommentDelivery in internal/dispatch/api), and the delivery sweep settles every such
 // attempt left pending and claim-free (settleSupersededMentions), so none stays pending for good.
 func MentionAttemptDeliveredLaterSQL(row string) string {
-	return mentionLaterAttemptSQL(row, `later.state in `+DeliveryTakenStatesSQL)
+	return MentionDeliveredAfterSQL(row+`.comment_id`, row+`.target`, row+`.attempt`)
+}
+
+// MentionDeliveredAfterSQL is MentionAttemptDeliveredLaterSQL of the attempt that the SQL
+// expressions comment, target and attempt name, for a row that is no comment_deliveries row, such
+// as an attempt's intent.
+func MentionDeliveredAfterSQL(comment, target, attempt string) string {
+	return mentionLaterAttemptOfSQL(comment, target, attempt, `later.state in `+DeliveryTakenStatesSQL)
 }
 
 // MentionAttemptIsTheMentionsSQL is true of a pending attempt the delivery sweep owes, or will owe
@@ -285,6 +296,108 @@ func MentionAbandonedSQL(row string) string {
 	return `(not ` + MentionAttemptIsTheMentionsSQL(row) + ` and ` + DeliveryClaimFreeRowSQL(row) + `)`
 }
 
+// LaterReleasePostSQL is true of the comment id names when the later release wrote it: a comment
+// with no issue and no document, which is a direct post, or a post that is a comment and a message
+// of one id with no comment.created of its own, which is a message that release carried into
+// comments, or an answer through that release's reply route, which has a comment.answered alone.
+// Any other post that release writes in a thread it moved onto an issue or a document has its
+// comment.created, so this build relays its comment intent as one of its own.
+//
+// Its arm of a carried post is true of any id that a messages row holds and that no
+// comment.created names, and every message of this build has no comment.created, so a caller
+// applies it to a comment only: the expiry pass never tells apart a kept-expiry notice that names a
+// message (internal/dispatch/outbox, settleKeptDelivery), and the prune deletes a
+// kept_delivery_expiries row of post kind message at the bound whatever its post
+// (internal/dispatch/outbox, pruneKeptDeliveryExpiries).
+//
+// The prune keeps a kept_delivery_expiries row of post kind comment whose post this is true of
+// past the row's retention: the expiry pass records there, with no owner lock and no settle, the
+// end of that post's kept copy, which the later release reads to settle the attempts the copy
+// carried (internal/dispatch/outbox, settleKeptDelivery and pruneKeptDeliveryExpiries), so a
+// rollback that leaves no process of that release for longer loses no record.
+func LaterReleasePostSQL(id string) string {
+	return `(coalesce((select ` + OwnerlessCommentSQL("later_post") + `
+			from comments later_post where later_post.id = ` + id + `), false)
+		or (coalesce((select true from messages later_message where later_message.id = ` + id + `), false)
+			and coalesce((select false from events later_event
+				where later_event.type = 'comment.created' and later_event.payload ->> 'id' = (` + id + `)::text
+				limit 1), true)))`
+}
+
+const (
+	commentIntentKindsSQL = `('comment')`
+	messageIntentKindsSQL = `('message', 'broadcast')`
+)
+
+func intentNamesSQL(kinds, post, target, attempt string) string {
+	return `coalesce((select true from delivery_intents later_intent
+		where later_intent.post_kind in ` + kinds + ` and later_intent.post_id = ` + post + `
+		  and later_intent.target = ` + target + ` and later_intent.attempt = ` + attempt + ` limit 1), false)`
+}
+
+// LaterReleaseIntentSQL is true of the delivery_intents row named row when it is a comment intent
+// of a post the later release wrote (LaterReleasePostSQL), or an intent whose attempt an intent of
+// the post's other side names (intentNamesSQL): an intent names an attempt only where post, target
+// and attempt number all match, a message attempt's target being its message's. That is a message or
+// broadcast intent whose attempt a comment intent names, which a Retry of this build in the
+// attempt's own mode commits over a pending attempt of that release, and a comment intent whose
+// attempt a message or broadcast intent names, which that release's Retry commits over its mirror
+// of an attempt of this build. Such an attempt is that release's to send, so this build relays
+// neither intent of the pair.
+//
+// An intent this is true of still makes its event one with intents. The publisher adds no relay
+// destination for it (internal/dispatch/outbox, eventDestinations), and while its attempt is
+// pending no copy of its event waits on it or ends for it (MentionLeftToLaterReleaseSQL).
+func LaterReleaseIntentSQL(row string) string {
+	return `((` + row + `.post_kind in ` + commentIntentKindsSQL + ` and (` + LaterReleasePostSQL(row+`.post_id`) + `
+			or ` + intentNamesSQL(messageIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))
+		or (` + row + `.post_kind in ` + messageIntentKindsSQL + ` and ` + intentNamesSQL(commentIntentKindsSQL, row+`.post_id`, row+`.target`, row+`.attempt`) + `))`
+}
+
+// LaterReleaseCommentAttemptSQL is true of the comment_deliveries row named row when its comment
+// is a post the later release wrote (LaterReleasePostSQL), or when a message or broadcast intent
+// names its attempt (intentNamesSQL): that release mirrors an attempt of a message of this build
+// to the comment side, and this build's message relay sends it under that intent.
+func LaterReleaseCommentAttemptSQL(row string) string {
+	return `(` + LaterReleasePostSQL(row+`.comment_id`) + `
+		or ` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `)`
+}
+
+// LaterReleaseMessageAttemptSQL is true of the message_deliveries row named row when a comment
+// intent names its attempt (intentNamesSQL), whether or not its claim has lapsed. A message with no
+// target names no comment intent's attempt.
+func LaterReleaseMessageAttemptSQL(row string) string {
+	return intentNamesSQL(commentIntentKindsSQL, row+`.message_id`,
+		`(select later_message.target from messages later_message where later_message.id = `+row+`.message_id)`, row+`.attempt`)
+}
+
+// laterReleaseSendsAloneSQL is true of the pending comment_deliveries row named row that only the
+// later release will send: an attempt of a post that release wrote (LaterReleasePostSQL), except
+// a mirror of a message attempt this build owns, or an attempt that both kinds of intent name.
+// A message attempt with no comment intent stays this build's before and after adoption. Such an
+// attempt can still fail, so it decides no copy of its comment (MentionLeftToLaterReleaseSQL).
+func laterReleaseSendsAloneSQL(row string) string {
+	return `(` + row + `.state = 'pending' and ((` + LaterReleasePostSQL(row+`.comment_id`) + `
+		and not (not ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
+			and exists (select 1 from messages base_message
+				join message_deliveries base_attempt on base_attempt.message_id = base_message.id
+				where base_message.id = ` + row + `.comment_id and base_message.target = ` + row + `.target
+				  and base_attempt.attempt = ` + row + `.attempt)))
+		or (` + intentNamesSQL(messageIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `
+			and ` + intentNamesSQL(commentIntentKindsSQL, row+`.comment_id`, row+`.target`, row+`.attempt`) + `)))`
+}
+
+// MentionLeftToLaterReleaseSQL is true of the pending comment_deliveries row named row that this
+// build sends nothing for until the later release settles an attempt: one only that release sends
+// (laterReleaseSendsAloneSQL), or one that waits behind such a newer attempt of its mention. The
+// outbox leaves it out where it decides a session's copy and a role's copy (decidePostIntentCopy
+// and decideRoleIntentCopy in internal/dispatch/outbox), so the copy goes out as if the attempt were
+// not there, and its session can be shown the comment twice.
+func MentionLeftToLaterReleaseSQL(row string) string {
+	return `(` + row + `.state = 'pending' and (` + laterReleaseSendsAloneSQL(row) + `
+		or ` + mentionLaterAttemptSQL(row, laterReleaseSendsAloneSQL("later")) + `))`
+}
+
 // OwedTopicFamily and OwedAnySession are the two words of events.owed_keys that name no subject:
 // what an event still owes once the outbox's last record of it was written (recordBatch and
 // owedKeys in internal/dispatch/outbox). OwedTopicFamily is a send to the event's owner's topic
@@ -301,6 +414,8 @@ const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"
 )
+
+const readByABatchSQL = `n.published_at is distinct from n.created_at and (n.payload ->> 'pending') is distinct from 'true'`
 
 // MentionCopyHolderSQL reads the earlier event a copy of a mention waits behind before it reaches
 // the session it is bound for - its id and its publish_error, the reason its last publish attempt
@@ -328,13 +443,17 @@ const (
 // that read that event writes it again, whatever that write was and whether its own event is
 // published yet: the comment's own event moves last_seq too, so a copy waits for a record made
 // after its comment of each earlier event still unpublished. The newest event is read as the
-// owner's newest that is no pending subscription command (api/subscribers.go): such a command
-// moves last_seq too, but makes no session a destination and no batch reads it, so counting it
-// would hold a copy until the earlier event's own back-off ended
-// (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The record that writes owed_keys
-// writes owed_seq beside it, under the same hold; a record that writes neither - one made after
-// its process lost the publisher hold, or one of the release before this one - leaves both as
-// they were, and the copy waits on them.
+// owner's newest that a batch has read or will read. Two kinds of event are neither: a pending
+// subscription command (a subscription.remove_requested with `pending: true`, which only an
+// earlier build writes), and an event stored as already published - a program's report of an
+// unsubscribe, a message's withdrawal (events.Broker.QueueAppendWithLogins) - whose published_at
+// is its created_at, both the now() of the transaction that appended it, where the outbox
+// publishes an event in a later one. Such an event moves last_seq too, but makes no session a
+// destination and no batch reads it, so counting it would hold a copy until the earlier event's
+// own back-off ended (TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent). The
+// record that writes owed_keys writes owed_seq beside it, under the same hold; a record that
+// writes neither - one made after its process lost the publisher hold, or one of the release
+// before this one - leaves both as they were, and the copy waits on them.
 //
 // An event the outbox has not recorded yet (owed_keys and owed_seq null) owes its topic family at
 // least, the first destination of every event, so it holds every copy. It must: a new event has
@@ -361,11 +480,11 @@ const MentionCopyHolderSQL = `select k.id, k.publish_error
 		cross join lateral (
 			select coalesce(
 				(select n.seq from events n where n.issue_key = c.issue_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.artifact_id = c.artifact_id
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1),
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1),
 				(select n.seq from events n where n.project_key = c.project_key
-				   and (n.payload ->> 'pending') is distinct from 'true' order by n.seq desc limit 1)
+				   and ` + readByABatchSQL + ` order by n.seq desc limit 1)
 			) as last_seq offset 0
 		) o
 		join events k on coalesce(k.issue_key, k.artifact_id::text, k.project_key) = coalesce(c.issue_key, c.artifact_id::text, c.project_key)
@@ -484,6 +603,9 @@ type MessageDelivery struct {
 	AcceptedAt  *time.Time `json:"accepted_at"`
 	AcceptedAs  *string    `json:"accepted_as"`
 	WithdrawnAt *time.Time `json:"withdrawn_at,omitempty"`
+
+	FirstTriedAt *time.Time `json:"first_tried_at,omitempty" description:"When Dispatch first tried to send this failed attempt; a try includes looking up the session. Left out where Dispatch never tried it, and wherever stopped_at is."`
+	StoppedAt    *time.Time `json:"stopped_at,omitempty" description:"When Dispatch gave up sending this failed attempt. Left out where the attempt has not failed, where Dispatch had recorded it as sent or kept before it failed, and where Dispatch did not keep the time."`
 }
 
 const connectedOnlyMark = "connected_only"
