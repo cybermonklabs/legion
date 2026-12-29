@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -333,7 +334,7 @@ func (run *issueStateRun) plan(
 		return nil, nil, plan.conflict
 	}
 	joined := &issueWriteTransaction{
-		tx: tx, ledger: ledger, documentCtx: documentCtx, plan: writes, chains: chains,
+		plan: writes, chains: chains, owners: held,
 		projected: make(map[string][]model.Ask), named: run.key, reason: run.reason,
 		dependencies: dependencies, provenSessions: provenSessions,
 	}
@@ -406,8 +407,12 @@ func (run *issueStateRun) dependencyProjects(
 	}
 	var projects []string
 	for _, step := range steps {
-		closes := step.statusAfter != nil && *step.statusAfter == "done"
-		if row, found := rows[step.key]; found && run.server.deps.ParentStatusRule.locksDependencies(row.project, closes, step.reparent) {
+		row, found := rows[step.key]
+		if !found {
+			continue
+		}
+		open := row.status != "done" && !row.closed
+		if step.reparent || step.statusAfter != nil && statusWriteLocksDependencies(row.status, open, *step.statusAfter) {
 			projects = append(projects, row.project)
 		}
 	}
@@ -468,6 +473,7 @@ func (run *issueStateRun) lockDependencies(
 func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []statusChangeStep) ([]string, map[string][]string, error) {
 	keys := issueWriteLocks(steps)
 	chains := make(map[string][]string, len(steps))
+	var blockers []string
 	for _, step := range steps {
 		chain, err := refs.IssueAncestors(ctx, tx, step.key)
 		if err != nil {
@@ -484,7 +490,28 @@ func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []statusChangeStep
 				keys = append(keys, descendant.Key)
 			}
 		}
+		if step.statusAfter == nil {
+			continue
+		}
+		if parkPlansStop(step.statusBefore, *step.statusAfter) {
+			stopped, err := stopFanoutRecipients(ctx, tx, step.key)
+			if err != nil {
+				return nil, nil, err
+			}
+			keys = append(keys, stopped...)
+		}
+		if step.statusBefore == "done" {
+			blockers = append(blockers, step.key)
+			blockers = append(blockers, chain...)
+		} else if *step.statusAfter == "done" {
+			blockers = append(blockers, step.key)
+		}
 	}
+	waiting, err := issuesWaitingOn(ctx, tx, blockers)
+	if err != nil {
+		return nil, nil, err
+	}
+	keys = append(keys, waiting...)
 	slices.Sort(keys)
 	return slices.Compact(keys), chains, nil
 }
@@ -534,6 +561,7 @@ func (run *issueStateRun) apply(
 ) (statusChangeAnswer, error) {
 	s := run.server
 	var applies []preparedIssueWrite
+	opened := openedIssueWrite{tx: tx, ledger: ledger, documentCtx: documentCtx}
 	adapter := &statusChangeRun{
 		server: s, key: run.key, writer: run.writer, change: run.change, callerName: run.callerName,
 		outliving: run.outliving, adviceRoute: run.adviceRoute, closeReads: make(map[string]*closeCheckRead),
@@ -545,7 +573,7 @@ func (run *issueStateRun) apply(
 		if err != nil {
 			return statusChangeAnswer{}, err
 		}
-		_, err = s.prepareIssueWrite(ctx, call, read, planned.joined, func(apply preparedIssueWrite) (issueWriteResult, error) {
+		_, err = s.prepareIssueWrite(ctx, call, read, opened, planned.joined, func(apply preparedIssueWrite) (issueWriteResult, error) {
 			applies = append(applies, apply)
 			return issueWriteResult{}, nil
 		})
@@ -559,6 +587,10 @@ func (run *issueStateRun) apply(
 			}
 			adapter.moved = append(adapter.moved, move)
 		}
+	}
+	ranks, err := s.lockRankOrders(ctx, tx, planned.joined.rankSeeds, run.writer.actor)
+	if err != nil {
+		return statusChangeAnswer{}, err
 	}
 	if run.reason != nil {
 		var people []string
@@ -595,6 +627,20 @@ func (run *issueStateRun) apply(
 			})
 		}
 	}
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.unblocked, issueEligibilityActor)
+	if err != nil {
+		return statusChangeAnswer{}, err
+	}
+	for _, notice := range eligibility {
+		if !planned.joined.holdsOwner(*notice.IssueKey) {
+			return statusChangeAnswer{}, errIssueStatePlanMoved
+		}
+		event, err := s.queueEvent(ledger, notice)
+		if err != nil {
+			return statusChangeAnswer{}, err
+		}
+		planned.appended = append(planned.appended, event)
+	}
 	if planned.summary != nil {
 		event, body, err := s.queuePreparedIssueComment(documentCtx, tx, ledger, planned.summary)
 		if err != nil {
@@ -607,6 +653,9 @@ func (run *issueStateRun) apply(
 		if err := ledger.Queue(planned.message.queue); err != nil {
 			return statusChangeAnswer{}, err
 		}
+	}
+	if err := s.queueRankOrderChanges(ctx, tx, ledger, run.writer.actor, ranks, &planned.appended); err != nil {
+		return statusChangeAnswer{}, err
 	}
 	planned.answer = statusChangeAnswer{Issue: planned.plan.named, Changed: []statusChangeEntry{}}
 	for _, written := range planned.results {

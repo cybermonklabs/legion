@@ -17,6 +17,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func projectAdmissionLinks(ctx context.Context, q store.Queryer, reply []byte) ([]byte, error) {
+	if !viewerHidesRows(ctx) {
+		return reply, nil
+	}
+	var issue model.Issue
+	if err := json.Unmarshal(reply, &issue); err != nil {
+		return nil, fmt.Errorf("read the admission receipt's issue: %w", err)
+	}
+	keys := slices.Concat(issue.BlockedBy, issue.Needs)
+	hidden, err := hiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	if len(hidden) == 0 {
+		return reply, nil
+	}
+	fields := []struct {
+		name string
+		keys []string
+	}{{"blocked_by", issue.BlockedBy}, {"needs", issue.Needs}}
+	for _, field := range fields {
+		start, end, found := topLevelMember(reply, field.name)
+		if !found || !slices.ContainsFunc(field.keys, func(key string) bool { return hidden[key] }) {
+			continue
+		}
+		visible := slices.DeleteFunc(field.keys, func(key string) bool { return hidden[key] })
+		encoded, err := json.Marshal(visible)
+		if err != nil {
+			return nil, err
+		}
+		reply = slices.Concat(reply[:start], encoded, reply[end:])
+	}
+	return reply, nil
+}
+
 func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body []byte) ([]byte, bool, error) {
 	route, mounted := mountedRoute(ctx)
 	if !mounted || !viewerHidesRows(ctx) {
@@ -36,7 +71,12 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		start, end int
 		key        string
 	}
+	type keyList struct {
+		start, end int
+		keys       []string
+	}
 	var edits []edit
+	var lists []keyList
 	var changed []member
 	var changedStart, changedEnd int
 	var answered string
@@ -55,6 +95,15 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	issue := func(object []byte, offset int) {
 		nullable(object, offset, "parent")
 		nullable(object, offset, "priority_from")
+		start, end, found := topLevelMember(object, "unmet_blockers")
+		if !found {
+			return
+		}
+		var blockers []string
+		if json.Unmarshal(object[start:end], &blockers) == nil && len(blockers) > 0 {
+			lists = append(lists, keyList{start: offset + start, end: offset + end, keys: blockers})
+			keys = append(keys, blockers...)
+		}
 	}
 	issueMember := func(object []byte, offset int) {
 		if start, end, found := topLevelMember(object, "issue"); found {
@@ -117,6 +166,16 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 		return body, false, nil
 	}
 	hides := func(key string) bool { return err != nil || hidden[key] }
+	for _, list := range lists {
+		if !slices.ContainsFunc(list.keys, hides) {
+			continue
+		}
+		seen, err := json.Marshal(slices.DeleteFunc(list.keys, hides))
+		if err != nil {
+			return nil, false, err
+		}
+		edits = append(edits, edit{start: list.start, end: list.end, replacement: seen})
+	}
 	if details.hidesIssue(hides) || slices.ContainsFunc(details.reasonKeys, hides) {
 		issueText, reason, err := details.project(hides)
 		if err != nil {
@@ -273,7 +332,7 @@ func (details keptRefusalDetails) project(hides func(string) bool) (issues, reas
 	case "PARENT_STATUS_CONFLICT":
 		text.WriteString(" A closed issue has no open issue below it.")
 	case "FOREIGN_CHILD_OPEN":
-		text.WriteString(" It is accepted or closed only once each child is done or in icebox.")
+		text.WriteString(" It is accepted only once each child is done or in icebox, and closed only once each child is done.")
 	}
 	if visible != nil {
 		issues, err = json.Marshal(visible)

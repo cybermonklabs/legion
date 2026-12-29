@@ -61,19 +61,23 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                 keyedReplay
-	resumes                bool
+	replay  keyedReplay
+	resumes bool
+	// A mode with its own replay must reach its handler to check current authority.
+	unkeyed                bool
 	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
 	reread                 keyedReread
 	readsRow               func(w http.ResponseWriter, r *http.Request) bool
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool
 }
 
-func agentMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayAgentMessage) }
-func broadcastReplay(s *server) keyedReplay    { return replayRecovered(s, s.replayBroadcast) }
-func issueMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayIssueMessage) }
-func commentReplay(s *server) keyedReplay      { return replayRecovered(s, s.replayComment) }
-func statusChangeReplay(s *server) keyedReplay { return replayRecovered(s, s.replayStatusChange) }
+func issueAdmissionReplay(s *server) keyedReplay { return replayRecovered(s, s.replayIssueAdmission) }
+func agentMessageReplay(s *server) keyedReplay   { return replayRecovered(s, s.replayAgentMessage) }
+func broadcastReplay(s *server) keyedReplay      { return replayRecovered(s, s.replayBroadcast) }
+func issueMessageReplay(s *server) keyedReplay   { return replayRecovered(s, s.replayIssueMessage) }
+func commentReplay(s *server) keyedReplay        { return replayRecovered(s, s.replayComment) }
+func statusChangeReplay(s *server) keyedReplay   { return replayRecovered(s, s.replayStatusChange) }
 func uploadReplayV1(s *server) keyedReplay {
 	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 }
@@ -169,6 +173,7 @@ type requestKeyClaim struct {
 	logical    string
 	generation string
 	attempt    int
+	createdAt  time.Time
 }
 
 type requestKeyClaimKey struct{}
@@ -273,13 +278,28 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 			r = withInvocation(r, invocation)
 		}
+		if route.unkeyed && invocationOf(r) != nil {
+			route = base
+		}
 		if !present {
+			if mounted.RequiresRequestKey {
+				s.refuseKeyed(w, r, route, errorf(apicode.KeyInvalid, "%s is required", contracts.IdempotencyKeyHeader), nil)
+				return
+			}
 			slog.Debug("dispatch: a write without an Idempotency-Key runs unkeyed", "method", method, "route", pattern)
 			handler(w, r)
 			return
 		}
 		if err != nil {
 			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
+		if route.unkeyed {
+			if _, refused := r.Context().Value(goingRunRefusedKey{}).(goingRunRefused); refused {
+				writeGoingRequestNotFound(w, r)
+				return
+			}
+			handler(w, r)
 			return
 		}
 		if prepared == nil {
@@ -291,6 +311,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}
 		login := prepared.login
+		replayDurable := route.replayBeforeClaim != nil && !prepared.runRefused && prepared.inspectErr == nil &&
+			prepared.err == nil && prepared.digest != "" && prepared.size <= mounted.BodyLimit.Bytes
+		if replayDurable && prepared.storageKey != "" && route.replayBeforeClaim(w, r, login, prepared.storageKey, prepared.digest) {
+			return
+		}
 		var spill *keyedSpillError
 		switch {
 		case prepared.runRefused:
@@ -324,6 +349,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		key.echo(w)
 		claim, answered := s.claimRequestKey(w, r, login, key.logical, prepared.digest, route)
 		if answered {
+			return
+		}
+		if replayDurable && route.replayBeforeClaim(w, r, login, claim.key, prepared.digest) {
+			s.releaseRequestKey(r.Context(), claim)
 			return
 		}
 		s.detached.Begin(1)
@@ -416,8 +445,9 @@ func (s *server) renewRequestKey(claim requestKeyClaim) bool {
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and leased_at is not null
-	`, claim.login, claim.key, claim.attempt)
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+		  and status is null and leased_at is not null
+	`, claim.login, claim.key, claim.attempt, claim.createdAt)
 	if err != nil {
 		slog.Warn("dispatch: renew a keyed request's lease", "error", err)
 		return true
@@ -642,7 +672,7 @@ func (s *server) prepareKeyedBody(
 		if s.repeatFoundInFlight != nil {
 			s.repeatFoundInFlight()
 		}
-		if expectsContinue(r) {
+		if expectsContinue(r) && route.replayBeforeClaim == nil {
 			return r, prepared, true
 		}
 	}
@@ -852,6 +882,7 @@ type heldRequestKey struct {
 	method           string
 	path             string
 	attempt          int
+	createdAt        time.Time
 	status           *int
 	headers          http.Header
 	linkValues       map[string][]string
@@ -977,33 +1008,43 @@ func (s *server) claimRequestKey(
 	for range keyedClaimTries {
 		claim = requestKeyClaim{login: login, key: key, logical: key}
 		recovery = nil
+		var err error
 		if invocation != nil {
-			step, inserted, err := s.claimInvocationStep(ctx, login, invocation, key, digest, r.Method, r.URL.Path)
+			var step requestKeyClaim
+			var inserted bool
+			step, inserted, err = s.claimInvocationStep(ctx, login, invocation, key, digest, r.Method, r.URL.Path)
+			if step.key != "" {
+				claim = step
+			}
+			if err == nil && inserted {
+				return claim, false
+			}
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
-			if err != nil {
-				s.refuseKeyed(w, r, route, err, nil)
-				return claim, true
-			}
-			claim.key, claim.generation, claim.attempt = step.key, step.generation, step.attempt
-			if inserted {
-				return claim, false
-			}
 		} else {
-			err := pool.QueryRow(ctx, `
+			err = pool.QueryRow(ctx, `
 				insert into request_keys (login, idempotency_key, request_digest, method, path)
 				values ($1, $2, $3, $4, $5)
 				on conflict do nothing
-				returning attempt
-			`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
+				returning attempt, created_at
+			`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt, &claim.createdAt)
 			if err == nil {
 				return claim, false
 			}
-			if !errors.Is(err, pgx.ErrNoRows) {
-				s.refuseKeyed(w, r, route, fmt.Errorf("claim an idempotency key: %w", err), nil)
+			if errors.Is(err, pgx.ErrNoRows) {
+				err = nil
+			} else {
+				err = fmt.Errorf("claim an idempotency key: %w", err)
+			}
+		}
+		if err != nil {
+			if route.replayBeforeClaim != nil && (isReportRefusalKey(err) || isReportAcceptanceKey(err)) &&
+				route.replayBeforeClaim(w, r, login, claim.key, digest) {
 				return claim, true
 			}
+			s.refuseKeyed(w, r, route, err, nil)
+			return claim, true
 		}
 		held, found, err := s.readHeldRequestKey(ctx, login, claim.key)
 		if err != nil {
@@ -1020,8 +1061,8 @@ func (s *server) claimRequestKey(
 		if state == keyExpired {
 			if _, err := pool.Exec(ctx, `
 				delete from request_keys
-				where login = $1 and idempotency_key = $2 and created_at < now() - make_interval(secs => $3)
-			`, login, claim.key, contracts.IdempotencyKeyTTL.Seconds()); err != nil {
+				where login = $1 and idempotency_key = $2 and created_at = $4 and `+requestKeyExpired("$3")+`
+			`, login, claim.key, contracts.IdempotencyKeyTTL.Seconds(), held.createdAt); err != nil {
 				s.refuseKeyed(w, r, route, fmt.Errorf("expire an idempotency key: %w", err), nil)
 				return claim, true
 			}
@@ -1032,15 +1073,15 @@ func (s *server) claimRequestKey(
 		if route.resumes {
 			tag, err = pool.Exec(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 				  and (recovery is null or not coalesce((recovery->>'`+pointFinished+`')::boolean, false))
-			`, login, claim.key, held.attempt)
+			`, login, claim.key, held.attempt, held.createdAt)
 		} else {
 			tag, err = pool.Exec(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
-				where login = $1 and idempotency_key = $2 and attempt = $3
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
 				  and status is null and recovery is null and committed_at is null
-			`, login, claim.key, held.attempt)
+			`, login, claim.key, held.attempt, held.createdAt)
 		}
 		if err != nil {
 			s.refuseKeyed(w, r, route, fmt.Errorf("take over an idempotency key: %w", err), nil)
@@ -1048,6 +1089,7 @@ func (s *server) claimRequestKey(
 		}
 		if tag.RowsAffected() == 1 {
 			claim.attempt = held.attempt + 1
+			claim.createdAt = held.createdAt
 			return claim, false
 		}
 	}
@@ -1057,14 +1099,14 @@ func (s *server) claimRequestKey(
 
 func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (held heldRequestKey, found bool, err error) {
 	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select request_digest, method, path, attempt, status, headers, response,
+		select request_digest, method, path, attempt, created_at, status, headers, response,
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4), answered_before_read_check
+		       `+requestKeyExpired("$4")+`, answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
-		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
+		&held.digest, &held.method, &held.path, &held.attempt, &held.createdAt, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
 		&held.answeredBeforeReadCheck,
 	)
@@ -1428,6 +1470,13 @@ func storedAnswer(status int, body []byte) bool {
 		return keptRefusalCode(body) != apicode.IssueCreateScopeRequired.Name()
 	case http.StatusServiceUnavailable:
 		return keptRefusalCode(body) == contracts.CheckStatesUnsettled
+	case http.StatusConflict:
+		// PARENT_CONTENDED applied nothing and tells the caller to read the issue and retry. Stored,
+		// it would answer that retry under the same key with the same refusal for the key's whole
+		// retention, and the Legion daemon retries a contended status write under the same key.
+		if keptRefusalCode(body) == apicode.ParentContended.Name() {
+			return false
+		}
 	}
 	return storedStatus(status)
 }
@@ -1472,9 +1521,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $7
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response, answeredBeforeReadCheck); err != nil {
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $8
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $7 and status is null
+	`, claim.login, claim.key, claim.attempt, status, headers, response, claim.createdAt, answeredBeforeReadCheck); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }
@@ -1485,13 +1534,13 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
 		with released as (
 			update request_keys set leased_at = null
-			where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 			  and (recovery is not null or committed_at is not null)
 		)
 		delete from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
 		  and recovery is null and committed_at is null
-	`, claim.login, claim.key, claim.attempt); err != nil {
+	`, claim.login, claim.key, claim.attempt, claim.createdAt); err != nil {
 		slog.Error("dispatch: release a keyed request's key", "error", err)
 	}
 }
@@ -1513,11 +1562,11 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 				) as yes
 			), marked as (
 				update request_keys set committed_at = coalesce(committed_at, now())
-				where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and (select yes from wrote)
 				returning 1
 			)
 			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
+		`, claim.login, claim.key, claim.attempt, claim.createdAt).Scan(&wrote, &marked); err != nil {
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
@@ -1535,7 +1584,7 @@ func outlivingTheClient(r *http.Request) context.Context {
 }
 
 type recoveryPoint interface {
-	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | issueStateRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery
+	messageRecovery | broadcastRecovery | commentRecovery | statusChangeRecovery | issueStateRecovery | uploadRecovery | definitionRecovery | outageRecovery | runReportRecovery | issueAdmissionRecovery
 }
 
 const recoveryPointRead = `recovery || coalesce((
@@ -1548,7 +1597,7 @@ const recoveryPointRead = `recovery || coalesce((
 
 const requestKeyRecoveryUpdate = `
 	update request_keys set recovery = $4
-	where login = $1 and idempotency_key = $2 and attempt = $3 and status is null and recovery is null
+	where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null and recovery is null
 `
 
 func requestKeyRecoveryArgs[T recoveryPoint](ctx context.Context, point T) (args []any, keyed bool, err error) {
@@ -1560,7 +1609,7 @@ func requestKeyRecoveryArgs[T recoveryPoint](ctx context.Context, point T) (args
 	if err != nil {
 		return nil, false, fmt.Errorf("encode a recovery point: %w", err)
 	}
-	return []any{claim.login, claim.key, claim.attempt, encoded}, true, nil
+	return []any{claim.login, claim.key, claim.attempt, encoded, claim.createdAt}, true, nil
 }
 
 func bindRequestKeyRecovery[T recoveryPoint](ctx context.Context, tx pgx.Tx, point T) error {
@@ -1599,6 +1648,10 @@ func replayRecovered[T recoveryPoint](
 		var point T
 		if err := json.Unmarshal(held.recovery, &point); err != nil {
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
+			return
+		}
+		if route, mounted := mountedRoute(r.Context()); mounted && route.NoWriteRecipients {
+			replay(w, r, point, stored)
 			return
 		}
 		var previous struct {
@@ -1697,10 +1750,26 @@ func (a *keyedAnswer) deliver() {
 	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes(), a.recipients)
 }
 
+// requestKeyExpired is the SQL test that a key is past its lifetime and no longer kept. A checked
+// admission receipt outlives the lifetime while the issue it admitted stays open and in progress,
+// at whatever revision: a later event on the issue, such as the eligibility notice a reopened
+// blocker writes (R68), moves its revision but leaves the grant committed, and an exact retry of
+// the admission request is no fresh decision, so it gets the stored receipt (R52). A changed
+// request under the key is refused as reused while the receipt is kept. Once the issue leaves
+// in_progress or closes, the receipt expires with the lifetime, and a repeat is decided afresh.
+func requestKeyExpired(lifetime string) string {
+	return `request_keys.created_at < now() - make_interval(secs => ` + lifetime + `)
+		and not exists (
+			select 1 from issues i
+			where i.key = request_keys.recovery->>'admission_issue'
+			  and i.status = 'in_progress' and i.closed_at is null
+		)`
+}
+
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
 	return deleteSweepBatches(ctx, pool, `
 		delete from request_keys where ctid in (
-			select ctid from request_keys where created_at < now() - make_interval(secs => $1) limit $2
+			select ctid from request_keys where `+requestKeyExpired("$1")+` limit $2
 		)
 	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
 }

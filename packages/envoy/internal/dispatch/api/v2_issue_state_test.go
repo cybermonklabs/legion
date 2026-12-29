@@ -523,7 +523,7 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 	}
 }
 
-func TestIssueStateWaitsForTheDependencyLockOnlyToUnlinkOrCloseUnderTheRule(t *testing.T) {
+func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing.T) {
 	t.Parallel()
 	const free = "FREE"
 	rig := newRuleRig(t, true)
@@ -543,14 +543,16 @@ func TestIssueStateWaitsForTheDependencyLockOnlyToUnlinkOrCloseUnderTheRule(t *t
 	unlink := map[string]any{"state": "done", "unlink_children": true}
 	apart := []write{
 		{"a move", rig.file(t, "Moved", "todo", ""), map[string]any{"state": "in_progress"}},
-		{"a reopen with its parent", reopened, map[string]any{"state": "todo"}},
-		{"a close outside the rule", rig.fileIn(t, free, "Closed freely", "todo", ""), map[string]any{"state": "done"}},
+		{"a move between parked statuses", rig.file(t, "Parked before", "backlog", ""), map[string]any{"state": "icebox"}},
 		{"a dry run of a close under the rule", rig.file(t, "Close tried", "todo", ""), map[string]any{"state": "done", "dry_run": true}},
 		{"a dry run of an unlink", unlinking(), map[string]any{"state": "done", "unlink_children": true, "dry_run": true}},
 	}
 	waiting := []write{
 		{"a close under the rule", rig.file(t, "Closed under the rule", "todo", ""), map[string]any{"state": "done"}},
 		{"an unlink", unlinking(), unlink},
+		{"a close outside the rule", rig.fileIn(t, free, "Closed freely", "todo", ""), map[string]any{"state": "done"}},
+		{"a reopen with its parent", reopened, map[string]any{"state": "todo"}},
+		{"a park", rig.file(t, "Parked", "in_progress", ""), map[string]any{"state": "backlog"}},
 	}
 	hold := func() pgx.Tx {
 		t.Helper()

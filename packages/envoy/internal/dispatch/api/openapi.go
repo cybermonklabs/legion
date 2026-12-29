@@ -369,10 +369,10 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		return nil
 	}
-	if p.PropertySchema != nil && !openAPIStatesItsSchema(p.Field.Type) {
+	if p.PropertySchema != nil {
 		if p.Field.Tag.Get("nullable") == "true" {
 			p.PropertySchema.AddType(jsonschema.Null)
-		} else {
+		} else if !openAPIStatesItsSchema(p.Field.Type) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
 	}
@@ -1026,6 +1026,10 @@ func (e *openAPIEmitter) parameters(
 	parameters = append(parameters, query...)
 	if route.Version == apiV2 && keyedMethod(route) {
 		keyPattern := strings.TrimSuffix(strings.TrimPrefix(contracts.IdempotencyKeyPattern, "^"), "$")
+		keyUse := "Required with invocation headers; otherwise optional."
+		if route.RequiresRequestKey {
+			keyUse = "This route refuses a write without it."
+		}
 		for _, header := range []struct {
 			name, description string
 			schema            map[string]any
@@ -1034,7 +1038,7 @@ func (e *openAPIEmitter) parameters(
 				name: contracts.IdempotencyKeyHeader,
 				description: "Send once as a bare key or an RFC 9651 String. Quoted and bare spellings name " +
 					"the same logical key; replies echo this request's spelling. With invocation headers " +
-					"it is a step key, separate from plain keys. Required with invocation headers; otherwise optional.",
+					"it is a step key, separate from plain keys. " + keyUse,
 				schema: map[string]any{
 					"type":    "string",
 					"pattern": `^[ \t]*(?:` + keyPattern + `|"` + keyPattern + `")[ \t]*$`,
@@ -1061,6 +1065,9 @@ func (e *openAPIEmitter) parameters(
 		} {
 			parameter := openapi31.Parameter{Name: header.name, In: openapi31.ParameterInHeader, Schema: header.schema}
 			parameter.WithDescription(header.description)
+			if route.RequiresRequestKey && header.name == contracts.IdempotencyKeyHeader {
+				parameter.WithRequired(true)
+			}
 			parameters = append(parameters, openapi31.ParameterOrReference{Parameter: &parameter})
 		}
 	}

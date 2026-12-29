@@ -149,7 +149,7 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			if contracts.IsDispatchChildEvent(line.Type) && !visible.seesChild(line.Payload) {
 				continue
 			}
-			if line.Payload, err = visible.redact(line.Type, line.Payload); err != nil {
+			if line.Payload, err = visible.redact(line.Project, line.Type, line.Payload); err != nil {
 				return counts, fmt.Errorf("leave the hidden projects out of event %d: %w", line.ID, err)
 			}
 		}
@@ -264,7 +264,7 @@ func (v visibleProjects) seesChild(payload json.RawMessage) bool {
 	return named && v.sees(project)
 }
 
-func (v visibleProjects) redact(eventType string, payload json.RawMessage) (json.RawMessage, error) {
+func (v visibleProjects) redact(project, eventType string, payload json.RawMessage) (json.RawMessage, error) {
 	projection := contracts.ProjectableDispatchEvent(eventType)
 	if !projection.Needed() || !bytes.HasPrefix(payload, []byte("{")) {
 		return payload, nil
@@ -273,7 +273,7 @@ func (v visibleProjects) redact(eventType string, payload json.RawMessage) (json
 	if err := json.Unmarshal(payload, &fields); err != nil {
 		return nil, err
 	}
-	redacted, err := projection.Apply(payload, fields, v.sees, nil)
+	redacted, err := projection.Apply(payload, fields, project, v.sees, nil)
 	if err != nil || redacted == nil {
 		return payload, err
 	}
