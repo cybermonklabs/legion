@@ -5,12 +5,12 @@
 # must fail: TestTheDefaultPlacesEveryUserAsOnMain/operator-held
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -343,7 +343,7 @@
+@@ -300,7 +300,7 @@
  		if !held {
  			return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(err)
  		}
 -		grant, account = natsgrant.HoldCensus(), natslayout.SystemAccount
 +		grant, account = natsgrant.HoldCensus(), layout.Place(natslayout.Occupant{Kind: natsgrant.KindOperator, User: user})
+ 		owner = natsgrant.OperatorOwner(phase)
  	default:
  		store, declared := storeAccountOf(layout, user)
- 		if !held || !declared {
