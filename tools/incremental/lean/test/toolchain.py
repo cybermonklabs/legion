@@ -4,8 +4,10 @@
     toolchain.py --work DIR --toolchain DIR --program LEANPLUG [--jobs N]
 
 DIR gets a copy of the toolchain, about 4 GB, whose files change here. A file that comes out with the bytes that it had changes
-nothing. With other bytes, or where a file is gone, the build stops before it does anything, and says which file it is. Where
-one is written during a build, whatever ends after that fails, and nothing of it is used later.
+nothing. With other bytes, or where a file is gone, it is another toolchain: all is built for it and kept from then on, and
+what the first one built is still there when the file is as before. Where a file is written during a build, the build goes on,
+and nothing that ended after the last look before that is used later, though the file has its old bytes again. Each time the
+build names the file.
 """
 
 import argparse
@@ -126,25 +128,31 @@ def main():
         _, _, _, second = build(tree)
         print(f"     {usual:.1f} s as usual, {first:.1f} s after a file {how}, {second:.1f} s the next time", flush=True)
 
-    # A file that no compile here reads, the record of a module that every other one imports, and one that is gone
+    def lines_of(said, file):
+        """What the program says of a file of the toolchain."""
+        return [line for line in said.splitlines() if line.startswith("leanplug: ") and str(file) in line]
+
+    # A file that no compile here reads, one that is gone, and the record of a module that every other one imports
     changes = {
         "include/lean/lean.h": lambda file, whole: file.write_bytes(whole + b"\n"),
-        "lib/lean/Init/Core.qcontrib": lambda file, whole: file.write_bytes(whole[: len(whole) // 2]),
         "lib/lean/Init/Core.ilean": lambda file, whole: file.unlink(),
+        "lib/lean/Init/Core.qcontrib": lambda file, whole: file.write_bytes(whole[: len(whole) // 2]),
     }
-    left = built(tree)
+    ran = dict.fromkeys(MODULES, "ran")
     for path, change in changes.items():
         file = toolchain / path
         whole = file.read_bytes()
         change(file, whole)
         ends, code, said, _ = build(tree)
-        check(f"with {path} changed the build stops and names it", code == 2 and ends == {} and str(file) in said, (ends, code, said[-600:]))
-        check("and leaves the outputs as they were", compare(built(tree), left) == [])
+        check(f"with {path} changed all is built again", (ends, code) == (ran, 0), (ends, code, said[-600:]))
+        check("and one line names the file and the modules", [f"{len(MODULES)} modules" in line for line in lines_of(said, file)] == [True], said[-600:])
+        check("the outputs are as before", (differ := compare(built(tree), right)) == [], differ)
+        ends, code, said, _ = build(tree)
+        check("and all is kept", (ends, code, lines_of(said, file)) == (kept, 0, []), said[-600:])
         file.write_bytes(whole)
         ends, code, said, _ = build(tree)
-        check(f"with {path} as it was, all is kept", (ends, code) == (kept, 0), said[-600:])
+        check(f"with {path} as it was, nothing is built again", code == 0 and set(ends.values()) <= {"kept", "restored"}, said[-600:])
 
-    # Another Lean comes while a build runs, and goes again
     library = toolchain / "lib/lean/libleanshared.so"
     aside, whole = work / "libleanshared.so", library.read_bytes()
 
@@ -153,32 +161,61 @@ def main():
         library.write_bytes(whole.replace(SAYS, SAYS_ELSE))
         shutil.copymode(aside, library)
 
+    def bodies(tree):
+        """The outputs without those that hold a record: Lake makes none with a toolchain that is not as its manifest says."""
+        return {path: content for path, content in built(tree).items() if pathlib.Path(path).suffix in (".c", ".ilean")}
+
+    def is_of_other(tree):
+        return SAYS_ELSE[:16] in (tree / ".lake/build/lib/lean/Garden/B.olean").read_bytes()
+
+    # Another Lean, which makes something else, before a build
     swap()
     other = plot(work / "lake-other")
     lake(other)
-    says = SAYS_ELSE[:16] in (other / ".lake/build/lib/lean/Garden/B.olean").read_bytes()
-    check("the other Lean makes something else", says)
+    check("the other Lean makes something else", is_of_other(other))
+    ends, code, said, _ = build(tree)
+    check("with another Lean all is built again", (ends, code) == (ran, 0), (ends, code, said[-600:]))
+    check("and one line names its file", len(lines_of(said, library)) == 1, said[-600:])
+    check("as Lake builds it with that one", is_of_other(tree) and bodies(tree) and (differ := compare(bodies(tree), bodies(other))) == [], differ)
     aside.replace(library)
+    ends, code, said, _ = build(tree)
+    check("with the first one again nothing is built", code == 0 and set(ends.values()) <= {"kept", "restored"}, said[-600:])
+    check("and the outputs are the first ones", (differ := compare(built(tree), right)) == [], differ)
 
-    during = plot(work / "during")
+    # Another one that comes while a build runs, and stays or goes again
+    for stays in (True, False):
+        during = plot(work / f"during-{stays}")
+        store = f"store-during-{stays}"
 
-    def change():
-        # a compile has a directory here from its start, and files in it only at its end
-        while not list((during / ".lake/build/leanplug").glob("Garden.A.*")):
-            time.sleep(0.05)
-        time.sleep(4)
-        swap()
+        def change(during=during, stays=stays):
+            # a compile has a directory here from its start, and files in it only at its end
+            while not list((during / ".lake/build/leanplug").glob("Garden.A.*")):
+                time.sleep(0.05)
+            time.sleep(4)
+            swap()
+            while not stays and not (during / ".lake/build/lib/lean/Garden/B.olean").exists():
+                time.sleep(0.01)
+            if not stays:
+                aside.replace(library)
 
-    thread = threading.Thread(target=change, daemon=True)
-    thread.start()
-    ends, code, said, _ = build(during, "store-during")
-    thread.join(60)
-    failed = [module for module, end in ends.items() if end == "failed"]
-    check("where a file is written during a build, what ends after that fails and names it", code == 1 and failed == ["Garden.A"] and "ran" not in ends.values() and str(library) in said, (ends, said[-600:]))
-    aside.replace(library)
-    ends, code, said, _ = build(during, "store-during")
-    check("with the right file again all of it is built", code == 0 and ends == dict.fromkeys(MODULES, "ran"), (ends, said[-600:]))
-    check("as Lake builds it", (differ := compare(built(during), right)) == [], differ)
+        thread = threading.Thread(target=change, daemon=True)
+        thread.start()
+        ends, code, said, _ = build(during, store)
+        thread.join(60)
+        how = "and stays so" if stays else "and is as before at its end"
+        check(f"where a file is written during a build {how}, the build goes on", (ends, code) == (ran, 0), (ends, code, said[-600:]))
+        check("the other Lean made a module", is_of_other(during))
+        check("one line at the end names the file", len(lines_of(said, library)) == 1 and said.rstrip().endswith(lines_of(said, library)[-1]), said[-600:])
+        ends, code, said, _ = build(during, store)
+        check("the next build makes all of it again", (ends, code) == (ran, 0), (ends, code, said[-600:]))
+        check("with the Lean that is there", is_of_other(during) == stays)
+        if stays:
+            aside.replace(library)
+            ends, code, said, _ = build(during, store)
+            check("with the first one again all of it is built", (ends, code) == (ran, 0), (ends, code, said[-600:]))
+        check("as Lake builds it", (differ := compare(built(during), right)) == [], differ)
+        ends, code, said, _ = build(during, store)
+        check("and all is kept", (ends, code) == (kept, 0), said[-600:])
     print(f"{len(failures)} failed")
     return 1 if failures else 0
 

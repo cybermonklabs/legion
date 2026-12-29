@@ -12,6 +12,9 @@ use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::Below;
 use incremental::{Error, Result};
 use serde_json::Value;
+use std::borrow::Cow;
+use std::cell::LazyCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write as _};
@@ -20,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 /// What one compile gives.
@@ -124,9 +127,9 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
     if std::fs::read(&module.source).map(|now| now != source).unwrap_or(true) {
         missing.push("its source changed while it compiled".to_owned());
     }
-    let mut handed: HashSet<String> = setup.paths().collect();
-    handed.extend(setup.libs.iter().map(|load| load.file.display().to_string()));
-    let (asked, unread) = reads_of(project, &reads, &handed, &stage.dir, &setup_file);
+    let handed = LazyCell::new(|| setup.paths().collect::<HashSet<String>>());
+    let is_handed = |path: &str| handed.contains(path);
+    let (asked, unread) = reads_of(project, &reads, is_handed, &stage.dir, &setup_file);
     missing.extend(unread);
     let keys = std::fs::read(staged(&files.qkeys)).ok();
     match &keys {
@@ -162,9 +165,6 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, more: &[&str]) -> 
         }
     }
     incremental::clock::settle(&placed);
-    if let Some(why) = project.toolchain_files.written() {
-        return Ok(Compiled::failed(why, start));
-    }
     Ok(Compiled { failed: None, outputs, asked, keys, missing, took_ms: millis(start) })
 }
 
@@ -524,6 +524,9 @@ enum Kind {
 }
 
 impl Rows {
+    /// How many there are.
+    const COUNT: usize = Self::IrOnly as usize + 1;
+
     /// The slot of a module, at the private level or not (`Lake.SlotFiles.slot`).
     fn slot(is_module: bool, all: bool) -> Self {
         match (is_module, all) {
@@ -600,47 +603,44 @@ impl Walk<'_> {
     }
 
     /// The slots of every module of the project that the module `root` at `level` loads (`Lake.walkSlots`, for `.build`).
-    fn slots(&self, root: usize, level: Level) -> HashMap<usize, Rows> {
+    fn slots(&self, root: usize, level: Level) -> Vec<(usize, Rows)> {
         let non_module = level == Level::Legacy;
         let direct: Vec<&Edge> =
             self.imports(root).iter().filter(|edge| self.is_project(edge) && edge.node != root).collect();
-        let mut slots: HashMap<usize, Rows> = HashMap::new();
+        let count = self.graph.nodes.len();
+        let mut slots: Vec<Option<Rows>> = vec![None; count];
         let mut queue = Vec::new();
         for edge in &direct {
             // `addDirectSlotM`: a plain import leaves a slot that is there
             if non_module || edge.all {
-                slots.insert(edge.node, self.slot(edge.node, true));
+                slots[edge.node] = Some(self.slot(edge.node, true));
             } else {
-                slots.entry(edge.node).or_insert_with(|| self.slot(edge.node, false));
+                slots[edge.node].get_or_insert_with(|| self.slot(edge.node, false));
             }
             let meta = level == Level::ModuleAtServer || edge.meta;
             self.enqueue(non_module, non_module || edge.all, meta, edge.node, &mut queue);
         }
-        let (mut all_visited, mut meta_visited) = (HashSet::new(), HashSet::new());
+        let (mut all_visited, mut meta_visited) = (vec![false; count], vec![false; count]);
         while let Some(Queued { node, all, meta }) = queue.pop() {
-            let existing = slots.get(&node).copied();
+            let existing = slots[node];
             let again = existing.is_none_or(|slot| {
-                slot.kind() != Kind::Legacy
-                    && (all && !all_visited.contains(&node) || meta && !meta_visited.contains(&node))
+                slot.kind() != Kind::Legacy && (all && !all_visited[node] || meta && !meta_visited[node])
             });
             if !again {
                 continue;
             }
-            if all {
-                all_visited.insert(node);
-            }
-            if meta {
-                meta_visited.insert(node);
-            }
-            let want_all = all_visited.contains(&node) || existing.is_some_and(|slot| slot.kind() == Kind::All);
-            slots.insert(node, self.slot(node, want_all));
+            all_visited[node] |= all;
+            meta_visited[node] |= meta;
+            let want_all = all_visited[node] || existing.is_some_and(|slot| slot.kind() == Kind::All);
+            slots[node] = Some(self.slot(node, want_all));
             self.enqueue(non_module, all, meta, node, &mut queue);
         }
+        let slots = slots.into_iter().enumerate().filter_map(|(node, slot)| Some((node, slot?)));
         if non_module {
-            return slots;
+            return slots.collect();
         }
-        let meta_reached: HashSet<usize> =
-            meta_visited.into_iter().chain(direct.iter().filter(|edge| edge.meta).map(|edge| edge.node)).collect();
+        let mut meta_reached = meta_visited;
+        direct.iter().filter(|edge| edge.meta).for_each(|edge| meta_reached[edge.node] = true);
         let data_reached = if level == Level::ModuleAtServer {
             self.data(direct.iter().map(|edge| (edge.node, edge.all)).collect())
         } else {
@@ -651,13 +651,13 @@ impl Walk<'_> {
             let handed = match (slot.kind(), level) {
                 (Kind::Module, Level::ModuleAtServer) if data_reached.contains(&node) => Rows::Public,
                 (Kind::Module, Level::ModuleAtServer) => Rows::IrOnly,
-                (Kind::Module, _) if meta_reached.contains(&node) => Rows::OleanIr,
+                (Kind::Module, _) if meta_reached[node] => Rows::OleanIr,
                 (Kind::Module, _) => Rows::Olean,
                 _ => slot,
             };
             (node, handed)
         };
-        slots.into_iter().map(hand).collect()
+        slots.map(hand).collect()
     }
 
     /// The modules whose data the loader reads at the `.server` level (`Lake.dataWalk`).
@@ -705,17 +705,18 @@ impl Setup {
             (true, false) => Level::Module,
             (true, true) => Level::ModuleAtServer,
         };
-        let slots = Walk { graph }.slots(node, level);
-        let mut named: Vec<(&Node, Rows)> = slots.into_iter().map(|(at, rows)| (&graph.nodes[at], rows)).collect();
-        if let Some((other, _)) = named.iter().find(|(other, _)| other.problem.is_some()) {
-            let why = other.problem.as_deref().unwrap_or_default();
-            return Err(format!("it imports {}, which can not be compiled: {why}", other.name));
+        let mut slots = Walk { graph }.slots(node, level);
+        for other in slots.iter().map(|(at, _)| &graph.nodes[*at]) {
+            if let Some(why) = &other.problem {
+                return Err(format!("it imports {}, which can not be compiled: {why}", other.name));
+            }
         }
+        let shared = graph.entries.get_or_init(|| Entries::new(&graph.nodes));
         // An object's keys in the order of Lean's `RBNode` of texts, from the last
-        named.sort_unstable_by(|(one, _), (two, _)| two.name.cmp(&one.name));
+        slots.sort_unstable_by_key(|(at, _)| Reverse(shared.rank[*at]));
         // `toolchainBoundaryListed`: the graph has an import only of a module of the project or of the toolchain's
         // manifest, and a module with any other has its problem, so each setup made here names all its compile loads.
-        let entries = named.iter().map(|(other, rows)| Entry::of(project, other, *rows)).collect();
+        let entries = slots.iter().map(|(at, rows)| shared.entry(project, graph, *at, *rows)).collect();
         Ok(Self {
             name: module.name.clone(),
             package: lib.package_id.clone(),
@@ -728,7 +729,8 @@ impl Setup {
 
     /// Every file that it hands the compile, as `Lake.handedName` names them.
     fn paths(&self) -> impl Iterator<Item = String> + '_ {
-        self.entries.iter().flat_map(|entry| entry.paths())
+        let libs = self.libs.iter().map(|load| load.file.display().to_string());
+        self.entries.iter().flat_map(|entry| entry.paths().cloned()).chain(libs)
     }
 
     /// The device, inode and state of each file that it hands the compile, as Lake writes them for `lean --reads-stamps`.
@@ -742,11 +744,7 @@ impl Setup {
                 let _ = writeln!(text, "lib\t{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
             }
         }
-        for path in self.paths().filter(|path| !path.contains(['\t', '\n'])) {
-            if let Ok(meta) = std::fs::metadata(&path) {
-                let _ = writeln!(text, "{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
-            }
-        }
+        self.entries.iter().for_each(|entry| text.push_str(&entry.stamps()));
         text
     }
 
@@ -841,22 +839,36 @@ struct Entry {
     inner: String,
     /// Its text as the last of `importArts`.
     last: String,
+    /// See [`Entry::stamps`].
+    stamps: OnceLock<String>,
 }
 
-/// The entries that were written, by the module's name, the path of its files and its parts.
-type Entries = HashMap<(String, String, Rows), Arc<Entry>>;
+/// What the setups of a graph share.
+pub(crate) struct Entries {
+    /// The entry of each module with each of its parts, once a compile was handed it.
+    of: Vec<[OnceLock<Arc<Entry>>; Rows::COUNT]>,
+    /// The place of each module's name among all.
+    rank: Vec<usize>,
+}
 
-static ENTRIES: LazyLock<Mutex<Entries>> = LazyLock::new(Mutex::default);
+impl Entries {
+    fn new(nodes: &[Node]) -> Self {
+        let mut by_name: Vec<usize> = (0..nodes.len()).collect();
+        by_name.sort_unstable_by(|one, two| nodes[*one].name.cmp(&nodes[*two].name));
+        let mut rank = vec![0; nodes.len()];
+        by_name.into_iter().enumerate().for_each(|(place, node)| rank[node] = place);
+        Self { of: nodes.iter().map(|_| std::array::from_fn(|_| OnceLock::new())).collect(), rank }
+    }
+
+    fn entry(&self, project: &Project, graph: &Graph, node: usize, rows: Rows) -> Arc<Entry> {
+        self.of[node][rows as usize].get_or_init(|| Arc::new(Entry::of(project, &graph.nodes[node], rows))).clone()
+    }
+}
 
 impl Entry {
-    fn of(project: &Project, node: &Node, rows: Rows) -> Arc<Self> {
+    fn of(project: &Project, node: &Node, rows: Rows) -> Self {
         let module = &project.modules[node.module.expect("a module of the project")];
         let base = project.lib(module).lib_dir.join(&module.path).display().to_string();
-        let key = (node.name.clone(), base, rows);
-        if let Some(entry) = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
-            return entry.clone();
-        }
-        let base = &key.1;
         let rows: Vec<Vec<String>> =
             rows.parts().iter().map(|row| row.iter().map(|part| format!("{base}.{part}")).collect()).collect();
         let arts = Json::Arr(rows.iter().map(|row| Json::Arr(row.iter().cloned().map(Json::Str).collect())).collect());
@@ -866,20 +878,38 @@ impl Entry {
             ("origin".to_owned(), Json::Str("workspace".to_owned())),
         ]));
         let doc = key_value(&node.name, &json);
-        let entry = Arc::new(Self {
+        Self {
             name: node.name.clone(),
             rows,
             flat: flat(&doc),
             inner: pretty_in(&doc, 2, ","),
             last: pretty_in(&doc, 2, "},"),
             json,
-        });
-        ENTRIES.lock().unwrap_or_else(PoisonError::into_inner).insert(key, entry.clone());
-        entry
+            stamps: OnceLock::new(),
+        }
     }
 
-    fn paths(&self) -> impl Iterator<Item = String> + '_ {
-        self.rows.iter().flatten().cloned()
+    fn paths(&self) -> impl Iterator<Item = &String> {
+        self.rows.iter().flatten()
+    }
+
+    /// The lines of its files in the stamps of a compile. A module's files are made before anything imports it, so they are
+    /// looked at once, as in Lake, which has the stamps from when it hashed the files. Where a file is another one by then,
+    /// `lean` only writes down that it loaded it.
+    fn stamps(&self) -> Cow<'_, str> {
+        if let Some(text) = self.stamps.get() {
+            return Cow::Borrowed(text);
+        }
+        let (mut text, mut has_all) = (String::new(), true);
+        for path in self.paths().filter(|path| !path.contains(['\t', '\n'])) {
+            match std::fs::metadata(path) {
+                Ok(meta) => {
+                    let _ = writeln!(text, "{path}\t{}\t{}\t{}", meta.dev(), meta.ino(), state_of(&meta));
+                }
+                Err(_) => has_all = false,
+            }
+        }
+        if has_all { Cow::Borrowed(self.stamps.get_or_init(|| text)) } else { Cow::Owned(text) }
     }
 }
 
@@ -1250,7 +1280,7 @@ fn of_kernel(path: &str) -> bool {
 fn reads_of(
     project: &Project,
     file: &Path,
-    handed: &HashSet<String>,
+    is_handed: impl Fn(&str) -> bool,
     stage: &Path,
     setup_file: &Path,
 ) -> (Vec<Asked>, Vec<String>) {
@@ -1294,7 +1324,7 @@ fn reads_of(
         if scratch.has(path, op, state, dev, ino) {
             continue;
         }
-        if handed.contains(path) && (phases == "h" || path.ends_with(".so")) {
+        if (phases == "h" || path.ends_with(".so")) && is_handed(path) {
             continue;
         }
         if state == "varied" || read == "varied" {
@@ -1387,6 +1417,7 @@ mod tests {
                     inner: pretty_in(&doc, 2, ","),
                     last: pretty_in(&doc, 2, "},"),
                     json,
+                    stamps: OnceLock::new(),
                 })
             })
             .collect();

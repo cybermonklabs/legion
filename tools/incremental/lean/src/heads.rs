@@ -344,6 +344,11 @@ impl Heads {
 
     /// What each of these modules has below it. All of that is settled.
     pub fn below(&mut self, project: &Project, graph: &Graph, nodes: &[usize]) -> Result<Vec<Below>> {
+        // Of the modules of a toolchain with a changed one nobody knows what they give.
+        if project.toolchain_files.has_changed_module() {
+            let below = |node: &usize| Below { has_lean: self.has_lean[*node], is_doubtful: true, clash: None };
+            return Ok(nodes.iter().map(below).collect());
+        }
         self.settle(project, graph, nodes)?;
         let is_simple = self.suspects().is_empty() && self.doubtful[1].is_empty();
         let mut all = Vec::with_capacity(nodes.len());

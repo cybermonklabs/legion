@@ -90,6 +90,7 @@ pub struct Module {
     pub source_name: String,
     /// Why nobody can say in which library a build takes it.
     pub clash: Option<String>,
+    /// Whether several packages have a module of this name.
     pub several: bool,
     /// The name of its own shared library (`Module.dynlibName`).
     #[serde(default)]
@@ -144,7 +145,7 @@ struct Loaded {
     runtime_digest: Option<String>,
     runtime_stamps: Option<PathBuf>,
     toolchain_digest: String,
-    toolchain_files: String,
+    toolchain_files: Option<String>,
     toolchain_graph: PathBuf,
     toolchain_graph_sha256: String,
     places: Vec<(String, String)>,
@@ -173,7 +174,7 @@ pub struct Project {
     pub core_contrib_digest: String,
     pub runtime_digest: Option<String>,
     pub runtime_stamps: Option<PathBuf>,
-    /// The digest of all that the toolchain has.
+    /// The digest of all that the toolchain has ([`Files::name`]).
     pub toolchain_digest: String,
     /// Its files.
     pub toolchain_files: Files,
@@ -286,15 +287,17 @@ impl Project {
         std::fs::create_dir_all(cache).on(cache.display())?;
         let cache = cache.canonicalize().on(cache.display())?;
         let mut command = Command::new(program);
-        command.arg(cache).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped());
+        command.arg(&cache).current_dir(root).stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = command.spawn().on(program.display())?;
         let (to, from) = (child.stdin.take(), child.stdout.take().expect("it is a pipe"));
         let mut side = Side { child, to, from: BufReader::with_capacity(1 << 20, from) };
         let of: Loaded = side.ask(&json!({"load": null}))?;
         let names = of.modules.iter().enumerate().map(|(at, module)| (module.name.clone(), at)).collect();
+        let toolchain_files = Files::find(&of.sysroot, of.toolchain_files.as_deref(), &cache)?;
         Ok(Self {
             toolchain: toolchain(&of.toolchain_graph, &of.toolchain_graph_sha256)?,
-            toolchain_files: Files::read(&of.sysroot, &of.toolchain_files)?,
+            toolchain_digest: toolchain_files.name(of.toolchain_digest),
+            toolchain_files,
             root: of.root,
             lean: of.lean,
             sysroot: of.sysroot,
@@ -305,7 +308,6 @@ impl Project {
             core_contrib_digest: of.core_contrib_digest,
             runtime_digest: of.runtime_digest,
             runtime_stamps: of.runtime_stamps,
-            toolchain_digest: of.toolchain_digest,
             places: of.places,
             targets: of.targets,
             others: of.others,

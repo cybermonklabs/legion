@@ -107,6 +107,8 @@ pub struct Closures<'a> {
     pub places: BTreeMap<String, String>,
     /// What it does at the start of each request for answers, as a plug-in that looks at the project once for each.
     pub begin: Option<Box<dyn FnMut() + 'a>>,
+    /// Why no later run may use what ended, if there is a reason ([`Plugin::vouch`]).
+    pub refuses: Option<&'static str>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     events: VecDeque<Event>,
@@ -134,6 +136,7 @@ impl<'a> Closures<'a> {
             ended: Cell::new(0),
             places: BTreeMap::new(),
             begin: None,
+            refuses: None,
             clock: None,
             events: VecDeque::new(),
         }
@@ -193,6 +196,10 @@ impl Plugin for Closures<'_> {
             begin();
         }
         Ok(asks.into_iter().map(|one| self.answer_now(Some(&one.asker), one.questions, Vec::new())).collect())
+    }
+
+    fn vouch(&mut self, _: &[&str]) -> Option<String> {
+        self.refuses.map(str::to_owned)
     }
 
     fn differs(&mut self, two: Vec<Two>) -> Result<Vec<Option<Vec<Group>>>> {

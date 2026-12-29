@@ -3,6 +3,7 @@
 
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
+use incremental::message::{Question, Why};
 use incremental::profile;
 use incremental::say::line;
 use incremental::store::{Maker, Store};
@@ -91,13 +92,13 @@ fn run(options: Options) -> Result<bool> {
     for other in &project.others {
         eprintln!("leanplug: `lake build` makes {other} too, and this program does not");
     }
-    let gone = store.units().filter(|unit| !project.has(unit)).cloned().collect();
     let graph = Graph::find(&project, &options.cache)?;
     let compiler: Box<dyn Compiler> = match options.taken {
         Some(from) => Box::new(Taken { from }),
         None => Box::new(Lean),
     };
     let mut plugin = Lake::new(project, graph, compiler, options.jobs)?;
+    let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
     drop(start);
     let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
     if options.is_from_runs {
@@ -113,6 +114,13 @@ fn run(options: Options) -> Result<bool> {
     drop(engine);
     for (unit, end) in &ends {
         println!("{}", line(unit, end, ""));
+    }
+    let is_for_toolchain = |end: &&End| match end {
+        End::Ran(Why::Changed { question: Question::Own(kind, _), .. }, _) => kind == "toolchain",
+        _ => false,
+    };
+    for line in plugin.of_toolchain(ends.values().filter(is_for_toolchain).count()) {
+        eprintln!("leanplug: {line}");
     }
     for (why, count) in plugin.counts() {
         eprintln!("leanplug: {count} modules compile again whenever something below them changes: {why}");

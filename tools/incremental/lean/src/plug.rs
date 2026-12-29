@@ -16,7 +16,7 @@ use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
-use crate::native::{self, Load, Step};
+use crate::native::{self, Input, Load, Step};
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
 use incremental::message::{
@@ -97,6 +97,8 @@ pub struct Lake {
     ended: u64,
     /// How many compiles gave a record that says less than keys do, by the reason.
     counts: BTreeMap<&'static str, usize>,
+    /// How many modules ended after a file of the toolchain was written.
+    unrecorded: usize,
 }
 
 fn locked<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -206,21 +208,50 @@ impl Shared {
     }
 
     /// All that the compile of a module gets beside its imports, as one digest.
-    fn inputs(&self, node: usize) -> Option<String> {
-        let node = &self.graph.nodes[node];
+    fn inputs(&self, node_at: usize) -> Option<String> {
+        let node = &self.graph.nodes[node_at];
         let module = &self.project.modules[node.module?];
         let lib = self.project.lib(module);
         let flags = if node.is_module { &lib.identity_flags_module } else { &lib.identity_flags };
         // The source is here too: the imports were read from this one. The path along which Lean searches for modules is not: a
         // compile gets the file of each import, and the record of one that searched all the same is not complete.
-        let of =
-            json!([node.name, node.is_module, node.sha256, module.source_name, lib.package_id, lib.identity, flags]);
+        let mut of = vec![json!([
+            node.name,
+            node.is_module,
+            node.sha256,
+            module.source_name,
+            lib.package_id,
+            lib.identity,
+            flags
+        ])];
+        // The code that it loads, in order, or why nobody knows. Its record has only the bytes of what it did load.
+        if self.compiler.loads() {
+            let loads = native::plan(&self.project, &self.graph, node_at);
+            let names =
+                |loads: Arc<[Load]>| loads.iter().map(|load| json!([load.step, load.plugin])).collect::<Vec<_>>();
+            match loads.map(names) {
+                Ok(loads) if loads.is_empty() => {}
+                Ok(loads) => of.push(json!({ "loads": loads })),
+                Err(why) => of.push(json!({ "loads": why })),
+            }
+        }
+        // Then what its imports give to its C code counts, and no key says that.
+        if self.is_precompiled(node_at) {
+            of.push(json!("precompiled"));
+        }
+        let of = if of.len() == 1 { of.remove(0) } else { json!(of) };
         Some(sha256(of.to_string().as_bytes()))
+    }
+
+    /// Whether the toolchain is the one that its manifest lists. Which one that is stands in the inputs of each module.
+    fn toolchain(&self) -> Answer {
+        let changes = self.project.toolchain_files.changes();
+        Answer::Found(changes.map_or("as its manifest says".to_owned(), |changes| sha256(changes.as_bytes())))
     }
 
     fn asks(&self, node: usize) -> Asks {
         let node = &self.graph.nodes[node];
-        let mut asks = vec![own("inputs", &node.name), own("below", &node.name)];
+        let mut asks = vec![own("toolchain", ""), own("inputs", &node.name), own("below", &node.name)];
         if let Some(module) = node.module {
             let source = self.project.name(&self.project.modules[module].source);
             asks.push(Question::File(source.to_string_lossy().into_owned()));
@@ -251,12 +282,14 @@ impl Shared {
             return (ran, None);
         }
         let made = self.below(&[node]).and_then(|below| {
+            let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
+            let loads = loads.map(|load| Input::of(&load.step, "so", &load.file)).collect::<Result<Vec<_>>>()?;
             let compiled = self.compiler.compile(&self.project, &self.graph, node)?;
-            Ok((below, compiled))
+            Ok((below, compiled, loads))
         });
         ran.took_ms = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (below, compiled) = match made {
-            Ok((below, compiled)) => (below, compiled),
+        let (below, compiled, loads) = match made {
+            Ok(made) => made,
             Err(error) => {
                 ran.word = Some(error.to_string());
                 return (ran, None);
@@ -285,8 +318,8 @@ impl Shared {
         ran.ended = Ended::Done;
         ran.outputs = compiled.outputs;
         ran.asked = compiled.asked;
-        let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
-        ran.asked.extend(loads.map(|load| Asked::Alone(Question::Output(load.step.clone(), "so".to_owned()))));
+        ran.asked.extend(loads.into_iter().map(Input::asked));
+        ran.asked.push(Asked::Got(own("toolchain", ""), self.toolchain()));
         ran.asked.push(Asked::Got(own("inputs", name), self.inputs(node).map_or(Answer::Unknown, Answer::Found)));
         ran.asked.push(Asked::Got(own("below", name), Self::below_text(&below[0])));
         ran.complete = if missing.is_empty() { Complete::Yes } else { Complete::No(missing.join("; ")) };
@@ -299,8 +332,9 @@ impl Shared {
         let keys = keys.ok_or_else(|| Error::new("the compile left no key record"))?;
         let keys = keys::read(keys)?;
         let mut all = None;
+        let is_known = !self.project.toolchain_files.has_changed_module();
         for (flag, detail) in &keys.flags {
-            if *flag == wrong::SEALED && !self.reads_past(node)? {
+            if *flag == wrong::SEALED && is_known && !self.reads_past(node)? {
                 continue;
             }
             // With these it read of its imports what no key says. All that it can have read is in the records below it.
@@ -324,7 +358,9 @@ impl Shared {
         if !keys.is_search_free {
             missing.push("it could load an import by a search in directories".to_owned());
         }
-        if below.is_doubtful || locked(&self.heads).opens_a_sealed_one(&self.graph, node) {
+        if !is_known {
+            all = Some("a module of the toolchain is not the one that the manifest lists");
+        } else if below.is_doubtful || locked(&self.heads).opens_a_sealed_one(&self.graph, node) {
             all = Some("a record below it does not say all");
         }
         if self.graph.nodes[node].is_module {
@@ -448,6 +484,7 @@ impl Lake {
             events: VecDeque::new(),
             ended: 0,
             counts: BTreeMap::new(),
+            unrecorded: 0,
         })
     }
 
@@ -460,6 +497,36 @@ impl Lake {
     pub fn doubtful(&self) -> Vec<String> {
         let heads = locked(&self.shared.heads);
         heads.doubtful().map(|node| self.shared.graph.nodes[node].name.clone()).collect()
+    }
+
+    /// What there is to say of the toolchain's files at the end of a build in which so many modules compiled because it is
+    /// another toolchain.
+    pub fn of_toolchain(&self, compiled: usize) -> Vec<String> {
+        let files = &self.shared.project.toolchain_files;
+        let mut lines = Vec::new();
+        let mut changed = files.changed();
+        if let Some(first) = changed.next().filter(|_| compiled > 0) {
+            let more = if changed.len() > 0 { format!(" and {} more", changed.len()) } else { String::new() };
+            lines.push(format!(
+                "{}{more}: not as the toolchain's manifest says, so this is another toolchain, and {compiled} modules \
+                 compiled for it",
+                first.display()
+            ));
+        }
+        if let Some(file) = files.written() {
+            lines.push(format!(
+                "{} of the toolchain was written while this build ran: the next one compiles the {} modules again that ended \
+                 after the last look before that",
+                file.display(),
+                self.unrecorded
+            ));
+        }
+        lines
+    }
+
+    /// Whether the project has this unit: a module, or a step that makes native code for one.
+    pub fn has(&self, unit: &str) -> bool {
+        self.shared.step_of.contains_key(unit) || self.shared.project.has(unit)
     }
 
     /// The modules that the project's own targets name.
@@ -495,6 +562,7 @@ impl Lake {
             Question::Own(kind, name) if kind == "native" => {
                 Given::Answer(shared.step_of.get(name).map_or(Answer::Unknown, |step| shared.native(*step)))
             }
+            Question::Own(kind, _) if kind == "toolchain" => Given::Answer(shared.toolchain()),
             Question::Own(kind, name) if kind == "inputs" => {
                 answer(shared.node(name).and_then(|node| shared.inputs(node)))
             }
@@ -545,6 +613,12 @@ impl Plugin for Lake {
 
     fn ended(&self) -> u64 {
         self.ended
+    }
+
+    fn vouch(&mut self, ended: &[&str]) -> Option<String> {
+        let file = self.shared.project.toolchain_files.written()?.display();
+        self.unrecorded += ended.iter().filter(|unit| self.shared.node(unit).is_some()).count();
+        Some(format!("{file} of the toolchain was written while that build ran, so another Lean may have made it"))
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {

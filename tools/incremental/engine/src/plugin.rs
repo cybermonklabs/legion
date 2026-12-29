@@ -61,6 +61,12 @@ pub trait Plugin {
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
     /// Ends all that runs. The plug-in is then as new.
     fn restart(&mut self) -> Result<()>;
+    /// Why the results of these units may not be used by a later run, where there is a reason, as where somebody wrote to the
+    /// compiler while they ran. The engine asks before it writes the records of units that ended. The run goes on after a
+    /// reason. A later one runs these units again.
+    fn vouch(&mut self, _ended: &[&str]) -> Option<String> {
+        None
+    }
     /// Where it takes the times of the file systems of the outputs when a `ran` line comes ([`Ran::said_at`]). One that
     /// takes none leaves that to the engine, which takes them when it hears of the end.
     fn clock(&mut self, _clock: &Clock) {}

@@ -41,6 +41,10 @@ const PENDING: usize = 256;
 const WAITS: Duration = Duration::from_secs(1);
 const WAITS_TO_ASK: Duration = Duration::from_secs(60);
 
+/// Records wait so many times as long as the plug-in took to vouch for the last ones ([`Plugin::vouch`]), so that asking takes
+/// a hundredth of the time at most.
+const WAITS_TO_VOUCH: u32 = 100;
+
 /// The engine, for one directory in which work is done.
 pub struct Engine<'a> {
     world: World,
@@ -71,6 +75,8 @@ pub struct Engine<'a> {
     pending_since: Instant,
     /// When the first of the units that wait to be written was decided.
     pending_at: Option<Moment>,
+    /// How long the plug-in took to vouch for what was written last.
+    vouched_in: Duration,
     /// What each note comes to by the looks with the number `states_of`, where that is known.
     states: Vec<State>,
     states_of: Option<u64>,
@@ -302,6 +308,7 @@ impl<'a> Engine<'a> {
             pending: Vec::new(),
             pending_since: Instant::now(),
             pending_at: None,
+            vouched_in: Duration::ZERO,
             states: Vec::new(),
             states_of: None,
             reads: Reads::default(),
@@ -1732,7 +1739,7 @@ impl<'a> Engine<'a> {
         let by = if self.pending.len() >= PENDING {
             self.pending_since
         } else {
-            self.pending_since + if asks { WAITS_TO_ASK } else { WAITS }
+            self.pending_since + if asks { WAITS_TO_ASK } else { WAITS }.max(self.vouched_in * WAITS_TO_VOUCH)
         };
         (!self.pending.is_empty() && (!asks || self.can_ask())).then_some(by)
     }
@@ -1998,6 +2005,19 @@ impl<'a> Engine<'a> {
     /// Writes the records that wait, as they are.
     fn write(&mut self) -> Result<()> {
         let mut records = std::mem::take(&mut self.pending);
+        let is_of_run = |record: &Record| record.of.is_none() && record.complete == Complete::Yes;
+        let ended: Vec<&str> = records.iter().filter(|one| is_of_run(one)).map(|one| one.unit.as_str()).collect();
+        if let Some(plugin) = self.plugin.as_deref_mut().filter(|_| !ended.is_empty()) {
+            let _span = profile::Span::new(profile::Class::Look);
+            let asked = Instant::now();
+            let refused = plugin.vouch(&ended);
+            self.vouched_in = asked.elapsed();
+            if let Some(why) = refused {
+                for record in records.iter_mut().filter(|one| is_of_run(one)) {
+                    (record.complete, record.sees) = (Complete::No(why.clone()), None);
+                }
+            }
+        }
         self.look_at_seen(&mut records)?;
         let ran = records.iter().filter(|record| record.of.is_none()).map(|record| record.unit.clone());
         let ran: Vec<String> = ran.collect();

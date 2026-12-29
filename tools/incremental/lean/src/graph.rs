@@ -56,6 +56,8 @@ pub struct Graph {
     names: HashMap<String, usize>,
     /// What the compile of each loads, once somebody asked.
     pub(crate) loads: OnceLock<crate::native::Loads>,
+    /// What the setups of all compiles share, once there was one.
+    pub(crate) entries: OnceLock<crate::compile::Entries>,
 }
 
 /// What the starts of sources say, by the SHA-256 of the source, kept in a file.
@@ -128,6 +130,10 @@ pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> 
 }
 
 impl Graph {
+    fn named(nodes: Vec<Node>, names: HashMap<String, usize>) -> Self {
+        Self { nodes, order: Vec::new(), names, loads: OnceLock::new(), entries: OnceLock::new() }
+    }
+
     /// Finds all modules that the targets of the project need. What the starts of the sources say is kept below `cache`.
     pub fn find(project: &Project, cache: &Path) -> Result<Self> {
         let look = |at: usize| {
@@ -136,7 +142,7 @@ impl Graph {
         };
         let looks = side_by_side(project.modules.len(), look);
         let mut headers = Headers::open(cache, project);
-        let mut graph = Self { nodes: Vec::new(), order: Vec::new(), names: HashMap::new(), loads: OnceLock::new() };
+        let mut graph = Self::named(Vec::new(), HashMap::new());
         let mut is_met = vec![false; project.modules.len()];
         let mut open: Vec<usize> = Vec::new();
         for target in &project.targets {
@@ -213,6 +219,13 @@ impl Graph {
                 continue;
             }
             let edges = graph.edges(&header.imports);
+            // Lake takes such an import only where each of the packages gives the same, and each compiles it with its own name.
+            let is_several = |edge: &&Edge| graph.nodes[edge.node].module.is_some_and(|at| project.modules[at].several);
+            let several = edges.as_ref().ok().and_then(|edges| edges.iter().find(is_several));
+            let several = several.map(|edge| {
+                let name = &graph.nodes[edge.node].name;
+                format!("could not disambiguate the module `{name}`; multiple packages provide distinct definitions")
+            });
             let is_strict = graph.nodes[at].module.is_none_or(|module| {
                 let lib = project.lib(&project.modules[module]);
                 let is_named =
@@ -227,6 +240,7 @@ impl Graph {
                 Ok(edges) => node.imports = edges,
                 Err(name) => node.problem = Some(format!("unknown module prefix or module: {name}")),
             }
+            node.problem = node.problem.take().or(several);
         }
         for (at, module) in (first..).zip(&project.toolchain) {
             // The toolchain was built without the project.
@@ -261,7 +275,7 @@ impl Graph {
     #[cfg(test)]
     pub(crate) fn of(nodes: Vec<Node>) -> Self {
         let names = nodes.iter().enumerate().map(|(at, node)| (node.name.clone(), at)).collect();
-        let mut graph = Self { nodes, order: Vec::new(), names, loads: OnceLock::new() };
+        let mut graph = Self::named(nodes, names);
         graph.order = graph.in_order().expect("no module imports itself");
         graph
     }

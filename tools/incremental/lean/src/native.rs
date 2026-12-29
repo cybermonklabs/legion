@@ -10,8 +10,10 @@ mod cc;
 
 use crate::graph::{Graph, Node};
 use crate::project::{self, Header, Module, Project, sha256};
-use incremental::message::{Asked, Output, Question};
+use crate::toolchain::{Stamp, stamp_of};
+use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::Below;
+use incremental::world::{Object, content};
 use incremental::{Error, Result};
 use serde::Deserialize;
 use serde_json::json;
@@ -481,43 +483,45 @@ pub(crate) fn more_targets(project: &Project, nodes: &[Node], found: &[Option<He
         .collect();
     let index: HashMap<usize, usize> = modules.iter().enumerate().map(|(at, (module, _))| (*module, at)).collect();
     let lib = |module: usize| project.modules[module].lib;
-    // For each module, the libraries of its transitive imports: all of them, and those that precompile
-    let mut memo: Vec<Option<(HashSet<usize>, HashSet<usize>)>> = vec![None; modules.len()];
-    fn reach(
-        at: usize,
-        modules: &[(usize, Vec<usize>)],
-        index: &HashMap<usize, usize>,
-        memo: &mut Vec<Option<(HashSet<usize>, HashSet<usize>)>>,
-        project: &Project,
-    ) -> (HashSet<usize>, HashSet<usize>) {
-        if let Some(known) = &memo[at] {
-            return known.clone();
-        }
-        let (mut all, mut precompiled) = (HashSet::new(), HashSet::new());
-        for import in &modules[at].1 {
-            let other = project.modules[*import].lib;
-            all.insert(other);
-            if project.libs[other].native.should_precompile {
-                precompiled.insert(other);
+    // For each module, the libraries of its transitive imports: all of them, and those that precompile. It is found after
+    // those that the module imports. Where modules import each other that does not hold, and the graph ends with that.
+    let mut reached: Vec<Option<(HashSet<usize>, HashSet<usize>)>> = vec![None; modules.len()];
+    let mut is_met = vec![false; modules.len()];
+    for start in 0..modules.len() {
+        let mut way = vec![start];
+        while let Some(&at) = way.last() {
+            let imports = &modules[at].1;
+            if !std::mem::replace(&mut is_met[at], true) {
+                way.extend(imports.iter().filter_map(|import| index.get(import)).filter(|other| !is_met[**other]));
+                continue;
             }
-            if let Some(next) = index.get(import) {
-                let (a, p) = reach(*next, modules, index, memo, project);
-                all.extend(a);
-                precompiled.extend(p);
+            way.pop();
+            if reached[at].is_some() {
+                continue;
             }
+            let (mut all, mut precompiled) = (HashSet::new(), HashSet::new());
+            for import in imports {
+                all.insert(lib(*import));
+                if project.libs[lib(*import)].native.should_precompile {
+                    precompiled.insert(lib(*import));
+                }
+                if let Some((more, native)) = index.get(import).and_then(|other| reached[*other].as_ref()) {
+                    all.extend(more);
+                    precompiled.extend(native);
+                }
+            }
+            reached[at] = Some((all, precompiled));
         }
-        memo[at] = Some((all.clone(), precompiled.clone()));
-        (all, precompiled)
     }
     let mut shared: HashSet<usize> = HashSet::new();
     loop {
         let before = shared.len();
-        for at in 0..modules.len() {
-            let own = lib(modules[at].0);
-            let (all, precompiled) = reach(at, &modules, &index, &mut memo, project);
+        for ((module, _), reached) in modules.iter().zip(&reached) {
+            let own = lib(*module);
+            let (all, precompiled) = reached.as_ref().expect("each module was met");
             let wanted =
                 if project.libs[own].native.precompile_imports || shared.contains(&own) { all } else { precompiled };
-            shared.extend(wanted.into_iter().filter(|other| *other != own));
+            shared.extend(wanted.iter().filter(|other| **other != own));
         }
         if shared.len() == before {
             break;
@@ -640,6 +644,10 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
     if let Some(why) = &project.libs[step.lib].native.unsupported {
         return Ok(Linked { failed: Some(why.clone()), took_ms: took(start), ..Linked::default() });
     }
+    let part = if step.made == Made::Object { "c" } else { "c.o.export" };
+    // The first of the needs are the units that made the inputs, in their order.
+    let inputs = step.needs.iter().zip(&step.inputs).map(|(need, file)| Input::of(need, part, file));
+    let inputs = inputs.collect::<Result<Vec<_>>>()?;
     let count = RUNS.fetch_add(1, Ordering::Relaxed);
     let unique = format!("{}.{count}", std::process::id());
     let ext = if step.made == Made::Object { "export" } else { "so" };
@@ -687,9 +695,6 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
     }
     std::fs::rename(&tmp, &step.output).map_err(|error| on(&step.output, error))?;
     incremental::clock::settle(std::slice::from_ref(&step.output));
-    if let Some(why) = project.toolchain_files.written() {
-        return Ok(Linked { failed: Some(why), took_ms: took(start), ..Linked::default() });
-    }
     let pkg = |name: &str| format!("{name} ");
     let (part, kind) = match step.made {
         Made::Object => ("c.o.export", pkg("ir")),
@@ -697,16 +702,35 @@ pub fn run(project: &Project, step: &Step) -> Result<Linked> {
         Made::LibraryLib => ("so", pkg("native")),
     };
     let outputs = BTreeMap::from([(part.to_owned(), output_of(project, &kind, &step.output)?)]);
-    let asked = step
-        .needs
-        .iter()
-        .filter_map(|need| match step.made {
-            Made::Object => Some(Question::Output(need.clone(), "c".to_owned())),
-            _ => need.ends_with(":c.o").then(|| Question::Output(need.clone(), "c.o.export".to_owned())),
-        })
-        .map(Asked::Alone)
-        .collect();
+    let asked = inputs.into_iter().map(Input::asked).collect();
     Ok(Linked { failed: None, outputs, asked, took_ms: took(start) })
+}
+
+/// A file that another unit made, as a run gets it. The engine can not always tell that itself: other steps write into the same
+/// directories while this one runs, and it then has to take the directory for another one.
+pub(crate) struct Input<'p> {
+    question: Question,
+    file: &'p Path,
+    stamp: Option<Stamp>,
+    content: String,
+}
+
+impl<'p> Input<'p> {
+    /// Looks at the output `part` of `unit` before the run does.
+    pub(crate) fn of(unit: &str, part: &str, file: &'p Path) -> Result<Self> {
+        let stamp = stamp_of(file);
+        let content = content(file, &mut |object: Object| object.digest()).map_err(|error| on(file, error))?;
+        Ok(Self { question: Question::Output(unit.to_owned(), part.to_owned()), file, stamp, content })
+    }
+
+    /// What the run asked, once it ended: with the answer that it got, where the file is still the same.
+    pub(crate) fn asked(self) -> Asked {
+        if self.stamp.is_some() && stamp_of(self.file) == self.stamp {
+            Asked::Got(self.question, Answer::Found(self.content))
+        } else {
+            Asked::Alone(self.question)
+        }
+    }
 }
 
 #[cfg(test)]

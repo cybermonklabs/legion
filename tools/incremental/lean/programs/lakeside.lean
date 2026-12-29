@@ -54,6 +54,8 @@ def defaults (ws : Workspace) : IO (Array Lake.Module × Array String) := do
       others := others.push t.toString
     else if let some m := root.findTargetModule? t then
       mods := mods.push m
+    else
+      throw <| IO.userError s!"package '{root.baseName}' has no target '{t}', which it names as a default target"
   return (mods, others)
 
 /-- Why the plug-in does not compile a module of this library as Lake does, as far as the configuration says
@@ -164,17 +166,22 @@ def importJson (i : Import) : Json :=
 its header, each as its flags (`a` for `all`, `p` for public, `m` for `meta`, or `-`), a colon and its name. From the
 head of each module's contribution record (`Contrib.decodeHead?`), which `Lake.Usage.Closure` reads too. A module is on a
 line exactly where the manifest lists its `.olean`, which is what a setup asks of a toolchain module
-(`toolchainBoundaryListed`): a toolchain whose manifest lists an `.olean` without its record, or the reverse, is refused. -/
-def toolchainLines (root : FilePath) (man : Toolchain.Manifest) : IO String := do
+(`toolchainBoundaryListed`): a toolchain whose manifest lists an `.olean` without its record, or the reverse, is refused.
+Somebody can have overwritten a record. Then its module stands there without imports, and the second value is false. -/
+def toolchainLines (root : FilePath) (man : Toolchain.Manifest) : IO (String × Bool) := do
   let mut out := ""
+  let mut isWhole := true
   let mut records : Std.HashSet String := {}
   for path in man.paths do
     unless path.startsWith "lib/lean/" && path.endsWith ".qcontrib" do continue
-    let head ← match Contrib.decodeHead? (← IO.FS.readBinFile (root / path)) with
-      | .ok h => pure h
-      | .error e => throw <| IO.userError s!"{root / path}: {e}"
-    let own := Lake.Usage.toolchainRel head.module "qcontrib"
-    unless own == path do throw <| IO.userError s!"{root / path} is the record of {head.module}, which belongs at {own}"
+    let read ← (IO.FS.readBinFile (root / path)).toBaseIO
+    let head? := read.toOption.bind fun bytes => (Contrib.decodeHead? bytes).toOption
+    let some head := head?.filter fun head => Lake.Usage.toolchainRel head.module "qcontrib" == path
+      | let rel := ((path.drop "lib/lean/".length).dropEnd ".qcontrib".length).toString
+        records := records.insert s!"lib/lean/{rel}.olean"
+        out := out ++ rel.replace "/" "." ++ "\t0\n"
+        isWhole := false
+        continue
     records := records.insert (Lake.Usage.toolchainRel head.module "olean")
     let flags (i : Import) : String :=
       let f := (if i.importAll then "a" else "") ++ (if i.isExported then "p" else "") ++ (if i.isMeta then "m" else "")
@@ -186,7 +193,7 @@ def toolchainLines (root : FilePath) (man : Toolchain.Manifest) : IO String := d
     throw <| IO.userError s!"the manifest of the toolchain at {root} lists {path} without its record"
   unless oleans.size == records.size do
     throw <| IO.userError s!"the manifest of the toolchain at {root} lists a record without its .olean"
-  return out
+  return (out, isWhole)
 
 /-- The file of the toolchain's modules below `cache`, for the toolchain whose compiler and core records have these
 digests, made if it is not there or does not hold what its first line says: never an empty one. Its first line names
@@ -201,9 +208,11 @@ def toolchainFile (cache root : FilePath) (man : Toolchain.Manifest) (facts : Fa
       if first == s!"lakeside toolchain {graphVersion} {(sha256Bytes body.toUTF8).hex}" && !body.isEmpty then
         return (file, (sha256Bytes body.toUTF8).hex)
     | [] => pure ()
-  let body ← toolchainLines root man
+  let (body, isWhole) ← toolchainLines root man
   if body.isEmpty then throw <| IO.userError s!"the toolchain at {root} lists no module records"
   let digest := (sha256Bytes body.toUTF8).hex
+  -- The name that it had above is that of the whole toolchain.
+  let file := if isWhole then file else dir / "toolchain-in-part.txt"
   IO.FS.createDirAll dir
   let tmp := dir / s!"{file.fileName.getD "toolchain"}.{← IO.Process.getPID}.tmp"
   IO.FS.writeFile tmp s!"lakeside toolchain {graphVersion} {digest}\n{body}"
@@ -237,27 +246,20 @@ def modulesOf (ws : Workspace) (named : Array Lake.Module) : IO (Array Lake.Modu
         out := out.push m
   return out
 
-/-- The manifest of the toolchain at `root`, and the stamp of each of its files (`Toolchain.verifiedLines`). It fails where a
-file is not the one that the manifest lists.
-
-As with Lake, a file is that one while it has the stamp that it had when all files were compared with the manifest. Lake stops
-to reuse results where another file with the same bytes took the place of one, until somebody runs `lean --verify-toolchain`.
-This compares all files again then, and keeps their new stamps below `dir`, so that it does so once. -/
-def admitted (root dir : FilePath) : IO (Toolchain.Manifest × String) := do
+/-- The manifest of the toolchain at `root`, and the stamp of each of its files (`Toolchain.verifiedLines`) where each has the
+one that it had when it was compared with the manifest: that is what Lake asks before it reuses a result. Where one has another
+stamp, whoever asks `lakeside` finds out what changed. -/
+def toolchainOf (root dir : FilePath) : IO (Toolchain.Manifest × Option String) := do
   let run (args : IO.Process.SpawnArgs) : IO IO.Process.Output := IO.Process.output {args with stdin := .null}
-  if let .ok pin ← Toolchain.admitPinned root dir run then return (pin.manifest, pin.text)
-  let real := (← (IO.FS.realPath root).toBaseIO).toOption.getD root
-  let stamps := dir / s!"{hash real.toString}.again"
-  if let .ok text ← (IO.FS.readFile stamps).toBaseIO then
-    if let .ok man ← Toolchain.admitText root stamps text then return (man, text)
-  let orStop {α : Type} : Except (FilePath × String) α → IO α
-    | .ok a => return a
-    | .error (file, why) => throw <| IO.userError s!"the toolchain is not the one that its manifest lists: {file}: {why}"
-  let lines ← orStop (← Toolchain.verifiedLines root run)
-  IO.FS.createDirAll dir
-  Toolchain.writeVerified lines stamps
-  let text := "\n".intercalate lines.toList ++ "\n"
-  return (← orStop (← Toolchain.admitText root stamps text), text)
+  let verified := root / Toolchain.verifiedFile
+  if ← verified.pathExists then
+    let text ← IO.FS.readFile verified
+    if let .ok man ← Toolchain.admitText root verified text then return (man, some text)
+  -- Nobody compared the files yet.
+  else if let .ok pin ← Toolchain.admitPinned root dir run then return (pin.manifest, some pin.text)
+  match ← Toolchain.readManifest root with
+  | .ok man => return (man, none)
+  | .error why => throw <| IO.userError s!"the toolchain at {root} has no manifest that can be read: {why}"
 
 /-- The reply to `load`. -/
 def load (cache : FilePath) : IO Json := do
@@ -278,7 +280,7 @@ def load (cache : FilePath) : IO Json := do
   let stamps := ws.root.buildDir / "leanplug" / "runtime.stamps"
   IO.FS.createDirAll (ws.root.buildDir / "leanplug")
   let runtime ← BaseIO.asTask (prio := .dedicated) (measureRuntime lean.lean env stamps)
-  let (man, files) ← admitted lean.sysroot (cache / "toolchain-verified")
+  let (man, files) ← toolchainOf lean.sysroot (cache / "toolchain-verified")
   let some compilerDigest := Sha256.ofHex? man.digest
     | throw <| IO.userError "the compiler's digest is no SHA-256"
   let runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?

@@ -1958,6 +1958,25 @@ fn an_output_that_is_named_by_its_absolute_path_is_put_into_another_checkout() {
 }
 
 #[test]
+fn what_ended_counts_only_where_the_plug_in_vouches_for_it() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(name, "made");
+        with_path(done(name, Vec::new()), "text", name)
+    };
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
+    let ran = End::Ran(Why::NoRecord, None);
+    assert_eq!(drive(&mut scratch.engine(&mut plugin), &["a".to_owned()], 1).unwrap()["a"], ran);
+    plugin.refuses = Some("somebody wrote to the compiler");
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!((&ends["a"], &ends["b"], scratch.read("b").as_str()), (&KEPT, &ran, "made"));
+    plugin.refuses = None;
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends["a"] == KEPT && ran_without(&ends["b"], "somebody wrote to the compiler"), "{ends:?}");
+    assert_eq!(scratch.drive(&mut plugin)["b"], KEPT);
+}
+
+#[test]
 fn a_run_that_gives_a_unit_another_name() {
     let scratch = Scratch::new();
     let renamed = Cell::new(false);
