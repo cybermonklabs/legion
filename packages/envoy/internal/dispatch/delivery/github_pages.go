@@ -118,16 +118,16 @@ func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(conte
 		if meter != nil {
 			meter.add(time.Since(started))
 		}
-		if meter != nil && canRetry && err == nil && ctx.Err() != nil && attempt < githubPageAttempts &&
-			(status == http.StatusBadGateway || status == http.StatusGatewayTimeout) {
-			held.Keep()
-			return nil, status, header, ctx.Err()
-		}
-		if canRetry && retryGitHubPage(ctx, attempt, status, err) {
-			if waitErr := waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)); waitErr == nil {
-				held.Drop()
-				continue
-			} else if meter != nil {
+		if canRetry && retryGitHubPage(attempt, status, err) {
+			waitErr := ctx.Err()
+			if waitErr == nil {
+				waitErr = waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt))
+				if waitErr == nil {
+					held.Drop()
+					continue
+				}
+			}
+			if meter != nil {
 				held.Keep()
 				return nil, status, header, waitErr
 			}
@@ -137,11 +137,8 @@ func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(conte
 	}
 }
 
-func retryGitHubPage(ctx context.Context, attempt, status int, err error) bool {
+func retryGitHubPage(attempt, status int, err error) bool {
 	if attempt >= githubPageAttempts {
-		return false
-	}
-	if ctx.Err() != nil {
 		return false
 	}
 	if err != nil {

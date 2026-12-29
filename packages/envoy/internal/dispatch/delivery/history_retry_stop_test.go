@@ -72,6 +72,50 @@ func TestARetryableHistoryStatusAtTheDeadlineCutsOnlyAnOwedRetry(t *testing.T) {
 	}
 }
 
+func TestAHistoryDeadlineBetweenRetryChecksStillCutsTheRead(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadGateway, http.StatusGatewayTimeout} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			cause := errors.New("the history timer passed after the live-context observation")
+			stop, expire := context.WithCancelCause(t.Context())
+			defer expire(nil)
+			bounded, done := boundHistoryRead(WithHistoryDeadline(t.Context(), stop, nil), "acme/widgets", 7, "head")
+			ctx := &historyRetryBoundaryContext{Context: bounded, expire: func() {
+				expire(cause)
+				<-bounded.Done()
+			}}
+			tries := 0
+			body, gotStatus, _, err := askGitHubPage(ctx, endedHistoryPageWait{}, func(context.Context) ([]byte, int, http.Header, error) {
+				tries++
+				return []byte("a retryable GitHub response"), status, nil, nil
+			})
+			err = done(err)
+			if !historyWasStopped(err) || !errors.Is(err, cause) {
+				t.Errorf("history answered HTTP %d with %v, want a cut with its deadline cause", gotStatus, err)
+			}
+			if gotStatus != status || tries != 1 || len(body) != 0 {
+				t.Errorf("history answered HTTP %d after %d tries with body %q, want HTTP %d after one try with no body", gotStatus, tries, body, status)
+			}
+		})
+	}
+}
+
+type historyRetryBoundaryContext struct {
+	context.Context
+	expire func()
+}
+
+func (c *historyRetryBoundaryContext) Err() error {
+	err := c.Context.Err()
+	if c.expire != nil {
+		expire := c.expire
+		c.expire = nil
+		expire()
+	}
+	return err
+}
+
 type endedHistoryPageWait struct{}
 
 func (endedHistoryPageWait) Sleep(ctx context.Context, _ time.Duration) error {

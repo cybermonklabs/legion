@@ -217,6 +217,53 @@ func TestACutClosedUnmergedHistoryKeepsItsVerdictWithoutCertification(t *testing
 	})
 }
 
+func TestAClosedHistoryCutKeepsAnIndependentSameHeadFailureUnknown(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		caller discoveryCaller
+		held   bool
+	}{
+		{name: "a read-only caller", caller: discoveryReadOnly},
+		{name: "a claim-losing writer", caller: discoveryWriter, held: true},
+		{name: "a claiming writer", caller: discoveryWriter},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, fake, _ := newHistoryCutRig(t, parityBeforeMergeCheck)
+			rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+			open := parityOpenPullTitled(87, unheadedCommit, rig.issue+" the complete head")
+			failed := parityOpenPullTitled(88, unheadedCommit, "Tidy the build")
+			closed := strings.Replace(parityOpenPullTitled(89, unheadedCommit, "Tidy the build"), `"state":"open"`, `"state":"closed"`, 1)
+			rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+open+","+failed+","+closed+"]"))
+			rig.github.answer(messagesKey(parityRepo, 88), discoveryServerError)
+			if row.held {
+				claimed := rig.clock.now()
+				if !rig.served.commitPulls.Claim(parityRepo, unheadedCommit, claimed) {
+					t.Fatal("the other writer could not claim the result commit")
+				}
+				defer rig.served.commitPulls.Release(parityRepo, unheadedCommit, claimed)
+			}
+			before := rig.github.snapshot()
+			arrived, release := holdHistory(t, rig, 89)
+			response := endHistoryAtFortySeconds(t, fake, arrived, rig.start(t, t.Context(), row.caller), release)
+			read := rig.finish(t, response, row.caller, "the closed history cut beside an open same-head 500")
+			wantAsked(t, rig.github.since(before), messagesKey(parityRepo, 88), 1)
+			wantPass(t, read, "k1", notKnownPass, fmt.Sprintf("pull request 87 at %.7s: yes", unheadedCommit))
+			var heads, answered int
+			if err := rig.stack.rig.database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from pull_request_heads where repo = $1 and number in (87, 88, 89)),
+					(select count(*) from commit_pull_reads where repo = $1 and sha = $2)
+			`, parityRepo, unheadedCommit).Scan(&heads, &answered); err != nil {
+				t.Fatal(err)
+			}
+			if heads != 0 || answered != 0 {
+				t.Errorf("the mixed same-head cut stored %d heads and %d answered holds, want none", heads, answered)
+			}
+			release()
+		})
+	}
+}
+
 func TestACutDuringResultRecordingLeavesHistoryRetryable(t *testing.T) {
 	rig, fake, other := newHistoryCutRig(t, parityBeforeMergeCheck)
 	historyCutHead(t, rig, 87, headCommit, rig.issue)

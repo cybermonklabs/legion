@@ -1063,7 +1063,7 @@ func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue str
 	learned := len(pulls.Heads) > 0
 	if pulls.Cut != nil {
 		logFailedDiscovery(repo, sha, pulls.Cut)
-		return commitDiscovery{learned: true, failed: readErr != nil || pulls.Cut.Affects || unattributedPast(pulls, sha, issue)}
+		return commitDiscovery{learned: true, failed: readErr != nil || pulls.Cut.Affects || unattributedPast(pulls, sha, issue), recheck: !pulls.Cut.Affects && unattributedAt(pulls, sha)}
 	}
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
