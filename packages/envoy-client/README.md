@@ -497,7 +497,7 @@ Two rules are the host's:
 | --- | --- |
 | `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it within 5 seconds, and comes again where the library then hears of another one |
 | `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
-| `unreadable` | One message in a known format could not be read and is refused. Each such message is told once during a hold, with the role and no message content |
+| `unreadable` | One message in a known format could not be read and is refused. Each such message is told once during a hold, with the role and its id (`copy`) and no message content |
 | `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
 | `answers` | After `silent`: neither is so any more |
 
