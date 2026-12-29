@@ -615,3 +615,35 @@ func TestALeaseHeldInAnotherDatabaseIsNotHeldHere(t *testing.T) {
 		t.Fatal("a lease another database's session holds reads as held here: pg_locks is the whole server's, and this read is not kept to this database")
 	}
 }
+
+// A pass and a transaction take a lease in exclusive mode, so a session that holds its lock in shared
+// mode is no holder of the lease.
+//
+// Negative control: a read that asks for no mode answers that the lease is held.
+func TestALeaseHeldInSharedModeIsNotHeld(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	const name = "search-items-worker"
+	for _, row := range []struct {
+		take string
+		held bool
+	}{
+		{`select pg_advisory_xact_lock_shared($1, hashtext($2))`, false},
+		{`select pg_advisory_xact_lock($1, hashtext($2))`, true},
+	} {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, row.take, duty.LeaseNamespace, name); err != nil {
+			t.Fatalf("%s: %v", row.take, err)
+		}
+		if held, err := duty.LeaseHeld(ctx, database.Pool, name); err != nil || held != row.held {
+			t.Errorf("beside a session that ran %s, LeaseHeld answers %v, %v; want %v", row.take, held, err, row.held)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

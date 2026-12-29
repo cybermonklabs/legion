@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -118,6 +121,50 @@ func TestTheSearchIndexCompactionEndsWhereNoBM25IndexRanks(t *testing.T) {
 	})
 }
 
+// A step whose process freezes between its statement and its COMMIT loses its session at the limit
+// that each session of the store has for sitting idle in a transaction, and another process's step
+// gets the lease. The join stands: the step had published it.
+//
+// Negative controls: where the pool's sessions have no such limit, or a step lifts it, the frozen
+// step keeps the lease for as long as it is frozen.
+func TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	oweJoins(t, database)
+	gate := storetest.NewStatementGate()
+	frozen := withShortIdleBound(t, database, gate)
+	reached := false
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return data.SQL == "commit" }, func(context.Context, *pgx.Conn) {
+		reached = true
+		testwait.Eventually(t, "another process's step to get the lease of the frozen one", func() bool {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			took, err := duty.TryTransactionLease(ctx, tx, "search-index-compaction")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return took
+		})
+	})
+	const index = "search_items_bm25"
+	step, err := frozen.CompactSearchIndex(ctx, index)
+	if !reached || !store.ReadSQLState(err).Is(pgerrcode.IdleInTransactionSessionTimeout) {
+		t.Fatalf("the frozen step answered %+v, %v (it reached its COMMIT: %v), want its session ended for sitting idle", step, err, reached)
+	}
+	levels, err := database.SearchIndexLevels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(levels, func(l store.SearchIndexLevels) bool { return l.Index == index })
+	if at < 0 || len(step.LevelsBefore) == 0 || levels[at].Levels[0] >= step.LevelsBefore[0] {
+		t.Errorf("after the frozen step the indexes read %+v, want its join of %s to stand over %v", levels, index, step.LevelsBefore)
+	}
+}
+
 type scriptedStep struct {
 	index string
 	took  time.Duration
@@ -125,21 +172,34 @@ type scriptedStep struct {
 }
 
 type scriptedCompactor struct {
-	t        *testing.T
-	owing    []string
-	segments map[string]int32
-	unread   map[string]error
-	steps    []scriptedStep
-	reads    int
-	asked    []string
-	stepped  []string
+	t          *testing.T
+	clock      *clocktest.Fake
+	owing      []string
+	segments   map[string]int32
+	unreadable error
+	uncounted  map[string]error
+	unread     map[string]error
+	steps      []scriptedStep
+	reads      int
+	asked      []string
+	stepped    []string
 }
 
-func (c *scriptedCompactor) SearchIndexLevels(context.Context) ([]store.SearchIndexLevels, error) {
+func (c *scriptedCompactor) SearchIndexLevels(_ context.Context, except ...string) ([]store.SearchIndexLevels, error) {
 	c.reads++
+	if c.unreadable != nil {
+		return nil, c.unreadable
+	}
 	var levels []store.SearchIndexLevels
 	for _, index := range []string{"first", "second"} {
-		levels = append(levels, store.SearchIndexLevels{Index: index, Levels: []int32{c.segments[index], 1}})
+		if slices.Contains(except, index) {
+			continue
+		}
+		read := store.SearchIndexLevels{Index: index, Err: c.uncounted[index]}
+		if read.Err == nil {
+			read.Levels = []int32{c.segments[index], 1}
+		}
+		levels = append(levels, read)
 	}
 	return levels, nil
 }
@@ -164,7 +224,10 @@ func (c *scriptedCompactor) CompactSearchIndex(_ context.Context, index string) 
 	step := c.steps[0]
 	c.steps = c.steps[1:]
 	c.stepped = append(c.stepped, index)
-	if step.err == nil {
+	if c.clock != nil {
+		c.clock.Advance(step.took)
+	}
+	if step.err == nil && !slices.ContainsFunc(c.steps, func(later scriptedStep) bool { return later.index == index }) {
 		c.owing = slices.DeleteFunc(slices.Clone(c.owing), func(owed string) bool { return owed == index })
 	}
 	return store.SearchIndexStep{Ran: step.err == nil, Took: step.took, LevelsBefore: []int32{8}, Levels: []int32{0, 1}}, step.err
@@ -278,47 +341,98 @@ func TestASlowStepLogsItsLineAndABusyIndexHoldsUpNoOther(t *testing.T) {
 	}
 }
 
-// An index whose question or step fails is logged and left for the rest of the pass, and the index
-// after it is still joined. The pass answers that it failed, so the next one comes later, and tries
-// the index again.
+// An index whose counts, question or step fails is logged and left alone for a minute, and the
+// index after it is still joined. A pass that goes on for longer than that minute, because the other
+// index still has segments to join, tries the failed one again, and so does a later pass.
 //
 // Negative controls: a pass that ends at the first failure never joins the second index; one that
-// goes on without leaving the failed index out tries it again once the second is joined; one that
-// answers that it went well keeps no longer wait.
+// does not leave the failed index alone tries it again after each join of the second; one that
+// leaves it out until the pass ends does not try it beside the second index's joins; one that sets
+// no time leaves it out for good.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
-func TestAnIndexThatFailsHoldsUpNoOtherAndIsTriedOnceAPass(t *testing.T) {
+func TestAnIndexThatFailsHoldsUpNoOtherAndIsTriedAgainAfterAMinute(t *testing.T) {
 	broken := errors.New("the index is broken")
+	first, second := scriptedStep{index: "first"}, scriptedStep{index: "second"}
+	slow := scriptedStep{index: "second", took: 25 * time.Second}
 	for _, row := range []struct {
-		name, line string
-		unread     map[string]error
-		steps      []scriptedStep
+		name, line        string
+		uncounted, unread map[string]error
+		try               []scriptedStep
 	}{
-		{"its question fails", searchIndexCompactionReadLine, map[string]error{"first": broken}, []scriptedStep{{index: "second"}}},
-		{"its step fails", searchIndexStepFailedLine, nil, []scriptedStep{{index: "first", err: broken}, {index: "second"}}},
+		{name: "its counts cannot be read", line: searchIndexCompactionReadLine, uncounted: map[string]error{"first": broken}},
+		{name: "its question fails", line: searchIndexCompactionReadLine, unread: map[string]error{"first": broken}},
+		{name: "its step fails", line: searchIndexStepFailedLine, try: []scriptedStep{{index: "first", err: broken}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
-			compactor := &scriptedCompactor{t: t, unread: row.unread}
-			pass := newSearchIndexCompaction(clocktest.New(time.Unix(0, 0)), compactor)
-			for n := 1; n <= 2; n++ {
-				compactor.expect([]string{"first", "second"}, row.steps...)
-				if pass.run(t.Context()) {
-					t.Errorf("pass %d answers that it went well, want that it failed", n)
+			fake := clocktest.New(time.Unix(0, 0))
+			compactor := &scriptedCompactor{t: t, clock: fake, uncounted: row.uncounted, unread: row.unread}
+			pass := newSearchIndexCompaction(fake, compactor)
+			run := func(when string, want []string, steps ...scriptedStep) {
+				t.Helper()
+				before := len(records.Records())
+				compactor.expect([]string{"first", "second"}, steps...)
+				if !pass.run(t.Context()) {
+					t.Errorf("%s the pass answers that it failed, want the failed index alone to wait", when)
 				}
-				compactor.requireDone(fmt.Sprintf("in pass %d", n))
-				asked := 0
-				for _, index := range compactor.asked {
-					if index == "first" {
-						asked++
-					}
+				var said []string
+				for _, record := range records.Records()[before:] {
+					record.Attrs(func(attr slog.Attr) bool {
+						if attr.Key == "index" {
+							said = append(said, record.Level.String()+" "+attr.Value.String())
+						}
+						return true
+					})
 				}
-				if lines := compactionLines(records, row.line); asked != n || len(lines) != n || lines[n-1]["level"] != "ERROR" || lines[n-1]["index"] != "first" || lines[n-1]["error"] != broken.Error() {
-					t.Fatalf("after pass %d the failing index was asked %d times and the passes say %v, want one question and one ERROR line of it for each pass", n, asked, lines)
+				if !slices.Equal(said, want) {
+					t.Errorf("%s the pass says %q, want %q", when, said, want)
+				}
+				compactor.requireDone(when)
+			}
+
+			run("while the second index is joined for 75 seconds",
+				[]string{"ERROR first", "INFO second", "INFO second", "INFO second", "ERROR first"},
+				slices.Concat(row.try, []scriptedStep{slow, slow, slow}, row.try)...)
+			fake.Advance(searchIndexCompactionFailedPause - time.Second)
+			run("a second before the failed index's minute is over", []string{"DEBUG second"}, second)
+			fake.Advance(time.Second)
+			compactor.uncounted, compactor.unread = nil, nil
+			run("once the minute is over and the index is repaired", []string{"DEBUG first", "DEBUG second"}, first, second)
+
+			for _, line := range compactionLines(records, row.line) {
+				if line["error"] != broken.Error() || line["pause"] != "1m0s" {
+					t.Errorf("a failure says %v, want its error and the minute for which the index is left alone", line)
 				}
 			}
+			if lines := compactionLines(records, row.line); len(lines) != 2 {
+				t.Errorf("two failures write %d lines %q, want 2", len(lines), row.line)
+			}
 		})
+	}
+}
+
+// A pass that cannot read the indexes at all asks and joins nothing, and answers that it failed, so
+// that the next one comes later.
+//
+// Negative control: a pass that answers that it went well keeps the job polling at its shortest
+// interval while the database is away.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the pass.
+func TestAPassThatCannotReadTheIndexesFails(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	compactor := &scriptedCompactor{t: t, unreadable: errors.New("the database is away")}
+	compactor.expect([]string{"first", "second"})
+	if newSearchIndexCompaction(clocktest.New(time.Unix(0, 0)), compactor).run(t.Context()) {
+		t.Error("the pass answers that it went well, want that it failed")
+	}
+	if len(compactor.asked) != 0 {
+		t.Errorf("the pass asks %q, want no question", compactor.asked)
+	}
+	if lines := compactionLines(records, searchIndexCompactionReadLine); len(lines) != 1 || lines[0]["level"] != "ERROR" || lines[0]["error"] != "the database is away" {
+		t.Errorf("the pass says %v, want one ERROR line with the error", lines)
 	}
 }
 

@@ -51,7 +51,6 @@
 //packages/envoy/internal/dispatch/api:api_test	TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestNoListingRequestReadsMoreOnTheGenericPlan	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner	300	no repair named yet
-//packages/envoy/internal/dispatch/api:api_test	TestPerKindMeaningWalksKeepExactSortReach	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerAnswersEachReadOnlyTokenByItsClass	300	no repair named yet
 //packages/envoy/internal/dispatch/api:api_test	TestTheMountedServerHoldsAHiddenViewerOnEveryRow	300	no repair named yet
