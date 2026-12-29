@@ -122,13 +122,15 @@ func (j *JobIntake) deliver(d *intakeDelivery, message intakeMessage) {
 // receive schedules a read of the jobs of the run a job event names, once per event and only while
 // a read can add something. A run Dispatch does not track costs no GitHub call, and neither does a
 // job of a run whose stored jobs are final, unless the job started at or after the stored attempt
-// completed, or its start is unknown (trackedRun.finalBefore). An event the intake is done with
-// claims its receipt (effectJobEvent): at once when it schedules nothing, and once the read it
-// scheduled stored the run's jobs otherwise (fire), so a repeat of it (a take-over's replay of
-// the stream, or a redelivery) schedules nothing, whatever its run's state now. An event whose
-// read never ran (its holder stopped first) or failed claims nothing, and its repeat reads the
-// jobs. A receipt that cannot be read or written is logged, and the event is handled as new. An
-// event with no delivery id claims nothing.
+// completed, or its start is unknown (trackedRun.finalBefore). Neither case claims a receipt: each
+// holds only while the store holds it, so a repeat of the event after its run became tracked, or
+// after a later attempt or a change of the production job settings replaced the final jobs, reads
+// the run's jobs. An event claims its receipt (effectJobEvent) once the read it scheduled stored
+// the run's jobs (fire), so a repeat of it (a take-over's replay of the stream, or a redelivery)
+// schedules nothing, whatever its run's state now. An event whose read never ran (its holder
+// stopped first) or failed claims nothing, and its repeat reads the jobs. A receipt that cannot be
+// read or written is logged, and the event is handled as new. An event with no delivery id claims
+// nothing.
 func (j *JobIntake) receive(ctx context.Context, payload string) {
 	var job struct {
 		Kind      string `json:"kind"`
@@ -167,7 +169,6 @@ func (j *JobIntake) receive(ctx context.Context, payload string) {
 		started = &at
 	}
 	if !run.tracked || run.finalBefore(started) {
-		j.claimReceipts(ctx, repo, runID, deliveryIDOf(ctx))
 		return
 	}
 	j.schedule(runKey{repo: repo, runID: runID}, settings.Production(), deliveryIDOf(ctx))

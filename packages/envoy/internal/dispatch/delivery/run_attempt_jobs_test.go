@@ -479,8 +479,8 @@ func TestADeliveryThatOwesJobsStillOwesThemAfterARepeatFoundTheRunUnfinished(t *
 	if err := handle(); err != nil {
 		t.Fatalf("the repeat that GitHub answered with the run unfinished: %v", err)
 	}
-	if effects := appliedEffects(t, ctx, pool, "late-in-progress"); effects["run_unfinished"] != 0 || effects[effectRunJobs] != 0 {
-		t.Fatalf("after the repeat that found the run unfinished the delivery holds %v; want neither run_unfinished nor %s, since it still owes the jobs", effects, effectRunJobs)
+	if effects := appliedEffects(t, ctx, pool, "late-in-progress"); effects[effectRunJobs] != 0 {
+		t.Fatalf("after the repeat that found the run unfinished the delivery holds %v; want no %s, since it still owes the jobs", effects, effectRunJobs)
 	}
 	ended.Store(true)
 	listable.Store(true)

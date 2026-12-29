@@ -1008,14 +1008,13 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 // storeWorkflowDelivery verifies a deploy or pull-request-checks workflow delivery's run against
 // GitHub and stores it, with its jobs once GitHub answers it completed. It reads nothing from
 // GitHub when the read can store nothing: when the store holds the run at the delivery's attempt
-// (run_attempt) or a later one with final jobs (trackedRun.finalFor), which marks the delivery
-// done (effectRun and effectRunJobs), and when the delivery was handled before
-// (workflowDeliveryHandled). So a repeat of a handled delivery (a take-over's replay of the
-// stream, or a redelivery) costs no request, whichever release handled it. Both answer wrote, as
-// the delivery's first handling did, so a deploy's completion is still recorded from the store. A
-// delivery whose read GitHub answers with the run unfinished, when that read wrote its run row,
-// records that it owes no jobs read (effectRunUnfinished). A repeat of a delivery that wrote the
-// row before records nothing of the kind: it is a retry of jobs that delivery still owes.
+// (run_attempt) or a later one with final jobs (trackedRun.finalFor), and when the delivery was
+// handled before (workflowDeliveryHandled). So a repeat of a handled delivery (a take-over's replay
+// of the stream, or a redelivery) costs no request, whichever release handled it. Both answer
+// wrote, as the delivery's first handling did, so a deploy's completion is still recorded from the
+// store. The final-jobs check claims no receipt: it holds only while the store holds that proof,
+// so a repeat after a later attempt or a change of the production job settings replaced it reads
+// the run, as the delivery's first handling would have.
 func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, kind DeliveryRunKind, payload map[string]string) (bool, error) {
 	if payload["kind"] != "workflow" {
 		return false, nil
@@ -1035,13 +1034,9 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 		return false, fmt.Errorf("read what the store holds of run %d: %w", runID, err)
 	}
 	if stored.finalFor(eventAttempt) {
-		if err := claimEffects(ctx, pool, effectRun, effectRunJobs); err != nil {
-			slog.Warn("dispatch delivery: a workflow delivery of a run whose jobs are final could not record that it is done; a repeat of it checks again",
-				"delivery_guid", deliveryIDOf(ctx), "repo", repoFull, "run_id", runID, "error", err)
-		}
 		return true, nil
 	}
-	handled, wroteBefore, err := workflowDeliveryHandled(ctx, pool, kind, stored)
+	handled, err := workflowDeliveryHandled(ctx, pool, kind, stored)
 	if err != nil {
 		return false, fmt.Errorf("read whether the delivery of run %d was handled before: %w", runID, err)
 	}
@@ -1069,12 +1064,6 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	}
 
 	if fetched.CompletedAt == nil {
-		if !wroteBefore {
-			if err := claimEffects(ctx, pool, effectRunUnfinished); err != nil {
-				slog.Warn("dispatch delivery: a workflow delivery that found its run unfinished could not record that; a repeat of it reads the run again",
-					"delivery_guid", deliveryIDOf(ctx), "repo", repoFull, "run_id", runID, "error", err)
-			}
-		}
 		return true, nil
 	}
 	if superseded, err := runSuperseded(ctx, pool, repoFull, runID, fetched.RunAttempt); err != nil || superseded {
@@ -1089,43 +1078,43 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 }
 
 // workflowDeliveryHandled is whether the workflow delivery in ctx was handled before, so that a
-// read of its run can store nothing the delivery owes, and whether it wrote the run's row before
-// (effectRun: every release claims it with the row, and UpsertRun writes no row for a delivery
-// that claimed it). It is handled when it wrote the row and owes no write of the run's jobs: it
-// wrote them (effectRunJobs), or the store holds no row of the run to write them against, or, for
-// a pull-request-checks run, GitHub answered it with the run unfinished (effectRunUnfinished) or,
-// for a delivery a release before effectRunUnfinished handled, the store holds no completed row of
-// the run. No reader uses the jobs of a pull-request-checks run with no conclusion. A deploy run's
-// jobs record its production deploy whatever its row holds (productionDeployCandidatesQuery), so
-// a deploy delivery that wrote no jobs is not handled: when GitHub lost the run's completed delivery
-// and its job events, its repeat is what writes them, at one read of the run and, once GitHub
-// answers it completed, of its jobs. storeWorkflowDelivery checks finalFor first, so it reads
-// nothing once the run's final jobs are stored, as its completed delivery writes them. A delivery
-// that found the run completed and whose jobs read or write failed is not handled: its repeat
-// reads them. A delivery with no delivery id was never recorded as handled.
-func workflowDeliveryHandled(ctx context.Context, q dbWriter, kind DeliveryRunKind, stored trackedRun) (handled, wrote bool, err error) {
+// read of its run can store nothing the delivery owes. The delivery wrote the run's row before
+// when it claimed effectRun (every release claims it with the row, and UpsertRun writes no row for
+// a delivery that claimed it). It is handled when it wrote the row and owes no write of the run's
+// jobs: it wrote them (effectRunJobs), or the store holds no row of the run to write them against,
+// or, for a pull-request-checks run, the stored row is unfinished. No reader uses the jobs of a
+// pull-request-checks run with no completion (measures.PRChecksDay, measures.FailingJobs,
+// pipelineNextExpiry), and a repeat cannot complete the row, as UpsertRun writes no row for it.
+// Once the stored row is completed (the run's completed delivery or the checks reconcile wrote it)
+// a delivery that wrote no jobs reads them, unless the stored jobs are final (finalFor). A deploy
+// run's jobs record its production deploy whatever its row holds (productionDeployCandidatesQuery),
+// so a deploy delivery that wrote no jobs is not handled: when GitHub lost the run's completed
+// delivery and its job events, its repeat is what writes them, at one read of the run and, once
+// GitHub answers it completed, of its jobs. A delivery that found the run completed and whose jobs
+// read or write failed is not handled: its repeat reads them. A delivery with no delivery id was
+// never recorded as handled.
+func workflowDeliveryHandled(ctx context.Context, q dbWriter, kind DeliveryRunKind, stored trackedRun) (bool, error) {
 	delivery := deliveryIDOf(ctx)
 	if delivery == "" {
-		return false, false, nil
+		return false, nil
 	}
-	var jobs, unfinished bool
+	var wrote, jobs bool
 	if err := q.QueryRow(ctx, `select
 			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $2),
-			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $3),
-			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $4)`,
-		delivery, effectRun, effectRunJobs, effectRunUnfinished).Scan(&wrote, &jobs, &unfinished); err != nil {
-		return false, false, err
+			exists (select 1 from applied_deliveries where delivery_id = $1 and effect = $3)`,
+		delivery, effectRun, effectRunJobs).Scan(&wrote, &jobs); err != nil {
+		return false, err
 	}
 	if !wrote {
-		return false, false, nil
+		return false, nil
 	}
 	if jobs || !stored.tracked {
-		return true, true, nil
+		return true, nil
 	}
 	if kind == DeliveryRunKindDeploy {
-		return false, true, nil
+		return false, nil
 	}
-	return unfinished || stored.completed == nil, true, nil
+	return stored.completed == nil, nil
 }
 
 const maxCommitPages = 5
