@@ -196,8 +196,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A mark that the server found counts for as long as it serves the session, also where the transcript is lost, and a file that took the transcript's place is read from its start.
   The server reads only what the transcript gained since its last statement, for 50 milliseconds at a time, and says `incomplete` until it has read to the end.
   While somebody watches, the live view asks for the statement of its held transcript before each row or work list that it shows, whichever way it comes, and sends its state first where the statement changed.
-  A work list released by a switch or a failed read carries its own transcript's sources without a preceding source-only announcement.
-  It asks for no update of an answer that is still being written, and for no row that it lets go as it leaves a transcript.
+  It asks for no update of an answer that is still being written.
 
 - The server keeps the place of a list only once the transcript is written there: a list can stand alone where an earlier start with the same id was left before its first prompt, and the transcript then comes in another folder.
   Until then it searches every project's folder again, but once for all the frames of one turn of the event loop.

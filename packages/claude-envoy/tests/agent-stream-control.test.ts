@@ -2446,7 +2446,8 @@ test("a message that is let go as its session moves goes out under the statement
     followsSessionId: false,
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
-    transcriptSources: () => sources,
+    transcriptSources: (_session: string, runtime?: string) =>
+      runtime === SESSION ? UNKNOWN_TRANSCRIPT_SOURCES : sources,
   })
   const at = () =>
     live

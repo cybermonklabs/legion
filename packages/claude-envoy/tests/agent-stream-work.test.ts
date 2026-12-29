@@ -896,7 +896,7 @@ test("a watched Codex switch clears the old transcript's work before stating the
     connection: nats,
     now: () => BEFORE_ROWS,
     sessionId: CODEX_SESSION,
-    transcriptSources: () => sources,
+    transcriptSources: (_session, rollout) => (rollout === first.path ? privateSources : sources),
   })
   let follower = followRollout({ ...first, pollMs: 20, stream, warn: () => {} })
   const frames = () =>

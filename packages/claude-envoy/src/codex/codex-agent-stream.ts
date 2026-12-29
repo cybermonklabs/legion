@@ -32,7 +32,7 @@ export interface CodexAgentStreamOptions {
   readonly warn?: (text: string) => void
   readonly admitted?: (session: string) => Promise<void>
   readonly liveView?: boolean
-  readonly transcriptSources: (session: string) => TranscriptSources
+  readonly transcriptSources: (session: string, rollout?: string) => TranscriptSources
 }
 
 const CODEX_PROVIDER = "openai"
@@ -190,16 +190,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       return page === undefined ? undefined : JSON.stringify(page)
     },
   })
-  let statedSources: TranscriptSources | undefined
-  let clearingSources: TranscriptSources | undefined
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
-    transcriptSources: () => {
-      if (clearingSources !== undefined) return clearingSources
-      statedSources = options.transcriptSources(session)
-      return statedSources
-    },
+    transcriptSources: () => options.transcriptSources(session, rollout?.path),
   })
   const hold = new WorkHold((plan, subagents) => {
     publisher.setPlan(framesSubject(), plan)
@@ -398,13 +392,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     attachRollout(next) {
       if (control.stopped) return () => undefined
-      clearingSources = statedSources
-      try {
-        work.reset()
-        hold.release()
-      } finally {
-        clearingSources = undefined
-      }
+      work.reset()
+      hold.release()
       hold.hold()
       forget()
       publisher.resetConversation()
@@ -417,13 +406,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     rebind(next) {
       if (control.stopped || next === session) return
-      clearingSources = statedSources
-      try {
-        work.stop(now())
-        hold.release()
-      } finally {
-        clearingSources = undefined
-      }
+      work.stop(now())
+      hold.release()
       session = next
       publisher.reset()
       forget()

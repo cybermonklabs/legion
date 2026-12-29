@@ -153,7 +153,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     transcriptSources: () => options.transcriptSources(session, runtimeSession),
   })
   const stateBeforeRows = (): void => {
-    if (publisher.watched && transcript !== undefined) stateChangedSources(framesSubject())
+    if (publisher.watched) stateChangedSources(framesSubject())
   }
   const hold = new WorkHold((plan, subagents) => {
     stateBeforeRows()

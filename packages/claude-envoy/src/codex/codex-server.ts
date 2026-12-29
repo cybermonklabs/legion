@@ -1826,9 +1826,9 @@ function startCodexThreadRuntime(
     const deliver = codexDelivery.deliver
     if (recordEnded) codexDelivery.sessionEnded()
 
-    const transcriptSources = (session: string): TranscriptSources => {
+    const transcriptSources = (session: string, held?: string): TranscriptSources => {
       const ofThread = record.session_id === session ? record.transcript_path : null
-      const rollout = podSession === undefined ? ofThread : followedRollout
+      const rollout = held ?? (podSession === undefined ? ofThread : followedRollout)
       return rollout === null
         ? UNKNOWN_TRANSCRIPT_SOURCES
         : statedSources(readKeptSourcesSync(rollout), session)
