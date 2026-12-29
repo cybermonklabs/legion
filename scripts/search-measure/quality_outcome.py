@@ -138,7 +138,7 @@ def report_outcome(query_set, version_one, runs, judge_id, grades, *, run_remova
         before, after = (side.per_query for side in sides.values())
         writer.line(message("Mode: {}", choice(mode, MODES)))
         for label, side in sides.items():
-            print_run_details(label, side.degraded, side.agreement, out=writer)
+            print_run_details(label, side.degraded, side.agreement, side.rerank_fallback, out=writer)
             if protected:
                 summary = query_half_summary(query_set, side.failed_queries)
                 writer.line(message("  {} failed queries, tuning: {}", label, tuning_ids_text(summary["tuning"])))

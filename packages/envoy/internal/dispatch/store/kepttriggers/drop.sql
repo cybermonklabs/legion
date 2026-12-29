@@ -50,7 +50,6 @@ drop function public.search_upkeep_off();
 drop table public.search_coverage_counts;
 drop table public.search_coverage_deltas;
 drop table public.search_coverage_issues;
-drop table public.search_coverage_filled;
 
 drop index public.embeddings_pending;
 drop index public.embeddings_window_unembedded_since;

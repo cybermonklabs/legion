@@ -82,15 +82,13 @@ var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + pri
 		join issues i on i.key = m.key
 		where ` + priorityProjectFilter + `
 	), ` + priorityNewestEventTerms + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
-	), ` + priorityReadParts
-
-var priorityUnplacedFrom = `
+		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 			and ` + priorityProjectFilter + `
-			and not exists (select 1 from members m where m.key = i.key)`
+			and not exists (select 1 from members m where m.key = i.key)
+	), ` + priorityReadParts
 
 var priorityNewestEventTerms = priorityNewestEventTerm + ` as materialized (
 		select member_issue.key,
@@ -145,7 +143,8 @@ var priorityReadParts = priorityBacklogTerms(`members_seed s join member_issue i
 	`i`,
 	`backlog_listed i`)
 
-var prioritySummaryCounts = `
+var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
+	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins)
 	from issues i
@@ -153,9 +152,6 @@ var prioritySummaryCounts = `
 	where i.closed_at is null
 		and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 		and ` + priorityProjectFilter
-
-var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` +
-	priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and `+priorityProjectFilter) + prioritySummaryCounts
 
 func TestPrioritiesRead(t *testing.T) {
 	t.Parallel()
@@ -644,11 +640,7 @@ func assertNoReason(t *testing.T, handler http.Handler) {
 
 func mustPriorityWrite(t *testing.T, handler http.Handler, method, path string, body any, want int) *httptest.ResponseRecorder {
 	t.Helper()
-	response := dispatchRequest(t, handler, method, path, body, "alice")
-	if response.Code != want {
-		t.Fatalf("%s %s: status=%d body=%.1000s, want %d", method, path, response.Code, response.Body.String(), want)
-	}
-	return response
+	return wantStatus(t, method+" "+path, dispatchRequest(t, handler, method, path, body, "alice"), want)
 }
 
 func seedPriorityIssue(t *testing.T, handler http.Handler, project, title, status, parent string, advances []string) string {
@@ -687,6 +679,9 @@ func ageSeededIssue(t *testing.T, database *store.Store, key string, at time.Tim
 		where key = $1
 	`, key, at); err != nil {
 		t.Fatalf("age %s: %v", key, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update priority_members set created_at = $2 where issue_key = $1`, key, at); err != nil {
+		t.Fatalf("age %s's rows of priority_members: %v", key, err)
 	}
 	if _, err := database.Pool.Exec(ctx, `update events set created_at = $2 where issue_key = $1`, key, at); err != nil {
 		t.Fatalf("age %s's events: %v", key, err)

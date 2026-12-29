@@ -441,7 +441,7 @@ func requireCoverageWriterLocks(t *testing.T, database *store.Store, upkeep, blo
 			"search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_window_ages")
 	} else {
 		tables = append(tables, "embedding_issue_sources", "search_coverage_counts", "search_coverage_deltas",
-			"search_coverage_filled", "search_coverage_issues")
+			"search_coverage_issues")
 	}
 	for _, table := range tables {
 		tx, err := database.Pool.Begin(t.Context())
