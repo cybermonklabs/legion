@@ -2388,6 +2388,21 @@ test("Open page of a decision block in a second document opens the ask's own pag
   }
 });
 
+test("Open page of a decision block with no heading above it in a second document opens the ask's own page", async () => {
+  const { runtime, view } = renderPane({
+    ask: talkDecisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_BEFORE_ANY_HEADING),
+    seed: (client) => seedDocument(client, talkDocument()),
+  });
+
+  try {
+    await drawnAt(runtime, "ship_it");
+    expect(openPage()).toHaveAttribute("href", ASK_PAGE);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Open page of a decision block in the spec opens the ask's own page once the spec draws the block's section", async () => {
   const { runtime, view } = renderPane({
     ask: decisionAsk(),
