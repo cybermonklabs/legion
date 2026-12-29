@@ -48,8 +48,8 @@ FAULTS = {
         "of_the_project",
     ),
     "no look is in a scanned directory": (
-        "if (!count || dir != AT_FDCWD",
-        "if (1 || !count || dir != AT_FDCWD",
+        "if (dir != AT_FDCWD || !path || !in_stage",
+        "if (1 || dir != AT_FDCWD || !path || !in_stage",
         "os_scandir",
     ),
     "a look at a directory in a scanned one is a read": (
@@ -190,8 +190,8 @@ FAULTS = {
         "can_not_be_read",
     ),
     "a relative path is kept by its name": (
-        "!seen_before(hash_of(hash, whole, (size_t)size))",
-        "!seen_before(hash_of(hash, path, strlen(path)))",
+        "!seen_before(hash_of(hash_of(hash, whole, (size_t)size), more, strlen(more)))",
+        "!seen_before(hash_of(hash_of(hash, path, strlen(path)), more, strlen(more)))",
         "relative_name_in_another_directory",
     ),
     "a program that needs the sanitizer's library gets this one": (
@@ -294,6 +294,21 @@ FAULTS = {
         "    hook_python(1);\n    for (unsigned i = 0; i < SCANNED; i++) atomic_store(&scanned[i], 0);\n"
         "    atomic_store(&scans, 0);\n    in_stage = 1;",
         "later_stage_looks_at",
+    ),
+    "a look that found something notes nothing": (
+        "    if (answer >= 0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "    if (0) note_at('l', LOOKS, dir, path, from);\n    else if",
+        "cell_of_the_table and yes and (stat or access)",
+    ),
+    "a readlink that found what is no link notes nothing": (
+        "answered(answer >= 0 || errno == EINVAL, AT_FDCWD, p, FROM);",
+        "answered(answer >= 0, AT_FDCWD, p, FROM);",
+        "cell_of_the_table and readlink and error",
+    ),
+    "an unnamed file notes nothing of its directory": (
+        "if ((flags & O_TMPFILE) == O_TMPFILE && answer >= 0) note_at",
+        "if ((flags & O_TMPFILE) == O_TMPFILE && answer >= 0 && 0) note_at",
+        "cell_of_the_table and tmpfile and yes",
     ),
 }
 

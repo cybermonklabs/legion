@@ -23,7 +23,8 @@
 //                          it worked
 //   d                      a directory listed, after the call; by fts, as fts_read gives the directory
 //   s                      a look at a path that found nothing (ENOENT, ENOTDIR), after the call
-//   l                      a link or a real path that was read, after the call, where there was an answer
+//   l                      a look at a path that found something, a link or a real path that was read, or the directory
+//                          of an unnamed file (O_TMPFILE), after the call
 //   m                      a directory that was made, after the call, where it was
 //   g                      a file or directory that was removed, or the old name of a rename, after the call, where it
 //                          worked
@@ -548,9 +549,10 @@ static void note_at(char kind, unsigned what, int dir, const char *path, const v
     errno = before;
 }
 
-// After a look: a note where it found nothing.
+// After a look: s where it found nothing, l where it found something.
 static long looked(long answer, int dir, const char *path, const void *from) {
-    if (answer < 0 && (errno == ENOENT || errno == ENOTDIR)) note_at('s', LOOKS, dir, path, from);
+    if (answer >= 0) note_at('l', LOOKS, dir, path, from);
+    else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
     return answer;
 }
 
@@ -563,7 +565,8 @@ static long looked_stat(long answer, mode_t mode, int dir, const char *path, con
     return answer;
 }
 
-// After a call that reads a link or makes a real path: an l where it had an answer.
+// After a call that reads a link or makes a real path: an l where it had an answer. A readlink that found what is no link
+// (EINVAL) has an answer.
 static long answered(int worked, int dir, const char *path, const void *from) {
     if (worked) note_at('l', LOOKS, dir, path, from);
     else if (errno == ENOENT || errno == ENOTDIR) note_at('s', LOOKS, dir, path, from);
@@ -681,9 +684,10 @@ static void names_before(int dir, const char *path, int replaces, const void *fr
 }
 
 // After an open: what it opened for, but a file to write anew only where it worked, since one that was there is not new. One
-// that asks for a directory and finds none reads nothing: it is a look.
+// that asks for a directory and finds none reads nothing: it is a look. An unnamed file (O_TMPFILE) asks for its directory.
 static long opened(long answer, int flags, int dir, const char *path, const void *from) {
-    if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, from);
+    if ((flags & O_TMPFILE) == O_TMPFILE && answer >= 0) note_at('l', OPENS, dir, path, from);
+    else if ((flags & O_TMPFILE) == O_TMPFILE || (answer < 0 && KIND(flags) == 'w')) left_out(OPENS, dir, from);
     else if (answer < 0 && (flags & O_DIRECTORY) && (errno == ENOTDIR || errno == ENOENT)) note_at('s', OPENS, dir, path, from);
     else took(answer, KIND(flags), OPENS, dir, path, from);
     return answer;
@@ -1757,13 +1761,13 @@ OUT int eaccess(const char *p, int m) {
 OUT ssize_t readlink(const char *restrict p, char *restrict b, size_t n) {
     REAL(readlink, -1);
     ssize_t answer = real_(p, b, n);
-    answered(answer >= 0, AT_FDCWD, p, FROM);
+    answered(answer >= 0 || errno == EINVAL, AT_FDCWD, p, FROM);
     return answer;
 }
 OUT ssize_t readlinkat(int d, const char *restrict p, char *restrict b, size_t n) {
     REAL(readlinkat, -1);
     ssize_t answer = real_(d, p, b, n);
-    answered(answer >= 0, d, p, FROM);
+    answered(answer >= 0 || errno == EINVAL, d, p, FROM);
     return answer;
 }
 OUT char *realpath(const char *restrict p, char *restrict b) {
@@ -1945,8 +1949,8 @@ long watched_syscall(long number, ...) {
         break;
     case SYS_stat: case SYS_lstat: case SYS_access: looked(answer, AT_FDCWD, first, from); break;
     case SYS_newfstatat: case SYS_statx: case SYS_faccessat: case SYS_faccessat2: looked(answer, dir, second, from); break;
-    case SYS_readlink: answered(answer >= 0, AT_FDCWD, first, from); break;
-    case SYS_readlinkat: answered(answer >= 0, dir, second, from); break;
+    case SYS_readlink: answered(answer >= 0 || errno == EINVAL, AT_FDCWD, first, from); break;
+    case SYS_readlinkat: answered(answer >= 0 || errno == EINVAL, dir, second, from); break;
     case SYS_mkdir: made(answer, 'm', MAKES, AT_FDCWD, first, from); break;
     case SYS_mkdirat: made(answer, 'm', MAKES, dir, second, from); break;
     case SYS_rename: moved(answer, AT_FDCWD, first, AT_FDCWD, second, 0, from); break;

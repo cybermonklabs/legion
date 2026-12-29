@@ -1555,16 +1555,13 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     ).stdout.strip()
     if not os.path.isabs(runtime):
         pytest.skip("no ThreadSanitizer here")
-    (tmp_path / "nothing.c").write_text("int main(void) { return 0; }\n")
-    nothing = compile_c(tmp_path / "nothing", "-fsanitize=thread", tmp_path / "nothing.c")
-    # Its runtime does not start where the kernel spreads addresses wider than it knows; fixed addresses may help.
-    ways = [[], *([["setarch", "-R"]] if shutil.which("setarch") else [])]
-    for way in ways:
-        tried = subprocess.run([*way, nothing], capture_output=True, text=True)
-        if tried.returncode == 0 and not tried.stderr:
-            break
-    else:
-        pytest.skip(f"ThreadSanitizer does not start here: {tried.stderr.strip()[-200:]}")
+    # Its runtime stops (exit 66) where the kernel gives addresses more random bits than it takes: no random addresses.
+    fixed = ["setarch", "-R"]
+    if not shutil.which("setarch"):
+        pytest.skip("setarch is not here, and ThreadSanitizer needs addresses that are not random")
+    refused = subprocess.run([*fixed, "true"], capture_output=True, text=True)
+    if refused.returncode != 0:
+        pytest.skip(f"setarch -R is refused here: {refused.stderr.strip()[-200:]}")
     flags = shlex.split((CRATE / "watch/cflags").read_text())
     built = tmp_path / "watch-tsan.so"
     subprocess.run(
@@ -1572,7 +1569,7 @@ def test_threads_that_find_the_functions_at_once_do_not_race(stage: Stage, progr
     )
     compile_c(tmp_path / "stress", "-fsanitize=thread", "-pthread", PROGRAMS / "stress.c")
     command = ["env", f"LD_PRELOAD={runtime}:{built}", tmp_path / "stress", "threads", tmp_path]
-    found = stage.run(*way, *command, "20", check=False)
+    found = stage.run(*fixed, *command, "20", check=False)
     assert found.returncode == 0 and "ThreadSanitizer" not in found.stderr, found.stderr[-3000:]
     assert len([1 for text in stage.kinds("r") if "/thread-" in text]) == 20 * 20
 
@@ -1713,7 +1710,6 @@ SYSTEM = Limit("a file of the system or of what is installed")
 LIMITS = " ".join((CRATE / "incremental_watch/__init__.py").read_text().split())
 
 # The findings whose repairs are to fill the cells that fail.
-SOL10 = "sol 10: a look that found something notes nothing"
 SOL11 = "sol 11: a search along PATH notes no place where the program was not"
 SOL12 = "sol 12: a program that is not there notes nothing where it is started"
 SOL13 = "sol 13: the library does not stand in for this function"
@@ -1757,10 +1753,8 @@ def looks(names: str, *yes: Note | Limit, to_come: str = "") -> None:
 STATS = "stat stat64 lstat lstat64 fstatat fstatat64 statx __xstat __xstat64 __lxstat __lxstat64 __fxstatat"
 STATS += " __fxstatat64"
 ACCESS = "access faccessat euidaccess eaccess"
-for names in (f"{STATS} {ACCESS}", syscalls("stat lstat newfstatat statx access faccessat faccessat2")):
-    cell(names, "yes", asks("file"), to_come=SOL10)
-    cell(names, "no", asks("absent"))
-    cell(names, "error", RIGHTS)
+looks(f"{STATS} {ACCESS}")
+looks(syscalls("stat lstat newfstatat statx access faccessat faccessat2"))
 looks("realpath old_realpath __realpath_chk canonicalize_file_name")
 looks("statfs statfs64 statvfs statvfs64 pathconf name_to_handle_at", NO_FILE, to_come=SOL13)
 looks(syscalls("statfs name_to_handle_at"), NO_FILE, to_come=FINDING2)
@@ -1772,13 +1766,13 @@ looks(syscalls("utime utimes futimesat utimensat"), TIME, to_come=FINDING2)
 XATTRS = "getxattr lgetxattr listxattr llistxattr setxattr lsetxattr removexattr lremovexattr"
 looks(XATTRS, ATTRIBUTES, to_come=SOL13)
 looks(syscalls(XATTRS), ATTRIBUTES, to_come=FINDING2)
-for names, to_come in (
+for row, to_come in (
     ("readlink readlinkat syscall-readlink syscall-readlinkat", ""),
     ("__readlink_chk __readlinkat_chk", SOL13),
 ):
-    cell(names, "yes", asks("link"), to_come=to_come)
-    cell(names, "no", asks("absent"), to_come=to_come)
-    cell(names, "error", asks("file"), to_come=to_come or SOL10)
+    cell(row, "yes", asks("link"), to_come=to_come)
+    cell(row, "no", asks("absent"), to_come=to_come)
+    cell(row, "error", asks("file"), to_come=to_come)
 
 READS = "open open64 openat openat64 __open_2 __open64_2 __openat_2 __openat64_2 __open __open64 fopen fopen64 freopen"
 READS += " freopen64 syscall-open syscall-openat syscall-openat2 open-path mmap posix_spawn_file_actions_addopen"
@@ -1798,7 +1792,7 @@ cell("open-both open-append fopen-a open-change fopen-r+", "error", asks("dir"))
 cell("open-directory", "yes", Note("rd", "dir"))
 cell("open-directory", "no", asks("absent"))
 cell("open-directory", "error", asks("file"))
-cell("open-tmpfile", "yes", asks("dir"), to_come=SOL10)
+cell("open-tmpfile", "yes", asks("dir"))
 cell("open-tmpfile", "no", asks("absent"), to_come=FINDING3)
 cell("open-tmpfile", "error", asks("file"), to_come=FINDING3)
 MKSTEMPS = "mkstemp mkstemp64 mkostemp mkostemp64 mkstemps mkstemps64 mkostemps mkostemps64"
@@ -1895,7 +1889,7 @@ def test_each_row_of_the_table_has_a_cell_and_each_cell_a_row():
 
 def test_each_function_that_the_library_stands_in_for_has_a_row():
     source = (CRATE / "watch/watch.c").read_text()
-    stood_in = set(re.findall(r"STAND\((\w+),", source))
+    stood_in = set(re.findall(r"(?<!#define )STAND\((\w+),", source))
     assert stood_in, "no STAND( in watch.c"
     assert sorted(stood_in - {row.split(" ")[0].split("-")[0] for row in rows()}) == []
 
@@ -1927,12 +1921,12 @@ def cell_directory(place: pathlib.Path, cells: dict[str, pathlib.Path]) -> None:
     (place / "closed/file").write_text("closed")
     (place / "closed").chmod(0)
     (place / "link").symlink_to("file")
-    shutil.copy(cells["cells"], place / "prog")
+    os.link(cells["cells"], place / "prog")
     (place / "plain").write_text("plain")
     (place / "bin1").mkdir()
     (place / "bin2").mkdir()
-    shutil.copy(cells["cells"], place / "bin2/prog2")
-    shutil.copy(cells["lib.so"], place / "lib.so")
+    os.link(cells["cells"], place / "bin2/prog2")
+    os.link(cells["lib.so"], place / "lib.so")
 
 
 VARIABLE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*) ([0-9a-f]{16})")
