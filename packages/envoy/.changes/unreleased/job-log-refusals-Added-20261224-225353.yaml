@@ -26,10 +26,11 @@ body: |-
   one step. Each answer's class is decided once, by one rule over all its prints, with the kind
   githubrate's rule gives on each status: a documented message that is no rate limit's ("Resource
   not accessible by integration", "Must have admin rights") as the answer's own message on a 403,
-  whether GitHub's print or a mark's `words=` shows it, is no refusal unless a limit's words show
-  too (headers alone do not undo it); a 429 or a 403 is a refusal, a 422 only with remaining 0, a
-  Retry-After or a limit's words, a query's 200 only where its errors name a limit, and any other
-  status, or URLs of hosts other than GitHub's, never; then a mark's class; then remaining 0 is
+  whether GitHub's print or a mark's `words=` shows it, is no refusal unless a limit's words or
+  GraphQL's RATE_LIMITED show too (headers alone do not undo it); a 429 or a 403 is a refusal, a 422
+  only with remaining 0, a Retry-After or a limit's words, a query's 200 only where its errors name
+  a limit, and any other status, or URLs of hosts other than GitHub's, never; then a mark's class;
+  then remaining 0 is
   primary, Retry-After secondary, a secondary limit's words secondary, the limit's sentence primary,
   git's words git_transport; any other refusal evidence is unclassified, never clean. A mark of a
   class this reader does not know yields to the class GitHub's words give. A run step's script
