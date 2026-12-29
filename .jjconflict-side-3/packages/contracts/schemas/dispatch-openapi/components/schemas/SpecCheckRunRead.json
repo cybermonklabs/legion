@@ -1,0 +1,52 @@
+{
+  "properties": {
+    "attempt": {
+      "type": "integer"
+    },
+    "event": {
+      "type": "string"
+    },
+    "outcome": {
+      "enum": [
+        "recorded",
+        "refused"
+      ],
+      "type": "string"
+    },
+    "read_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "reason_code": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "results": {
+      "type": "integer"
+    },
+    "run_id": {
+      "type": "string"
+    },
+    "workflow_path": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository",
+    "run_id",
+    "attempt",
+    "workflow_path",
+    "event",
+    "outcome",
+    "reason_code",
+    "reason",
+    "results",
+    "read_at"
+  ],
+  "type": "object"
+}

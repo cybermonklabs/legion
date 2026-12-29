@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The merge bot's runner package drops its unused code that compared the bot's own test runs
+  with GitHub's `ci` runs: `RequiredChecks`, `ParseWorkflow`, `CompareGroup`, `NativeVerdict`,
+  `LoadNative` and `AdmitsEvent`, their tests and 2.1 MB of recorded runs. No code outside the
+  package called them, and each new `ci.yaml` step that could fail the job needed an entry in
+  that list in Go. The Bazel event readers stay.
+time: 2026-12-27T21:29:33Z
+custom:
+  Issue: INFRA-7964
