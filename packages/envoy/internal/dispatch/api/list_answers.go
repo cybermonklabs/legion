@@ -39,6 +39,49 @@ type listAnswerKey struct {
 
 type listAnswerBytes []byte
 
+type preparedListAnswer struct {
+	key listAnswerKey
+	etag string
+	body listAnswerBytes
+	notModified bool
+	cached bool
+	keep bool
+	private bool
+}
+
+func (s *server) prepareListAnswer(r *http.Request, key listAnswerKey) (preparedListAnswer, bool) {
+	answer := preparedListAnswer{key: key, etag: key.etag}
+	if requestETagMatches(r, key.etag) {
+		answer.notModified = true
+		return answer, true
+	}
+	if s.listAnswers != nil {
+		if body, held := s.listAnswers.Get(key); held {
+			answer.body, answer.cached = body, true
+			return answer, true
+		}
+	}
+	return answer, false
+}
+
+func (s *server) writePreparedListAnswer(w http.ResponseWriter, answer preparedListAnswer) {
+	if answer.private {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
+	if answer.etag != "" {
+		w.Header().Set("ETag", answer.etag)
+	}
+	switch {
+	case answer.notModified:
+		w.WriteHeader(http.StatusNotModified)
+	case answer.cached:
+		s.listAnswers.writes.Add(1)
+		writeListAnswerBytes(w, answer.key.gzip, answer.body)
+	default:
+		s.writeListAnswer(w, answer.key, answer.body, answer.keep)
+	}
+}
+
 type listAnswerCache struct {
 	*bytelru.Cache[listAnswerKey, listAnswerBytes]
 	writes atomic.Uint64
@@ -111,14 +154,11 @@ func (s *server) writeKeptListAnswer(w http.ResponseWriter, key listAnswerKey, b
 	writeListAnswerBytes(w, gzipped, body)
 }
 
-func (s *server) writePastListAnswer(w http.ResponseWriter, r *http.Request, cut asof.Cut, encoded listAnswerBytes, trees bool) {
+func (s *server) pastListETag(cut asof.Cut, encoded listAnswerBytes, trees bool, schema pmdoc.Schema) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "as_of=%s\n", cut)
 	_, _ = hash.Write(encoded)
-	if answerNotModified(w, r, s.listETag(hash, trees)) {
-		return
-	}
-	writeListAnswerBytes(w, false, encoded)
+	return s.listETagUnder(hash, trees, schema)
 }
 
 func encodeListAnswer(body any) (listAnswerBytes, error) {

@@ -38,13 +38,12 @@ func registerBlockTree(trees *displayTreeReader, mode pmdoc.DisplayMode, field *
 		trees.textIn(mode, field, markdown)
 		return
 	}
-	trees.into(mode, func(tree json.RawMessage) {
+	trees.project(mode, field, pmdoc.WithStandInDefinitions(markdown, source.labels), func(schema pmdoc.Schema, tree json.RawMessage) json.RawMessage {
 		if shown, ok := withoutStandInDefinitions(tree, len(source.labels)); ok {
-			*field = displaymodel.DisplayTree(shown)
-			return
+			return shown
 		}
-		*field = displaymodel.DisplayTree(builtDisplayTreeUnder(trees.schema, pmdoc.TextSum(markdown), markdown, mode))
-	}, pmdoc.WithStandInDefinitions(markdown, source.labels))
+		return builtDisplayTreeUnder(schema, pmdoc.TextSum(markdown), markdown, mode)
+	})
 }
 
 func boundedBlockTree(mode pmdoc.DisplayMode, markdown string, source blockTreeSource, allowance int) (json.RawMessage, bool) {

@@ -19,6 +19,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
+func builtDisplayTree(sum [32]byte, markdown string, mode pmdoc.DisplayMode) json.RawMessage {
+	return builtDisplayTreeUnder(pmdoc.ServedSchema(), sum, markdown, mode)
+}
+
 func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
 	reader := builtDisplayTrees(context.Background(), true)
 	events := []model.Event{event}

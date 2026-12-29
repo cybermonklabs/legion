@@ -63,7 +63,7 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 	for range 2 {
 		schema := pmdoc.ServedSchema()
 		state := &displaySchemaState{schema: schema, pinned: true}
-		attempt := context.WithValue(ctx, displaySchemaKey{}, state)
+		attempt := context.WithValue(docs.WithCapturedSchema(ctx, schema), displaySchemaKey{}, state)
 		made, err := work(attempt, schema)
 		if pmdoc.ServedSchema() != schema {
 			continue
@@ -76,7 +76,6 @@ func displayUnderSchema[T any](ctx context.Context, response bool, work func(con
 			err = failure
 		}
 		if err != nil {
-			displayFailure(ctx, err)
 			var zero T
 			return zero, schema, err
 		}
