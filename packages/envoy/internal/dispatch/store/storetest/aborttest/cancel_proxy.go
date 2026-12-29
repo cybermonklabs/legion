@@ -29,7 +29,7 @@ type HeldCancel struct {
 	client net.Conn
 }
 
-// CancelAnswer chooses when the proxy answers a cancel connection.
+// CancelAnswer chooses how the proxy ends a cancel's connection once PostgreSQL has taken the cancel.
 type CancelAnswer int
 
 const (
@@ -119,7 +119,7 @@ func (p *CancelProxy) Carries(maxConns int32) func(*pgxpool.Config) {
 	}
 }
 
-// HoldLockResult holds the next single-column void or true result after PostgreSQL grants a lock.
+// HoldLockResult holds the next single-column void result after PostgreSQL grants a session lock.
 // Arm it after warming the pool and read Granted before ending the request.
 func (p *CancelProxy) HoldLockResult() *LockResultGate {
 	granted := make(chan uint32, 1)
@@ -236,7 +236,7 @@ func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.Plaintex
 		if length < 0 || header[0] == 'K' && (length < 8 || length > 4+256) {
 			return
 		}
-		if header[0] == 'K' || header[0] == 'D' && length <= 32 {
+		if header[0] == 'K' || header[0] == 'D' && length == 6 {
 			body := make([]byte, int(length))
 			if _, err := io.ReadFull(server, body); err != nil {
 				return
@@ -245,23 +245,20 @@ func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.Plaintex
 				backend = binary.BigEndian.Uint32(body[:4])
 				p.bind(body, peer)
 			}
-			if header[0] == 'D' && len(body) >= 6 && binary.BigEndian.Uint16(body[:2]) == 1 {
-				size := binary.BigEndian.Uint32(body[2:6])
-				if size == 0 || size == 1 && len(body) == 7 && (body[6] == 1 || body[6] == 't') {
-					p.mu.Lock()
-					gate := p.lockResult
-					p.lockResult = nil
-					p.mu.Unlock()
-					if gate != nil {
-						gate.mu.Lock()
-						gate.client, gate.server = client, server
-						gate.mu.Unlock()
-						gate.granted <- backend
-						select {
-						case <-gate.released:
-						case <-p.stopped:
-							return
-						}
+			if header[0] == 'D' && binary.BigEndian.Uint16(body[:2]) == 1 && binary.BigEndian.Uint32(body[2:]) == 0 {
+				p.mu.Lock()
+				gate := p.lockResult
+				p.lockResult = nil
+				p.mu.Unlock()
+				if gate != nil {
+					gate.mu.Lock()
+					gate.client, gate.server = client, server
+					gate.mu.Unlock()
+					gate.granted <- backend
+					select {
+					case <-gate.released:
+					case <-p.stopped:
+						return
 					}
 				}
 			}

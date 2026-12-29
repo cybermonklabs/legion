@@ -317,10 +317,8 @@ func clientEndedLoad(ctx context.Context, err error) error {
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, stored historyHead, deletes int64) (*crdt.Doc, error) {
 	loaded, err := s.persistence.LoadRoom(ctx, write.artifactID)
 	if err != nil {
-		if store.ClientLeft(ctx, err) {
-			return nil, clientEndedLoad(ctx, err)
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
+		err = clientEndedLoad(ctx, err)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 		s.failRoom(write.artifactID, err)
