@@ -101,6 +101,13 @@
         "string"
       ]
     },
+    "rejected_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "rejected_by": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
     },
@@ -127,7 +134,9 @@
         "gone",
         "proposed",
         "settled",
-        "overtaken"
+        "overtaken",
+        "rejected",
+        "withdrawn"
       ],
       "type": "string"
     },
@@ -150,12 +159,22 @@
       ],
       "type": "object"
     },
+    "under": {
+      "type": "string"
+    },
     "visibility": {
       "enum": [
         "project",
         "author"
       ],
       "type": "string"
+    },
+    "withdrawn_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "withdrawn_by": {
+      "$ref": "#/components/schemas/Actor"
     }
   },
   "required": [

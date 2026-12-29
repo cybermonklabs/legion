@@ -290,7 +290,7 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
-			r, covers, admitted, err := s.projectWriteAdmitted(r, s.deps.Store.Pool, route, resolve, second, namesDocumentByID)
+			r, covers, admitted, err := s.projectWriteAdmitted(r, nil, route, resolve, second, namesDocumentByID)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -338,6 +338,9 @@ func (s *server) projectWriteAdmitted(r *http.Request, q queryer, route apiRoute
 	resultsOnly := caller.Credential != nil && caller.Credential.ResultsOnly
 	delegated := caller.Credential != nil && caller.Credential.Delegated && !route.DelegationRead
 	credential := access.Credential{Listed: []string{covers}, Restricted: resultsOnly || viewer.Restricted || delegated || route.OwnProjectOnly}
+	if q == nil {
+		q = s.deps.Store.Pool
+	}
 	belongsTo, private, err := resolve(r.Context(), q, r)
 	if err != nil {
 		return r, covers, false, err

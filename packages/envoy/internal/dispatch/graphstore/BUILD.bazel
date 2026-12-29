@@ -24,6 +24,7 @@ go_library(
         "read.go",
         "reasoning.go",
         "scope.go",
+        "sibling_place.go",
         "supertag_check.go",
         "write.go",
     ],
