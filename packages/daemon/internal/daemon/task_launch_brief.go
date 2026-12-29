@@ -90,8 +90,6 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			fmt.Fprintf(&text, " at revision %s", input.Revision)
 		}
 		text.WriteByte('.')
-		// A task's merge evidence can belong to a carrier issue that the input does not name.
-		// A verified close event belongs to the issue that closed.
 		if input.TaskKey == "" && input.Evidence != "" {
 			fmt.Fprintf(&text, "\n[Dispatch evidence](/api/v1/issues/%s/events?ids=%s)", url.PathEscape(input.Issue), url.QueryEscape(input.Evidence))
 		}
