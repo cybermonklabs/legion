@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -383,4 +384,31 @@ func TestTheWrittenAnswerCarriesAFailedAttemptsTimes(t *testing.T) {
 			t.Fatalf("%s answered %q, want %q", call, got, want)
 		}
 	}
+}
+
+// writeReceiptPromise reads a null promise as the member left out, so both accept bodies say that
+// null is taken beside required.
+func TestTheAcceptBodiesTakeANullWriteReceipt(t *testing.T) {
+	t.Parallel()
+	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
+		var document map[string]any
+		if err := json.Unmarshal(renderOpenAPI(t, version), &document); err != nil {
+			t.Fatalf("read the emitted /api/v%d document: %v", version, err)
+		}
+		found := 0
+		walkOpenAPI(document, "", func(path string, schema map[string]any) {
+			member := openAPIAt(schema, "properties", "write_receipt")
+			enum, _ := member["enum"].([]any)
+			if !slices.Contains(enum, any(writeReceiptRequired)) {
+				return
+			}
+			found++
+			if !openAPITypeHolds(member["type"], "null") || !slices.Contains(enum, nil) {
+				t.Errorf("%s/properties/write_receipt = %v, want null taken beside required", path, member)
+			}
+		})
+		if found == 0 {
+			t.Fatalf("the /api/v%d document declares no write_receipt promise", version)
+		}
+	})
 }

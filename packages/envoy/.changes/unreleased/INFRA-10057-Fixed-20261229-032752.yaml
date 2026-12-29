@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The OpenAPI emitter adds null to the enum of a field tagged `nullable:"true"`, and both accept
+  bodies tag `write_receipt` so: their schemas now say that null, which the server reads as the
+  member left out, is taken beside `required`.
+time: 2026-12-29T03:27:52Z
+custom:
+    Issue: INFRA-10057

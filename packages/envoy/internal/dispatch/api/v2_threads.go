@@ -157,7 +157,7 @@ type acceptDeliveryStateInput struct {
 	State         string       `json:"state"`
 	Actor         *model.Actor `json:"actor"`
 	FirstHandling string       `json:"first_handling,omitempty"`
-	WriteReceipt  *string      `json:"write_receipt,omitempty" enum:"required"`
+	WriteReceipt  *string      `json:"write_receipt,omitempty" enum:"required" nullable:"true"`
 }
 
 type messageRepliesV2Query struct {
