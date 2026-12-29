@@ -517,36 +517,59 @@ func TestAMergeOfAForkHeldParentPullRequestLeavesItsInputsFresh(t *testing.T) {
 	}
 }
 
-// TestAStoredPassLeavesTheIssueOfAMergedParentPullRequestItsForkGave shows that the stored
-// pull requests pass does not move a merged head row whose head is a fork's to nobody: the pass
-// judges the delivery row's inputs held to the head row's fork, which keeps its issue by the fork's
-// id (row S1), and the delivery row follows it.
+// The stored pass keeps the credit on both rows of a merged parent's pull request when the fork's
+// stored ID matches the project's ID for the issue's repository. It clears credit on both rows
+// when the IDs disagree.
 func TestAStoredPassLeavesTheIssueOfAMergedParentPullRequestItsForkGave(t *testing.T) {
 	t.Parallel()
-	m := newEveryMove(t)
-	const number = 2120
-	issue := m.issues.own
-	pull := firstSourcePull{
-		title: "Fix the popup", branch: "popup-fix", commits: []string{"Tidy the popup\n\nDispatch: " + issue}, merged: true, headRepo: "someone/gadgets",
-	}
-	at := firstSourceMerged
-	if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
-		Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
-		State: "merged", IssueKey: &issue, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
-		Title: pull.title, URL: firstSourceURL(number), MergedAt: &at, EventAt: &at, CheckedAt: &at,
-	}); err != nil {
-		t.Fatalf("store (acme/gadgets, %d): %v", number, err)
-	}
-	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set head_repo = 'someone/gadgets', head_repo_id = $2 where repo = 'acme/gadgets' and number = $1`,
-		number, writerForkID); err != nil {
-		t.Fatalf("hold (acme/gadgets, %d) by its head repository: %v", number, err)
-	}
-	storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, nil)
-	before := m.moves()
-	m.stored()
-	m.credited(number, "the stored pass", issue)
-	if after := m.moves(); !sameCounts(after, before) {
-		t.Fatalf("the stored pass appended attribution moves: %v before, %v after; want none", before, after)
+	const (
+		number   = 2120
+		headRepo = "someone/gadgets"
+	)
+	for _, tc := range []struct {
+		name    string
+		id      int64
+		matches bool
+	}{
+		{"the project recorded the fork's ID", writerForkID, true},
+		{"the project recorded a different ID", writerOtherID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			issue := m.issues.own
+			if _, err := m.pool.Exec(m.ctx, `update issues set repo = $2 where key = $1`, issue, headRepo); err != nil {
+				t.Fatalf("set the issue's repository to %s: %v", headRepo, err)
+			}
+			seedProjectRepositoryID(t, m.ctx, m.pool, "GDGT", headRepo, tc.id)
+			pull := firstSourcePull{
+				title: "Fix the popup", branch: "popup-fix", commits: []string{"Tidy the popup\n\nDispatch: " + issue}, merged: true, headRepo: headRepo,
+			}
+			at := firstSourceMerged
+			if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
+				Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+				State: "merged", IssueKey: &issue, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
+				Title: pull.title, URL: firstSourceURL(number), MergedAt: &at, EventAt: &at, CheckedAt: &at,
+				HeadRepo: headRepo, HeadRepoID: writerForkID,
+			}); err != nil {
+				t.Fatalf("store (acme/gadgets, %d): %v", number, err)
+			}
+			var storedIssue *string
+			if !tc.matches {
+				storedIssue = &issue
+			}
+			storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, storedIssue)
+			before := m.moves()
+			m.stored()
+			want := ""
+			if tc.matches {
+				want = issue
+				if after := m.moves(); !sameCounts(after, before) {
+					t.Errorf("the stored pass appended attribution moves: %v before, %v after; want none", before, after)
+				}
+			}
+			m.credited(number, "the stored pass", want)
+		})
 	}
 }
 

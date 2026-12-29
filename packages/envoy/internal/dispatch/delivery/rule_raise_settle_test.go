@@ -18,12 +18,9 @@ import (
 var pullNumberInPath = regexp.MustCompile(`/pulls/([0-9]+)`)
 
 // TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs shows that the head pass stamps a
-// row of the rule before headRepositoryRule from its stored inputs, with no GitHub call, where
-// those inputs are whole and show its head in its own repository: the row takes its key as its
-// head repository and the id the CI runs of that repository carry. Controls, each read from
-// GitHub and none stamped from stored inputs: a parent's pull request keyed under the fork (its
-// url names the parent), a pull request whose stored inputs name another head repository, one
-// whose stored inputs are stale, and one with no stored inputs.
+// row of the rule before headRepositoryRule from its stored inputs and verified pull request
+// identity without calling GitHub. Controls include a parent's pull request keyed under the fork,
+// a head in another repository, stale or absent inputs, and a row with no verified pull request ID.
 func TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -34,13 +31,19 @@ func TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs(t *testing.T) {
 		forkHeaded = 903
 		stale      = 904
 		noInputs   = 905
+		noIdentity = 906
 		repoID     = int64(7001)
 	)
-	numbers := []int{settles, forkKeyed, forkHeaded, stale, noInputs}
+	numbers := []int{settles, forkKeyed, forkHeaded, stale, noInputs, noIdentity}
 	at := time.Now().Add(-time.Hour)
 	for _, number := range numbers {
 		head := attributedHeadRow(number, &issue, sourceTitleBody)
 		head.State, head.MergedAt, head.EventAt, head.CheckedAt = "merged", &at, &at, &at
+		head.MergeCommitSHA = fmt.Sprintf("%040x", number)
+		head.PullRepositoryID = repoID
+		if number == noIdentity {
+			head.PullRepositoryID, head.PullRequestID = 0, 0
+		}
 		if number == forkKeyed {
 			head.URL = parentURL(number)
 		}
@@ -73,17 +76,9 @@ func TestARuleRaiseStampsASameRepositoryHeadFromItsStoredInputs(t *testing.T) {
 		where repo = 'acme/widgets' and not `+attributionInputsUnread).Scan(&whole); err != nil {
 		t.Fatalf("read the whole inputs: %v", err)
 	}
-	if fmt.Sprint(whole) != fmt.Sprint([]int{settles, forkKeyed, forkHeaded}) {
-		t.Fatalf("the pull requests with whole stored inputs are %v, want [%d %d %d]: the fixture does not hold what the controls need",
-			whole, settles, forkKeyed, forkHeaded)
-	}
-	if _, err := pool.Exec(ctx, `insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name,
-			app_id, app_slug, check_suite_id, status, conclusion, started_at, completed_at, html_url, output_title, output_summary,
-			first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values (9101, $1, 'acme/widgets', 'abc123', 'build', 15368, 'github-actions', 77, 'completed', 'success',
-			'2026-12-19T05:00:00Z', '2026-12-19T05:01:00Z', 'https://github.com/acme/widgets/runs/9101', 'done', 'all good',
-			$2, $2, $2, $2, 1, 1, 'delivery-settle')`, repoID, at); err != nil {
-		t.Fatalf("store a check run of acme/widgets: %v", err)
+	if fmt.Sprint(whole) != fmt.Sprint([]int{settles, forkKeyed, forkHeaded, noIdentity}) {
+		t.Fatalf("the pull requests with whole stored inputs are %v, want [%d %d %d %d]: the fixture does not hold what the controls need",
+			whole, settles, forkKeyed, forkHeaded, noIdentity)
 	}
 
 	var mu sync.Mutex
@@ -151,6 +146,8 @@ type ruleRaiseRig struct {
 func newRuleRaiseRig(t *testing.T, rows, failures int) *ruleRaiseRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
+	seedDeliveryProject(t, ctx, pool)
+	repositoryID := testRepositoryID("acme/widgets")
 	rig := &ruleRaiseRig{t: t, ctx: ctx, pool: pool, fake: newFakeGitHub(t), failures: failures, tries: map[string]int{}}
 	at := time.Now().Add(-time.Hour)
 	for index := range rows {
@@ -173,11 +170,12 @@ func newRuleRaiseRig(t *testing.T, rows, failures int) *ruleRaiseRig {
 		}
 		number, _ := strconv.Atoi(r.PathValue("number"))
 		mustEncode(t, w, map[string]any{
+			"id":     testPullRequestID("acme/widgets", number),
 			"number": number, "title": "Tidy the popup", "body": "", "html_url": "https://github.com/acme/widgets/pull/" + strconv.Itoa(number),
 			"state": "open", "merged": false, "updated_at": time.Now().UTC().Format(time.RFC3339),
 			"head": map[string]any{"ref": fmt.Sprintf("tidy-%d", number), "sha": "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a",
-				"repo": map[string]any{"full_name": "acme/widgets", "id": 7001}},
-			"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/widgets"}},
+				"repo": map[string]any{"full_name": "acme/widgets", "id": repositoryID}},
+			"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": "acme/widgets", "id": repositoryID}},
 		})
 	})
 	rig.fake.handle("GET /repos/acme/widgets/pulls/{number}/commits", func(w http.ResponseWriter, r *http.Request) {

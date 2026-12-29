@@ -645,16 +645,32 @@ func TestAForkRenamedBeforeItsRowHeldAnIdIsJudgedByItsNewName(t *testing.T) {
 	r.check("A10", p, writerWant{issue: writerOmpIssue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
 }
 
-func TestAForkRenamedBeforeItsRowHeldAnIdLosesItsCredit(t *testing.T) {
+func TestAForkRenamedBeforeItsRowHeldAnIdIsJudgedByTheReportedId(t *testing.T) {
 	t.Parallel()
-	r := newWriterRig(t, true)
-	p := r.serve(writerPull{number: 403, headRepo: writerRenamed, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
-	r.seed(p, writerSeed{headRepo: forkRepo, issue: r.issue})
-	for _, step := range []string{"A11 first read", "A11 second read"} {
-		if err := r.refresh(p); err != nil {
-			t.Fatal(err)
-		}
-		r.check(step, p, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, commits: -1})
+	for _, tc := range []struct {
+		name    string
+		id      int64
+		matches bool
+	}{
+		{"the project's repository ID", writerForkID, true},
+		{"a different repository ID", writerOtherID, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, true)
+			p := r.serve(writerPull{number: 403, headRepo: writerRenamed, headID: tc.id, headRef: "legion/" + r.issue, title: "Fix the popup"})
+			r.seed(p, writerSeed{headRepo: forkRepo, issue: r.issue})
+			want := writerWant{headRepo: writerRenamed, headRepoID: tc.id, commits: -1}
+			if tc.matches {
+				want.issue = r.issue
+			}
+			for _, step := range []string{"A11 first read", "A11 second read"} {
+				if err := r.refresh(p); err != nil {
+					t.Fatal(err)
+				}
+				r.check(step, p, want)
+			}
+		})
 	}
 }
 
