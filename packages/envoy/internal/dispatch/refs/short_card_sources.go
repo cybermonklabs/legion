@@ -50,10 +50,10 @@ var (
 )
 
 // ShortCardSourcesReadable reports whether the short-answer run id still exists and is not
-// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read every model input, citation and post
-// of it, each of which must still exist. It asks for the withdrawal itself, since a post can be
-// deleted after the statement in which its caller read the run's state. A read of the run's node
-// makes the same decision in the statement that selects its frames (interactionFrames).
+// withdrawn (graphstore.RunWithdrawnSQL), and viewer may read its inputs, citations and posts.
+// Item sources must still exist; a viewer that sees every row needs no session or project source
+// row. It asks for withdrawal itself, since a post can be deleted after its caller read the run's
+// state. The run's node makes the same decision while selecting its frames (interactionFrames).
 func ShortCardSourcesReadable(ctx context.Context, q store.Queryer, viewer model.Viewer, id string) (bool, error) {
 	statement, args := shortCardSourcesStatement(), []any{id}
 	if !access.SeesEveryRow(viewer) {

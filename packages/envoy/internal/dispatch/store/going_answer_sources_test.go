@@ -66,7 +66,6 @@ func TestTheCommandBarsAnswerBelongsToEachOfItsSources(t *testing.T) {
 			}
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'AGENT', true)
 				on conflict (id) do update set project_key = excluded.project_key, placed_by_broker = excluded.placed_by_broker`, asked.agent)
-			changeRow(t, database, `update going_request_sources set kind = kind where request_id = $1`, request)
 		}
 		for _, table := range []string{"going_requests", "going_events"} {
 			if targets := targetsOf(table); !slices.Equal(targets, asked.want) {

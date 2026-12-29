@@ -2,6 +2,7 @@ package store
 
 import (
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -403,5 +404,75 @@ func TestASessionsFirstRowReachesOlderAndLaterTiesBeforeTheirFillStarts(t *testi
 	for _, login := range []string{"carol", "dave"} {
 		requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from session_owners t where session_id = 'late' and login = $1`, login),
 			`{"project_key":"ALPHA", "owner":null, "parties":null}`)
+	}
+}
+
+// TestTheKeyFillCountsNoChangeOfAnotherWriterAsItsOwn: the fill gives a document its first keys and waits for a row below it,
+// whose writer changes the mark and commits. The fill counts that row as changed further only where a trigger writes more
+// than the key. The control compares the rows without locking them first.
+func TestTheKeyFillCountsNoChangeOfAnotherWriterAsItsOwn(t *testing.T) {
+	t.Parallel()
+	for _, table := range slices.Sorted(maps.Keys(storedRow)) {
+		for _, fill := range []struct {
+			name, further string
+			plant, unlock bool
+		}{
+			{name: "the writer alone", further: "0"},
+			{name: "a trigger that writes more", further: "1", plant: true},
+			{name: "control: no lock", further: "1", unlock: true},
+		} {
+			t.Run(table+"/"+fill.name, func(t *testing.T) {
+				t.Parallel()
+				ctx := testwait.Context(t)
+				database := openTestStore(t)
+				changeRow(t, database, `begin; set local session_replication_role = replica;
+					insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'carol');
+					insert into artifacts (id, ref_key, project_key, slug, name, kind, created_by) values ('`+firstKeysOne+`', 'ACME/notes', 'ACME', 'notes', 'notes.md', 'doc', '`+firstKeysCarol+`');
+					insert into comment_watermarks (artifact_id, seq) values ('`+firstKeysOne+`', 7);
+					insert into comment_list_marks (artifact_id, comment_id, seq) values ('`+firstKeysOne+`', '`+firstKeysTwo+`', 7);
+					insert into key_fills (table_name, started_at) values ('artifacts', now()), ('comment_list_marks', now()), ('comment_watermarks', now()); commit`)
+				if fill.plant {
+					changeRow(t, database, `create function writes_more() returns trigger language plpgsql as $$ begin new.seq := new.seq + 1; return new; end $$;
+						create trigger zzz_writes_more before update of project_key on `+table+` for each row execute function writes_more()`)
+				}
+				if fill.unlock {
+					var installed string
+					if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.artifacts_row_security_propagate()'::regprocedure)`).Scan(&installed); err != nil {
+						t.Fatal(err)
+					}
+					lock := regexp.MustCompile(`if current_setting\('` + regexp.QuoteMeta(keyFillTable) + `', true\) <> '' then\n  perform 1 from public\.` + table + ` t, [^\n]* for no key update of t;\nend if;\n`)
+					if locks := len(lock.FindAllString(installed, -1)); locks != 2 {
+						t.Fatalf("the propagation of artifacts locks the rows of %s %d times for the fill, want once for each of the new and the old row", table, locks)
+					}
+					changeRow(t, database, lock.ReplaceAllString(installed, ""))
+				}
+				writer, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if _, err := writer.Exec(ctx, `update `+table+` set seq = 9 where artifact_id = $1`, firstKeysOne); err != nil {
+					t.Fatal(err)
+				}
+				filler, fillerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+				if _, err := filler.Exec(ctx, `set local `+keyFillTable+` = 'artifacts'`); err != nil {
+					t.Fatal(err)
+				}
+				filled := startRowSecurityStatement(t, ctx, filler, `update artifacts set subject_project = subject_project where id = $1`, firstKeysOne)
+				if err, early := awaitBlockedBy(t, database, writerPID, fillerPID, filled); early {
+					t.Fatalf("the fill does not wait for the writer: %v", err)
+				}
+				if err := writer.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := testwait.Receive(t, "the fill after the writer has committed", filled); err != nil {
+					t.Fatal(err)
+				}
+				var key, passed, further string
+				if err := filler.QueryRow(ctx, `select project_key, current_setting($1), coalesce(nullif(current_setting($2, true), ''), '0') from `+table+` where artifact_id = $3 and seq >= 9`,
+					keysPassed+table, keysStrayed+table, firstKeysOne).Scan(&key, &passed, &further); err != nil {
+					t.Fatal(err)
+				}
+				if key != "ACME" || passed != "1" || further != fill.further {
+					t.Errorf("the row has the key %s, and the fill counts %s rows passed and %s changed further, want ACME, 1 and %s", key, passed, further, fill.further)
+				}
+			})
+		}
 	}
 }

@@ -257,18 +257,27 @@ func (l RowSecurityList) countedRestamp(table, update string) string {
 		return update + "\n" + countPassed(table, "")
 	}
 	columns := "'{" + strings.Join(append(slices.Clone(l.KeyColumns(table)), "copied_project_keys", "copied_owner_required", "copied_parties"), ",") + "}'::text[]"
-	return fmt.Sprintf(`with given as (
+	var same, order []string
+	for _, column := range storedRow[table] {
+		same, order = append(same, "stored."+column+" = t."+column), append(order, "t."+column)
+	}
+	update = strings.TrimSuffix(update, ";")
+	_, rows, _ := strings.Cut(update, " from ")
+	return fmt.Sprintf(`if current_setting('%[3]s', true) <> '' then
+  perform 1 from public.%[4]s t, %[6]s order by %[7]s for no key update of t;
+end if;
+with given as (
   %[1]s
   returning case when current_setting('%[3]s', true) <> '' then
     to_jsonb(t) - %[2]s is distinct from (select to_jsonb(stored) - %[2]s from public.%[4]s stored where %[5]s)
   else false end as other
 ) select count(*), count(*) filter (where given.other) into passed, strayed from given;
-`, strings.TrimSuffix(update, ";"), columns, keyFillTable, table, storedRow[table]) + countPassed(table, "strayed")
+`, update, columns, keyFillTable, table, strings.Join(same, " and "), rows, strings.Join(order, ", ")) + countPassed(table, "strayed")
 }
 
-var storedRow = map[string]string{
-	"comment_list_marks": "stored.artifact_id = t.artifact_id and stored.comment_id = t.comment_id",
-	"comment_watermarks": "stored.artifact_id = t.artifact_id",
+var storedRow = map[string][]string{
+	"comment_list_marks": {"artifact_id", "comment_id"},
+	"comment_watermarks": {"artifact_id"},
 }
 
 func countPassed(table, strayed string) string {
