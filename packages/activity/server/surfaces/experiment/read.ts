@@ -754,7 +754,7 @@ export function readExperimentWithCost(
   const { graded, source: gradeSource } = readGraded(
     db,
     scope.ids,
-    { from: read.from + Number(trims.fromTrimNs > 0), to: read.to },
+    { from: read.from, to: read.to, firstPoint: read.from + Number(trims.fromTrimNs > 0) },
     configuration.project
   );
 

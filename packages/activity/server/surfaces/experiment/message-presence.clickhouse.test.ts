@@ -133,11 +133,11 @@ describe.skipIf(!clickhouse)("the message read on a store", () => {
   beforeAll(() => {
     setup = prepareStore();
     return setup;
-  }, 120_000);
+  });
   afterAll(async () => {
     await setup?.catch(() => {});
     if (created) await statement(`DROP DATABASE ${database}`);
-  }, 120_000);
+  });
 
   test("the hours read holds each asked session's committed messages of any kind from the window's start, with a null hour for one with no time, and nothing else", async () => {
     const asked = [

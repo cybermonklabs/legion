@@ -8,6 +8,7 @@ import {
   textSecondaryOnSurface,
 } from "../../../../../dispatch/web/src/theme/shell-classes";
 import {
+  type ChangedPathsReason,
   type Experiment,
   experimentListSchema,
   experimentSchema,
@@ -129,6 +130,18 @@ const kindLabels: Record<MergeKind, string> = {
   unknown: "Unknown",
 };
 
+const pathsReason: Record<ChangedPathsReason, string> = {
+  attribution: "The facts do not identify the pull request for this merge.",
+  comparison_unavailable: "The collector could not compare the changed files.",
+  count: "The collector could not count placeholders in a proof file or declaration.",
+  declarations: "The file observations contain no declaration evidence.",
+  files: "The collector could not verify that the file list is complete.",
+  fit: "The compared file information is inconsistent.",
+  name: "The collector could not read a proof declaration’s name.",
+  no_proof_paths: "The comparison found no changed proof paths to list.",
+  saved: "A fresh declaration comparison is needed to verify the changed files.",
+};
+
 function Stat({
   label,
   value,
@@ -184,13 +197,22 @@ function Figure({
 }
 
 function ChangedFiles({
-  files,
+  revision,
 }: {
-  files: NonNullable<Experiment["delivered"]["pulls"][number]["changedPaths"]>;
+  revision: Experiment["delivered"]["pulls"][number] | Experiment["delivered"]["commits"][number];
 }) {
+  if (revision.changedPaths === null)
+    return (
+      <span
+        className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}
+        data-changed-paths-reason={revision.changedPathsReason}
+      >
+        {pathsReason[revision.changedPathsReason]}
+      </span>
+    );
   return (
     <span className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
-      {files.map(({ path, reason }) => (
+      {revision.changedPaths.map(({ path, reason }) => (
         <span key={path} className="block">
           {path}
           {reason !== null && `: ${reason}`}
@@ -365,20 +387,127 @@ function ToolTable({
   );
 }
 
+type LegacyGrade = Experiment["graded"]["repositories"][number]["grades"][number];
+type GradeMeasure = NonNullable<Experiment["graded"]["measures"]>[number];
+type GradeRun = NonNullable<GradeMeasure["runs"]>[number];
+
+function gradeRepository(grade: LegacyGrade | GradeRun) {
+  if (!("repo" in grade)) return "Unknown";
+  return (
+    grade.repo ?? (grade.repositoryId === null ? "Unknown" : `Repository ${grade.repositoryId}`)
+  );
+}
+
+function GradeTable({
+  grades,
+  repo,
+}: {
+  grades: readonly (LegacyGrade | GradeRun)[];
+  repo?: string;
+}) {
+  const first = grades[0];
+  if (first === undefined) return null;
+  const firstRepository = gradeRepository(first);
+  const caption =
+    repo ??
+    (grades.every((grade) => gradeRepository(grade) === firstRepository) ? firstRepository : null);
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <table className="w-full min-w-[32rem] text-sm tabular-nums">
+        {caption !== null && <caption className="mb-1 text-start font-medium">{caption}</caption>}
+        <thead>
+          <tr className={`text-xs ${textMutedOnSurface}`}>
+            {caption === null && <th className="text-start">Repository</th>}
+            <th className="text-start">Commit</th>
+            <th className="text-start">Pushed (UTC)</th>
+            <th className="text-start">Graded (UTC)</th>
+            <th className="text-end">Built functions</th>
+            <th className="text-end">Built proofs</th>
+            <th className="text-end">Built links</th>
+            <th className="text-end">Points</th>
+            <th className="ps-3 text-start">Reason</th>
+          </tr>
+        </thead>
+        <tbody>
+          {grades.map((grade) => {
+            const run = "runId" in grade ? grade : null;
+            const runId = run?.runId ?? null;
+            const runAttempt = run?.runAttempt ?? null;
+            const runLabel = runId === null ? "Run unknown" : `Run ${runId}`;
+            const attemptLabel = runAttempt === null ? "" : `, attempt ${runAttempt}`;
+            const key = JSON.stringify([
+              run?.repositoryId,
+              run?.repo,
+              grade.commit,
+              grade.pushedAt,
+              grade.gradedAt,
+              runId,
+              runAttempt,
+            ]);
+            return (
+              <tr key={key} className="border-t border-line">
+                {caption === null && <td>{gradeRepository(grade)}</td>}
+                <td className="font-mono text-xs">
+                  {grade.commit === null ? "Unknown" : grade.commit.slice(0, 8)}
+                  {(runId !== null || runAttempt !== null) && (
+                    <span className={`block ${textMutedOnSurface}`}>
+                      {`${runLabel}${attemptLabel}`}
+                    </span>
+                  )}
+                </td>
+                <td>
+                  {grade.pushedAt === null ? "Unknown" : clock.format(new Date(grade.pushedAt))}
+                </td>
+                <td>
+                  {grade.gradedAt === null ? "Unknown" : clock.format(new Date(grade.gradedAt))}
+                </td>
+                <td className="text-end">
+                  {grade.functions === null ? "Unknown" : count.format(grade.functions)}
+                </td>
+                <td className="text-end">
+                  {grade.proofs === null ? "Unknown" : count.format(grade.proofs)}
+                </td>
+                <td className="text-end">
+                  {grade.links === null ? "Unknown" : count.format(grade.links)}
+                </td>
+                <td className="text-end">
+                  {grade.points === null ? "Unknown" : count.format(grade.points)}
+                </td>
+                <td className={`ps-3 ${textSecondaryOnSurface}`}>{grade.reason}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const noGradeRuns = "No graded runs were pushed in this window.";
+
 export function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
+  const gradeMeasures = graded.measures;
+  const scopedGrades = graded.scoped === true;
+  const gradeSource = experiment.sources.grades;
+  const gradeAgeSource =
+    gradeMeasures === undefined
+      ? { ...gradeSource, reason: gradeSource.reason === graded.reason ? null : gradeSource.reason }
+      : {
+          ...gradeSource,
+          publishedAt:
+            gradeSource.publishedAt === undefined
+              ? gradeSource.observedAt
+              : gradeSource.publishedAt,
+          reason: gradeSource.refreshReason ?? null,
+        };
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
   const now = useNow(30_000);
   const ages = (...names: (keyof Experiment["sources"])[]) =>
     names.flatMap((name) => {
-      const source = experiment.sources[name];
-      const text = sourceAge(
-        name === "grades" && source.reason === graded.reason ? { ...source, reason: null } : source,
-        receipt.ageLimitSeconds,
-        now,
-        sourceLabels[name]
-      );
+      const source = name === "grades" ? gradeAgeSource : experiment.sources[name];
+      const text = sourceAge(source, receipt.ageLimitSeconds, now, sourceLabels[name]);
       return text === null ? [] : [text];
     });
   const divisor = `divided by the window's delivered proofs (${perProof.proofs === null ? "unknown" : count.format(perProof.proofs)})`;
@@ -624,7 +753,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   >
                     {clock.format(new Date(pull.mergedAt))} UTC
                   </span>
-                  {pull.changedPaths !== null && <ChangedFiles files={pull.changedPaths} />}
+                  <ChangedFiles revision={pull} />
                 </li>
               ))}
             </ol>
@@ -655,13 +784,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                         : `${clock.format(new Date(commit.committedAt))} UTC`}
                     </span>
                   </span>
-                  {commit.changedPaths === null ? (
-                    <span className={`col-start-2 text-xs ${textSecondaryOnSurface}`}>
-                      The facts hold no file of this commit
-                    </span>
-                  ) : (
-                    <ChangedFiles files={commit.changedPaths} />
-                  )}
+                  <ChangedFiles revision={commit} />
                 </li>
               ))}
             </ol>
@@ -674,65 +797,41 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           Graded output
         </h3>
         <Notes texts={ages("grades")} />
-        {graded.reason !== null && (
-          <p className={textSecondaryOnSurface}>{sentence(graded.reason)}</p>
-        )}
-        {graded.scoped === true &&
-          graded.repositories.map(({ repo, grades }) =>
-            grades.length === 0 ? null : (
-              <div key={repo} className="mt-3 overflow-x-auto">
-                <table className="w-full min-w-[32rem] text-sm tabular-nums">
-                  <caption className="mb-1 text-start font-medium">{repo}</caption>
-                  <thead>
-                    <tr className={`text-xs ${textMutedOnSurface}`}>
-                      <th className="text-start">Commit</th>
-                      <th className="text-start">Pushed (UTC)</th>
-                      <th className="text-start">Graded (UTC)</th>
-                      <th className="text-end">Functions</th>
-                      <th className="text-end">Proofs</th>
-                      <th className="text-end">Links</th>
-                      <th className="text-end">Points</th>
-                      <th className="ps-3 text-start">Reason</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {grades.map((grade) => (
-                      <tr
-                        key={`${grade.commit}:${grade.pushedAt}:${grade.gradedAt}`}
-                        className="border-t border-line"
-                      >
-                        <td className="font-mono text-xs">{grade.commit.slice(0, 8)}</td>
-                        <td>{clock.format(new Date(grade.pushedAt))}</td>
-                        <td>
-                          {grade.gradedAt === null
-                            ? "Unknown"
-                            : clock.format(new Date(grade.gradedAt))}
-                        </td>
-                        <td className="text-end">
-                          {grade.functions === null ? "Unknown" : count.format(grade.functions)}
-                        </td>
-                        <td className="text-end">
-                          {grade.proofs === null ? "Unknown" : count.format(grade.proofs)}
-                        </td>
-                        <td className="text-end">
-                          {grade.links === null ? "Unknown" : count.format(grade.links)}
-                        </td>
-                        <td className="text-end">
-                          {grade.points === null ? "Unknown" : count.format(grade.points)}
-                        </td>
-                        <td className={`ps-3 ${textSecondaryOnSurface}`}>{grade.reason}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+        {gradeMeasures === undefined ? (
+          <>
+            {graded.reason !== null && (
+              <p className={textSecondaryOnSurface}>{sentence(graded.reason)}</p>
+            )}
+            {scopedGrades &&
+              graded.repositories.map(({ repo, grades }) => (
+                <GradeTable key={repo} repo={repo} grades={grades} />
+              ))}
+            {scopedGrades &&
+              graded.reason === null &&
+              graded.repositories.every(({ grades }) => grades.length === 0) && (
+                <p className={textSecondaryOnSurface}>{noGradeRuns}</p>
+              )}
+          </>
+        ) : (
+          gradeMeasures.map(({ measure, runs, reason }) => {
+            const explanation =
+              reason ??
+              (runs === null
+                ? "Graded runs were not read."
+                : scopedGrades && runs.length === 0
+                  ? noGradeRuns
+                  : null);
+            return (
+              <div key={measure}>
+                <h4 className="mt-3 font-medium">{measure}</h4>
+                {explanation !== null && (
+                  <p className={textSecondaryOnSurface}>{sentence(explanation)}</p>
+                )}
+                {scopedGrades && runs !== null && <GradeTable grades={runs} />}
               </div>
-            )
-          )}
-        {graded.scoped === true &&
-          graded.reason === null &&
-          graded.repositories.every(({ grades }) => grades.length === 0) && (
-            <p className={textSecondaryOnSurface}>No graded runs were pushed in this window.</p>
-          )}
+            );
+          })
+        )}
       </section>
 
       <section

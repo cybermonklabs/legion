@@ -13,22 +13,11 @@ const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds })
 const mergeKinds = ["proof", "proofChange", "other", "unknown"] as const;
 
 /**
- * What a merged pull request, or a commit pushed outside one, did, by the framework's rule,
- * judging each side of a changed file by its own path (a proof side is a `Proof.lean` not under
- * `LinuxProof/`; a copied file's only proof side is its new path, because the copy leaves its old
- * path as it was): `proof` when some proof file's count falls from its old side to its new side,
- * across a rename too, or a new proof side has none (a delivered proof, for a merge); `proofChange`
- * when it touches a proof side in any other way, such as a removal, a rename away from a proof
- * path, a new proof file with placeholders or a rising count; `other` when no side is a proof side
- * and the facts hold its file list in full; and `unknown` when its evidence is not complete or does
- * not agree with itself: for a merge, the facts give it no positive pull request number or no
- * exact merge time, name two pull requests for its merge commit or two merge commits for its pull
- * request, or give it two merge times; a proof side has no count, or its entry is not complete;
- * the facts do not say its file list is complete; or its files and evidence do not fit together
- * (an added file with an old path or an earlier count, a removed file with a new path or a later
- * count, a renamed or copied file with no old path, a modified file with no path, an unchanged
- * file whose count moves, a status the rule does not name, a list said to change no proof file
- * that holds a proof side, or a list said to be complete that holds none).
+ * The result of comparing a revision's Lean or Rocq proof declarations. A merge of kind `proof`
+ * adds a proof by completing work on a named declaration or a group of moved declarations.
+ * `proofChange` means the revision changes a proof without adding one. `other` means the verified
+ * files contain no proof declarations. `unknown` means the declaration comparison or required
+ * merge attribution could not be verified.
  */
 export type MergeKind = (typeof mergeKinds)[number];
 
@@ -59,6 +48,8 @@ export const gradeFailureSchema = z.strictObject({
 
 const gradeSourceSchema = versionedSourceSchema.safeExtend({
   failure: gradeFailureSchema.optional(),
+  /** Global grade refresh or publication failure, separately from the individual measure reasons. */
+  refreshReason: z.string().min(1).nullable().optional(),
 });
 
 export type GradeFailure = z.infer<typeof gradeFailureSchema>;
@@ -69,6 +60,46 @@ const changedPathSchema = z.strictObject({
   path: z.string().min(1),
   reason: z.string().min(1).nullable(),
 });
+
+const changedPathsReasonSchema = z.enum([
+  "attribution",
+  "comparison_unavailable",
+  "count",
+  "declarations",
+  "files",
+  "fit",
+  "name",
+  "no_proof_paths",
+  "saved",
+]);
+
+export type ChangedPathsReason = z.infer<typeof changedPathsReasonSchema>;
+
+function revisionListing<Shape extends z.ZodRawShape>(shape: Shape) {
+  return z.union([
+    z.strictObject({
+      ...shape,
+      changedPaths: z.array(changedPathSchema).min(1),
+      changedPathsReason: z.never().optional(),
+    }),
+    z.strictObject({
+      ...shape,
+      changedPaths: z.null(),
+      changedPathsReason: changedPathsReasonSchema,
+    }),
+  ]);
+}
+
+const revisionIdentity = {
+  /** The repository's full name, as the read gives it, for audit only. */
+  repo: z.string().min(1),
+  /** The repository's GitHub ID, as the read gives it, for audit only. */
+  repositoryId: z.int().positive(),
+  /** The run key the read resolved for the experiment, for audit only. */
+  runKey: z.string().min(1),
+  sha: z.string().min(1),
+  kind: z.enum(mergeKinds),
+};
 
 /** One session of the selected experiments, with the issue and role that Legion gives it. */
 const sessionSchema = z.strictObject({
@@ -116,6 +147,74 @@ const gradeSchema = z.strictObject({
   reason: z.string().min(1).nullable(),
 });
 
+const gradeChangeSchema = z.strictObject({
+  functions: z.int().nullable(),
+  points: z.int().nullable(),
+  from: timestampSchema,
+  through: timestampSchema,
+  coversWindow: z.boolean(),
+});
+
+const gradeSummarySchema = z.strictObject({
+  repositories: z.array(
+    z.strictObject({
+      repo: z.string().min(1),
+      /** The latest standing grade in the preceding seven days for this attempt and measure. */
+      before: gradeSchema.nullable(),
+      /** Pushes at the start of the window are included. Pushes at the end are excluded. */
+      grades: z.array(gradeSchema),
+      added: gradeChangeSchema.nullable(),
+    })
+  ),
+  /** The sum across repositories for this measure, or null when a change is unknown. */
+  functionsAdded: z.int().nullable(),
+  pointsAdded: z.int().nullable(),
+  /** True when every repository's change starts before the window. */
+  coversWindow: z.boolean(),
+  /** Why a read or a change is unknown or incomplete. */
+  reason: z.string().min(1).nullable(),
+});
+
+const gradeRunSchema = z.strictObject({
+  ...gradeSchema.shape,
+  repositoryId: z.string().nullable(),
+  repo: z.string().nullable(),
+  branch: z.string().nullable(),
+  commit: z.string().nullable(),
+  releaseSlug: z.string().nullable(),
+  releaseCommit: z.string().nullable(),
+  runId: z.string().nullable(),
+  runAttempt: z.int().nullable(),
+  pushedAt: timestampSchema.nullable(),
+  loadedAt: timestampSchema.nullable(),
+  state: z.string().nullable(),
+  decisionUrl: z.string().nullable(),
+  totals: z.strictObject({
+    functions: count.nullable(),
+    proofs: count.nullable(),
+    links: count.nullable(),
+    points: count.nullable(),
+  }),
+});
+
+const gradeMeasureSchema = z.strictObject({
+  measure: z.string().min(1),
+  coverage: z.array(
+    z.strictObject({
+      coveredFrom: timestampSchema.nullable(),
+      coveredUntil: timestampSchema.nullable(),
+      listedAt: timestampSchema.nullable(),
+      state: z.string().nullable(),
+      reason: z.string().nullable(),
+    })
+  ),
+  before: gradeRunSchema.nullable(),
+  /** Null when the measure's listing is incomplete. An empty array is a known empty window. */
+  runs: z.array(gradeRunSchema).nullable(),
+  added: gradeChangeSchema.nullable(),
+  reason: z.string().min(1).nullable(),
+});
+
 /**
  * The Experiment item read. Each figure with a reason member (`workMsReason`, `usdReason`) has
  * that reason beside it: null when the figure is known. An earlier server's answer has no such
@@ -123,41 +222,15 @@ const gradeSchema = z.strictObject({
  */
 export const experimentSchema = z.strictObject({
   receipt: receiptSchema.safeExtend({ window: experimentWindowSchema }),
-  /**
-   * CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`.
-   * The repository list describes one measure with complete listings over the window.
-   * `grades` includes pushes at the start and excludes pushes at the end.
-   * `before` is the repository's latest standing grade in the preceding seven days when that
-   * listing is complete for the same attempt and measure.
-   * `added` compares that grade, or else the first standing grade in the window, to the latest
-   * standing grade in the window. A change needs two grades and covers the window only with `before`.
-   */
-  graded: z.strictObject({
-    /** Present only for a covered listing from the scoped source. */
+  /** CI grades of one saved experiment attempt from `events.experiment_grade_facts_scoped`. */
+  graded: gradeSummarySchema.safeExtend({
+    /** Present when the scoped source provides a covered listing for at least one measure. */
     scoped: z.literal(true).optional(),
-    repositories: z.array(
-      z.strictObject({
-        repo: z.string().min(1),
-        before: gradeSchema.nullable(),
-        grades: z.array(gradeSchema),
-        added: z
-          .strictObject({
-            functions: z.int().nullable(),
-            points: z.int().nullable(),
-            from: timestampSchema,
-            through: timestampSchema,
-            coversWindow: z.boolean(),
-          })
-          .nullable(),
-      })
-    ),
-    /** The sum across repositories for this measure, or null when a change is unknown. */
-    functionsAdded: z.int().nullable(),
-    pointsAdded: z.int().nullable(),
-    /** True when every repository's change starts before the window. */
-    coversWindow: z.boolean(),
-    /** A reason the listing is unknown or its latest refresh failed. */
-    reason: z.string().min(1).nullable(),
+    /**
+     * Independent listings and changes, in measure order. The outer repository list and
+     * change fields describe a single measure only. Older servers sent only those fields.
+     */
+    measures: z.array(gradeMeasureSchema).optional(),
   }),
   /**
    * The merged pull requests linked to the selected experiments' launches in the window, from the
@@ -220,47 +293,35 @@ export const experimentSchema = z.strictObject({
         proofChanges: count.nullable(),
       })
     ),
+    /**
+     * Unread paths and paths where a complete read found a proof declaration. Filename-only
+     * evidence and missing declaration comparisons withhold every path of the revision.
+     * Compared observations that disagree within one repository name and registration
+     * contribute no paths. Other agreeing observations can supply paths for that revision.
+     * An agreeing complete read of a listed path gives a null per-file reason. Otherwise the
+     * path keeps the smallest nonempty provider reason in UTF-8 byte order, or the fallback.
+     * When there are no paths, `changedPaths` is null and `changedPathsReason` identifies why.
+     */
     pulls: z.array(
-      z.strictObject({
-        /** The repository's full name, as the read gives it, for audit only. */
-        repo: z.string().min(1),
-        /** The repository's GitHub ID, as the read gives it, for audit only. */
-        repositoryId: z.int().positive(),
-        /** The run key the read resolved for the merge's experiment, for audit only. */
-        runKey: z.string().min(1),
+      revisionListing({
+        ...revisionIdentity,
         /**
-         * The pull request the facts attribute the merge to; null when they give no positive
-         * number, or two pull requests for its merge commit.
+         * The pull request the facts attribute the merge to. Null when they give no positive
+         * number or give two pull requests for its merge commit.
          */
         number: count.nullable(),
-        /** The exact merge commit. */
-        sha: z.string().min(1),
         mergedAt: timestampSchema,
-        kind: z.enum(mergeKinds),
-        /**
-         * Paths the merge facts list and why a file could not be read. The reason is null for a
-         * file the facts read in full. For an unread file the item keeps the provider's reason or
-         * uses `the merge facts give no reason for this file`. The list is null without paths.
-         */
-        changedPaths: z.array(changedPathSchema).nullable(),
       })
     ),
     /**
-     * Changes outside a pull request: the commits of the window that the facts confirm as direct
-     * pushes and that touch a proof file, by commit time, each with its kind by the same rule. A
-     * confirmed direct push with no single commit time is listed too, with `committedAt` null. A
-     * direct push is not a merge: it is in no count, day or per-proof figure.
+     * Changes outside a pull request: confirmed direct pushes in the window that change or may
+     * change a proof, by commit time, each with its kind by the same rule. Earlier facts can list
+     * direct pushes with `committedAt` null. Direct pushes add nothing to the merge counts.
      */
     commits: z.array(
-      z.strictObject({
-        repo: z.string().min(1),
-        repositoryId: z.int().positive(),
-        runKey: z.string().min(1),
-        sha: z.string().min(1),
+      revisionListing({
+        ...revisionIdentity,
         committedAt: timestampSchema.nullable(),
-        kind: z.enum(mergeKinds),
-        /** The changed paths and reasons, with the same rule as `pulls`. */
-        changedPaths: z.array(changedPathSchema).nullable(),
       })
     ),
   }),
@@ -395,7 +456,8 @@ export const experimentSchema = z.strictObject({
    * and `perProof.proofs` takes `merges`. For accepted publications over the window, `merges`
    * sends the newest publication's opaque `version` and the oldest publication's `publishedAt`.
    * Both fields are null when no publication is held and absent in older answers. Its `reason`
-   * can name a failed refresh, rejected answers or the exact times of combined publications.
+   * can name a failed refresh, rejected answers, gaps in coverage or merge times, or the exact
+   * times of combined publications.
    * `grades.observedAt` is the observation time of the kept scoped read for the selection.
    * Its `version` and `publishedAt` are the newest applicable coverage listing's `listed_at`.
    * `grades.reason` is `graded.reason`. `grades.failure` describes the latest failed refresh,

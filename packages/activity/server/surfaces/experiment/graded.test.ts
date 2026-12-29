@@ -35,13 +35,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
   const owners = ["acme", undefined] as const;
   const legacyCommits = ["legacy-before-window", "legacy-in-window"] as const;
 
-  function routeModel() {
+  function routeModel(end = day.to) {
     const model = openModel(":memory:", migrations);
     model.db.run(
       `UPDATE generation SET id = 'g', start_at = ?1, end_at = ?2, observed_at = ?2 + 300000,
         published_at = ?2 + 300000, session_spans_generation_id = 'g',
         work_sums_generation_id = 'g', uncounted_work_generation_id = 'g'`,
-      [day.from, day.to]
+      [day.from, end]
     );
     for (const [index, experiment] of experiments.entries()) {
       model.db.run(
@@ -52,7 +52,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       model.db.run("INSERT INTO session_spans VALUES ('box-1', ?, ?, ?)", [
         `s${index}`,
         day.from,
-        day.to,
+        end,
       ]);
     }
     model.db.run("INSERT INTO experiment_read_hosts VALUES ('box-1')");
@@ -364,6 +364,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       version: window.to,
       publishedAt: window.to,
       reason: null,
+      refreshReason: null,
     });
     expect(
       reads
@@ -376,6 +377,682 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     ]);
   });
 
+  test("returns separate grade changes for two measures of the same attempt and commits", async () => {
+    using model = routeModel();
+    const fixtures = [
+      grade("before", day.from - hour, 8, 3),
+      grade("first", day.from + hour, 11, 5),
+      grade("last", day.from + 2 * hour, 10, 5),
+      { ...grade("last", day.from + 2 * hour, 9, 6), run_attempt: 2 },
+      { ...grade("safety-before", day.from - 2 * hour, 14, 9), measure: "safety" },
+      { ...grade("first", day.from + hour, 11, 5), measure: "safety" },
+      { ...grade("last", day.from + 2 * hour, 12, 2), measure: "safety" },
+    ];
+    const measured = (rows: typeof fixtures) =>
+      standIn((params) => [coverage({ measure: "safety" }), ...listed(rows)(params)]);
+    await publish(model.db, measured(fixtures.toReversed()));
+    const result = await answer(model, launch, undefined, project);
+    expect(result.status).toBe(200);
+    expect(result.graded).toMatchObject({
+      scoped: true,
+      repositories: [],
+      functionsAdded: null,
+      pointsAdded: null,
+      measures: [
+        {
+          measure: "boot",
+          before: { runId: "before", functions: 8, points: 3 },
+          runs: [
+            { commit: "first", repositoryId: "4001", branch: "topic" },
+            { commit: "last", runId: "last", runAttempt: 1, functions: 10 },
+            {
+              commit: "last",
+              runId: "last",
+              runAttempt: 2,
+              functions: 9,
+              totals: { functions: 9000, points: 90 },
+            },
+          ],
+          added: {
+            from: "2026-12-25T23:00:00.000Z",
+            through: "2026-12-26T02:00:00.000Z",
+            functions: 1,
+            points: 3,
+            coversWindow: true,
+          },
+          reason: null,
+        },
+        {
+          measure: "safety",
+          before: { runId: "safety-before", functions: 14, points: 9 },
+          runs: [{ commit: "first" }, { commit: "last" }],
+          added: {
+            from: "2026-12-25T22:00:00.000Z",
+            through: "2026-12-26T02:00:00.000Z",
+            functions: -2,
+            points: -7,
+            coversWindow: true,
+          },
+          reason: null,
+        },
+      ],
+    });
+    expect(result.source?.reason).toBeNull();
+    await publish(model.db, measured(fixtures), "g2", observe + hour);
+    const ordered = await answer(model, launch, undefined, project);
+    expect(ordered.graded?.measures).toEqual(result.graded?.measures);
+
+    const refusal = "The provider did not allow the second prior listing.";
+    await publish(
+      model.db,
+      standIn((params) => {
+        if (Number(params.until) > day.from)
+          return [coverage({ measure: "safety" }), ...listed(fixtures)(params)];
+        const boot = listed(fixtures.filter(({ measure }) => measure !== "safety"))(params);
+        return [...boot, coverage({ measure: "safety", state: "refused", reason: refusal })];
+      }),
+      "g3",
+      observe + 2 * hour
+    );
+    const partial = await answer(model, launch, undefined, project);
+    expect(partial.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: { runId: "before" },
+        added: { functions: 1, points: 3, coversWindow: true },
+        reason: null,
+      },
+      {
+        measure: "safety",
+        before: null,
+        added: { functions: 1, points: -3, coversWindow: false },
+        reason: expect.stringContaining(refusal),
+      },
+    ]);
+  });
+
+  test("keeps the reason for a refused baseline when the window gives a partial change", async () => {
+    using model = routeModel();
+    const refusal = "The fixture denied access to the prior listing.";
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= day.from
+          ? [coverage({ state: "refused", reason: refusal })]
+          : listed([
+              grade("first", day.from + hour, 11, 3),
+              grade("last", day.from + 2 * hour, 9, 8),
+            ])(params)
+      )
+    );
+    const result = await answer(model, launch, undefined, project);
+    expect(result.status).toBe(200);
+    expect(result.graded).toMatchObject({
+      repositories: [{ before: null, added: { functions: -2, points: 5, coversWindow: false } }],
+      functionsAdded: -2,
+      pointsAdded: 5,
+      coversWindow: false,
+      reason: expect.stringContaining(refusal),
+      measures: [
+        {
+          measure: "boot",
+          before: null,
+          added: { functions: -2, points: 5, coversWindow: false },
+          reason: expect.stringContaining(refusal),
+        },
+      ],
+    });
+    expect(result.source?.reason).toBeNull();
+  });
+
+  test("retains both the empty-window fact and the provider's baseline refusal", async () => {
+    using model = routeModel();
+    const refusal = "The prior grade listing is restricted to its provider.";
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= day.from
+          ? [coverage({ state: "refused", reason: refusal })]
+          : [coverage()]
+      )
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: null,
+        runs: [],
+        added: null,
+        reason: expect.stringContaining(refusal),
+      },
+    ]);
+    expect(response.source?.reason).toBeNull();
+  });
+
+  test("distinguishes an empty covered baseline from an empty covered window", async () => {
+    using model = routeModel();
+    await publish(model.db, standIn(listed([grade("before", day.from - hour, 9, 2)])));
+    const withBaseline = (await answer(model, launch, undefined, project)).graded?.measures?.[0];
+    expect(withBaseline).toMatchObject({
+      before: { commit: "before" },
+      runs: [],
+      added: null,
+    });
+    await publish(model.db, standIn(listed([])), "g2", observe + hour);
+    const empty = (await answer(model, launch, undefined, project)).graded;
+    const withoutBaseline = empty?.measures?.[0];
+    expect(withoutBaseline).toMatchObject({
+      before: null,
+      runs: [],
+      added: null,
+    });
+    expect(typeof withBaseline?.reason).toBe("string");
+    expect(withoutBaseline?.reason).toContain(withBaseline?.reason ?? "");
+    expect(withoutBaseline?.reason).not.toBe(withBaseline?.reason);
+    expect(empty?.reason).toBe(withoutBaseline?.reason);
+  });
+
+  test("preserves a measure baseline when the window listing does not authorize its runs", async () => {
+    using model = routeModel();
+    const reason = "The current measure listing has not completed.";
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= day.from
+          ? [coverage(), grade("before", day.from - hour, 9, 2)]
+          : [coverage({ state: "partial", reason }), grade("inside", day.from + hour, 12, 3)]
+      )
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.graded?.measures).toMatchObject([
+      { measure: "boot", before: { commit: "before" }, runs: null, added: null, reason },
+    ]);
+  });
+
+  test.each([
+    { fixture: "no window push", pushAtEnd: false },
+    { fixture: "only a push at the exclusive end", pushAtEnd: true },
+  ])("keeps a measure with a covered baseline and $fixture", async ({ pushAtEnd }) => {
+    using model = routeModel();
+    const end = day.from + 2 * hour;
+    const rows = listed([
+      grade("primary-before", day.from - hour, 5, 3),
+      grade("primary-inside", day.from + hour, 9, 4),
+      grade("primary-at-end", end, 81, 17),
+      { ...grade("second-before", day.from - hour, 26, 13), measure: "second" },
+      ...(pushAtEnd ? [{ ...grade("second-at-end", end, 91, 42), measure: "second" }] : []),
+    ]);
+    await publish(
+      model.db,
+      standIn((params) => [
+        ...rows(params),
+        ...(Number(params.until) <= day.from ? [coverage({ measure: "second" })] : []),
+      ])
+    );
+    const response = await answer(model, launch, undefined, project, {
+      from: window.from,
+      to: new Date(end).toISOString(),
+    });
+    expect(response.status).toBe(200);
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        runs: [{ commit: "primary-inside" }],
+        added: { functions: 4, points: 1, coversWindow: true },
+        reason: null,
+      },
+      {
+        measure: "second",
+        coverage: [],
+        before: { commit: "second-before", functions: 26, points: 13 },
+        runs: null,
+        added: null,
+      },
+    ]);
+    expect(response.graded?.measures?.[0]?.runs?.map(({ commit }) => commit)).toEqual([
+      "primary-inside",
+    ]);
+    expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
+  });
+
+  test("keeps the known attempt's measures when the window listing has no rows", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= day.from
+          ? [
+              coverage(),
+              grade("primary-before", day.from - hour, 5, 3),
+              coverage({ measure: "second" }),
+              { ...grade("second-before", day.from - hour, 26, 13), measure: "second" },
+            ]
+          : []
+      )
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.status).toBe(200);
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: { commit: "primary-before", functions: 5, points: 3 },
+        coverage: [],
+        runs: null,
+        added: null,
+      },
+      {
+        measure: "second",
+        before: { commit: "second-before", functions: 26, points: 13 },
+        coverage: [],
+        runs: null,
+        added: null,
+      },
+    ]);
+    for (const measure of response.graded?.measures ?? []) {
+      expect(measure.reason?.trim()).toBeTruthy();
+    }
+  });
+
+  test.each([
+    {
+      name: "both pushes",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T03:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "neither push",
+      from: "2026-12-26T01:59:59.999Z",
+      to: "2026-12-26T02:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "only the earlier push",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T02:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "only the later push",
+      from: "2026-12-26T01:59:59.999Z",
+      to: "2026-12-26T03:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "one nanosecond into the earlier piece",
+      from: "2026-12-26T01:59:59.999999999Z",
+      to: "2026-12-26T02:00:00.001Z",
+      measure: null,
+    },
+    {
+      name: "one nanosecond into the later piece",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T02:00:00.000000001Z",
+      measure: null,
+    },
+    {
+      name: "the start touches the earlier piece",
+      from: "2026-12-26T02:00:00Z",
+      to: "2026-12-26T03:00:00.001Z",
+      measure: "later-measure",
+    },
+    {
+      name: "the end touches the later piece",
+      from: "2026-12-26T01:00:00Z",
+      to: "2026-12-26T02:00:00Z",
+      measure: "earlier-measure",
+    },
+  ])("reads saved attempt bindings with $name", async ({ from, to, measure }) => {
+    using model = routeModel();
+    const split = at("2026-12-26T02:00:00Z");
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= split
+          ? [{ ...grade("earlier-push", split - hour, 5, 3), measure: "earlier-measure" }]
+          : [
+              {
+                ...grade("later-push", split + hour, 9, 4),
+                measure: "later-measure",
+                run_key: "new-attempt",
+              },
+            ]
+      ),
+      "g",
+      observe,
+      2_000,
+      { ...cut, from: split }
+    );
+    const wide = await answer(model, launch, undefined, project);
+    const reply = await answer(model, launch, undefined, project, { from, to });
+    expect(wide.status).toBe(200);
+    expect(wide.graded?.measures).toBeUndefined();
+    const conflict = wide.graded?.reason;
+    expect(conflict?.trim()).toBeTruthy();
+    expect(reply.status).toBe(200);
+    expect(reply.graded).toMatchObject({
+      repositories: [],
+      functionsAdded: null,
+      pointsAdded: null,
+      coversWindow: false,
+    });
+    expect(reply.source).toMatchObject({ publishedAt: null, version: null });
+    if (measure === null) {
+      expect(reply.graded?.measures).toBeUndefined();
+      expect(reply.graded?.reason).toBe(conflict);
+      expect(reply.source?.reason).toBe(conflict);
+    } else {
+      expect(reply.graded?.measures).toMatchObject([
+        { measure, coverage: [], before: null, runs: null, added: null },
+      ]);
+      expect(reply.source?.reason?.trim()).toBeTruthy();
+      expect(reply.source?.reason).not.toBe(conflict);
+    }
+  });
+
+  test("withholds an ambiguous prior baseline at a fractional cutoff and keeps the current runs", async () => {
+    const split = at("2026-12-26T02:00:00Z");
+    const cutoff = at("2027-01-02T02:00:00Z");
+    const end = at("2027-01-03T02:00:00Z");
+    using model = routeModel(end);
+    await publish(
+      model.db,
+      standIn((params) => {
+        if (Number(params.until) <= split)
+          return [{ ...grade("old-push", split - hour, 701, 211), run_key: "old-attempt" }];
+        if (Number(params.until) <= cutoff)
+          return [
+            coverage({ covered_from: split, covered_until: cutoff, listed_at: cutoff }),
+            grade("baseline", cutoff - hour, 80, 30),
+          ];
+        return [
+          coverage({ covered_from: cutoff, covered_until: end, listed_at: end }),
+          grade("first", cutoff + hour, 53, 31),
+          grade("last", cutoff + 2 * hour, 41, 29),
+        ];
+      }),
+      "g",
+      end + hour,
+      2_000,
+      { ...cut, from: split, to: end }
+    );
+    const fractional = await answer(model, launch, undefined, project, {
+      from: "2027-01-02T01:59:59.999999999Z",
+      to: "2027-01-03T02:00:00Z",
+    });
+    const touching = await answer(model, launch, undefined, project, {
+      from: "2027-01-02T02:00:00Z",
+      to: "2027-01-03T02:00:00Z",
+    });
+    expect([fractional.status, touching.status]).toEqual([200, 200]);
+    expect(fractional.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: null,
+        runs: [
+          { commit: "first", functions: 53, points: 31 },
+          { commit: "last", functions: 41, points: 29 },
+        ],
+        added: { functions: -12, points: -2, coversWindow: false },
+      },
+    ]);
+    expect(fractional.graded?.measures?.[0]?.reason?.trim()).toBeTruthy();
+    expect(fractional.source?.reason).toBeNull();
+    expect(touching.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: { commit: "baseline", functions: 80, points: 30 },
+        runs: [
+          { commit: "first", functions: 53, points: 31 },
+          { commit: "last", functions: 41, points: 29 },
+        ],
+        added: { functions: -39, points: -1, coversWindow: true },
+        reason: null,
+      },
+    ]);
+    expect(touching.source?.reason).toBeNull();
+  });
+
+  test.each([
+    { name: "two prior attempts", bindTail: true, expectedMeasures: undefined },
+    {
+      name: "one prior attempt with no eligible push",
+      bindTail: false,
+      expectedMeasures: [{ measure: "boot", coverage: [], before: null, runs: null, added: null }],
+    },
+  ])(
+    "uses the saved prior bindings after a stopped refresh with $name",
+    async ({ bindTail, expectedMeasures }) => {
+      using model = routeModel();
+      const split = at("2026-12-26T02:00:00Z");
+      const cutoff = at("2026-12-26T04:00:00Z");
+      await publish(
+        model.db,
+        standIn((params) =>
+          Number(params.until) <= split
+            ? [grade("old-push", split - week + hour, 5, 3)]
+            : bindTail
+              ? [{ ...grade("new-push", split + hour, 9, 4), run_key: "new-attempt" }]
+              : []
+        ),
+        "g",
+        observe,
+        2_000,
+        { ...cut, from: split, to: cutoff }
+      );
+      const reply = await answer(model, launch, undefined, project, {
+        from: "2026-12-26T04:00:00Z",
+        to: "2026-12-27T00:00:00Z",
+      });
+      expect(reply.status).toBe(200);
+      expect(reply.graded).toMatchObject({
+        repositories: [],
+        functionsAdded: null,
+        pointsAdded: null,
+        coversWindow: false,
+      });
+      if (expectedMeasures === undefined) {
+        expect(reply.graded?.measures).toBeUndefined();
+        expect(reply.graded?.reason).toBe(reply.source?.reason);
+      } else {
+        expect(reply.graded?.measures).toMatchObject(expectedMeasures);
+      }
+      expect(reply.source?.reason?.trim()).toBeTruthy();
+      expect(reply.source?.observedAt).toBeNull();
+    }
+  );
+
+  test("keeps the repeated key and its roster within the selected project and experiment", async () => {
+    using model = routeModel();
+    const split = at("2026-12-26T02:00:00Z");
+    await publish(
+      model.db,
+      standIn(
+        listed([
+          grade("first-in-window", day.from + 30 * 60_000, 7, 2),
+          grade("across-split", split - hour, 9, 4),
+        ])
+      ),
+      "g",
+      observe,
+      2_000,
+      { ...cut, from: split }
+    );
+    for (const [otherProject, otherExperiment] of [
+      ["OTHER", launch],
+      [project, "linux-exp-other"],
+    ] as const) {
+      const unrelated = coverage({
+        project: otherProject,
+        experiment_id: otherExperiment,
+        measure: "unrelated-measure",
+        run_key: "unrelated-attempt",
+      });
+      model.db.run("INSERT INTO experiment_scoped_grade_pieces VALUES (?, ?, ?, ?, ?)", [
+        otherProject,
+        otherExperiment,
+        split,
+        day.to,
+        JSON.stringify([unrelated]),
+      ]);
+    }
+    const reply = await answer(model, launch, undefined, project, {
+      from: window.from,
+      to: "2026-12-26T02:00:00.001Z",
+    });
+    expect(reply.status).toBe(200);
+    expect(reply.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        before: null,
+        runs: [
+          { commit: "first-in-window", functions: 7, points: 2 },
+          { commit: "across-split", functions: 9, points: 4 },
+        ],
+        added: { functions: 2, points: 2, coversWindow: false },
+      },
+    ]);
+    expect(reply.graded?.measures?.[0]?.reason?.trim()).toBeTruthy();
+    expect(reply.source?.reason).toBeNull();
+  });
+
+  test("keeps separate prior and current listing refusals in the single-measure answer", async () => {
+    using model = routeModel();
+    const priorReason = "The prior fixture listing was refused.";
+    const currentReason = "The current fixture listing was refused.";
+    await publish(
+      model.db,
+      standIn((params) => [
+        coverage({
+          state: "refused",
+          reason: Number(params.until) <= day.from ? priorReason : currentReason,
+        }),
+      ])
+    );
+    const { graded } = await answer(model, launch, undefined, project);
+    expect(graded?.reason).toContain(priorReason);
+    expect(graded?.reason).toContain(currentReason);
+    expect(graded?.reason).toBe(graded?.measures?.[0]?.reason);
+  });
+
+  test("takes a partial change only from the current attempt when the baseline belongs to another", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn((params) =>
+        Number(params.until) <= day.from
+          ? [
+              coverage({ run_key: "different-attempt" }),
+              { ...grade("foreign", day.from - hour, 19, 14), run_key: "different-attempt" },
+              coverage({ run_key: "different-attempt", measure: "retired" }),
+            ]
+          : listed([
+              grade("first", day.from + hour, 7, 5),
+              grade("last", day.from + 2 * hour, 9, 4),
+            ])(params)
+      )
+    );
+    const response = await answer(model, launch, undefined, project);
+    const fractional = await answer(model, launch, undefined, project, {
+      ...window,
+      from: "2026-12-26T00:00:00.000000001Z",
+    });
+    expect([response.status, fractional.status]).toEqual([200, 200]);
+    for (const current of [response, fractional]) {
+      expect(current.graded?.measures).toMatchObject([
+        {
+          measure: "boot",
+          before: null,
+          runs: [
+            { commit: "first", functions: 7, points: 5 },
+            { commit: "last", functions: 9, points: 4 },
+          ],
+          added: { functions: 2, points: -1, coversWindow: false },
+          reason: expect.any(String),
+        },
+      ]);
+      expect(current.source?.reason).toBeNull();
+    }
+    expect(fractional.graded?.measures?.[0]?.reason).not.toBe(
+      response.graded?.measures?.[0]?.reason
+    );
+  });
+
+  test.each([
+    {
+      providerReason: "The fixture lost the build result.",
+      evidence: { build: "missing", collector: "ok" },
+      change: { functions: null, points: 3 },
+    },
+    {
+      providerReason: "The fixture lost the collector result.",
+      evidence: { build: "ok", collector: "missing" },
+      change: { functions: 2, points: null },
+    },
+    {
+      providerReason: "The fixture lost both the build and the collector results.",
+      evidence: { build: "missing", collector: "missing" },
+      change: { functions: null, points: null },
+    },
+  ])(
+    "keeps each available change when the endpoint has incomplete evidence: $providerReason",
+    async ({ providerReason, evidence, change }) => {
+      using model = routeModel();
+      await publish(
+        model.db,
+        standIn(
+          listed([
+            grade("before", day.from - hour, 7, 4),
+            {
+              ...grade("inside", day.from + hour, 9, 7),
+              commit: null,
+              repository_id: null,
+              repo: null,
+              evidence,
+              reason: providerReason,
+            },
+          ])
+        )
+      );
+      const response = await answer(model, launch, undefined, project);
+      expect(response.graded?.measures).toMatchObject([
+        {
+          measure: "boot",
+          before: { runId: "before" },
+          runs: [{ runId: "inside", commit: null, repositoryId: null, repo: null }],
+          added: { ...change, coversWindow: true },
+        },
+      ]);
+      expect(response.graded?.measures?.[0]?.reason?.split(providerReason)).toHaveLength(2);
+    }
+  );
+
+  test("keeps a shared provider explanation once across missing counts at different endpoints", async () => {
+    using model = routeModel();
+    const providerReason = "The fixture omitted some endpoint evidence.";
+    await publish(
+      model.db,
+      standIn(
+        listed([
+          {
+            ...grade("before", day.from - hour, 7, 4),
+            evidence: { build: "missing", collector: "ok" },
+            reason: providerReason,
+          },
+          {
+            ...grade("inside", day.from + hour, 9, 7),
+            evidence: { build: "ok", collector: "missing" },
+            reason: providerReason,
+          },
+        ])
+      )
+    );
+    const { graded } = await answer(model, launch, undefined, project);
+    const measure = graded?.measures?.[0];
+    expect(measure?.added).toMatchObject({ functions: null, points: null, coversWindow: true });
+    expect(measure?.reason?.split(providerReason)).toHaveLength(2);
+  });
+
   test("requires coverage only from the first stored point up to the exclusive point", async () => {
     using model = routeModel();
     await publish(
@@ -386,6 +1063,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
           : [
               coverage({ covered_from: day.from + 1000, covered_until: day.from + 1002 }),
               grade("first-covered-point", day.from + 1000, 9, 1),
+              grade("primary-before-first-point", day.from + 999, 87, 22),
+              { ...grade("out-of-window", day.from + 999, 20, 3), measure: "second" },
+              coverage({
+                measure: "empty-outside-window",
+                covered_from: day.from + 500,
+                covered_until: day.from + 500,
+              }),
             ]
       )
     );
@@ -393,26 +1077,73 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       from: "2026-12-26T00:00:00.999999999Z",
       to: "2026-12-26T00:00:01.001000001Z",
     });
-    expect(response.graded?.repositories[0]?.grades.map(({ commit }) => commit)).toEqual([
+    expect(response.graded?.measures).toMatchObject([
+      {
+        measure: "boot",
+        coverage: [
+          {
+            coveredFrom: "2026-12-26T00:00:01.000Z",
+            coveredUntil: "2026-12-26T00:00:01.002Z",
+          },
+        ],
+        runs: [{ commit: "first-covered-point" }],
+      },
+      { measure: "empty-outside-window", coverage: [], runs: null, added: null },
+      { measure: "second", coverage: [], runs: null, added: null },
+    ]);
+    expect(response.graded?.measures?.[0]?.runs?.map(({ commit }) => commit)).toEqual([
       "first-covered-point",
+    ]);
+    expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
+    expect(response.graded?.measures?.[2]?.reason?.trim()).toBeTruthy();
+  });
+
+  test("reports an in-window grade under its own measure even without coverage", async () => {
+    using model = routeModel();
+    await publish(
+      model.db,
+      standIn(
+        listed([
+          grade("covered", day.from + hour, 9, 2),
+          { ...grade("uncovered", day.from + hour, 17, 6), measure: "second" },
+        ])
+      )
+    );
+    const response = await answer(model, launch, undefined, project);
+    expect(response.graded?.measures).toMatchObject([
+      { measure: "boot", runs: [{ commit: "covered" }] },
+      { measure: "second", coverage: [], runs: null, added: null, reason: expect.any(String) },
     ]);
   });
 
   test("a covered sub-millisecond window at the end of a source piece has no pushes", async () => {
     using model = routeModel();
-    await publish(model.db, standIn(listed([grade("outside", day.to - 1, 9, 1)])));
+    await publish(
+      model.db,
+      standIn((params) => [
+        ...listed([grade("outside", day.to - 1, 9, 1)])(params),
+        ...(Number(params.until) === day.to
+          ? [coverage({ measure: "outside", covered_from: day.to - 1, covered_until: day.to - 1 })]
+          : []),
+      ])
+    );
     const response = await answer(model, launch, undefined, project, {
       from: "2026-12-26T23:59:59.999000001Z",
       to: "2026-12-27T00:00:00.000Z",
     });
     expect(response.graded).toMatchObject({
-      repositories: [{ before: { commit: "outside" }, grades: [], added: null }],
+      repositories: [],
       functionsAdded: null,
       pointsAdded: null,
       coversWindow: false,
       reason: expect.stringMatching(/\S/),
+      measures: [
+        { measure: "boot", before: { commit: "outside" }, runs: [], added: null },
+        { measure: "outside", coverage: [], before: null, runs: null, added: null },
+      ],
     });
     expect(response.source?.observedAt).toBe(new Date(observe).toISOString());
+    expect(response.graded?.measures?.[1]?.reason?.trim()).toBeTruthy();
   });
 
   test("exposes only the checked counts supported by each grade's evidence and state", async () => {
@@ -538,6 +1269,13 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       functionsAdded: 7,
       pointsAdded: 4,
       coversWindow: true,
+      measures: [
+        {
+          measure: "boot",
+          before: { commit: "other-before" },
+          added: { functions: 4, points: 1, coversWindow: true },
+        },
+      ],
       reason: null,
     });
   });
@@ -556,19 +1294,31 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(response.graded?.reason).toBeTruthy();
   });
 
-  test("cannot use a shorter listing or a different measure to establish coverage", async () => {
+  test("keeps a measure with short coverage unknown while another measure remains readable", async () => {
     using model = routeModel();
+    const short = "The fixture has not finished listing this measure.";
+    const otherRuns = [
+      { ...grade("before", day.from - hour, 7, 1), measure: "another-measure" },
+      { ...grade("during", day.from + hour, 9, 4), measure: "another-measure" },
+    ];
     await publish(
       model.db,
-      standIn(() => [
-        coverage({ covered_until: day.to - hour }),
+      standIn((params) => [
         coverage({ measure: "another-measure" }),
+        ...listed(otherRuns)(params).filter(({ kind }) => kind === "grade"),
+        coverage({ covered_until: day.to - hour, reason: short }),
       ])
     );
     const response = await answer(model, launch, undefined, project);
-    expect(response.graded?.repositories).toEqual([]);
-    expect(response.graded?.functionsAdded).toBeNull();
-    expect(response.graded?.reason).toBeTruthy();
+    expect(response.graded?.measures).toMatchObject([
+      { measure: "another-measure", added: { functions: 2, points: 3 }, reason: null },
+      {
+        measure: "boot",
+        runs: null,
+        added: null,
+        reason: short,
+      },
+    ]);
   });
 
   test("a zero-length listing keeps its provider's coverage reason", async () => {
@@ -579,7 +1329,9 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       standIn(() => [coverage({ covered_from: day.from, covered_until: day.from, reason })])
     );
     const response = await answer(model, launch, undefined, project);
-    expect(response.graded?.reason).toBe(reason);
+    expect(response.source?.reason).toBe(reason);
+    expect(response.graded?.reason).toBe(response.graded?.measures?.[0]?.reason);
+    expect(response.graded?.reason?.split(reason)).toHaveLength(2);
   });
 
   test("current pieces assigned to different attempts cannot replace the prior scoped grades", async () => {
@@ -839,6 +1591,7 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
       publishedAt: publication,
       version: publication,
       reason: null,
+      refreshReason: null,
     });
     expect(surfacePreparation(model.db, gradesSurfaceOf(project))?.failedAt).toBeNull();
   });

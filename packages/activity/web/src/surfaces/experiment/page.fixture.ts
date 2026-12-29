@@ -58,6 +58,10 @@ export function fixture({
         ? `the calls archive is missing an import for ${unreadHosts.join(", ")}`
         : callsNotRead;
   const kindsReason = "the store holds no changed files of these merges";
+  const changedPaths = (path: string) =>
+    kindsUnknown
+      ? { changedPaths: null, changedPathsReason: "comparison_unavailable" as const }
+      : { changedPaths: [{ path, reason: null }] };
   const experiment: Experiment = {
     receipt: {
       scope: { kind: "experiments", ids: ["wren-one"] },
@@ -124,7 +128,7 @@ export function fixture({
               sha: sha("a"),
               mergedAt: "2026-12-21T09:00:00.000Z",
               kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
-              changedPaths: kindsUnknown ? null : [{ path: "Wren/Read/Proof.lean", reason: null }],
+              ...changedPaths("Wren/Read/Proof.lean"),
             },
             {
               repo,
@@ -134,7 +138,7 @@ export function fixture({
               sha: sha("b"),
               mergedAt: "2026-12-21T12:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "proofChange",
-              changedPaths: kindsUnknown ? null : [{ path: "Wren/Write/Proof.lean", reason: null }],
+              ...changedPaths("Wren/Write/Proof.lean"),
             },
             {
               repo,
@@ -144,7 +148,7 @@ export function fixture({
               sha: sha("d"),
               mergedAt: "2026-12-21T15:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "other",
-              changedPaths: kindsUnknown ? null : [{ path: "flake.lock", reason: null }],
+              ...changedPaths("flake.lock"),
             },
           ],
           commits,

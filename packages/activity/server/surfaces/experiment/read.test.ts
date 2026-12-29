@@ -466,7 +466,8 @@ describe("the agents' work and model cost for each delivered proof", () => {
     for (const cost of [knownCost, unknownCost]) {
       const result = perProofOf(delivered(0), known(8 * hour), cost);
       expect(result).toMatchObject({ workMs: null, usd: null, proofs: 0 });
-      expect(reasonKind(result.workMsReason)).toBe("string");
+      // The Experiment API specifies this reason for a zero divisor.
+      expect(result.workMsReason).toBe("no delivered proof in the window");
       expect(result.usdReason).toBe(result.workMsReason);
       expect(result.usdReason).not.toBe(cost.reason);
     }

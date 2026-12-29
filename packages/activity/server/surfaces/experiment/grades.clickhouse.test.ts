@@ -91,11 +91,11 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     await statement(
       `INSERT INTO ${table} FORMAT JSONEachRow\n${fixtures.map((row) => JSON.stringify(row)).join("\n")}`
     );
-  }, 30_000);
+  });
 
   afterAll(async () => {
     if (created) await statement(`DROP DATABASE ${database}`);
-  }, 15_000);
+  });
 
   test("binds the same four parameters, decodes a real listing and separates the prior push", async () => {
     const model = openModel(":memory:", migrations);
@@ -132,6 +132,7 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
         publishedAt: "2026-12-27T00:00:00.000Z",
         version: "2026-12-27T00:00:00.000Z",
         reason: null,
+        refreshReason: null,
       });
       expect(graded).toMatchObject({
         repositories: [
@@ -144,9 +145,17 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
         ],
         functionsAdded: 8,
         pointsAdded: 1,
+        measures: [
+          {
+            before: { commit: "before" },
+            runs: [{ commit: "first", functions: 20, points: 6 }],
+            added: { functions: 8, points: 1, coversWindow: true },
+            reason: null,
+          },
+        ],
       });
     } finally {
       model.close();
     }
-  }, 20_000);
+  });
 });

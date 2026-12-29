@@ -6,12 +6,16 @@ import { type GradeFact, gradeBaselineMs, gradeRefreshFailure, gradesSurfaceOf }
 import { experimentIdOf } from "./merges";
 
 type Graded = Experiment["graded"];
-type Repository = Graded["repositories"][number];
+type MeasureGrades = NonNullable<Graded["measures"]>[number];
+type GradeRun = NonNullable<MeasureGrades["before"]>;
+type GradeSummary = Omit<Graded, "measures" | "scoped">;
+type Repository = GradeSummary["repositories"][number];
 type Grade = Repository["grades"][number];
 type Run = Extract<GradeFact, { kind: "grade" }>;
 interface Bounds {
   from: number;
   to: number;
+  firstPoint?: number;
 }
 interface Piece {
   since: number;
@@ -22,11 +26,46 @@ interface Piece {
 const notConfigured = "no project is configured for the scoped grade read";
 const notRead = "the selected experiment's scoped grades have not been read";
 
-function unknown(reason: string): Graded {
+function unknown(reason: string): GradeSummary {
   return { repositories: [], functionsAdded: null, pointsAdded: null, coversWindow: false, reason };
 }
 
-type Listing = { runKey: string; measure: string; runs: Run[]; reason: null } | { reason: string };
+interface Listing {
+  coverage: MeasureGrades["coverage"];
+  runs: Run[];
+  reason: string | null;
+}
+
+const outsideWindow = "the scoped grade read does not cover the window";
+const competingAttempts = "the scoped grade read names more than one saved attempt";
+
+function instant(value: number | null | undefined): string | null {
+  return value == null ? null : iso(value);
+}
+
+function inWindow(row: GradeFact, from: number, to: number, firstPoint = from) {
+  if (row.kind === "grade")
+    return row.pushed_at !== null && row.pushed_at >= firstPoint && row.pushed_at < to;
+  return (
+    row.state !== "complete" ||
+    row.covered_from === null ||
+    row.covered_until === null ||
+    (row.covered_from === row.covered_until
+      ? row.covered_from >= firstPoint && row.covered_from < to
+      : row.covered_from < to && row.covered_until > from)
+  );
+}
+
+function reasons(...parts: (string | null)[]): string | null {
+  const distinct = [...new Set(parts.filter((part): part is string => part !== null))];
+  return (
+    distinct
+      .map((part, index) =>
+        index < distinct.length - 1 && !/[.!?]$/.test(part) ? `${part}.` : part
+      )
+      .join(" ") || null
+  );
+}
 
 function publicationOf(pieces: readonly Piece[], { from, to }: Bounds) {
   let publication: { listedAt: number | null } | null = null;
@@ -47,32 +86,38 @@ function publicationOf(pieces: readonly Piece[], { from, to }: Bounds) {
   return publication;
 }
 
-function listing(pieces: readonly Piece[], { from, to }: Bounds): Listing {
+function listing(
+  pieces: readonly Piece[],
+  { from, to, firstPoint = from }: Bounds,
+  measure?: string
+): Listing {
   let cursor = from;
-  let runKey: string | undefined;
-  let measure: string | undefined;
+  let reason: string | null = null;
   const runs: Run[] = [];
+  const coverage: Listing["coverage"] = [];
   for (const piece of pieces) {
     if (piece.until <= from || piece.since >= to) continue;
-    if (piece.since > cursor) return { reason: "the scoped grade read does not cover the window" };
+    if (piece.since > cursor) reason ??= outsideWindow;
     if (piece.rows.length === 0)
-      return { reason: "the scoped grade read lists no measure for the selected experiment" };
+      reason ??= "the scoped grade read lists no measure for the selected experiment";
     const partFrom = Math.max(from, piece.since);
     const partTo = Math.min(to, piece.until);
     let hasCoverage = false;
     for (const row of piece.rows) {
-      runKey ??= row.run_key;
-      measure ??= row.measure;
-      if (runKey !== row.run_key)
-        return { reason: "the scoped grade read names more than one saved attempt" };
-      if (measure !== row.measure)
-        return { reason: "the scoped grade read lists multiple measures for this experiment" };
+      if (!inWindow(row, partFrom, partTo, Math.max(partFrom, firstPoint))) continue;
+      if (measure !== row.measure) continue;
       if (row.kind === "grade") {
-        if (row.pushed_at !== null && row.pushed_at >= partFrom && row.pushed_at < partTo)
-          runs.push(row);
+        runs.push(row);
         continue;
       }
       hasCoverage = true;
+      coverage.push({
+        coveredFrom: instant(row.covered_from),
+        coveredUntil: instant(row.covered_until),
+        listedAt: instant(row.listed_at),
+        state: row.state,
+        reason: row.reason,
+      });
       if (
         row.state !== "complete" ||
         row.covered_from === null ||
@@ -80,14 +125,26 @@ function listing(pieces: readonly Piece[], { from, to }: Bounds): Listing {
         row.covered_from > partFrom ||
         row.covered_until < partTo
       )
-        return { reason: row.reason?.trim() || "a scoped grade listing does not cover the window" };
+        reason ??= row.reason?.trim() || "a scoped grade listing does not cover the window";
     }
-    if (!hasCoverage) return { reason: "the scoped grade read has no coverage listing" };
-    cursor = partTo;
+    if (!hasCoverage) reason ??= "the scoped grade read has no coverage listing";
+    cursor = Math.max(cursor, partTo);
   }
-  if (runKey === undefined || measure === undefined || cursor < to)
-    return { reason: "the scoped grade read does not cover the window" };
-  return { runKey, measure, runs: runs.sort(compareRuns), reason: null };
+  if (cursor < to) reason ??= outsideWindow;
+  return { coverage, runs: runs.sort(compareRuns), reason };
+}
+
+function onlyAttempt(keys: ReadonlySet<string>) {
+  return keys.size === 1 ? (keys.values().next().value ?? null) : null;
+}
+
+function attemptKeys(pieces: readonly Piece[], { from, to }: Bounds) {
+  const keys = new Set<string>();
+  for (const piece of pieces) {
+    if (piece.until <= from || piece.since >= to) continue;
+    for (const { run_key } of piece.rows) keys.add(run_key);
+  }
+  return keys;
 }
 
 function compareRuns(a: Run, b: Run): number {
@@ -99,45 +156,86 @@ function compareRuns(a: Run, b: Run): number {
   );
 }
 
-function gradeOf(run: Run): Grade | null {
-  if (!run.commit || run.pushed_at === null) return null;
-  const reasons = new Set<string>();
-  const reason = run.reason?.trim();
-  if (reason) reasons.add(reason);
-  if (run.state !== "graded") reasons.add("the run has no standing grade");
-  else if (run.grade_failed === null) reasons.add("whether the grade failed is unknown");
-  else if (run.grade_failed === true || run.grade_failed === 1) reasons.add("the grade failed");
-  else if (run.graded_at === null) reasons.add("the grade has no completion time");
-  const passed =
-    run.state === "graded" &&
-    run.graded_at !== null &&
-    (run.grade_failed === false || run.grade_failed === 0);
-  function count(key: string, evidence: "build" | "collector") {
-    if (!passed) return null;
-    if (run.evidence[evidence] !== "ok") {
-      reasons.add(`the grade lacks complete ${evidence} evidence`);
-      return null;
-    }
-    const raw = run.checked[key];
-    const value = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
-    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
-    reasons.add(`the grade has no usable checked count for ${key}`);
-    return null;
-  }
+function nonnegativeInteger(raw: unknown) {
+  const value = typeof raw === "string" && raw.trim() !== "" ? Number(raw) : raw;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function gradeCount(run: Run, key: string, evidence: "build" | "collector") {
+  if (run.state !== "graded") return { value: null, reason: "the run has no standing grade" };
+  if (run.grade_failed === null)
+    return { value: null, reason: "whether the grade failed is unknown" };
+  if (run.grade_failed === true || run.grade_failed === 1)
+    return { value: null, reason: "the grade failed" };
+  if (run.graded_at === null) return { value: null, reason: "the grade has no completion time" };
+  if (run.evidence[evidence] !== "ok")
+    return { value: null, reason: `the grade lacks complete ${evidence} evidence` };
+  const value = nonnegativeInteger(run.checked[key]);
   return {
-    commit: run.commit,
-    pushedAt: iso(run.pushed_at),
-    gradedAt: run.graded_at === null ? null : iso(run.graded_at),
-    functions: count("built.functions", "build"),
-    proofs: count("built.proofs", "build"),
-    links: count("built.links", "build"),
-    points: count("points", "collector"),
-    reason: [...reasons].join(". ") || null,
+    value,
+    reason: value === null ? `the grade has no usable checked count for ${key}` : null,
   };
 }
 
-function change(from: Grade | null, through: Grade | null, coversWindow: boolean) {
-  if (from === null || through === null) return null;
+function gradeCounts(run: Run) {
+  const functions = gradeCount(run, "built.functions", "build");
+  const proofs = gradeCount(run, "built.proofs", "build");
+  const links = gradeCount(run, "built.links", "build");
+  const points = gradeCount(run, "points", "collector");
+  return {
+    functions: functions.value,
+    proofs: proofs.value,
+    links: links.value,
+    points: points.value,
+    reason: reasons(
+      run.reason?.trim() || null,
+      functions.reason,
+      proofs.reason,
+      links.reason,
+      points.reason
+    ),
+  };
+}
+
+function gradeOf(run: Run): Grade | null {
+  if (!run.commit || run.pushed_at === null) return null;
+  return {
+    commit: run.commit,
+    pushedAt: iso(run.pushed_at),
+    gradedAt: instant(run.graded_at),
+    ...gradeCounts(run),
+  };
+}
+
+function auditRun(run: Run): GradeRun {
+  return {
+    repositoryId: run.repository_id === null ? null : String(run.repository_id),
+    repo: run.repo,
+    branch: run.branch ?? null,
+    commit: run.commit,
+    releaseSlug: run.release_slug ?? null,
+    releaseCommit: run.release_commit ?? null,
+    runId: run.run_id,
+    runAttempt: run.run_attempt,
+    pushedAt: instant(run.pushed_at),
+    gradedAt: instant(run.graded_at),
+    loadedAt: instant(run.loaded_at),
+    state: run.state,
+    decisionUrl: run.decision_url ?? null,
+    totals: {
+      functions: nonnegativeInteger(run.totals?.functions),
+      proofs: nonnegativeInteger(run.totals?.proofs),
+      links: nonnegativeInteger(run.totals?.links),
+      points: nonnegativeInteger(run.totals?.points),
+    },
+    ...gradeCounts(run),
+  };
+}
+
+type Endpoint = Pick<GradeRun, "pushedAt" | "functions" | "points">;
+
+function change(from: Endpoint | null, through: Endpoint | null, coversWindow: boolean) {
+  if (from?.pushedAt == null || through?.pushedAt == null) return null;
   return {
     from: from.pushedAt,
     through: through.pushedAt,
@@ -216,6 +314,110 @@ function total(repositories: readonly Repository[], field: "functions" | "points
   return Number.isSafeInteger(sum) ? sum : null;
 }
 
+interface MeasureRead {
+  item: MeasureGrades;
+  runs: Run[];
+  prior: Run[];
+  problem: string | null;
+}
+
+function readMeasure(
+  pieces: readonly Piece[],
+  window: Bounds,
+  earlier: Bounds,
+  measure: string,
+  attempt: string,
+  priorAttempts: ReadonlySet<string>
+): MeasureRead {
+  const current = listing(pieces, window, measure);
+  const priorListing = listing(pieces, earlier, measure);
+  const beforeProblem =
+    priorAttempts.size > 1
+      ? competingAttempts
+      : (priorListing.reason ??
+        (attempt !== onlyAttempt(priorAttempts)
+          ? "the prior listing names a different attempt"
+          : null));
+  const prior = beforeProblem === null ? priorListing.runs : [];
+  const runs = current.runs;
+  const priorRun = prior.filter(({ state }) => state === "graded").at(-1);
+  const before = priorRun ? auditRun(priorRun) : null;
+  const audited = current.reason === null ? runs.map(auditRun) : null;
+  const graded = current.reason === null ? runs.filter(({ state }) => state === "graded") : [];
+  const first = priorRun ?? (graded.length > 1 ? graded[0] : undefined);
+  const last = graded.at(-1);
+  const added = change(
+    first ? auditRun(first) : null,
+    last ? auditRun(last) : null,
+    before !== null
+  );
+  const missingWindow =
+    current.reason ?? (last === undefined ? "no graded run was pushed in this window" : null);
+  const missingBaseline =
+    beforeProblem !== null
+      ? beforeProblem === missingWindow
+        ? null
+        : reasons("The grade baseline is unknown", beforeProblem)
+      : before === null && current.reason === null
+        ? "The prior listing gives no usable graded run for this measure"
+        : null;
+  const endpointReasons = [first, last].flatMap((endpoint, index) => {
+    if (added === null || endpoint === undefined) return [];
+    const side = index === 0 ? "first" : "last";
+    const provider = endpoint.reason?.trim() || null;
+    const functions = gradeCount(endpoint, "built.functions", "build").reason;
+    const points = gradeCount(endpoint, "points", "collector").reason;
+    if (functions === null && points === null) return [];
+    const note = provider === functions || provider === points ? null : provider;
+    if (functions !== null && functions === points)
+      return [
+        reasons(`Built functions and points at the ${side} endpoint are unknown`, functions),
+        note,
+      ];
+    return [
+      functions === null
+        ? null
+        : reasons(`Built functions at the ${side} endpoint are unknown`, functions),
+      points === null ? null : reasons(`Points at the ${side} endpoint are unknown`, points),
+      note,
+    ];
+  });
+  const item: MeasureGrades = {
+    measure,
+    coverage: current.coverage,
+    before,
+    runs: audited,
+    added,
+    reason: reasons(missingWindow, missingBaseline, ...endpointReasons),
+  };
+  return { item, runs, prior, problem: current.reason };
+}
+
+function legacyGradeSummary(result: MeasureRead): GradeSummary {
+  const { item, prior, runs, problem } = result;
+  if (problem !== null) return unknown(item.reason ?? problem);
+  const { repositories, reason: gap } = readRepositories(runs, prior);
+  const functionsAdded = gap === null ? total(repositories, "functions") : null;
+  const pointsAdded = gap === null ? total(repositories, "points") : null;
+  const hasGradedRun = runs.some((run) => run.state === "graded");
+  const missingChange =
+    gap === null && hasGradedRun && (functionsAdded === null || pointsAdded === null)
+      ? repositories.some(({ grades }) => grades.length === 0)
+        ? "a repository has a baseline but no graded run in this window"
+        : "the scoped grades do not establish a change in every checked count"
+      : null;
+  return {
+    repositories,
+    functionsAdded,
+    pointsAdded,
+    coversWindow:
+      gap === null &&
+      repositories.length > 0 &&
+      repositories.every((row) => row.added?.coversWindow),
+    reason: reasons(gap, missingChange, item.reason),
+  };
+}
+
 interface GradeRead {
   graded: Graded;
   source: Experiment["sources"]["grades"];
@@ -273,68 +475,66 @@ export function readGraded(
   const id = experimentIdOf(db, experiments[0] ?? "");
   if (id.experimentId === null) return unread(id.reason);
   if (!preparation?.generation) return unread(refreshReason ?? notRead, null, failure);
-  const { from, to } = bounds;
-  const coverageFrom = from === to ? from - 1 : from;
-  const earlier = { from: from - gradeBaselineMs, to: from };
+  const { from, to, firstPoint = from } = bounds;
+  const coverageFrom = firstPoint === to ? firstPoint - 1 : firstPoint;
+  const earlier = { from: firstPoint - gradeBaselineMs, to: firstPoint };
   const pieces = db
-    .query<{ since: number; until: number; rows: string }, [string, string, number, number]>(
+    .query<{ since: number; until: number; rows: string }, [string, string]>(
       `SELECT since, until, rows FROM experiment_scoped_grade_pieces
-       WHERE project = ?1 AND experiment_id = ?2 AND until > ?3 AND since < ?4 ORDER BY since`
+       WHERE project = ?1 AND experiment_id = ?2 ORDER BY since`
     )
-    .all(project, id.experimentId, earlier.from, to)
+    .all(project, id.experimentId)
     .map((piece) => ({ ...piece, rows: JSON.parse(piece.rows) as GradeFact[] }));
   const observedAt =
     preparation.observedAt !== null &&
     pieces.some((piece) => piece.until > coverageFrom && piece.since < to)
       ? iso(preparation.observedAt)
       : null;
-  const currentBounds = { from: coverageFrom, to };
+  // The coverage probe for a window between stored points still needs its containing interval.
+  const currentBounds = { from: coverageFrom, to, firstPoint };
   const publication = publicationOf(pieces, currentBounds);
   const publishedAt = publication?.listedAt == null ? null : iso(publication.listedAt);
   const missingTimestamp =
     publication !== null && publishedAt === null
       ? "the scoped grade listing has no publication time"
       : null;
-  const current = listing(pieces, currentBounds);
-  if (current.reason !== null) {
-    const reason = [refreshReason, current.reason, missingTimestamp].filter(Boolean).join(". ");
+  const currentAttempts = attemptKeys(pieces, bounds);
+  const priorAttempts = attemptKeys(pieces, { from: from - gradeBaselineMs, to: firstPoint });
+  const attempts = currentAttempts.size > 0 ? currentAttempts : priorAttempts;
+  const attempt = onlyAttempt(attempts);
+  if (attempt === null) {
+    const problem = attempts.size > 1 ? competingAttempts : listing(pieces, currentBounds).reason;
+    const reason = reasons(refreshReason, problem, missingTimestamp);
     return {
-      graded: unknown(reason),
+      graded: unknown(reason ?? notRead),
       source: gradeSource(reason, observedAt, publishedAt, failure),
     };
   }
-
-  const before = listing(pieces, earlier);
-  const prior =
-    before.reason === null && before.runKey === current.runKey && before.measure === current.measure
-      ? before.runs
-      : [];
-  const runs = from === to ? [] : current.runs;
-  const { repositories, reason: gap } = readRepositories(runs, prior);
-  const functionsAdded = gap === null ? total(repositories, "functions") : null;
-  const pointsAdded = gap === null ? total(repositories, "points") : null;
-  const missingChange =
-    gap === null && (functionsAdded === null || pointsAdded === null)
-      ? !runs.some((run) => run.state === "graded")
-        ? "no graded run was pushed in this window"
-        : repositories.some(({ grades }) => grades.length === 0)
-          ? "a repository has a baseline but no graded run in this window"
-          : "the scoped grades do not establish a change in every checked count"
-      : null;
-  const sourceReason = [refreshReason, gap, missingTimestamp].filter(Boolean).join(". ") || null;
-  const reason = [sourceReason, missingChange].filter(Boolean).join(". ") || null;
+  const measures = new Set<string>();
+  for (const piece of pieces) {
+    for (const row of piece.rows) {
+      if (row.run_key === attempt) measures.add(row.measure);
+    }
+  }
+  const results = [...measures]
+    .sort()
+    .map((measure) => readMeasure(pieces, currentBounds, earlier, measure, attempt, priorAttempts));
+  const globalReason = reasons(refreshReason, missingTimestamp);
+  const sourceReason = reasons(globalReason, ...results.map(({ problem }) => problem));
+  const summary =
+    results.length === 1 && results[0]
+      ? legacyGradeSummary(results[0])
+      : unknown("grade changes are reported separately for each measure");
   return {
     graded: {
-      scoped: true,
-      repositories,
-      functionsAdded,
-      pointsAdded,
-      coversWindow:
-        gap === null &&
-        repositories.length > 0 &&
-        repositories.every((row) => row.added?.coversWindow),
-      reason,
+      ...summary,
+      scoped: results.some(({ item }) => item.runs !== null) ? true : undefined,
+      measures: results.map(({ item }) => item),
+      reason: reasons(refreshReason, summary.reason, missingTimestamp),
     },
-    source: gradeSource(sourceReason, observedAt, publishedAt, failure),
+    source: {
+      ...gradeSource(sourceReason, observedAt, publishedAt, failure),
+      refreshReason: globalReason,
+    },
   };
 }
