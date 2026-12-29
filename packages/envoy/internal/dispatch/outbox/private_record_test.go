@@ -141,11 +141,7 @@ func (h *privateRecordHub) regrant(t *testing.T, writer natsgrant.Permissions) {
 
 func newPrivateRecordScene(t *testing.T) *laneScene {
 	t.Helper()
-	scene := newLaneScene(t)
-	if _, err := scene.database.Pool.Exec(t.Context(), `update issues set key = 'TT-1' where key = 'T-1'`); err != nil {
-		t.Fatal(err)
-	}
-	return scene
+	return newLaneSceneForIssue(t, "TT-1")
 }
 
 func seedRecordProjects(t *testing.T, database *store.Store) {
