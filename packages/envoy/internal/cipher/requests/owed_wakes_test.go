@@ -1,12 +1,18 @@
 package requests
 
 import (
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/wake"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -76,4 +82,52 @@ func TestAnExpiryRecordsTheWakeItsSessionIsOwed(t *testing.T) {
 			t.Fatalf("the expiry recorded %+v; want an expired wake on the lane for each of %v", row, want)
 		}
 	}
+}
+
+// The sweep that sends the owed wakes is judged on what it sent: with the listener down, a tick that
+// has no wake due writes no recovery, and the first tick whose wake the listener stored writes one.
+func TestATickWithNoWakeDueIsNoRecovery(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	m, named, namedKey, _ := newFixture(t)
+	var up atomic.Bool
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if !up.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"event_id":"stored"}`))
+	}))
+	t.Cleanup(listener.Close)
+	capture := &logtest.Recorder{}
+	m.Log, m.PendingTTL = slog.New(capture), -time.Hour
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, Log: m.Log,
+		Listener: &wake.Envoy{URL: listener.URL, Account: listenerToken{}, HTTP: listener.Client()}}
+	if _, err := m.Create(ctx, fixturePrincipal(t, m, named), signRequest(t, m, namedKey, "outlives the listener", "DEEL_API_KEY"), "ses-of-the-request"); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	sweeper := sweeperOf(t, m)
+	tick := func(name string, want ...string) {
+		t.Helper()
+		before := len(capture.Records())
+		sweeper.Tick(ctx)
+		if got := sweepLines(capture.Records()[before:]); !slices.Equal(got, want) {
+			t.Fatalf("%s logged %q, want %q", name, got, want)
+		}
+	}
+	due := func() {
+		t.Helper()
+		if tag, err := m.Store.Pool.Exec(ctx, `update session_wakes set send_after = recorded_at`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("make the owed wake due: %v, %v", tag, err)
+		}
+	}
+
+	tick("the tick whose wake the listener failed", "WARN "+sweeps[sweepOwedWakes].failed+" sweep="+sweeps[sweepOwedWakes].name)
+	tick("a tick with no wake due")
+	due()
+	tick("the tick of a second failed send")
+	up.Store(true)
+	tick("a tick with no wake due, the listener back")
+	due()
+	tick("the tick whose wake the listener stored", "INFO "+SweepRecoveredMessage+" sweep="+sweeps[sweepOwedWakes].name)
 }

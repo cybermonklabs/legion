@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -79,6 +80,9 @@ func (e *Envoy) send(ctx context.Context, owed owedWake) (eventID string, err er
 	var sent listenerwire.SendResponse
 	if err := json.NewDecoder(resp.Body).Decode(&sent); err != nil {
 		return "", fmt.Errorf("read the listener's answer: %w", err)
+	}
+	if sent.EventID == "" {
+		return "", errors.New("the listener's answer names no event it stored")
 	}
 	return sent.EventID, nil
 }

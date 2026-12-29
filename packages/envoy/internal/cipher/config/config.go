@@ -1055,8 +1055,9 @@ type Config struct {
 	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
-	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Needs
-	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
+	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Leave it set for 72 hours
+	// after BROKER_ENVOY_WAKE_LANE is set, so the notices first sent through the listener are sent
+	// again there. Needs BROKER_ENVOY_ACCOUNT_TOKEN_FILE, the credential it calls the listener with.
 	EnvoyURL string
 	// BROKER_ENVOY_ACCOUNT_TOKEN_FILE: the broker's own projected Kubernetes ServiceAccount
 	// token, read afresh at each call (ciphertoken.AccountToken), which the broker presents to

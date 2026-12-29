@@ -58,7 +58,6 @@ go_test(
         "//packages/envoy/listenerservertest",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natsgrant",
         "//packages/envoy/testnatsstream",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

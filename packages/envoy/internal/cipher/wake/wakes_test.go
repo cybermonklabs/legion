@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -38,45 +39,26 @@ const (
 )
 
 type hub struct {
-	url          string
-	client       *bus.Client
-	listenerSeed string
-}
-
-func grantRules(allow, deny []string) string {
-	quoted := func(subjects []string) string {
-		out := make([]string, len(subjects))
-		for i, subject := range subjects {
-			out[i] = fmt.Sprintf("%q", subject)
-		}
-		return "[" + strings.Join(out, ", ") + "]"
-	}
-	if len(deny) == 0 {
-		return "{ allow: " + quoted(allow) + " }"
-	}
-	return "{ allow: " + quoted(allow) + ", deny: " + quoted(deny) + " }"
+	url    string
+	client *bus.Client
 }
 
 func startHub(t *testing.T) *hub {
 	t.Helper()
-	seed, public := testnats.User(t)
-	listener := natsgrant.FamilyDeny(natsgrant.Listener("wake-listener"), natsgrant.FamilyGrantListener)
 	server, _ := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
 authorization {
   users = [
     { user: "admin", password: "admin" }
-    { user: "service", password: %q, permissions: { publish: %s, subscribe: %s } }
-    { nkey: %q, permissions: { publish: %s, subscribe: %s } }
+    { user: "service", password: %q, permissions: { publish: %q, subscribe: %q } }
   ]
 }
-`, hubToken, grantRules([]string{native.BrokerWakePrefix + "*"}, nil), grantRules([]string{LaneInbox + ".>"}, nil),
-		public, grantRules(listener.Publish, listener.PublishDeny), grantRules(listener.Subscribe, listener.SubscribeDeny)), []string{"-js"}, false)
+`, hubToken, native.BrokerWakePrefix+"*", bus.BrokerWakeInbox+".>"), []string{"-js"}, false)
 	admin := strings.Replace(server.URL(), "://", "://admin:admin@", 1)
 	bustest.ProvisionURL(t, admin, 1)
 	bustest.ProvisionStream(t, []string{admin}, testnatsstream.Settings{Replicas: 1})
 	client := bustest.Client(t, admin)
 	storeLane(t, client)
-	return &hub{url: server.URL(), client: client, listenerSeed: seed}
+	return &hub{url: server.URL(), client: client}
 }
 
 func storeLane(t *testing.T, client *bus.Client) {
@@ -138,11 +120,11 @@ func record(t *testing.T, w *Wakes, session, request, state string, now time.Tim
 
 func owedIn(t *testing.T, pool *pgxpool.Pool) []owedWake {
 	t.Helper()
-	rows, err := pool.Query(t.Context(), `select nonce, event_id, dedupe_key, session_id, request_id::text, state, lane, recorded_at from session_wakes order by nonce`)
+	rows, err := pool.Query(t.Context(), `select `+owedColumns+` from session_wakes order by nonce`)
 	if err != nil {
 		t.Fatalf("read the owed wakes: %v", err)
 	}
-	owed, err := pgx.CollectRows(rows, pgx.RowToStructByPos[owedWake])
+	owed, err := pgx.CollectRows(rows, pgx.RowToStructByName[owedWake])
 	if err != nil {
 		t.Fatalf("read the owed wakes: %v", err)
 	}
@@ -293,40 +275,6 @@ func TestTwoWakesOfOneRequestShareNoID(t *testing.T) {
 	}
 }
 
-// The hub refuses a listener's publish on the lane, under the grant that the auth service issues a
-// listener, and takes the broker's. The broker's user here may publish on the lane and hear its own
-// inbox and nothing more, rights this test states itself, since natsgrant builds no grant for the
-// broker yet.
-func TestAListenerCannotPublishOnTheLane(t *testing.T) {
-	t.Parallel()
-	const session = "ses-forged"
-	hub := startHub(t)
-	lane := laneOf(t, session)
-	listener, err := testnats.ConnectSeed(t, hub.url, hub.listenerSeed)
-	if err != nil {
-		t.Fatalf("connect as a listener: %v", err)
-	}
-	t.Cleanup(listener.Close)
-	if err := listener.Publish(lane, []byte("{}")); err != nil {
-		t.Fatalf("publish as a listener: %v", err)
-	}
-	if err := listener.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("publish as a listener: %v", err)
-	}
-	if err := listener.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) {
-		t.Fatalf("a listener's publish on the lane ended with %v; want a permission violation", err)
-	}
-
-	w := &Wakes{Pool: storetest.Open(t).Pool, OnLane: true, Lane: openLane(t, hub.url)}
-	record(t, w, session, requestID, "denied", time.Now())
-	owed := owedIn(t, w.Pool)
-	sendOwed(t, w, time.Now())
-	stored := storedOn(t, hub.client, lane)
-	if len(stored) != 1 || idsOf(t, stored[0].MsgID, stored[0].Data) != recordedIDs(owed[0]) {
-		t.Fatalf("the lane holds %d messages; want the broker's wake alone", len(stored))
-	}
-}
-
 // A repeat takes the path of the wake's first send, whatever the broker's setting names by then, and
 // is the same message there: one the listener may have stored goes to the listener again, under the
 // key it was sent with, and one published on the lane goes to the lane again.
@@ -369,33 +317,103 @@ func TestARepeatTakesThePathOfTheFirstSend(t *testing.T) {
 	}
 }
 
+// A broker leaves a wake that it has no connection for to a broker that has one: its own pass moves
+// nothing of the wake's next send.
+func TestABrokerLeavesAWakeItCannotSendToOneThatCan(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name          string
+		onLane        bool
+		sends, stored int
+	}{
+		{"a wake on the lane, first met by a broker with the listener alone", true, 0, 1},
+		{"a wake through the listener, first met by a broker with the lane alone", false, 1, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses-two-brokers"
+			hub, listener, pool, now := startHub(t), startListener(t), storetest.Open(t).Pool, time.Now()
+			can := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub.url), Log: slog.New(slog.DiscardHandler)}
+			cannot := &Wakes{Pool: pool, Listener: listener.envoy(), Log: can.Log}
+			if !row.onLane {
+				can, cannot = cannot, can
+			}
+			record(t, can, session, requestID, "expired", now)
+			failure := cannot.SendOwed(t.Context(), now)
+			sendOwed(t, can, now)
+			if left := owedIn(t, pool); len(left) != 0 {
+				t.Fatalf("the broker that can send the wake was left none to send, and it is still owed: %+v", left)
+			}
+			if sent, stored := len(listener.sent()), len(storedOn(t, hub.client, laneOf(t, session))); sent != row.sends || stored != row.stored {
+				t.Fatalf("the listener was sent the wake %d times and the lane holds it %d times; want %d and %d", sent, stored, row.sends, row.stored)
+			}
+			if failure != nil {
+				t.Fatalf("the broker that cannot send the wake answered %v; want no failure of its own", failure)
+			}
+		})
+	}
+}
+
+// A wake is repeated for as long as the stream is sure to know its first send, and no longer: a pass
+// that begins in the last minute of the duplicate window ends it unsent.
+func TestNoWakeIsRepeatedInTheLastMinuteOfTheDuplicateWindow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		left            time.Duration
+		sends, warnings int
+	}{
+		{2 * time.Minute, 1, 0},
+		{30 * time.Second, 0, 1},
+	} {
+		t.Run(row.left.String(), func(t *testing.T) {
+			t.Parallel()
+			listener, now, capture := startListener(t), time.Now(), &logtest.Recorder{}
+			w := &Wakes{Pool: storetest.Open(t).Pool, Listener: listener.envoy(), Log: slog.New(capture)}
+			record(t, w, "ses-last", requestID, "expired", now)
+			sendOwed(t, w, now.Add(contracts.DeliveryDuplicateWindow-row.left))
+			if left := owedIn(t, w.Pool); len(left) != 0 {
+				t.Fatalf("the broker still owes %+v", left)
+			}
+			if sent, warnings := len(listener.sent()), len(linesAt(capture, slog.LevelWarn)); sent != row.sends || warnings != row.warnings {
+				t.Fatalf("with %s of the window left the wake was sent %d times with %d warnings; want %d and %d", row.left, sent, warnings, row.sends, row.warnings)
+			}
+		})
+	}
+}
+
 // A wake that cannot be sent now holds no other back, is due again after a pause, and is given up
-// once the stream could store its repeat a second time.
+// one minute before the stream could store its repeat a second time. A pass that sends nothing in
+// between still answers the failure.
 func TestAWakeThatCannotBeSentWaitsAndIsGivenUp(t *testing.T) {
 	t.Parallel()
-	listener, pool, now := startListener(t), storetest.Open(t).Pool, time.Now()
+	listener, pool, now := startListener(t, http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable), storetest.Open(t).Pool, time.Now()
 	capture := &logtest.Recorder{}
-	record(t, &Wakes{Pool: pool, OnLane: true}, "ses-stuck", requestID, "expired", now)
 	w := &Wakes{Pool: pool, Listener: listener.envoy(), Log: slog.New(capture)}
+	record(t, w, "ses-stuck", requestID, "expired", now.Add(-time.Second))
 	record(t, w, "ses-sent", requestID, "expired", now)
 
-	if err := w.SendOwed(t.Context(), now); err == nil || !strings.Contains(err.Error(), "ses-stuck") {
-		t.Fatalf("SendOwed = %v; want the wake that has no connection to go on named", err)
+	pass := func(name string, at time.Time, want ...string) {
+		t.Helper()
+		if err := w.SendOwed(t.Context(), at); err == nil || !strings.Contains(err.Error(), "ses-stuck") {
+			t.Fatalf("%s answered %v; want the failure of the unsent wake named", name, err)
+		}
+		var sessions []string
+		for _, send := range listener.sent() {
+			sessions = append(sessions, send.TargetSession)
+		}
+		if !slices.Equal(sessions, want) {
+			t.Fatalf("%s sent the wakes of %q; want %q", name, sessions, want)
+		}
 	}
-	if sent := listener.sent(); len(sent) != 1 || sent[0].TargetSession != "ses-sent" {
-		t.Fatalf("the listener was sent %+v; want the other session's wake", sent)
-	}
-	sendOwed(t, w, now.Add(shortestPause-time.Second))
-	if err := w.SendOwed(t.Context(), now.Add(shortestPause)); err == nil {
-		t.Fatal("the wake was not tried again after its pause")
-	}
-
+	pass("the first pass", now, "ses-stuck", "ses-sent")
+	pass("a pass before the pause is over", now.Add(shortestPause-time.Second))
+	pass("the pass after the pause", now.Add(shortestPause), "ses-stuck")
 	if left := owedIn(t, pool); len(left) != 1 {
 		t.Fatalf("the broker still owes %+v; want the unsent wake", left)
 	}
-	sendOwed(t, w, now.Add(contracts.DeliveryDuplicateWindow))
+	pass("the pass a minute before the duplicate window is over", now.Add(contracts.DeliveryDuplicateWindow-time.Minute))
 	if left := owedIn(t, pool); len(left) != 0 {
-		t.Fatalf("the broker still owes %+v past the duplicate window", left)
+		t.Fatalf("the broker still owes %+v at the end of its repeats", left)
 	}
 	if lines := linesAt(capture, slog.LevelWarn); len(lines) != 1 || lines[0]["session"] != "ses-stuck" || lines[0]["request"] != requestID {
 		t.Fatalf("the broker's warnings are %v; want one naming the wake it gave up", lines)

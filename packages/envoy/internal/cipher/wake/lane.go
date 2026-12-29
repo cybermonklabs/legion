@@ -14,10 +14,6 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-// LaneInbox is the inbox prefix of the lane's connection, under which the stream's acknowledgements
-// come back: the one subject family the connection's grant must let it subscribe to.
-const LaneInbox = "_INBOX_broker_wake"
-
 // Lane publishes wakes on the broker's wake lane, notifications.envoy.brokerwake.<session>, over a
 // connection of its own.
 type Lane struct {
@@ -34,7 +30,7 @@ func OpenLane(urls []string, tokenFile, setting string) (*Lane, error) {
 		return nil, fmt.Errorf("the broker's wake lane: %w", err)
 	}
 	conn, err := bus.Dial("envoy-broker-wake", urls, func(string) (string, bool) { return "", false },
-		bus.WithCredential(natscred.Service(token)), bus.WithInboxPrefix(LaneInbox),
+		bus.WithCredential(natscred.Service(token)), bus.WithInboxPrefix(bus.BrokerWakeInbox),
 		bus.WithRemoteNATSAuthorization(true), bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, fmt.Errorf("the broker's wake lane: %w", err)

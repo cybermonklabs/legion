@@ -2231,7 +2231,7 @@ func (m *Machine) ExpirePending(ctx context.Context, now time.Time) (int, error)
 	if err != nil {
 		return 0, err
 	}
-	return m.endPending(ctx, tx, requestsPastDeadline, now, now, requestEnd{
+	return m.endPending(ctx, tx, requestsPastDeadline, now, requestEnd{
 		State: "expired", Actor: "broker", DecidedAt: &now, Detail: "no answer before the request expired",
 	})
 }
@@ -2317,7 +2317,7 @@ func (m *Machine) denyUndecidable(ctx context.Context, now time.Time) error {
 		return err
 	}
 	actor := SignInOffActor
-	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, now, requestEnd{
+	_, err = m.endPending(ctx, tx.Tx, requestsByIDs, undecidable, requestEnd{
 		State: "denied", Actor: actor, DecidedBy: &actor, DecidedAt: &now, Detail: policy.ReasonSignInOff,
 		PolicyRevision: set.Head.Revision,
 	})
@@ -2331,11 +2331,12 @@ const pendingRecordsQuery = `select r.id::text, cr.body, cr.created_at from requ
 
 // endPending ends, as end says, every request scope and arg select that is still pending, in tx, a
 // transaction its caller has just begun for this alone and hands over: it records in tx the wake
-// that each ended request's session is owed, commits tx, or rolls it back where one of these
-// failed, and logs one grant-log line per request once tx has committed, since one audit row was
-// written per request. It answers how many requests it ended. Its callers are ExpirePending, whose
-// transaction takes no fence, and denyUndecidable, whose transaction beginFenced began.
-func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, now time.Time, end requestEnd) (int, error) {
+// that each ended request's session is owed, as of end.DecidedAt, which each caller sets, commits tx,
+// or rolls it back where one of these failed, and logs one grant-log line per request once tx has
+// committed, since one audit row was written per request. It answers how many requests it ended. Its
+// callers are ExpirePending, whose transaction takes no fence, and denyUndecidable, whose transaction
+// beginFenced began.
+func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope, arg any, end requestEnd) (int, error) {
 	defer tx.Rollback(ctx)
 	ended, err := endPendingRequests(ctx, tx, scope, arg, end)
 	if err != nil {
@@ -2345,7 +2346,7 @@ func (m *Machine) endPending(ctx context.Context, tx pgx.Tx, scope pendingScope,
 		if m.Wakes == nil || r.SessionID == "" {
 			continue
 		}
-		if err := m.Wakes.Record(ctx, tx, r.SessionID, r.ID, end.State, now); err != nil {
+		if err := m.Wakes.Record(ctx, tx, r.SessionID, r.ID, end.State, *end.DecidedAt); err != nil {
 			return 0, err
 		}
 	}

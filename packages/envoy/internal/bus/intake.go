@@ -15,6 +15,7 @@ const (
 	IntakeSlackDurable         = topology.IntakeSlackDurable
 	IntakeBodiesBucket         = topology.IntakeBodiesBucket
 	IntakeReceiverInbox        = "_INBOX_envoy._intake_receiver"
+	BrokerWakeInbox            = "_INBOX_broker_wake"
 )
 
 func SenderToken(senderID string) string {
