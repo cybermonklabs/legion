@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -345,20 +346,36 @@ func (w commandWitness) approveUnderKey(t *testing.T, path string, plan goingpla
 	return res
 }
 
+// restingFault fails nothing until it is armed. A server whose agent listener runs must hold it from
+// before the listener starts, since the listener reads the server's store on goroutines of its own.
+type restingFault struct {
+	failingStatement
+	armed atomic.Bool
+}
+
+func (f *restingFault) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if !f.armed.Load() {
+		return ctx
+	}
+	return f.failingStatement.TraceQueryStart(ctx, conn, data)
+}
+
 func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testing.T) {
 	t.Parallel()
 	const runCredential, session = "from going_run_grants", "select generation from user_sessions"
 	for _, tc := range []struct {
-		name  string
-		fault *failingStatement
+		name, marker string
+		passes       int32
 	}{
-		{"the_runs_credential_before_the_review", &failingStatement{marker: runCredential}},
-		{"the_runs_credential_after_the_review", &failingStatement{marker: runCredential, passes: 1}},
-		{"the_reviewers_sign_in", &failingStatement{marker: session}},
+		{"the_runs_credential_before_the_review", runCredential, 0},
+		{"the_runs_credential_after_the_review", runCredential, 1},
+		{"the_reviewers_sign_in", session, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
+			fault := &restingFault{failingStatement: failingStatement{marker: tc.marker, passes: tc.passes}}
+			w.server.deps.Store = storetest.TracedStore(t, w.db, fault)
 			path, plan, client := w.proposeByToken(t)
 			records := func() (reviews, frames int64) {
 				t.Helper()
@@ -367,11 +384,10 @@ func TestAKeyedPlanReviewWhoseCredentialReadFailsLandsOnceThroughARetry(t *testi
 			}
 			reviews, frames := records()
 
-			direct := w.server.deps.Store
-			w.server.deps.Store = storetest.TracedStore(t, w.db, tc.fault)
+			fault.armed.Store(true)
 			broken := w.approveUnderKey(t, path, plan, "approve-after-a-failed-read")
-			w.server.deps.Store = direct
-			if got := tc.fault.failed.Load(); got != 1 {
+			fault.armed.Store(false)
+			if got := fault.failed.Load(); got != 1 {
 				t.Fatalf("the review met %d failed reads, want 1: HTTP %d %s", got, broken.Code, broken.Body)
 			}
 			if broken.Code != http.StatusInternalServerError {
@@ -432,17 +448,17 @@ func TestAWorkersApprovedCallWhoseSignInReadFailsCanRunAgain(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCommandWitness(t)
+			fault := &restingFault{failingStatement: failingStatement{marker: "select generation from user_sessions", passes: tc.passes}}
+			w.server.deps.Store = storetest.TracedStore(t, w.db, fault)
 			path, plan, client := w.proposeByToken(t)
 			requireCommandStatus(t, "approve the row", w.approveUnderKey(t, path, plan, "approve"), http.StatusOK)
 			run, step := claimCommandRows(t, client, plan.Run, []int{0})
 			row := run.Rows[0]
 			call := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
-			fault := &failingStatement{marker: "select generation from user_sessions", passes: tc.passes}
-			direct := w.server.deps.Store
-			w.server.deps.Store = storetest.TracedStore(t, w.db, fault)
+			fault.armed.Store(true)
 			answer, err := client.Call(t.Context(), call)
-			w.server.deps.Store = direct
+			fault.armed.Store(false)
 			if got := fault.failed.Load(); got != 1 {
 				t.Fatalf("the call met %d failed reads, want 1: HTTP %d %s, %v", got, answer.Status, answer.Body, err)
 			}
