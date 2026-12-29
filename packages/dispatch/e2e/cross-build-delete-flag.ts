@@ -29,6 +29,7 @@ import {
   storedText,
   withStoredDocument,
 } from "./safe-delete";
+import { requireStageTyping } from "./schema-admission";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import {
   authenticatedWritable,
@@ -112,9 +113,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       phase: "returning tab staging",
       liveBuilds: ["b"],
     });
-    expect(olderScope, "build B's page writes while its own server serves alone").toBe(
-      "read-write"
-    );
+    requireStageTyping(olderScope, "staging the earlier returning tab while build B serves alone");
     await older.clock.install();
     await olderContext.setOffline(true);
     const olderRows = await typedRows(older, document.id, typed.b);
@@ -148,14 +147,14 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       const { end } = await outage(page, `**${editsPath}`, "POST");
       const key = await seedQueuedWrite(page, editsPath, editBatch(queued.a, 0));
       const transport = await documentTransport(page);
-      const { scope, inputs } = await openCurrentPage(
+      const { scope } = await openCurrentPage(
         page,
         document,
         ["a"],
         transport,
         "returning tab current staging"
       );
-      expect(scope, `build A must write while it serves alone for ${inputs}`).toBe("read-write");
+      requireStageTyping(scope, "staging the current returning tab while build A serves alone");
       transport.hold();
       await transport.sever();
       await newerContext.setOffline(true);

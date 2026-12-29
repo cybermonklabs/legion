@@ -64,6 +64,8 @@ test("the processes and page of Dispatch B have a readable schema pair", async (
     tagInstance: process.env.RELEASE_SMOKE_TAG_INSTANCE ?? "",
     earlierInstance: process.env.RELEASE_SMOKE_EARLIER_INSTANCE ?? "",
     earlierManifestSha256: process.env.RELEASE_SMOKE_EARLIER_MANIFEST_SHA256 ?? "",
+    pageManifestPath: process.env.RELEASE_SMOKE_EARLIER_PAGE_MANIFEST || undefined,
+    pageManifestSha256: process.env.RELEASE_SMOKE_EARLIER_PAGE_MANIFEST_SHA256 || undefined,
   });
   test.info().annotations.push({ type: "schema-pair", description: JSON.stringify(result) });
   expect(result.verdict, result.reason).not.toBe("UNKNOWN");

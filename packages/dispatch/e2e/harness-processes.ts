@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type DispatchProcess = "a" | "b";
@@ -28,8 +28,9 @@ export const binaryB = process.env.DISPATCH_E2E_BINARY_B
 export function webDistOf(target: DispatchProcess): string {
   const treeDist = process.env.DISPATCH_E2E_WEB_DIST || "../dispatch/web/dist";
   if (target === "a") return resolve(envoyDirectory, treeDist);
-  if (binaryB !== undefined) return resolve(dirname(binaryB), "web");
-  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
+  const declared = process.env.DISPATCH_E2E_WEB_DIST_B;
+  if (declared) return resolve(envoyDirectory, declared);
+  return resolve(envoyDirectory, treeDist);
 }
 
 export function servesThisTree(target: DispatchProcess): boolean {
