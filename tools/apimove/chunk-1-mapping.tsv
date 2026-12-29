@@ -5793,6 +5793,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.f
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.refused	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	refused	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.reached	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	reached	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.roleNotKept	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	roleNotKept	private_field
+github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.sendMade	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	sendMade	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.destination	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	destination	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.beforeSendErr	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	beforeSendErr	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendOutcome.observeDelivered	github.com/sjawhar/envoy/internal/dispatch/api	sendOutcome	observeDelivered	private_method
@@ -5810,6 +5811,7 @@ github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	resolvedDeliv
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	resolvedDelivery.directSend	github.com/sjawhar/envoy/internal/dispatch/api	resolvedDelivery	directSend	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	resolvedDelivery.beforeSend	github.com/sjawhar/envoy/internal/dispatch/api	resolvedDelivery	beforeSend	private_field
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	server.sendResolvedDelivery	github.com/sjawhar/envoy/internal/dispatch/api	server	sendResolvedDelivery	private_method
+github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	sendAnswer	github.com/sjawhar/envoy/internal/dispatch/api		sendAnswer	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	keptForIssueRole	github.com/sjawhar/envoy/internal/dispatch/api		keptForIssueRole	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	listenerFailureText	github.com/sjawhar/envoy/internal/dispatch/api		listenerFailureText	private_func
 github.com/sjawhar/envoy/internal/dispatch/api	comment_delivery.go	routeRole	github.com/sjawhar/envoy/internal/dispatch/api		routeRole	private_func
