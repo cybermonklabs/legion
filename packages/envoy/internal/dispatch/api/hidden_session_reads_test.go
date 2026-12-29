@@ -38,15 +38,11 @@ const (
 	readHiddenToken = "a-token-of-the-hidden-session"
 )
 
-func currentRegistration(project string) string {
-	return `"registration":"current","credential":{"person":"` + brokerTestPerson + `","projects":["` + project + `"],"broker":true}`
-}
-
 func newHiddenReadsRig(t *testing.T, intercepts ...func(http.ResponseWriter, *http.Request) bool) (*privateProjectRig, *answersFixture) {
 	t.Helper()
 	listener, _ := newBroadcastListener(t, `[
-		{"session_id":"`+readHidden+`","title":"Hidden","roles":["`+readHiddenRole+`"],"capabilities":["aside","btw","steer"],"last_seen":200,`+currentRegistration(privateTestProject)+`},
-		{"session_id":"`+readShown+`","title":"Shown","roles":["`+readShownRole+`"],"capabilities":["aside","btw","steer"],"last_seen":100,`+currentRegistration(brokerTestProject)+`}
+		{"session_id":"`+readHidden+`","title":"Hidden","roles":["`+readHiddenRole+`"],"capabilities":["aside","btw","steer"],"last_seen":200},
+		{"session_id":"`+readShown+`","title":"Shown","roles":["`+readShownRole+`"],"capabilities":["aside","btw","steer"],"last_seen":100}
 	]`, intercepts...)
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = asOfReachMargin
@@ -66,7 +62,7 @@ func (rig *privateProjectRig) makePublic(t *testing.T) {
 	t.Helper()
 	accessWrite(t, rig.database, "make every project public", func(tx pgx.Tx) error {
 		for _, project := range append([]string{privateTestProject}, rig.alsoPrivate...) {
-			if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, project, model.ProjectPublic, model.BrowserActor(brokerTestPerson), nil); err != nil {
+			if _, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, project, model.ProjectPublic, model.BrowserActor(brokerTestPerson)); err != nil {
 				return err
 			}
 		}
@@ -716,7 +712,7 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"GET /agents/{session_id}/artifacts/{slug}", "TestTheConversationFileIsReadByWhoSeesItsSession"},
 	{"GET /agents/{session_id}/artifacts/{slug}/versions/{number}", "TestEachVersionOfAConversationFileIsItsWritersOwn"},
 	{"POST /agents/{session_id}/messages", "a send is taken as for an unknown id, and TestAMessageStandsInTheListOfItsSendersSide reads both"},
-	{"POST /agents/{session_id}/interrupts", "TestTheStopRouteKeepsHiddenSessionReasonsPrivate"},
+	{"POST /agents/{session_id}/interrupts", "not held to who sees the session: it refuses restricted members and lets every full member through (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
 	{"GET /agents/{session_id}/stream/history", "TestSessionTransportHistoryRoutesRespectVisibility"},
 	{"POST /agents/{session_id}/stream/_test/publish", "a test hook, which no deployment serves"},
 	{"POST /_test/agents/{session_id}/stream/publish", "a test hook, which no deployment serves"},

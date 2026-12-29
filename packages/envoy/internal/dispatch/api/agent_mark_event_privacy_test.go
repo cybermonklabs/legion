@@ -568,7 +568,7 @@ func TestAgentMarkRecoveryWithholdsRevokedFramesAndKeepsGaps(t *testing.T) {
 					if _, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, project, "alice", by); err != nil {
 						return err
 					}
-					_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, project, model.ProjectPrivate, by, noWaitRestriction)
+					_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, project, model.ProjectPrivate, by)
 					return err
 				})
 				rig.served.socketAccess.Invalidate()

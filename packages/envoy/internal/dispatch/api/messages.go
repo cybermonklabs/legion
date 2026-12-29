@@ -34,22 +34,20 @@ import (
 const maxMessageReplyPreview16 = 160
 
 type createMessageInput struct {
-	Body                string       `json:"body" required:"true"`
-	InReplyTo           *string      `json:"in_reply_to"`
-	InReplyToBlock      *string      `json:"in_reply_to_block"`
-	Quote               *string      `json:"quote"`
-	Occurrence          *int         `json:"occurrence"`
-	Target              *string      `json:"target"`
-	Delivery            *string      `json:"delivery"`
-	Urgency             *string      `json:"urgency"`
-	Actor               *model.Actor `json:"actor"`
-	sendRequestKey      *string
-	liveView            bool
-	returnPending       bool
-	mentionPeople       *[]string
-	recordWith          func(b *store.WriteBatch, messageID string)
-	undeliveredRole     string
-	undeliveredEventIDs []int64
+	Body           string       `json:"body" required:"true"`
+	InReplyTo      *string      `json:"in_reply_to"`
+	InReplyToBlock *string      `json:"in_reply_to_block"`
+	Quote          *string      `json:"quote"`
+	Occurrence     *int         `json:"occurrence"`
+	Target         *string      `json:"target"`
+	Delivery       *string      `json:"delivery"`
+	Urgency        *string      `json:"urgency"`
+	Actor          *model.Actor `json:"actor"`
+	sendRequestKey *string
+	liveView       bool
+	returnPending  bool
+	mentionPeople  *[]string
+	recordWith     func(b *store.WriteBatch, messageID string)
 }
 
 type messageRead struct {
@@ -301,42 +299,6 @@ func planMessageNode(
 	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
 }
 
-func (s *server) prepareMessageRecipient(
-	ctx context.Context, issueKey *string, input createMessageInput, actor model.Actor,
-) (context.Context, error) {
-	takesThreadTarget := input.Target == nil && input.InReplyTo != nil && actor.Kind == "user"
-	if input.Target == nil && !takesThreadTarget {
-		return ctx, nil
-	}
-	pool := s.deps.Store.Pool
-	required, err := s.recipientAccessRequired(ctx, pool)
-	if err != nil || !required {
-		return ctx, err
-	}
-	if issueKey != nil {
-		if _, _, err := issueStatus(ctx, *issueKey, pooledOwnerRead(pool)); err != nil {
-			return ctx, err
-		}
-	}
-	parent, err := loadMessageReplyParent(ctx, pool, issueKey, input.Target, input.InReplyTo, false)
-	if err != nil {
-		return ctx, err
-	}
-	if parent.Deleted {
-		return ctx, deletedPostError(refs.ItemMessage)
-	}
-	target := input.Target
-	if takesThreadTarget {
-		if target, _, err = threadRootDelivery(ctx, pool, *input.InReplyTo); err != nil {
-			return ctx, err
-		}
-	}
-	if target == nil {
-		return ctx, nil
-	}
-	return s.prepareRecipientCheck(ctx, []string{*target})
-}
-
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -346,10 +308,6 @@ func (s *server) createStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *writeAdvice, error) {
-	ctx, err := s.prepareMessageRecipient(ctx, issueKey, input, actor)
-	if err != nil {
-		return model.Message{}, nil, err
-	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Message{}, nil, err
@@ -493,11 +451,9 @@ func (s *server) createStoredMessage(
 			parentRepair.Queue(b)
 		}
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
-			                      undelivered_role, undelivered_event_ids)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($11, ''), $12)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt,
-			input.undeliveredRole, input.undeliveredEventIDs)
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
 		graphstore.QueueNodes(b, messageNode)
 		if len(mentionTargets) != 0 {
 			inbox.RecordMentions(b, mention, mentionTargets, nil, mentionedPeople(input.mentionPeople))
@@ -553,7 +509,6 @@ func (s *server) createStoredMessage(
 				delivery:      delivery,
 				connectedOnly: connectedOnly,
 				dedupeID:      model.MessageIdempotencyKey(messageID, delivery),
-				projects:      senderProjects(ctx),
 			}, &intentIDs)
 		}
 		if input.recordWith != nil {
@@ -562,11 +517,6 @@ func (s *server) createStoredMessage(
 		return nil
 	}); err != nil {
 		return model.Message{}, nil, err
-	}
-	if message.Target != nil {
-		if err := s.refuseStoredRecipients(ctx, tx, "messages", message.ID, []string{*message.Target}, "receive this message"); err != nil {
-			return model.Message{}, nil, err
-		}
 	}
 	if message.Target != nil && s.beforeDeliveryCommit != nil {
 		if err := s.beforeDeliveryCommit(ctx, tx, deliveryWrite{
@@ -1146,10 +1096,7 @@ var agentConversationRootsCTE = `
 			select m.id, m.issue_key, m.author, m.body, m.target, m.in_reply_to, m.broadcast_id, m.created_at, m.replies_to_block, m.edited_at, m.deleted_at, m.deleted_by
 			from messages m
 			join message_deliveries d on d.message_id = m.id
-			-- recipient_decided keeps what the writer saw at the send. A Retry after a grant can still
-			-- deliver the message, and the session's list must then hold what the session received.
-			where m.in_reply_to is null and d.session_id = $5::text
-			  and (($4::boolean and d.state = '` + model.DeliveryStateSent + `') or ` + messageOfListSQL("m", "$4::boolean") + `)
+			where m.in_reply_to is null and d.session_id = $5::text and ` + messageOfListSQL("m", "$4::boolean") + `
 		),
 		candidates as (
 			select m.* from targeted m

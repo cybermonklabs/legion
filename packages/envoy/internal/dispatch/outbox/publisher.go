@@ -100,12 +100,6 @@ type Deps struct {
 	// roles.Buckets for both, reading on Publisher's connection.
 	RoleClaims roles.ClaimStore
 	Sessions   roles.SessionLookup
-	// RecipientCredential reads the current authenticated receiving registration, never session history.
-	RecipientCredential func(context.Context, string) (model.Actor, error)
-	// RecipientAccessRequired and RecipientMayReadStored use the canonical receiving-credential policy.
-	// The last argument of RecipientMayReadStored is what a post is addressed to, and empty for an event.
-	RecipientAccessRequired func(context.Context, store.Queryer) (bool, error)
-	RecipientMayReadStored  func(context.Context, store.Queryer, model.Actor, string, string, string) (bool, error)
 	// KeptLanes is where the handover behind a keep reads the role's kept lane and its drain
 	// cursor, to tell whether the copy just kept is the one that lane's drain would hand over
 	// next (handOverKept), and where the expiry pass reads the listeners' expiry notices, the
@@ -1735,18 +1729,14 @@ func addFollowerRoutes(event model.Event, look lookup, d *destinations) error {
 	return nil
 }
 
-const answerPartyRoute = "publish answer party route to"
-
 // addAnswerParties delivers an answer to each agent and each role its text names, as the answer
 // route recorded them on its ask.answered event (model.AskAnsweredEventPayload.NamedTargets): a
 // session on its own topic, as a follower is (destinations.addSessions), and a role on its role
 // topic, which the batch forwards to the role's holder as it forwards a role route (addRole,
 // resolveRoleHolders). Like the follower routes this ignores Notify. A party that is also the
-// asker, a follower or the route gets one copy: destinations adds a subject once per event, and the
-// session keeps the copy that its other reason gives it. A session that the text alone names gets
-// one only where the answer's writer may see it (answerMayReach). The event's published_destinations
-// record each copy, and a copy that is not sent is sent again with the outbox's back-off, as every
-// destination is.
+// asker, a follower or the route gets one copy: destinations adds a subject once per event. The
+// event's published_destinations record each copy, and a copy that is not sent is sent again
+// with the outbox's back-off, as every destination is.
 //
 // The text is not read again here, so an event that records no party - an answer written before
 // the field, an approve-only token's answer, the review route's answer of an approval request, a
@@ -1764,9 +1754,9 @@ func addAnswerParties(event model.Event, d *destinations) {
 		}
 		switch route.Kind {
 		case "session":
-			d.addSessions([]string{route.ID}, answerPartyRoute)
+			d.addSessions([]string{route.ID}, "publish answer party route to")
 		case "role":
-			d.addRole(route.ID, answerPartyRoute, target)
+			d.addRole(route.ID, "publish answer party route to", target)
 		}
 	}
 }
@@ -2193,27 +2183,15 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
-var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
-
-func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
-	for _, name := range unpublishedFields {
-		if _, held := fields[name]; !held {
-			continue
-		}
-		if !changed {
-			kept, changed = maps.Clone(fields), true
-		}
-		delete(kept, name)
-	}
-	return kept, changed
-}
-
 func topicPayload(payload any) (any, error) {
+	const key = "thread_logins"
 	if fields, object := payload.(map[string]any); object {
-		if kept, changed := withoutUnpublished(fields); changed {
-			return kept, nil
+		if _, present := fields[key]; !present {
+			return payload, nil
 		}
-		return payload, nil
+		kept := maps.Clone(fields)
+		delete(kept, key)
+		return kept, nil
 	}
 	raw, encoded := payload.(json.RawMessage)
 	if !encoded {
@@ -2231,10 +2209,11 @@ func topicPayload(payload any) (any, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if kept, changed := withoutUnpublished(fields); changed {
-		return kept, nil
+	if _, present := fields[key]; !present {
+		return payload, nil
 	}
-	return payload, nil
+	delete(fields, key)
+	return fields, nil
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
@@ -2302,8 +2281,25 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	if event.Actor.Kind == "session" {
 		item.SourceSession = event.Actor.ID
 	}
-	fields, _ := event.Payload.(map[string]any)
-	item.InReplyTo = contracts.DispatchInReplyTo(event.Type, fields)
+	if event.Type == "ask.answered" || event.Type == "ask.resolved" {
+		item.InReplyTo = payloadString(event.Payload, "id")
+	}
+	if event.Type == "comment.created" || event.Type == "comment.answered" {
+		if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
+			item.InReplyTo = replyTo
+		}
+		// An ask reply is correlated to the question, not the thread root.
+		if askID := payloadString(event.Payload, "ask_id"); askID != "" {
+			item.InReplyTo = askID
+		}
+	}
+	if event.Type == "message.created" || event.Type == "message.answered" {
+		// A message reply correlates to the original message so the recipient's
+		// TOON renders "re: <message ref>" and the payload carries reply_body.
+		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
+			item.InReplyTo = inReplyTo
+		}
+	}
 	if strings.HasPrefix(event.Type, "ask.") {
 		item.Urgency = payloadString(event.Payload, "urgency")
 	}

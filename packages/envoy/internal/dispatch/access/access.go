@@ -84,8 +84,6 @@ var VisibleProjectsSQL = visibleProjectsMarker + `
 		cross join lateral (` + visibleProjectsForCredential + `) as resolved`
 
 // Both callers bind a typed row as credential so the SQL rule does not depend on parameter numbers.
-// ResolveArgumentSQL runs under the request role, whose projects hold no hidden one, so the owner's
-// function answers whether any project is private.
 var visibleProjectsForCredential = `
 		with deployment as (
 			select public.dispatch_privacy_active() as private
@@ -188,17 +186,12 @@ func ViewerProjects(viewerParam string) string {
 
 // StoredRowReadable is the rule of the row policy of table, as the row aliased alias holds its keys, for the viewer that
 // viewerParam binds and not for the viewer of the connection. It does not pass the server's own viewer (all), and it can
-// be null, so it stands only where a null keeps the row out. The rule of a table that copies rows about a repository, such as
-// events, reads what every project names, so there the statement runs as the owner of the tables; as a request's role it
-// keeps those rows out.
+// be null, so it stands only where a null keeps the row out.
 func StoredRowReadable(table, alias, viewerParam string) string {
-	projects, open := ViewerProjects(viewerParam), ViewerFlag(viewerParam, "open")
 	predicate, err := store.RowSecurityPredicate(store.RowSecurityClasses, table, alias, store.RowSecurityViewer{
-		Projects:                projects,
-		Open:                    open,
-		Parties:                 "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
-		ClosedRepositories:      store.ClosedRepositoriesSQL(projects, open),
-		HiddenNamedRepositories: store.HiddenNamedRepositoriesSQL(projects, open),
+		Projects: ViewerProjects(viewerParam),
+		Open:     ViewerFlag(viewerParam, "open"),
+		Parties:  "array_remove(array['person:' || " + ViewerPerson(viewerParam) + "], null)",
 	})
 	if err != nil {
 		panic(err)
@@ -341,9 +334,8 @@ func sessionClauseFunctionBody() string {
 // any credential used with it could read. A name that no project has counts from the moment on
 // which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
-// because another person can have used it, and neither does the report of an edge listener. The
-// function that decides runs as the tables' owner: to the caller, a hidden project would look like
-// a name that no project has.
+// because another person can have used it. The function that decides runs as the tables' owner: to
+// the caller, a hidden project would look like a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
 		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
@@ -362,8 +354,7 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 // function.
 func sessionContentFunctionBody() string {
 	return `select coalesce((
-		select not held.placed_by_edge
-			and (coalesce(($2->>'open')::boolean, false)
+		select (coalesce(($2->>'open')::boolean, false)
 				or held.person = $2->>'person' and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)
 			and (held.project_key is null or ($2->'sees') ? held.project_key)
 			and not exists (

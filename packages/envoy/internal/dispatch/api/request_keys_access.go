@@ -503,10 +503,6 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 	}
 	code, noun := apicode.NotFound, "row"
 	if route, mounted := mountedRoute(r.Context()); mounted {
-		if _, interrupt := s.keyedInterruptSession(held); interrupt && isInterruptRoute(*route) {
-			writeAgentInterruptNoResponder(w, r)
-			return false
-		}
 		code, noun = sightNotFound(*route)
 	}
 	writeError(w, r, code, noun+" not found")
@@ -552,9 +548,6 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 	relation, id := keyedRecoverySource(held)
 	legacy := relation == "" && held.recovery == nil
 	if legacy {
-		if sessionID, interrupt := s.keyedInterruptSession(held); interrupt {
-			return s.interruptSessionReadable(ctx, r, viewer, sessionID)
-		}
 		relation, id = s.legacyKeyedSource(ctx, held)
 	}
 	if relation == "search_records" {
