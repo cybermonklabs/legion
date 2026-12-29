@@ -2985,6 +2985,42 @@ describe("DispatchClient waits out Retry-After", () => {
     expect(state.waits).toEqual([]);
   });
 
+  test("delete sends exactly once without a key when its reply drops", async () => {
+    const { fetchImpl, requests } = keyedDispatch([reset, reset]);
+    const { state, writeRetry } = fakeClock();
+
+    const error = await unsettled(
+      retryClient(fetchImpl, writeRetry).deleteArtifact("doc-1", actor)
+    );
+
+    expect(requests.map(({ init, url }) => [init.method, new URL(url).pathname])).toEqual([
+      ["DELETE", "/api/v1/artifacts/doc-1"],
+    ]);
+    expect(keysOf(requests)).toEqual([undefined]);
+    expect(error).toMatchObject({ attempts: 1, key: undefined });
+    expect(state.waits).toEqual([]);
+  });
+
+  test("restore retries dropped replies under one key and ends unsettled", async () => {
+    const { fetchImpl, requests } = keyedDispatch(Array.from({ length: 6 }, () => reset));
+    const { state, writeRetry } = fakeClock();
+
+    const error = await unsettled(
+      retryClient(fetchImpl, writeRetry).restoreArtifact("doc-1", actor)
+    );
+
+    expect(requests.map(({ init, url }) => [init.method, new URL(url).pathname])).toEqual(
+      Array.from({ length: 5 }, () => ["POST", "/api/v1/artifacts/doc-1/restores"])
+    );
+    const keys = keysOf(requests);
+    const firstKey = keys[0];
+    expect(firstKey).toBeString();
+    expect(firstKey).not.toBe("");
+    expect(keys).toEqual([firstKey, firstKey, firstKey, firstKey, firstKey]);
+    expect(error).toMatchObject({ attempts: 5, key: firstKey });
+    expect(state.waits).toEqual([1_000, 2_000, 4_000, 8_000]);
+  });
+
   test.each([
     {
       code: TRANSACTION_TIMEOUT,
