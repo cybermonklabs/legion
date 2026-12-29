@@ -38,6 +38,7 @@ import {
   createClaudeKeeper,
 } from "./claude-keeper"
 import { type ClaudeRecordRow, createClaudeRecordRows, isRowOf } from "./claude-record-rows"
+import type { TakenLines } from "./claude-record-takeover"
 import {
   claudeHostRecordsFile,
   findClaudeTranscript,
@@ -86,6 +87,7 @@ export interface ClaudeHostRecords extends HostFileRecords {
   listLegacyRows(
     olderPosts: ReadonlyMap<string, string>,
   ): Promise<HostRead<readonly ClaudeLegacyRow[]>>
+  takenLines(olderPosts: ReadonlyMap<string, string>): Promise<HostRead<TakenLines>>
   keeperCapability(): Promise<ClaudeKeeperCapability | ClaudeKeeperFailure>
 }
 
@@ -631,6 +633,23 @@ export function createClaudeHostRecords(options: ClaudeHostRecordsOptions): Clau
         if (row !== undefined) entered.push({ row: row.uuid, message_id })
       }
       return { kind: "found", value: entered }
+    },
+    async takenLines(olderPosts) {
+      const snapshot = await scanner.read()
+      if (snapshot.kind !== "found") return snapshot
+      const view = await records.read(binding)
+      const saved = view.kind === "found" ? view.value.records : []
+      const posts = new Map([...olderPosts, ...recordedPosts(saved)])
+      const { rows, unread } = snapshot.value
+      const named = new Set<string>()
+      const unnamed = [...unread]
+      for (const { at, inputUuid, mayBePost, quotes = [], uuid } of rows) {
+        for (const { messageId } of quotes) named.add(messageId)
+        const post = posts.get(uuid) ?? posts.get(inputUuid)
+        if (post !== undefined) named.add(post)
+        else if (mayBePost === true) unnamed.push(at ?? Infinity)
+      }
+      return { kind: "found", value: { named, unnamed } }
     },
     async listLegacyRows(olderPosts) {
       const snapshot = await scanner.read()
