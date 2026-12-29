@@ -122,8 +122,10 @@ Its preview starts no Job and reads no credential.
 A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 Its live mode and this command use the same starter and connection evaluator.
 
-A reading requires the versioned census machine record, complete connection-window evidence and an exact patched-build mark for `fix-closed-client-teardown`.
-Older census logs and a build that lacks that mark give no reading.
+A reading requires the versioned census machine record and complete connection-window evidence.
+Older census logs give no reading.
+In a hold (`census.Request.HoldID`), a census also gives no reading where a server runs a build that the hub rule does not mark with `fix-closed-client-teardown`: without that fix a server can hide a program that the hold ended and that still writes.
+A census with no hold's id and the gate take a reading from any build, and each reading names each server's build.
 The command retains every open connection and each required recent closed connection.
 Output above the transport bound gives no reading rather than truncated evidence.
 

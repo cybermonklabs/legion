@@ -617,6 +617,7 @@ const (
 	passWaits
 	passRefused
 	passPending
+	passToldPending
 )
 
 func takeoverBase(record bus.TakeoverRecord) time.Time {

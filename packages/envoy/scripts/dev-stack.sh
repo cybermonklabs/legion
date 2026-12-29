@@ -49,7 +49,8 @@ Build them from this revision: a natsd built before -claim-for existed refuses i
 passes it at the first start, then -a and -p at each restart.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
-Dispatch with NATS service tokens rather than no credential.
+Dispatch with NATS service tokens rather than no credential. The hub then takes WebSocket clients
+over TLS too, at DEV_STACK_NATS_WSS_URL, by a certificate that DEV_STACK_NATS_WSS_CA trusts.
 
 With --no-private-projects-bucket, leave the private-projects topology bucket absent for a
 cold-start test. Otherwise fixturebuckets provisions it before Dispatch and the listener start.
@@ -559,10 +560,11 @@ start_natsd() {
   local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
   for at in "${!natsd_args[@]}"; do
     [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
+    [ "${natsd_args[$at]}" != -callout-wss-port ] || natsd_args[at + 1]=$3
   done
   [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
-  env -i PATH="$PATH" "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
+  env -i PATH="$PATH" TZ=UTC "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
     "${natsd_args[@]}" >"$NATS_LOG" 2>&1 &
   NATS_PID=$!
   await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client address' nats_address_in
@@ -587,7 +589,7 @@ if [ "$CALLOUT" = true ]; then
   provision_buckets "nats://$awaited"
   stop_bounded natsd "$NATS_PID"
 fi
-start_natsd -1 -1
+start_natsd -1 -1 -1
 NATS_URL="nats://$NATS_HOST:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
@@ -1009,17 +1011,19 @@ stop_process() {
 natsd_restarts=0
 restart_natsd() {
   local old="$NATS_PID" host="$NATS_HOST" port="$NATS_PORT" monitor="${callout_monitor_url:-}" came_back
+  local wss="${callout_wss_url:-}"
   monitor="${monitor##*:}"
   natsd_restarts=$((natsd_restarts + 1))
   echo "dev-stack: restarting natsd (pid $old) on $host:$port..." >&2
   stop_process "$old"
   mv "$NATS_LOG" "$NATS_LOG.$natsd_restarts"
-  start_natsd "$port" "$monitor"
+  start_natsd "$port" "$monitor" "${wss##*:}"
   callout_after_natsd
   came_back="${callout_monitor_url:-}"
   came_back="${came_back##*:}"
-  if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then
-    echo "dev-stack: natsd came back on $NATS_HOST:$NATS_PORT (monitor ${came_back:-none}), not $host:$port (monitor ${monitor:-none}) it served before the restart; stopping" >&2
+  if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ] ||
+    [ "${callout_wss_url:-}" != "$wss" ]; then
+    echo "dev-stack: natsd came back on $NATS_HOST:$NATS_PORT (monitor ${came_back:-none}, WebSocket ${callout_wss_url:-none}), not $host:$port (monitor ${monitor:-none}, WebSocket ${wss:-none}) it served before the restart; stopping" >&2
     return 1
   fi
   echo "dev-stack: natsd restarted (pid $old -> $NATS_PID) $NATS_URL" >&2

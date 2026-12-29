@@ -1860,10 +1860,10 @@ capture_fixture() {
     file=$out/issue-list-base-advances.txt
     pages=$(jq -r 'select(.priority_page) | .form' "$forms" | paste -sd '|' -)
     [ -n "$pages" ] || fail "loadgen issue-list-forms names no form of the priority page ($forms)"
-    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent=loadgen-issue-list\/[^ ]+/) && substr($0, RSTART + 31, RLENGTH - 31) ~ pages && ++n <= 20' >"$file.raw"
+    request_lines "$step/dispatch.log" | awk -v pages="^($pages)\$" 'match($0, / user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\/[^ "]+/) { form = substr($0, RSTART, RLENGTH); sub(/^.*loadgen-issue-list\//, "", form); if (form ~ pages && ++n <= 20) print }' >"$file.raw"
   else
     file=$out/issue-list-stack.txt
-    request_lines "$step/dispatch.log" | awk 'index($0, " user_agent=loadgen-issue-list/") {
+    request_lines "$step/dispatch.log" | awk '/ user_agent="?(loadgen\/1 [^ ]+ [0-9]+ )?loadgen-issue-list\// {
         keep = 0
         if (index($0, " first_byte_ms=") && first++ < 5) keep = 1
         if (index($0, " stream_end=") && ended++ < 5) keep = 1

@@ -12,12 +12,13 @@ function probeDown<T>(
   rect: DOMRect,
   from: number,
   to: number,
-  found: (at: Element) => T | null
+  found: (at: Element, y: number) => T | null
 ): T | null {
   const x = rect.left + rect.width / 2;
   for (let offset = from; offset <= to; offset += PROBE_STEP_PX) {
-    const at = document.elementFromPoint(x, rect.top + offset);
-    const answer = at === null ? null : found(at);
+    const y = rect.top + offset;
+    const at = document.elementFromPoint(x, y);
+    const answer = at === null ? null : found(at, y);
     if (answer !== null) return answer;
   }
   return null;
@@ -60,12 +61,35 @@ function measuredLine(element: HTMLElement, line: readonly Element[]): HeldLine 
     .map((on) => ({ element: on, top: on.getBoundingClientRect().top - edge }));
 }
 
+function blockAcross(under: Element, y: number): Element | null {
+  let block = under;
+  for (;;) {
+    if ([...block.childNodes].some((node) => node instanceof Text && node.data.trim() !== "")) {
+      return block;
+    }
+    const drawn = [...block.children]
+      .map((child) => ({ box: child.getBoundingClientRect(), child }))
+      .filter(({ box }) => box.height > 0);
+    const across = drawn.find(({ box }) => box.top <= y && y < box.bottom);
+    if (across === undefined) return drawn.some(({ box }) => box.bottom <= y) ? null : block;
+    block = across.child;
+  }
+}
+
 export const THE_TOP = "top";
 
 export function lineAt(element: HTMLElement): HeldLine | typeof THE_TOP | null {
   if (element.scrollTop <= 0) return THE_TOP;
   const rect = element.getBoundingClientRect();
-  return probeDown(rect, rect.height / 2, rect.height * 0.75, (at) => lineThrough(element, at));
+  let between: HeldLine | null = null;
+  const line = probeDown(rect, rect.height / 2, rect.height * 0.75, (at, y) => {
+    if (lineThrough(element, at) === null) return null;
+    const block = blockAcross(at, y);
+    if (block !== null) return lineThrough(element, block);
+    between ??= lineThrough(element, at);
+    return null;
+  });
+  return line ?? between;
 }
 
 function offsetOf(element: HTMLElement, kept: HeldLine[number]): number {

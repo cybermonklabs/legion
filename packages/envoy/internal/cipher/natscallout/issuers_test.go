@@ -196,3 +196,44 @@ func TestCaptureReadAndJSReadGiveOneKubernetesAccountSeparateGrants(t *testing.T
 	require.Contains(t, jsread.Grant.Publish, "$JS.API.STREAM.NAMES")
 	require.NotContains(t, jsread.Grant.Publish, "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS")
 }
+
+func TestEachAuditKindIsAnsweredWithItsOwnGrantForTheUserItConnectsAs(t *testing.T) {
+	t.Parallel()
+	const reader, pods = "system:serviceaccount:example-ns:audit-reader", "system:serviceaccount:example-ns:example-worker"
+	now := time.Now()
+	expiry := now.Add(30 * time.Minute)
+	services, err := config.ParseNATSServices("audit-read/-/*="+reader+" jsread/-/*="+pods+
+		" audit-drill/-/*="+pods+" audit-drill-control/-/*="+pods, namedIssuers(t))
+	require.NoError(t, err)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"of-reader": {account: reader, issuer: "first", issued: now, expiry: expiry},
+		"of-pods":   {account: pods, issuer: "first", issued: now, expiry: expiry},
+	})}
+	as := func(user, token string) Request {
+		req := serviceRequest(token)
+		req.User = user
+		return req
+	}
+	for _, row := range []struct {
+		user, token, name string
+		grant             natsgrant.Permissions
+	}{
+		{"service", "of-reader", "audit-read/" + reader, natsgrant.AuditRead()},
+		{"service", "of-pods", "jsread/" + pods, natsgrant.JSRead()},
+		{"audit-drill", "of-pods", "audit-drill/" + pods, natsgrant.AuditDrill()},
+		{"audit-drill-control", "of-pods", "audit-drill-control/" + pods, natsgrant.AuditDrillControl()},
+	} {
+		req := as(row.user, row.token)
+		decision, err := Decide(t.Context(), deps, services, req)
+		require.NoError(t, err, "%s as %s", row.token, row.user)
+		require.Equal(t, Decision{Name: row.name, Grant: row.grant, Expires: expiry}, decision)
+		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), req, now, decision, nil)
+		require.Nil(t, refused, "%s", row.name)
+		require.Equal(t, row.grant, natsgrant.Permissions{
+			Publish: user.Pub.Allow, PublishDeny: user.Pub.Deny,
+			Subscribe: user.Sub.Allow, SubscribeDeny: user.Sub.Deny,
+		}, "the user issued to %s", row.name)
+	}
+	_, err = Decide(t.Context(), deps, services, as("audit-drill", "of-reader"))
+	requireNotListed(t, err, "service not listed: "+reader+" as user audit-drill")
+}
