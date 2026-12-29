@@ -64,10 +64,14 @@ LEAN_TEST_PARTS = {
     "leanreader_fixtures_4_test": ["TestLeanReaderMatchesLean4"],
     "leanreader_fixtures_5_test": ["TestLeanReaderMatchesLean5"],
     "leanreader_fixtures_6_test": ["TestLeanReaderMatchesLean6"],
+    "leanreader_fixtures_7_test": ["TestLeanReaderMatchesLean7"],
+    "leanreader_fixtures_8_test": ["TestLeanReaderMatchesLean8"],
+    "leanreader_fixtures_9_test": ["TestLeanReaderMatchesLean9"],
+    "leanreader_fixtures_10_test": ["TestLeanReaderMatchesLean10"],
+    "leanreader_fixtures_11_test": ["TestLeanReaderMatchesLean11"],
+    "leanreader_fixtures_12_test": ["TestLeanReaderMatchesLean12"],
     "leanreader_toolchain_import_test": ["TestLeanReaderToolchainImport"],
     "mergeproofs_cli_changes_test": [
-        "TestBodyReproveDeletionAddsNoProof",
-        "TestBodyUnifHintDeletionAddsNoProof",
         "TestRenameAndReplacementGiveSameTuple",
         "TestRocqSideNotRead",
     ],
@@ -76,6 +80,7 @@ LEAN_TEST_PARTS = {
         "TestLeanReadColdDiskExhaustionStopsBeforeRetry",
         "TestLeanReadColdSourceDiagnosticDoesNotAbort",
     ],
+    "mergeproofs_cli_custom_command_test": ["TestLeanReadCustomCommandTheorem"],
     "mergeproofs_cli_environment_test": [
         "TestChildEnvironmentHasNoSecrets",
         "TestLayerRefusedWhenStaleListIsWider",
@@ -90,6 +95,8 @@ LEAN_TEST_PARTS = {
         "TestLeanReadTimeout",
         "TestLeanReadToolchainNotSupported",
     ],
+    "mergeproofs_cli_hidden_macros_test": ["TestLeanHiddenPlaceholdersReachTheRow"],
+    "mergeproofs_cli_hidden_terms_test": ["TestLeanHiddenPlaceholdersTerms"],
     "mergeproofs_cli_imports_test": [
         "TestLeanReadNotAModule",
         "TestLeanReadStaleImportIsUncertain",
@@ -106,21 +113,18 @@ LEAN_TEST_PARTS = {
         "TestMissingLakePackageIsEnvironmentUnavailable",
     ],
     "mergeproofs_cli_placeholders_test": [
-        "TestLeanHiddenPlaceholdersReachTheRow",
-        "TestLeanHiddenPlaceholdersTerms",
         "TestLeanImportedSorryAxTermIsCounted",
         "TestLeanImportedSorriedTheoremNotCounted",
     ],
+    "mergeproofs_cli_reprove_test": ["TestBodyReproveDeletionAddsNoProof"],
     "mergeproofs_cli_retained_tree_test": [
         "TestRetainedLaneRechecksMarkerAndHead",
         "TestRetainedLaneSyncsNewDirectoryEntries",
         "TestWriterRetainsRestoredLakeTreeAcrossRuns",
     ],
     "mergeproofs_cli_side_failures_test": ["TestLeanReadDependencyFailureSides"],
-    "mergeproofs_cli_syntax_test": [
-        "TestLeanReadCustomCommandTheorem",
-        "TestLeanReadRefusedShapes",
-    ],
+    "mergeproofs_cli_syntax_test": ["TestLeanReadRefusedShapes"],
+    "mergeproofs_cli_unif_hint_test": ["TestBodyUnifHintDeletionAddsNoProof"],
 }
 
 # keep
