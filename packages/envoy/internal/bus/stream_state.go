@@ -116,8 +116,7 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
 		Config struct {
-			Metadata  map[string]string         `json:"metadata"`
-			Retention jetstream.RetentionPolicy `json:"retention"`
+			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
 			FirstSeq   uint64 `json:"first_seq"`
