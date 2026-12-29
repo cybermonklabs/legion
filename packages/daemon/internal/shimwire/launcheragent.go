@@ -16,6 +16,10 @@ const (
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
 )
 
+// AgentProgramClaudeCode is the program of a run that the launcher speaks to itself: Claude Code
+// behind its adapter. LauncherHello.AgentPrograms names it, and LauncherAgentOrder.Program carries it.
+const AgentProgramClaudeCode = "claude-code"
+
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
 // its order. The launcher then ends the program, and opens no other conversation in its place.
 const LauncherExitConversationUnknown = -4
