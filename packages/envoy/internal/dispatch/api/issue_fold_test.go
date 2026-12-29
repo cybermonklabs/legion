@@ -360,16 +360,23 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 	const project = "FOLD"
 	requireTaken(t, "create the receiving project", rig.asPerson(t, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": project, "name": "Receiving work"}), http.StatusCreated)
-	created := rig.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": project, "title": "Receiving work"})
-	requireTaken(t, "create the receiving issue", created, http.StatusCreated)
-	hidden, absent := decodeBody[model.Issue](t, created).Key, nextIssueKey(t, rig.database, project)
+	hidden := rig.issueIn(t, project, "", "")
+	descendant := rig.issueIn(t, project, child, "in_progress")
+	blocker := rig.issueIn(t, project, "", "in_progress")
+	requireTaken(t, "block the child on a receiving issue", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+child,
+		map[string]any{"blocked_by": []string{blocker}}), http.StatusOK)
+	absent := nextIssueKey(t, rig.database, project)
 	for _, test := range []struct {
-		name, target string
-		appears      bool
+		name, target, held string
+		appears, admission bool
 	}{
-		{"hidden", hidden, false},
-		{"hidden until the fold holds its locks", hidden, true},
-		{"absent", absent, false},
+		{name: "hidden", target: hidden, held: hidden},
+		{name: "hidden until the fold holds its locks", target: hidden, held: hidden, appears: true},
+		{name: "absent", target: absent, held: absent},
+		{name: "hidden open descendant", target: descendant, held: descendant},
+		{name: "hidden blocker of a checked admission", target: blocker, held: blocker, admission: true},
+		{name: "absent beside a locked open descendant", target: absent, held: descendant},
+		{name: "absent beside a locked blocker of a checked admission", target: absent, held: blocker, admission: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			seedExec(t, rig.database, "make the receiving project private", `update projects set visibility = 'private' where key = $1`, project)
@@ -388,13 +395,17 @@ func TestAFoldAnswersAHiddenTargetLikeAnAbsentOne(t *testing.T) {
 			rig.broker.Says(token, answer)
 			fold := caller.presenting(t, http.MethodPatch, "/api/v2/issues/"+child, token, map[string]any{
 				"status": "done", "folded_into": test.target, "fold_reason": "The other issue holds the work.",
-				"expected_sequence": issueLastSeq(t, rig.database, child),
+				"expected_sequence": issueLastSeq(t, rig.database, child), "check_admission": test.admission,
 			})
-			hold := holdKeyOwner(t, rig.database, test.target)
+			hold := holdKeyOwner(t, rig.database, test.held)
 			defer hold.Release()
-			refused := answeredAtOnce(t, hold, handler, pid, fold, "a fold into the "+test.name+" issue")
-			requireRefused(t, refused, http.StatusBadRequest, "INVALID_ISSUE")
-			if want := "fold target " + test.target + " not found"; !strings.Contains(refused.Body.String(), want) {
+			refused := answeredAtOnce(t, hold, handler, pid, fold, "a fold into "+test.target)
+			status, code, want := http.StatusBadRequest, "INVALID_ISSUE", "fold target "+test.target+" not found"
+			if test.admission {
+				status, code, want = http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", "can check admission for a slot"
+			}
+			requireRefused(t, refused, status, code)
+			if !strings.Contains(refused.Body.String(), want) {
 				t.Errorf("the refusal is %s, want %q", refused.Body, want)
 			}
 		})

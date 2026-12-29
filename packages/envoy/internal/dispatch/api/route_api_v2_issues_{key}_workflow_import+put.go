@@ -36,7 +36,7 @@ func (s *server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 		return task.ChildIssue != "" || len(task.QualifiedNeeds) != 0 || len(task.DependencyInputs) != 0 ||
 			task.Needs != nil && slices.ContainsFunc(*task.Needs, workflowstore.IsQualifiedNeed)
 	})
-	s.mutateTaskGraph(w, r, "", false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	s.mutateTaskGraph(w, r, false, graphWrite, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.provesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}

@@ -191,11 +191,20 @@ type taskGrantWithNativePlan struct{ workflowstore.TaskGrant }
 
 var errTaskTeamIssue = errorf(apicode.RunReportForbidden, "the executing daemon must name its own team's issue")
 
-func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
-	s.mutateTaskGraph(w, r, teamIssue, personAllowed, false, run)
+type taskTeam struct {
+	issue            string
+	absentWhenLocked bool
 }
 
-func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIssue string, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+func (s *server) mutateTask(w http.ResponseWriter, r *http.Request, personAllowed bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	s.mutateTaskGraph(w, r, personAllowed, false, run)
+}
+
+func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
+	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, graphWrite, run)
+}
+
+func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed, graphWrite bool, run func(context.Context, pgx.Tx, issueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	writer, err := s.requestWriter(r, nil)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
@@ -216,19 +225,18 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		return
 	}
 	defer tx.Rollback(ctx)
-	owners, teamAbsent := taskTakeOwners(key, teamIssue), false
-	if teamIssue != "" && teamIssue != key {
-		if legionProjectOf(teamIssue) != writer.callerProject {
+	owners := taskTakeOwners(key, team.issue)
+	if team.issue != "" && team.issue != key {
+		if legionProjectOf(team.issue) != writer.callerProject {
 			s.writeHandlerError(w, r, errTaskTeamIssue)
 			return
 		}
-		project, _, err := issueProject(ctx, tx, teamIssue)
+		project, _, err := issueProject(ctx, tx, team.issue)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		// This write does not wait for the transaction that may be creating the team's issue.
-		if teamAbsent = project == ""; teamAbsent {
+		if team.absentWhenLocked = project == ""; team.absentWhenLocked {
 			owners = taskTakeOwners(key, "")
 		}
 	}
@@ -259,10 +267,6 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 	}
 	taskKey := r.PathValue("task")
 	answer, changed, err := run(ctx, tx, writer, workflow, taskKey)
-	if err == nil && teamAbsent {
-		// The team's issue was created since, and this write does not hold its lock.
-		err = errTaskTeamIssue
-	}
 	if err != nil {
 		s.writeHandlerError(w, r, taskWriteError(err))
 		return
@@ -281,7 +285,7 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 		appending = append(appending, event)
 	}
 	if take, ok := answer.(taskGrantWithNativePlan); ok {
-		event, err := s.deps.Events.Append(ctx, tx, issueOwner(teamIssue).event(report.TaskChangedEvent, writer.actor,
+		event, err := s.deps.Events.Append(ctx, tx, issueOwner(team.issue).event(report.TaskChangedEvent, writer.actor,
 			report.TaskChanged{Task: workflowstore.PlanningTaskKey}))
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -301,7 +305,8 @@ func (s *server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, teamIss
 func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	input := v2Body[report.TaskTake](r)
 	requireArchitectSession := s.requiresOutsideTaskArchitectSession(r)
-	s.mutateTask(w, r, input.TeamIssue, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	team := taskTeam{issue: input.TeamIssue}
+	s.mutateTeamTask(w, r, &team, false, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		var err error
 		if input.TeamRun, err = runReportUUID("team_run", input.TeamRun); err != nil {
 			return nil, false, err
@@ -317,7 +322,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 			return nil, false, workflowstore.ErrTaskMissing
 		}
 		if input.HeldAttempt != "" {
-			grant, err := observeOutsideTaskGrant(ctx, tx, writer, workflow, slot, input, requireArchitectSession)
+			grant, err := observeOutsideTaskGrant(ctx, tx, writer, workflow, slot, input, requireArchitectSession, team.absentWhenLocked)
 			return grant, false, err
 		}
 		var authority workflowstore.TaskAuthority
@@ -331,7 +336,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 			writer.provesProjectDaemon(held.TeamProject) {
 			authority, err = held.Authority, requireCurrentTaskLaunchTeam(ctx, tx, workflow, held)
 		} else {
-			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession)
+			authority, err = authorizeTaskTake(ctx, tx, writer, workflow, *definition, input, &tookNativePlan, requireArchitectSession, team.absentWhenLocked)
 		}
 		if err != nil {
 			return nil, false, err
@@ -361,7 +366,7 @@ func (s *server) takeTask(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession bool) (workflowstore.TaskGrant, error) {
+func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, slot *workflowstore.TaskSlot, input workflowstore.TaskTake, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskGrant, error) {
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		return workflowstore.TaskGrant{}, errorf(apicode.RunReportInput, "held_attempt requires an outside team")
 	}
@@ -369,7 +374,7 @@ func observeOutsideTaskGrant(ctx context.Context, tx pgx.Tx, writer issueWriter,
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
-	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession)
+	plan, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return workflowstore.TaskGrant{}, err
 	}
@@ -418,7 +423,7 @@ func untakenTaskRelease(writer issueWriter, workflow *workflowstore.TaskWorkflow
 }
 
 func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := v2Body[report.TaskCloseInput](r)
 		var release string
 		if input.ReleaseID != "" {
@@ -465,7 +470,7 @@ func (s *server) closeTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) openTask(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
+	s.mutateTask(w, r, true, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task string) (any, bool, error) {
 		input := v2Body[report.TaskOpenInput](r)
 		team := ""
 		if input.TeamRun != "" {
@@ -574,8 +579,6 @@ func (s *server) authorizeTaskLaunch(ctx context.Context, target runReportTarget
 	})
 }
 
-// requireUnstoppedTaskLaunch leaves out a cancelled close up to the attempt's team_seq: the team's
-// issue was open again when the attempt was granted, so that close does not stop it.
 func requireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target runReportTarget, number int64, teamIssue string) error {
 	var eligible bool
 	err := tx.QueryRow(ctx, `

@@ -137,7 +137,7 @@ func taskSourceRepository(workflow *workflowstore.TaskWorkflow, task workflowsto
 	return ""
 }
 
-func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession bool) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.provesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
@@ -164,7 +164,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer issueWriter, workf
 	if !writer.provesProjectDaemon(writer.callerProject) {
 		return authority, errReportDaemon
 	}
-	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession)
+	attempt, err := authorizedOutsideTeamPlan(ctx, tx, input, writer.callerProject, requireArchitectSession, teamAbsentWhenLocked)
 	if err != nil {
 		return authority, err
 	}
@@ -206,7 +206,10 @@ func (s *server) requiresOutsideTaskArchitectSession(r *http.Request) bool {
 	return false
 }
 
-func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession bool) (string, error) {
+func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowstore.TaskTake, project string, requireArchitectSession, teamAbsentWhenLocked bool) (string, error) {
+	if teamAbsentWhenLocked {
+		return "", errTaskTeamIssue
+	}
 	architect, err := currentTaskArchitect(ctx, tx, input.TeamIssue)
 	if err != nil {
 		return "", err

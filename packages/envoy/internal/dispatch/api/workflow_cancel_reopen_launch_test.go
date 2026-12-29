@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// cancelThroughParent gives the rig's issue a parent. It returns the cancel by that parent's architect
-// and a person's reopen to status.
 func (rig taskWorkflowRig) cancelThroughParent(t *testing.T, status string) (cancel, reopen func()) {
 	t.Helper()
 	person := tourPerson("alice")
@@ -47,7 +45,6 @@ func (rig taskWorkflowRig) cancelThroughParent(t *testing.T, status string) (can
 	return cancel, reopen
 }
 
-// firstLaunch confirms the attempt's launch 1, with the attempt's id as the binding.
 func (rig taskWorkflowRig) firstLaunch(t *testing.T, attempt, team string, daemon, worker tourCaller) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, daemon, map[string]any{

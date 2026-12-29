@@ -25,7 +25,7 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 func (s *server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
 		if !writer.provesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
