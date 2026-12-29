@@ -245,7 +245,14 @@ func receiptCount(t *testing.T, root string) string {
 // from gh-read.sh's six): saml_enforcement is marked unclassified; fails. m-429p (gh-read.sh reads
 // a documented message on a 429 too): the 429 rows are not marked; fails. m-RETRYDATEp (gh-read.sh
 // reads a Retry-After of seconds only): forbidden_with_retry_after_date is marked unclassified;
-// fails.
+// fails. m-422p (a 422 is never a refusal): the 422 rows with rate evidence are not marked; fail.
+// m-200WORDSp (a GraphQL 200 is a refusal only with RATE_LIMITED): query_200_*_gh_api are not
+// marked; fail. m-AEVIDENCEp (a 403 whose own message is one of the six is no refusal whatever its
+// answer names): permission_message_with_a_*_json are not marked; fail. m-SAIDLIMITp (the mark
+// quotes gh's line, not the limit's words): the reader's rule (A) drops those marks; fail.
+// m-SUBMITTEDp ("was submitted too quickly" is no secondary limit's words): the 422 rows that say
+// it are not marked; fail. m-OUTp (the answer gh printed is not read): the rows whose limit only
+// the answer's body names are not marked; fail.
 func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 	ran := 0
 	for _, c := range refusalCases(t) {

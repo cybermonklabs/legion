@@ -161,7 +161,7 @@ _GH_READ_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH
 # receipt says lost though the loss file cannot be kept either, whatever the caller makes of the
 # step's exit. It returns 1, for gh_wait_reset to fail the step.
 _gh_read_mark() {
-  local class=$1 credential request words line marks='' n=1 kept lost
+  local class=$1 credential request words limit line marks='' n=1 kept lost
   credential=$(_gh_read_budget)
   case $credential in
     app-installation-*) credential=installation:${credential#app-installation-} ;;
@@ -170,6 +170,14 @@ _gh_read_mark() {
   esac
   request=$(_gh_read_header x-github-request-id "$2/answer")
   words=$(_gh_read_said "$2/err")
+  # A 403 whose own message is one of the six is a refusal only where its answer names a limit:
+  # the mark quotes the limit's words, which gh does not print beside a message, so the reader's
+  # rule (A) over the mark's words= reads the refusal gh-read.sh read.
+  if _gh_read_own_permission "$2" && limit=$(grep -h -m 1 -E "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$2/err" "$2/out" 2> /dev/null); then
+    limit=${limit%%$'\n'*}
+    limit=${limit%$'\r'}
+    words=${limit#"${limit%%[![:space:]]*}"}
+  fi
   if [ -n "${RUNNER_TEMP:-}" ]; then
     marks=$RUNNER_TEMP/github-rate-refusals
     if [ -f "$marks" ] && kept=$(wc -l < "$marks" 2> /dev/null) && [[ ${kept//[[:space:]]/} =~ ^[0-9]+$ ]]; then
@@ -690,7 +698,8 @@ _gh_read_permanent() {
 # x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
 # before gh failed on its own, say), or where no gh ran by name (an empty answer). A 403 whose own
 # message is a documented answer other than a rate limit (_gh_read_own_permission) asks for no
-# wait, whatever its headers say; a 429 is a refusal whatever its message. An unread answer is decided by GitHub's rate_limit route:
+# wait, whatever its headers say, unless its answer names a limit (_gh_read_names_limit); a 429 is
+# a refusal whatever its message; a 422 waits only as its headers ask. An unread answer is decided by GitHub's rate_limit route:
 # `budget <reset>` when it shows a budget the command spends at 0, nothing when it shows none or
 # does not answer. It is asked only when the command exited 1, which is how gh exits on an answer
 # it refuses: a command its caller's timeout ended (124) or a signal killed was answered nothing,
@@ -714,8 +723,8 @@ _gh_read_refusal() {
       fi
       return 0
       ;;
-    403) ! _gh_read_own_permission "$2" || return 0 ;;
-    429) ;;
+    403) ! _gh_read_own_permission "$2" || _gh_read_names_limit "$2" || return 0 ;;
+    429 | 422) ;;
     200) [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0 ;;
     *) return 0 ;;
   esac
@@ -724,29 +733,30 @@ _gh_read_refusal() {
 
 # The words of a refused answer, as Dispatch's job-log reader reads them (table.go): GitHub's six
 # documented answers other than a rate limit (githubrate's permissionMessages), a secondary limit's
-# words, the limit's sentence ("API rate limit exceeded", or GraphQL's "API rate limit already
-# exceeded"; "API rate limit" alone names none), and GraphQL's error type RATE_LIMITED as its JSON
-# and gh print it.
+# words (a 422's "was submitted too quickly", GitHub's content creation limit, among them), the
+# limit's sentence ("API rate limit exceeded", or GraphQL's "API rate limit already exceeded"; "API
+# rate limit" alone names none), and GraphQL's error type RATE_LIMITED as its JSON and gh print it.
 _GH_READ_PERMISSION='Resource not accessible by (integration|personal access token)|Must have admin rights|Resource protected by organization SAML enforcement|Although you appear to have the correct authorization credentials|This installation has been suspended'
-_GH_READ_SECONDARY='exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit'
+_GH_READ_SECONDARY='exceeded a secondary rate limit|triggered an abuse detection mechanism|SecondaryRateLimit|was submitted too quickly'
 _GH_READ_PRIMARY='API rate limit (already )?exceeded'
 _GH_READ_RATE_LIMITED='"type":[[:space:]]*"RATE_LIMITED"|\(RATE_LIMITED\)'
 
 # _gh_read_class <status> <dir> <kind>: the class of a failed run's refused answer, by the one rule
 # of Dispatch's job-log reader (packages/envoy/internal/dispatch/joblogrefusals/table.go, decide;
-# its testdata/refusal-cases.tsv is this function's table, column producer_class), from the
-# answer's status and headers and gh's words for it (<dir>/err; for GraphQL also its answer,
-# <dir>/out, for the error's type), in this order:
-#   1. a documented answer other than a rate limit as a 403's own message is no refusal, whatever
-#      else it shows (_gh_read_own_permission); a 429 is a refusal whatever its message, and a
-#      GraphQL answer has no message of its own: gh's words for it are its errors' messages, of
+# its testdata/refusal-cases.tsv is this function's table, column producer_class), as githubrate's
+# ruleKind reads an answer, from its status and headers, gh's words for it (<dir>/err) and the
+# answer gh printed (<dir>/out), in this order:
+#   1. a documented answer other than a rate limit as a 403's own message is no refusal where its
+#      answer names no limit (_gh_read_names_limit), whatever its headers (_gh_read_own_permission);
+#      a GraphQL answer has no message of its own: gh's words for it are its errors' messages, of
 #      which a permission entry decides nothing;
-#   2. a status other than 403 or 429 with no RATE_LIMITED error is no refusal;
+#   2. a 429 or a 403 is a refusal; a 422 only with x-ratelimit-remaining: 0, a retry-after or a
+#      limit's words; a GraphQL 200 only where its errors name a limit; any other status never;
 #   3. x-ratelimit-remaining: 0 is primary;
 #   4. a retry-after is secondary;
 #   5. a secondary limit's words are secondary, the limit's sentence primary;
-#   6. any other 403, 429 or RATE_LIMITED error is unclassified: a refusal whose class the answer
-#      does not tell, never none.
+#   6. any other refusal (a 403, a 429, a RATE_LIMITED error) is unclassified: a refusal whose
+#      class the answer does not tell, never none.
 # Nothing means no refusal. An unread answer is primary where the rate_limit route showed the budget
 # the command spends at 0 (<kind> `budget <reset>`), and no refusal the helper can tell otherwise.
 _gh_read_class() {
@@ -759,30 +769,44 @@ _gh_read_class() {
       case ${3:-} in budget*) echo primary ;; esac
       return 0
       ;;
-    403 | 429) refusal=yes ;;
+    403) if ! _gh_read_own_permission "$2" || _gh_read_names_limit "$2"; then refusal=yes; fi ;;
+    429) refusal=yes ;;
+    422)
+      if [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ] || _gh_read_retry_after "$2/answer" > /dev/null ||
+        grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY" "$2/err" "$2/out" 2> /dev/null; then
+        refusal=yes
+      fi
+      ;;
     200)
       url=$(sed -n 2p "$2/answer")
       path=${url#*://}
       path=/${path#*/}
       path=${path%%\?*}
       [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0
-      if grep -qE "$_GH_READ_RATE_LIMITED" "$2/out" "$2/err" 2> /dev/null; then refusal=yes; fi
+      if _gh_read_names_limit "$2"; then refusal=yes; fi
       ;;
     *) return 0 ;;
   esac
-  if [ -z "$refusal" ] || { [ "$code" = 403 ] && _gh_read_own_permission "$2"; }; then
+  if [ -z "$refusal" ]; then
     return 0
   elif [ "$(_gh_read_header x-ratelimit-remaining "$2/answer")" = 0 ]; then
     echo primary
   elif _gh_read_retry_after "$2/answer" > /dev/null; then
     echo secondary
-  elif grep -qE "$_GH_READ_SECONDARY" "$2/err" 2> /dev/null; then
+  elif grep -qE "$_GH_READ_SECONDARY" "$2/err" "$2/out" 2> /dev/null; then
     echo secondary
-  elif grep -qE "$_GH_READ_PRIMARY" "$2/err" 2> /dev/null; then
+  elif grep -qE "$_GH_READ_PRIMARY" "$2/err" "$2/out" 2> /dev/null; then
     echo primary
   else
     echo unclassified
   fi
+}
+
+# _gh_read_names_limit <dir>: whether gh's words for a failed run's answer or the answer gh printed
+# (<dir>/err, <dir>/out) name a rate limit: a limit's words or GraphQL's RATE_LIMITED error, as
+# githubrate's rule reads an answer's messages (body.said).
+_gh_read_names_limit() {
+  grep -qE "$_GH_READ_SECONDARY|$_GH_READ_PRIMARY|$_GH_READ_RATE_LIMITED" "$1/err" "$1/out" 2> /dev/null
 }
 
 # _gh_read_own_permission <dir>: whether gh's words for a failed run's answer (<dir>/err) are the
