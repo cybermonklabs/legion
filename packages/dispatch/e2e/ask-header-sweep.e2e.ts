@@ -157,6 +157,13 @@ async function alicePage(browser: Browser, options: BrowserContextOptions = {}) 
   return { alice, page };
 }
 
+async function loadedAnsweredBlock(page: Page): Promise<Locator> {
+  const block = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
+  await expect(block.locator("[data-dispatch-ask-answered]")).toBeVisible();
+  await expect(block.locator("[data-dispatch-ask-asked] > [title]")).toBeVisible();
+  return block;
+}
+
 async function changing(host: Locator): Promise<Locator> {
   await host.getByRole("button", { name: "Change answer" }).click();
   await expect(host.getByRole("button", { name: "Save answer" })).toBeVisible();
@@ -429,8 +436,7 @@ test("a decision block's narrow headers hold their layout, open, answered, decli
     await holdsNarrow(openSweeps);
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     const resolvedBlock = documentEditor(page).locator('[data-dispatch-ask-block="yours"]');
     await expect(resolvedBlock.getByTestId("ask-resolution-badge")).toBeVisible();
     await holdsNarrow([
@@ -567,8 +573,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     );
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     await holdsFailedCopy(
       answeredBlock.locator("header[data-ask-header]"),
       ANSWERED_BLOCK,
@@ -705,8 +710,7 @@ test("a press of the copy control changes no line of the header and moves no par
     );
 
     await page.goto(`/issues/${closed.key}`);
-    const answeredBlock = documentEditor(page).locator('[data-dispatch-ask-block="answered"]');
-    await expect(answeredBlock.locator("[data-dispatch-ask-answered]")).toBeVisible();
+    const answeredBlock = await loadedAnsweredBlock(page);
     await holdsCopied(
       answeredBlock.locator("header[data-ask-header]"),
       ANSWERED_BLOCK,
