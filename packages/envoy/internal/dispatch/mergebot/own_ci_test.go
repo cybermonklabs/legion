@@ -265,6 +265,11 @@ func ownCIWithRecord(files map[string][]byte) map[string][]byte {
 	return files
 }
 
+func ownCIPlacedRecord() []byte {
+	return []byte(`{"version":1,"producer":"github-actions","command":null,"termination":"not_started",` +
+		`"exit_code":null,"events_read":false,"failed_targets":[],"stopped_at":null}`)
+}
+
 func ownCIStoppedRecord(command string, stoppedAt int) []byte {
 	bound := "null"
 	if stoppedAt >= 0 {
@@ -752,9 +757,40 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				`{"id":{"targetCompleted":{"label":"//packages/envoy/cmd/dispatch:dispatch"}},"aborted":{"reason":"ANALYSIS_FAILURE"}}`,
 				`{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`), "bep.json": ownCITestStream()})
 		}},
-		{name: "test_stream_without_build_stream", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": ownCITestStream(
-				`{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + ownCIBase + `","--repo_env=LEGION_BASE_KIND=pull-request"]}}`)})
+		{name: "lone_test_stream_is_the_stop", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json":       ownCIStoppedRecord("test", len(stopped)),
+				"ci-failed-targets-build.json": ownCIPlacedRecord(),
+				"bep.json":                     stopped})
+		}},
+		{name: "build_record_of_a_command_that_ran", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedTest, ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json":       ownCIStoppedRecord("test", len(stopped)),
+				"ci-failed-targets-build.json": ownCIStoppedRecord("build", len(stopped)),
+				"bep.json":                     stopped})
+		}},
+		{name: "record_without_a_failed_targets_list", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"command":"build","termination":"timed_out","exit_code":124,`+
+					`"events_read":true,"stopped_at":%d}`, len(stopped)),
+				"bep.json": stopped})
+		}},
+		{name: "interrupted_record_of_a_crash", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"command":"build","termination":"interrupted","exit_code":139,`+
+					`"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
+				"bep.json": stopped})
+		}},
+		{name: "stopped_record_that_exited_zero", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
+			stopped := withLines(nil, ownCIStartedBuild("1798158600000"), ownCIStreamOptions, ownCIStreamInterrupted)
+			fixture(t, w, map[string][]byte{"event.json": event.file(),
+				"ci-failed-targets.json": fmt.Appendf(nil, `{"command":"build","termination":"timed_out","exit_code":0,`+
+					`"events_read":true,"failed_targets":[],"stopped_at":%d}`, len(stopped)),
+				"bep.json": stopped})
 		}},
 		{name: "stopped_in_the_test_build_phase", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(),

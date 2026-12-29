@@ -30,6 +30,7 @@ const (
 	ownCITimeoutSuffix  = " minutes."
 	ownCIEventFile      = "event.json"
 	ownCIRecordFile     = "ci-failed-targets.json"
+	ownCIBuildRecord    = "ci-failed-targets-build.json"
 	ownCIEventLimit     = 64 << 10
 	ownCIRecordLimit    = 32 << 20
 	ownCIBaseKind       = "pull-request"
@@ -40,10 +41,15 @@ const (
 
 var ownCIOtherFiles = []string{
 	"build.json", "test-build.json", "go-work-sum-bep.json",
-	"ci-failed-targets-build.json", "ci-failed-targets-test-build.json", "ci-failed-targets-guard.json",
+	"ci-failed-targets-test-build.json", "ci-failed-targets-guard.json",
 }
 
 const ownCIKeptMost = 4096
+
+// OwnCIStopExitCodes are the exit codes a command that something stopped leaves: Bazel's own
+// INTERRUPTED, the timeout command's 124, and the kill and terminate signals 137 and 143. A record
+// that states interrupted with any other code states the command's own ending, such as a crash.
+var OwnCIStopExitCodes = []int{8, 124, 137, 143}
 
 // OwnCIDefaultLimitMinutes is the limit of the Bazel build step where a deployment sets none. Each
 // operator gives that step its own limit: cybermonklabs/legion's ci.yaml gave it 20 minutes at
@@ -351,6 +357,7 @@ type ownCIRecords struct {
 	record       ownCIEndingRecord
 	hasRecord    bool
 	unreadRecord bool
+	buildRan     bool
 	shortStream  bool
 	otherFiles   bool
 	invocations  []ownCIStream
@@ -359,12 +366,12 @@ type ownCIRecords struct {
 }
 
 type ownCIEndingRecord struct {
-	Command       string            `json:"command"`
-	Termination   string            `json:"termination"`
-	ExitCode      *int              `json:"exit_code"`
-	EventsRead    bool              `json:"events_read"`
-	StoppedAt     *int              `json:"stopped_at"`
-	FailedTargets []json.RawMessage `json:"failed_targets"`
+	Command       string             `json:"command"`
+	Termination   string             `json:"termination"`
+	ExitCode      *int               `json:"exit_code"`
+	EventsRead    bool               `json:"events_read"`
+	StoppedAt     *int               `json:"stopped_at"`
+	FailedTargets *[]json.RawMessage `json:"failed_targets"`
 }
 
 type ownCIEventRecord struct {
@@ -386,6 +393,19 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 				return err
 			}
 			o.hasEvent = json.Unmarshal(data, &o.event) == nil
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if held(ownCIBuildRecord) {
+		if err := delivery.VisitArtifactEntry(archive, ownCIBuildRecord, ownCIRecordLimit, func(input io.Reader) error {
+			data, err := io.ReadAll(input)
+			if err != nil {
+				return err
+			}
+			var record ownCIEndingRecord
+			o.buildRan = json.Unmarshal(data, &record) != nil || record.Termination != "not_started"
 			return nil
 		}); err != nil {
 			return err
@@ -457,7 +477,7 @@ func (o *ownCIRecords) unreadEvent(number int, baseRef string) string {
 }
 
 func (o *ownCIRecords) judge() (mergebot.OwnCIState, string) {
-	if o.otherFiles || o.unreadStream || len(o.invocations) != 1 {
+	if o.otherFiles || o.buildRan || o.unreadStream || len(o.invocations) != 1 {
 		return mergebot.OwnCIUnread, "streams"
 	}
 	stream := &o.invocations[0]
@@ -468,7 +488,9 @@ func (o *ownCIRecords) judge() (mergebot.OwnCIState, string) {
 		return mergebot.OwnCIUnread, "record"
 	}
 	switch {
-	case len(o.record.FailedTargets) > 0:
+	case o.record.FailedTargets == nil:
+		return mergebot.OwnCIUnread, "record"
+	case len(*o.record.FailedTargets) > 0:
 		return mergebot.OwnCINotPassed, "bazel_failure"
 	case o.record.Termination == "exited":
 		if o.record.ExitCode != nil && *o.record.ExitCode != 0 {
@@ -479,6 +501,11 @@ func (o *ownCIRecords) judge() (mergebot.OwnCIState, string) {
 		return mergebot.OwnCIUnread, "record"
 	case !o.record.EventsRead || o.record.Command != stream.command:
 		return mergebot.OwnCIUnread, "record"
+	case o.record.ExitCode != nil && *o.record.ExitCode == 0:
+		return mergebot.OwnCIUnread, "record"
+	case o.record.Termination == "interrupted" && o.record.ExitCode != nil &&
+		!slices.Contains(OwnCIStopExitCodes, *o.record.ExitCode):
+		return mergebot.OwnCIUnread, "record"
 	case o.record.StoppedAt == nil || *o.record.StoppedAt < 0:
 		return mergebot.OwnCIUnread, "record"
 	}
@@ -487,9 +514,6 @@ func (o *ownCIRecords) judge() (mergebot.OwnCIState, string) {
 	}
 	if stream.finished && !stream.interrupted() {
 		return mergebot.OwnCINotPassed, "bazel_finished"
-	}
-	if stream.command == "test" {
-		return mergebot.OwnCIUnread, "test_stream_without_build_stream"
 	}
 	switch {
 	case stream.kind == "" || !commitid.Valid(stream.base):

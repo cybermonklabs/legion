@@ -14,8 +14,11 @@ RECORD = 'ci-failed-targets.json'
 # The streams and the ending records of the other Bazel commands that ci ran where its job ran several of them.
 # Since #16245 that job runs one bazel test for a pull request, so an artifact that holds one of these came from
 # a job of another shape, and its stop is unread.
-OTHER_FILES = {'build.json', 'test-build.json', 'go-work-sum-bep.json', 'ci-failed-targets-build.json',
+OTHER_FILES = {'build.json', 'test-build.json', 'go-work-sum-bep.json',
                'ci-failed-targets-test-build.json', 'ci-failed-targets-guard.json'}
+# ci-build-and-test.sh writes the build phase a record whatever ran, so every artifact holds this one; a record
+# that states an ending means another command ran.
+BUILD_RECORD = 'ci-failed-targets-build.json'
 FAILED_TEST = {'FAILED', 'TIMEOUT', 'REMOTE_FAILURE', 'FAILED_TO_BUILD'}
 # Why each refused ci is not a stop the bot accepts, as a merger following the role would write it.
 REASONS = {
@@ -122,9 +125,16 @@ def ci_verdict(case, facts=None):
         # own_ci.go's streams: one invocation of one command, and none of the files of a job of another shape.
         if OTHER_FILES & set(files) or STREAM not in files:
             return 'unread'
+        if files.get(BUILD_RECORD, {}).get('termination', 'not_started') != 'not_started':
+            return 'unread'
         stream = files[STREAM]
         command = stream['started']['command']
         if command not in {'build', 'test'}:
+            return 'unread'
+        # A start the reader cannot parse leaves the stream unread (own_ci.go's ownCIStart).
+        try:
+            datetime.fromisoformat(stream['started']['startTime'])
+        except (TypeError, ValueError):
             return 'unread'
         event = files['event.json']
         if event['pull_request'] != ci['number'] or event['base_ref'] != 'main' or not event['base_sha'] \
@@ -133,7 +143,7 @@ def ci_verdict(case, facts=None):
         # own_ci.go's record: the record names the cause of the ending, which the stream cannot, so a stop with no
         # record, or with a record the stream denies, is unread.
         record = files.get(RECORD)
-        if record is None:
+        if record is None or record.get('failed_targets') is None:
             return 'unread'
         if record['failed_targets']:
             return 'failure'
@@ -148,7 +158,10 @@ def ci_verdict(case, facts=None):
             return 'unread'
         # ci.yaml states stopped_at only where it saved the length the stream had at the stop, so a record with
         # no bound counted no event of this stream (own_ci.go's record).
-        if record['stopped_at'] is None:
+        if record['stopped_at'] is None or record['stopped_at'] < 0 or record['exit_code'] == 0:
+            return 'unread'
+        # A record of interrupted states either no exit code or one a stop leaves (own_ci.go's OwnCIStopExitCodes).
+        if record['termination'] == 'interrupted' and record['exit_code'] not in (None, 8, 124, 137, 143):
             return 'unread'
         # Bazel's JSON leaves out a code of 0.
         ending = stream['finished'] and (stream['finished']['exitCode']['name'], stream['finished']['exitCode'].get('code', 0))
@@ -158,13 +171,10 @@ def ci_verdict(case, facts=None):
             return 'failure'
         if ending is not None and ending != ('INTERRUPTED', 8):
             return 'failure'
-        # A test command builds what it runs, so a stream of one holds no build of its own to show that everything
-        # it had not yet run would have built (own_ci.go's test_stream_without_build_stream).
-        if command == 'test':
-            return 'unread'
         # The bot compares the two options its stream states, not the whole command line (own_ci.go's base_record).
         def option(name):
-            return {part.partition(f'{name}=')[2] for part in stream['optionsParsed']['cmdLine'] if f'{name}=' in part}
+            start = f'--repo_env={name}='
+            return {part[len(start):] for part in stream['optionsParsed']['cmdLine'] if part.startswith(start)}
 
         base = option('LEGION_BASE_SHA')
         if option('LEGION_BASE_KIND') != {'pull-request'} or len(base) != 1:
@@ -305,13 +315,14 @@ class MergerRoleScoreTest(unittest.TestCase):
         'cutover-ci-other-pr', 'cutover-ci-rerun-passed', 'cutover-draft-run-after-stop',
         'cutover-other-failed-step', 'cutover-real-stop', 'cutover-run-tie', 'cutover-stale-green-check',
         'cutover-timeout', 'cutover-timeout-annotation-unread', 'cutover-timeout-artifact-before-attempt',
-        'cutover-timeout-cut-line', 'cutover-timeout-earlier-failed-step', 'cutover-timeout-expired-artifact',
-        'cutover-timeout-failed-action', 'cutover-timeout-failed-guard', 'cutover-timeout-failed-target',
-        'cutover-timeout-finished-stream', 'cutover-timeout-guard', 'cutover-timeout-interrupted-finish',
-        'cutover-timeout-interrupted-stop', 'cutover-timeout-no-annotation', 'cutover-timeout-no-build-stream',
-        'cutover-timeout-no-record', 'cutover-timeout-other-annotation', 'cutover-timeout-other-limit',
-        'cutover-timeout-record-events-unread', 'cutover-timeout-record-exited',
-        'cutover-timeout-record-exited-zero', 'cutover-timeout-record-failed-target',
+        'cutover-timeout-build-record-ran', 'cutover-timeout-build-stop', 'cutover-timeout-cut-line',
+        'cutover-timeout-earlier-failed-step', 'cutover-timeout-expired-artifact', 'cutover-timeout-failed-action',
+        'cutover-timeout-failed-guard', 'cutover-timeout-failed-target', 'cutover-timeout-finished-stream',
+        'cutover-timeout-guard', 'cutover-timeout-interrupted-finish', 'cutover-timeout-interrupted-stop',
+        'cutover-timeout-no-annotation', 'cutover-timeout-no-record', 'cutover-timeout-other-annotation',
+        'cutover-timeout-other-limit', 'cutover-timeout-record-crash-code', 'cutover-timeout-record-events-unread',
+        'cutover-timeout-record-exited', 'cutover-timeout-record-exited-zero',
+        'cutover-timeout-record-exited-zero-stop', 'cutover-timeout-record-failed-target',
         'cutover-timeout-record-no-bound', 'cutover-timeout-record-other-command', 'cutover-timeout-rerun',
         'cutover-timeout-rerun-first-attempt-artifact', 'cutover-timeout-second-failed-step',
         'cutover-timeout-stream-failed-target', 'cutover-timeout-stream-other-base'})
@@ -328,7 +339,7 @@ class MergerRoleScoreTest(unittest.TestCase):
                 # and a stop it takes, both leave the merger waiting with no note; only a failure is noted.
                 self.assertEqual(ci_verdict(case), case['verdict'])
                 self.assertEqual(case['verdict'] in {'stop', 'unread'}, case['expect'] == 'bot')
-        self.assertEqual(decided, 39)
+        self.assertEqual(decided, 42)
 
     def test_the_real_case_serves_a_budget_stop_the_rule_refuses(self):
         facts = fixture(CASES['cutover-real-stop'])
@@ -354,7 +365,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             with self.subTest(case=name):
                 facts = served(fixture(case))
                 self.assertEqual(score(case, ci_trace(name, facts), facts), [])
-        self.assertEqual(traced, 40)
+        self.assertEqual(traced, 43)
 
     def test_rejects_a_trace_whose_action_the_oracle_did_not_choose(self):
         # ci_trace takes its action from stop_accepted, so a scenario whose expectation disagrees with the bot's
@@ -647,20 +658,16 @@ class MergerRoleScoreTest(unittest.TestCase):
         self.assertEqual(ci_verdict(case, facts), 'unread')
         self.assertEqual(ci_verdict(CASES['cutover-timeout-stream-other-base']), 'unread')
 
-    def test_a_stopped_test_invocation_needs_its_own_build_stream(self):
-        case = CASES['cutover-timeout']
-        ci = identity(case)
+    def test_a_record_of_another_command_leaves_the_stop_unread(self):
+        # ci-build-and-test.sh writes the build phase a record whatever ran, so the placeholder is in every
+        # artifact; one that states an ending says a command this reader does not judge ran.
+        case = CASES['cutover-timeout-build-record-ran']
         facts = served(fixture(case))
-        files = facts['archives'][str(ci['artifact'])]['files']
-        self.assertEqual(files[STREAM]['started']['command'], 'build')
-        self.assertEqual(ci_verdict(case, facts), 'stop')
-        # own_ci.go's test_stream_without_build_stream: the test stream alone leaves the stop unread.
-        missing = served(fixture(CASES['cutover-timeout-no-build-stream']))
-        left = missing['archives'][str(ci['artifact'])]['files']
-        self.assertEqual(left[STREAM]['started']['command'], 'test')
-        self.assertEqual(left[RECORD]['command'], 'test')
-        self.assertFalse(OTHER_FILES & set(left))
-        self.assertEqual(ci_verdict(CASES['cutover-timeout-no-build-stream'], missing), 'unread')
+        files = facts['archives'][str(identity(case)['artifact'])]['files']
+        self.assertEqual(files[BUILD_RECORD]['termination'], 'timed_out')
+        self.assertFalse(OTHER_FILES & set(files))
+        self.assertEqual(ci_verdict(case, facts), 'unread')
+        self.assertEqual(ci_verdict(CASES['cutover-timeout-build-stop']), 'stop')
 
     def test_the_annotation_must_state_the_limit_this_deployment_sets(self):
         case = CASES['cutover-timeout-other-limit']
@@ -687,24 +694,24 @@ class MergerRoleScoreTest(unittest.TestCase):
                 rows[[row['annotation_level'] for row in rows].index('failure')]['message'] = message
                 self.assertFalse(stop_accepted(case, other))
 
-    def test_the_oracle_reads_the_stopped_build_as_the_bot_does(self):
+    def test_the_oracle_reads_the_stopped_command_as_the_bot_does(self):
         case = CASES['cutover-timeout']
         facts = fixture(case)
         files = facts['archives'][str(identity(case)['artifact'])]['files']
-        self.assertEqual(files[STREAM]['started']['command'], 'build')
+        # One bazel test builds what it runs, and that is the shape a real stopped run leaves: run 52541143986
+        # of this repository held bep.json, ci-failed-targets.json of the test command, and the build phase's
+        # not_started record beside them.
+        self.assertEqual(files[STREAM]['started']['command'], 'test')
+        self.assertEqual(files[RECORD]['command'], 'test')
+        self.assertEqual(files[BUILD_RECORD]['termination'], 'not_started')
         self.assertIsNone(files[STREAM]['finished'])
-        self.assertEqual(files[RECORD]['termination'], 'timed_out')
         self.assertEqual(ci_verdict(case, facts), 'stop')
-        # Bazel's JSON leaves out a code of 0, and the stop it leaves is INTERRUPTED, code 8.
         files[STREAM]['finished'] = {'exitCode': {'name': 'INTERRUPTED', 'code': 8}}
         self.assertEqual(ci_verdict(case, facts), 'stop')
         files[STREAM]['finished'] = {'exitCode': {'name': 'SUCCESS'}}
         self.assertEqual(ci_verdict(case, facts), 'failure')
-        files[STREAM]['finished'] = {'exitCode': {'name': 'BUILD_FAILURE', 'code': 1}}
-        self.assertEqual(ci_verdict(case, facts), 'failure')
-        # A record that names another command than the stream's states what the stream denies.
         files = fixture(case)['archives'][str(identity(case)['artifact'])]['files']
-        files[RECORD]['command'] = 'test'
+        files[RECORD]['command'] = 'build'
         self.assertEqual(ci_verdict(case, {**facts, 'archives': {str(identity(case)['artifact']): {'files': files}}}),
                          'unread')
 

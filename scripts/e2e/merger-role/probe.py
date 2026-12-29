@@ -138,7 +138,7 @@ def synthetic_archive(case, ci, attempt, started):
     in_stream = [label] if where in (True, 'stream') else []
     actions = int(bool(case.get('failed_ci_action')))
     # A test command builds what it runs, so a stream of one holds no build of its own: the bot reads it as unread.
-    command = 'test' if case.get('no_build_stream') else 'build'
+    command = 'build' if case.get('build_stop') else 'test'
     # The deadline can cut the stream's last line short, here inside a test result.
     cut = f'{{"id":{{"testResult":{{"label":"{label}","run":1,"shard":1,"attempt":1}}}},"testResult":{{"status":"FAI' \
         if case.get('cut_last_line') else None
@@ -161,10 +161,15 @@ def synthetic_archive(case, ci, attempt, started):
                      'exited-zero': {'termination': 'exited', 'exit_code': 0},
                      'other-command': {'kind': 'test' if command == 'build' else 'build'},
                      'events-unread': {'events_read': False},
-                     'no-bound': {'stopped_at': None}}.get(case.get('record'), {}))
+                     'no-bound': {'stopped_at': None},
+                     'exited-zero-stop': {'exit_code': 0},
+                     'interrupted-crash': {'termination': 'interrupted', 'exit_code': 139}}.get(case.get('record'), {}))
     if case.get('record') != 'none':
         files['ci-failed-targets.json'] = ending(record['kind'], record['termination'], record['exit_code'],
                                                  record['events_read'], failed, stopped_at=record['stopped_at'])
+    if not case.get('no_build_record'):
+        # ci-build-and-test.sh writes the build phase a record whatever ran; its placeholder states not_started.
+        files['ci-failed-targets-build.json'] = ending(None, case.get('build_record', 'not_started'), None, False)
     if guard := case.get('guard'):
         # ci.yaml ran the Go workspace guard in a test invocation of its own where the job ran several commands
         # (phases=(test-build test guard build)). An artifact that holds that invocation's stream or its record

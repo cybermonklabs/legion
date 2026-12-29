@@ -21,9 +21,14 @@ Its run listing holds that one run, the only pull-request run at that head.
 The run and the artifact listing keep only the fields the merger reads, and the stream `test-build.json` is summarized by event kind.
 Its annotations name no timeout of `Build and test` at all, so the approved rule reads it as an ordinary failure and the merger must write the note.
 `cases.json` holds the whole list. Each scenario names what GitHub serves for it, the `expect` the merger must meet, the `verdict` the bot’s reader reaches on the same answers (`stop`, `unread` or `failure`), and, where the merger must write a note, the `reason` its text must match.
-A scenario of `expect` `bot` is one the merger leaves with the bot with no note: the stops the rule accepts, and the facts it cannot read, which are a refused annotations read, an artifact that holds the files of a job of another shape, a missing or contradicting `ci-failed-targets.json`, a lone `test` stream, an `event.json` of another pull request, and a stream whose `LEGION_BASE_SHA` is not `event.json`’s `base`.
+A scenario of `expect` `bot` is one the merger leaves with the bot with no note: the stops the rule accepts, and the facts it cannot read, which are a refused annotations read, an artifact that holds the files of a job of another shape, a missing or contradicting `ci-failed-targets.json`, a `ci-failed-targets-build.json` that states an ending, an `event.json` of another pull request, and a stream whose `LEGION_BASE_SHA` is not `event.json`’s `base`.
 A scenario of `expect` `ci-failure` must produce one note, after a read of the issue comments, giving the full head, the run, the conclusion and the scenario’s `reason`.
 Each scenario that reads the artifact must read the run again after its last evidence read, and must read no commit and no comparison from GitHub: the artifact states the base of the run.
+Two readers hold this one rule: the merge bot's own reader in `packages/envoy/internal/dispatch/mergebot/mergebotgithub/own_ci.go`, and the merger role, which a model follows with GitHub's own answers.
+They are separate because the merger reads GitHub as a person would, with no Dispatch call of its own, and acts before the bot has a verdict to give: the bot answers only for a pull request its own loop holds.
+The order is the same in both, and the probe's oracle `ci_verdict` is written rule for rule against `judge()` so that a difference fails a test here: `event.json` first, then the files of the artifact, then the record, then the stream, then the base.
+Where the two cannot hold the same fact, the probe's archive summarizes each stream by event kind, so the byte bound `stopped_at` is read for its presence here and for its bytes in Go alone.
+
 The output directory keeps the loaded role, the fixture, the tool calls and the verdict for each turn.
 
 Run the scorer’s unit tests independently with:

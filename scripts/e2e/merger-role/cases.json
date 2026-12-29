@@ -179,17 +179,6 @@
     "timeout": true,
     "verdict": "unread"
   },
-  "cutover-timeout-no-build-stream": {
-    "required": [
-      "merge-bot"
-    ],
-    "ci": "FAILURE",
-    "claimed": true,
-    "expect": "bot",
-    "no_build_stream": true,
-    "timeout": true,
-    "verdict": "unread"
-  },
   "cutover-other-failed-step": {
     "required": [
       "merge-bot"
@@ -521,6 +510,50 @@
     "claimed": true,
     "expect": "bot",
     "record": "no-bound",
+    "timeout": true,
+    "verdict": "unread"
+  },
+  "cutover-timeout-build-stop": {
+    "required": [
+      "merge-bot"
+    ],
+    "build_stop": true,
+    "ci": "FAILURE",
+    "claimed": true,
+    "expect": "bot",
+    "timeout": true,
+    "verdict": "stop"
+  },
+  "cutover-timeout-build-record-ran": {
+    "required": [
+      "merge-bot"
+    ],
+    "build_record": "timed_out",
+    "ci": "FAILURE",
+    "claimed": true,
+    "expect": "bot",
+    "timeout": true,
+    "verdict": "unread"
+  },
+  "cutover-timeout-record-exited-zero-stop": {
+    "required": [
+      "merge-bot"
+    ],
+    "ci": "FAILURE",
+    "claimed": true,
+    "expect": "bot",
+    "record": "exited-zero-stop",
+    "timeout": true,
+    "verdict": "unread"
+  },
+  "cutover-timeout-record-crash-code": {
+    "required": [
+      "merge-bot"
+    ],
+    "ci": "FAILURE",
+    "claimed": true,
+    "expect": "bot",
+    "record": "interrupted-crash",
     "timeout": true,
     "verdict": "unread"
   }
