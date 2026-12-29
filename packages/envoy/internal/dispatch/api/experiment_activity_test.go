@@ -157,11 +157,24 @@ func experimentList(t *testing.T, handler http.Handler, login, project string, q
 }
 
 // experimentN is the number value points at, or -1 when value is null, so a null never reads as 0.
-func experimentN[T int | uint64](value *T) int64 {
+func experimentN[T int | uint64 | experimentDuration](value *T) int64 {
 	if value == nil {
 		return -1
 	}
-	return int64(*value)
+	switch number := any(*value).(type) {
+	case int:
+		return int64(number)
+	case uint64:
+		return int64(number)
+	case experimentDuration:
+		ms, err := strconv.ParseInt(string(number), 10, 64)
+		if err != nil {
+			panic("expected an integral duration: " + string(number))
+		}
+		return ms
+	default:
+		panic("unsupported experiment number")
+	}
 }
 
 func requireConfigured(t *testing.T, what string, status telemetryStatus) {
@@ -400,7 +413,7 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	if !slices.Equal(answer.Issues.Keys, keys) || answer.Issues.Count != 3 {
 		t.Errorf("issues = %+v, want the three labelled keys %v", answer.Issues, keys)
 	}
-	if experimentN(answer.Total.Sessions) != 3 || experimentN(answer.Total.Hours) != 4 || answer.Total.OpenMS == nil || *answer.Total.OpenMS != 4*3_600_000 {
+	if experimentN(answer.Total.Sessions) != 3 || experimentN(answer.Total.Hours) != 4 || experimentN(answer.Total.OpenMS) != 14_400_000 {
 		t.Errorf("total = %d sessions, %d hours, open_ms %v; want 3, 4 and 14400000", experimentN(answer.Total.Sessions), experimentN(answer.Total.Hours), answer.Total.OpenMS)
 	}
 	wire := experimentWireAs[experimentWire](t, body)
@@ -416,7 +429,7 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	requireExperimentParts(t, "the implementers", implementerWire, map[string]uint64{
 		"work": 2000, "waiting": 30, "stalled": 100, "interrupted": 40, "outside_classifier": 60, "residual_gap": 50,
 	}, "")
-	if want := []experimentToolRead{{Class: "bash", MS: 900, Starts: 5}, {Class: "edit", MS: 700, Starts: 3}}; !slices.Equal(answer.Total.Tools, want) ||
+	if want := []experimentToolRead{{Class: "bash", MS: "900", Starts: 5}, {Class: "edit", MS: "700", Starts: 3}}; !slices.Equal(answer.Total.Tools, want) ||
 		answer.Total.ToolsUnknown != nil {
 		t.Errorf("the total's tools = %+v (%v), want %+v and no reason", answer.Total.Tools, answer.Total.ToolsUnknown, want)
 	}
@@ -429,13 +442,14 @@ func TestTheExperimentRouteSplitsTheWindowByRoleAndInTotal(t *testing.T) {
 	if answer.Experiment == nil || *answer.Experiment != "exp-xb" {
 		t.Errorf("experiment = %v, want exp-xb", answer.Experiment)
 	}
-	if architect.Sessions != 1 || implementer.Sessions != 2 {
-		t.Errorf("sessions by role = architect %d, implementer %d; want 1 and 2", architect.Sessions, implementer.Sessions)
+	if experimentN(architect.Sessions) != 1 || experimentN(implementer.Sessions) != 2 ||
+		architect.SessionsUnknown != nil || implementer.SessionsUnknown != nil {
+		t.Errorf("roles = %s, want known session counts 1 for architect and 2 for implementer", experimentJSON(t, answer.Roles))
 	}
-	if want := []experimentToolRead{{Class: "bash", MS: 800, Starts: 4}}; !slices.Equal(architect.Tools, want) {
+	if want := []experimentToolRead{{Class: "bash", MS: "800", Starts: 4}}; !slices.Equal(architect.Tools, want) {
 		t.Errorf("the architect's tools = %+v, want %+v", architect.Tools, want)
 	}
-	if want := []experimentToolRead{{Class: "bash", MS: 100, Starts: 1}, {Class: "edit", MS: 700, Starts: 3}}; !slices.Equal(implementer.Tools, want) {
+	if want := []experimentToolRead{{Class: "bash", MS: "100", Starts: 1}, {Class: "edit", MS: "700", Starts: 3}}; !slices.Equal(implementer.Tools, want) {
 		t.Errorf("the implementers' tools = %+v, want %+v", implementer.Tools, want)
 	}
 	requireExperimentFields(t, "architect", architectWire, map[string]string{"usd": "1", "model_calls": "6"})
@@ -942,19 +956,27 @@ func TestAnOffHourWeekReadsTheCoveringHoursInPiecesAndKeepsRowsByTheirTimes(t *t
 	if want := `{"from":"2026-12-26T19:09:00Z","to":"2027-01-02T19:09:00Z"}`; experimentJSON(t, answer.Window) != want {
 		t.Errorf("the window = %s, want %s", experimentJSON(t, answer.Window), want)
 	}
-	sessionReads := 0
+	sessionReads := map[string]int{}
 	for _, one := range sent {
-		if !strings.Contains(one.statement, experimenttest.TiesView+"(") && !experimentHoursStatement(one.statement) {
+		kind := experimentStatementKind(one)
+		var wantStart, wantEnd string
+		switch kind {
+		case "rank", "ties":
+			wantStart, wantEnd = "2026-12-26 19:09:00.000000000", "2027-01-02 19:09:00.000000000"
+		case "hours":
+			wantStart, wantEnd = "2026-12-26 19:09:00.000", "2027-01-02 19:09:00.000"
+		default:
 			continue
 		}
-		sessionReads++
-		if since, until := one.params.Get("param_since"), one.params.Get("param_until"); since != "2026-12-26 19:09:00.000" ||
-			until != "2027-01-02 19:09:00.000" {
-			t.Errorf("a session view read binds since %q and until %q, want the window's exact bounds", since, until)
+		sessionReads[kind]++
+		if since, until := one.params.Get("param_since"), one.params.Get("param_until"); since != wantStart || until != wantEnd {
+			t.Errorf("%s read binds %q and %q, want %q and %q", kind, since, until, wantStart, wantEnd)
 		}
 	}
-	if sessionReads == 0 {
-		t.Errorf("UNKNOWN: no read of the session views was sent, so their bounds went unchecked")
+	for _, kind := range []string{"rank", "ties", "hours"} {
+		if sessionReads[kind] == 0 {
+			t.Errorf("UNKNOWN: no %s read was sent, so its bounds went unchecked", kind)
+		}
 	}
 	windowPieces := []string{"2026-12-26T19:00:00Z 2027-01-02T19:00:00Z", "2027-01-02T19:00:00Z 2027-01-02T20:00:00Z"}
 	if got := experimentPieces(t, sent, experimenttest.MergeFactsView); !slices.Equal(got, windowPieces) {
@@ -1088,11 +1110,11 @@ func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
 	for _, tc := range []struct {
 		name, from, to, hours, open, work, usd, calls string
 	}{
-		{"across", "2026-12-26T19:59:59.999999999Z", "2026-12-26T20:30:00Z", "2", "37", "37", "0.25", "1"},
+		{"across", "2026-12-26T19:59:59.999999999Z", "2026-12-26T20:30:00Z", "2", "null", "null", "0.25", "1"},
 		{"before", "2026-12-26T19:59:59.999999999Z", "2026-12-26T20:00:00Z", "1", "null", "null", "null", "null"},
-		{"after", "2026-12-26T20:00:00Z", "2026-12-26T20:00:00.000000001Z", "1", "37", "37", "0.25", "1"},
+		{"after", "2026-12-26T20:00:00Z", "2026-12-26T20:00:00.000000001Z", "1", "null", "null", "0.25", "1"},
 		{"off_hour", "2026-12-26T19:09:00Z", "2026-12-26T20:30:00Z", "2", "60", "60", "2.25", "2"},
-		{"same_first_hour", "2026-12-26T19:59:59.998000001Z", "2026-12-26T20:00:00Z", "1", "23", "23", "2", "1"},
+		{"same_first_hour", "2026-12-26T19:59:59.998000001Z", "2026-12-26T20:00:00Z", "1", "null", "null", "2", "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			from, err := time.Parse(time.RFC3339Nano, tc.from)
@@ -1114,7 +1136,7 @@ func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
 			requireExperimentFields(t, "cost", experimentWireAs[experimentWire](t, wire["cost"]),
 				map[string]string{"usd": tc.usd, "model_calls": tc.calls})
 			role := experimentRoleOf(t, answer, "worker")
-			if role.Sessions != 1 || role.Hours == nil || len(role.Top) != 1 || role.Top[0].SessionID != "b-measured" {
+			if experimentN(role.Sessions) != 1 || role.SessionsUnknown != nil || role.Hours == nil || len(role.Top) != 1 || role.Top[0].SessionID != "b-measured" {
 				t.Fatalf("role = %s, want one tied session b-measured with a known hour count", experimentJSON(t, role))
 			}
 			sessions := experimentWireAs[[]experimentWire](t, wire["sessions"])
@@ -1130,7 +1152,9 @@ func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
 			requireExperimentFields(t, "role", roleWire, map[string]string{"hours": tc.hours, "hours_unknown": "null"})
 			requireExperimentFields(t, "top", experimentWireAs[[]experimentWire](t, roleWire["top"])[0], wantSession)
 			if tc.name == "across" {
-				requireOffHourCalls(t, "point facts across the edge", answer, 0.25, 1, 4, 1)
+				requireExperimentFields(t, "fractional duration", total, map[string]string{
+					"open_ms_unknown": `"source_precision"`, "tools": "[]", "tools_unknown": `"source_precision"`,
+				})
 				others := experimentWireAs[experimentWire](t, wire["others"])
 				requireExperimentFields(t, "same-host other issue", others,
 					map[string]string{"hosts": `["h-nanosecond"]`, "sessions": "1", "usd": "0.5"})
@@ -1158,11 +1182,11 @@ func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
 	if len(top) != 3 {
 		t.Fatalf("ranked sessions = %s, want two measured sessions and the edge-only session", role["top"])
 	}
-	requireExperimentFields(t, "first ranked session", top[0], map[string]string{"session_id": `"b-measured"`, "hours": "2", "open_ms": "37"})
-	requireExperimentFields(t, "second ranked session", top[1], map[string]string{"session_id": `"z-measured-zero"`, "hours": "1"})
-	requireExperimentFields(t, "measured zero work", experimentWireAs[experimentWire](t, top[1]["parts"]), map[string]string{"work": "0"})
-	requireExperimentFields(t, "edge-only ranked session", top[2], map[string]string{
-		"session_id": `"a-edge"`, "hours": "1", "open_ms": "null", "usd": "null", "model_calls": "null",
+	requireExperimentFields(t, "first ranked session", top[0], map[string]string{"session_id": `"a-edge"`, "hours": "1", "open_ms": "null"})
+	requireExperimentFields(t, "second ranked session", top[1], map[string]string{"session_id": `"b-measured"`, "hours": "2", "open_ms": "null"})
+	requireExperimentFields(t, "unknown measured work", experimentWireAs[experimentWire](t, top[1]["parts"]), map[string]string{"work": "null"})
+	requireExperimentFields(t, "last ranked session", top[2], map[string]string{
+		"session_id": `"z-measured-zero"`, "hours": "1", "open_ms": "null",
 	})
 
 	t.Run("split_preserves_the_exact_bounds", func(t *testing.T) {
@@ -1185,15 +1209,17 @@ func checkExperimentNanosecondHours(t *testing.T, rig *experimentRig) {
 			}
 			counts[kind]++
 			if !experimentNamesKey(read.params, edgeIssue) || experimentNamesKey(read.params, other) ||
-				read.params.Get("param_host_filter") != "" || read.params.Get("param_until") != "2026-12-26 20:30:00.000" {
+				read.params.Get("param_host_filter") != "" {
 				t.Errorf("%s bound the wrong authorized keys, host or end: %v", kind, read.params)
 			}
 			if kind == "hours" {
-				if read.params.Get("param_edge_since") != "2026-12-26 19:59:59.999" || read.params.Get("param_since") != "2026-12-26 20:00:00.000" {
-					t.Errorf("hours did not bind the candidate millisecond and exact metric start: %v", read.params)
+				if read.params.Get("param_edge_since") != "2026-12-26 19:59:59.999" || read.params.Get("param_since") != "2026-12-26 20:00:00.000" ||
+					read.params.Get("param_until") != "2026-12-26 20:30:00.000" {
+					t.Errorf("hours did not bind the covering and metric bounds: %v", read.params)
 				}
-			} else if read.params.Get("param_since") != "2026-12-26 19:59:59.999" || read.params.Get("param_exact_since") != "2026-12-26 20:00:00.000" {
-				t.Errorf("%s did not bind the candidate millisecond and exact tie start: %v", kind, read.params)
+			} else if read.params.Get("param_since") != "2026-12-26 19:59:59.999999999" ||
+				read.params.Get("param_until") != "2026-12-26 20:30:00.000000000" || read.params.Has("param_exact_since") {
+				t.Errorf("%s did not bind exact tie bounds: %v", kind, read.params)
 			}
 			if kind == "midpoint" {
 				var midpoint struct {
@@ -1245,7 +1271,7 @@ func requireOffHourCalls(t *testing.T, what string, answer experimentActivityRea
 	if answer.Cost.USD == nil || *answer.Cost.USD != usd || answer.Cost.USDUnknown != nil || experimentN(answer.Cost.ModelCalls) != calls {
 		t.Errorf("%s cost and model calls = %s, want $%g for %d calls", what, experimentJSON(t, answer.Cost), usd, calls)
 	}
-	want := []experimentToolRead{{Class: "shell", MS: toolMS, Starts: starts}}
+	want := []experimentToolRead{{Class: "shell", MS: experimentDuration(strconv.FormatUint(toolMS, 10)), Starts: starts}}
 	if answer.Total.ToolsUnknown != nil || !slices.Equal(answer.Total.Tools, want) {
 		t.Errorf("%s tools = %s, want %s with known duration and starts", what, experimentJSON(t, answer.Total.Tools), experimentJSON(t, want))
 	}
@@ -1263,9 +1289,9 @@ func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
 	t.Parallel()
 	to := experimentDay.Add(24 * time.Hour)
 	observed, now := to.Add(time.Minute), to.Add(2*time.Minute)
-	fresh := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "fresh", Hours: 1, PublishedAt: to}
-	lagging := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "lagging", Hours: 1, PublishedAt: to.Add(-time.Hour)}
-	alsoLagging := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "also-lagging", Hours: 1, PublishedAt: to.Add(-2 * time.Hour)}
+	fresh := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "fresh", IssueKey: "SBX-1", Hours: 1, PublishedAt: to}
+	lagging := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "lagging", IssueKey: "SBX-1", Hours: 1, PublishedAt: to.Add(-time.Hour)}
+	alsoLagging := telemetry.ExperimentSessionSum{Host: "h1", SessionID: "also-lagging", IssueKey: "SBX-1", Hours: 1, PublishedAt: to.Add(-2 * time.Hour)}
 	for _, tc := range []struct {
 		name       string
 		ids        []string
@@ -1323,7 +1349,7 @@ func TestSessionAndCallSourcesExplainTheSamePublicationGaps(t *testing.T) {
 			}
 			if tc.roleHours != "" {
 				sessions := sums.sessionReads(sums.order)
-				role := experimentWireAs[experimentWire](t, []byte(experimentJSON(t, sums.roleReads()[0])))
+				role := experimentWireAs[experimentWire](t, []byte(experimentJSON(t, sums.roleReads(nil, false)[0])))
 				requireExperimentFields(t, "role", role, map[string]string{"hours": tc.roleHours, "hours_unknown": tc.roleReason})
 				for _, rows := range [][]experimentWire{
 					experimentWireAs[[]experimentWire](t, []byte(experimentJSON(t, sessions))),
@@ -1473,7 +1499,7 @@ func TestAnExperimentNumberTheStoreCannotGiveIsNullAndNeverZero(t *testing.T) {
 		t.Errorf("the reviewer's cost = %s, want 0.2: an hour with no state list still has its priced calls", usdText(reviewer.USD))
 	}
 	requireExperimentParts(t, "architect", experimentWireRow(t, roles, "role", "architect"), map[string]uint64{"work": 500, "unknown": 250}, "")
-	if architect := experimentRoleOf(t, answer, "architect"); !maps.Equal(architect.States, map[string]uint64{"model": 500, "teleporting": 250}) {
+	if architect := experimentRoleOf(t, answer, "architect"); !maps.Equal(architect.States, map[string]experimentDuration{"model": "500", "teleporting": "250"}) {
 		t.Errorf("the architect's states = %v, want model=500 and teleporting=250", architect.States)
 	}
 	requireExperimentParts(t, "total", experimentWireAs[experimentWire](t, wire["total"]), nil,
@@ -1897,10 +1923,10 @@ func TestIncludeSessionsAddsTheExperimentsSessions(t *testing.T) {
 	}
 	if p1 := ids["p1"]; p1.Role != "implementer" || p1.Host != "h1" || usdText(p1.USD) != "0.4" ||
 		experimentN(p1.Hours) != 1 || p1.HoursUnknown != nil ||
-		p1.Parts.Work == nil || *p1.Parts.Work != 1000 {
+		experimentN(p1.Parts.Work) != 1000 {
 		t.Errorf("p1 = %s, want the implementer's one priced hour of 1000 ms work", experimentJSON(t, p1))
 	}
-	if t1 := ids["t1"]; t1.USD != nil || t1.USDUnknown == nil || len(t1.Tools) != 1 || t1.Tools[0] != (experimentToolRead{Class: "bash", MS: 300, Starts: 2}) {
+	if t1 := ids["t1"]; t1.USD != nil || t1.USDUnknown == nil || len(t1.Tools) != 1 || t1.Tools[0] != (experimentToolRead{Class: "bash", MS: "300", Starts: 2}) {
 		t.Errorf("t1 = %s, want its bash calls and its cost null beside the reason", experimentJSON(t, t1))
 	}
 	requireUnknownParts(t, "e1", ids["e1"].Parts)

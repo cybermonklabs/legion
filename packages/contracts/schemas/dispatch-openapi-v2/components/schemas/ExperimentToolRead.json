@@ -6,7 +6,7 @@
     },
     "ms": {
       "minimum": 0,
-      "type": "integer"
+      "type": "number"
     },
     "starts": {
       "minimum": 0,
@@ -15,8 +15,8 @@
     "work_ms": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     }
   },

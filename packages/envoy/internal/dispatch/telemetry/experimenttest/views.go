@@ -27,12 +27,14 @@ const (
 )
 
 const (
-	issuesParameter  = "{issues:Array(String)}"
-	sinceParameter   = "{since:DateTime64(3, 'UTC')}"
-	untilParameter   = "{until:DateTime64(3, 'UTC')}"
-	firstIDParameter = "{first_id:String}"
-	endIDParameter   = "{end_id:String}"
-	hostParameter    = "{host_filter:String}"
+	issuesParameter    = "{issues:Array(String)}"
+	tiesSinceParameter = "{since:DateTime64(9, 'UTC')}"
+	tiesUntilParameter = "{until:DateTime64(9, 'UTC')}"
+	hourSinceParameter = "{since:DateTime64(3, 'UTC')}"
+	hourUntilParameter = "{until:DateTime64(3, 'UTC')}"
+	firstIDParameter   = "{first_id:String}"
+	endIDParameter     = "{end_id:String}"
+	hostParameter      = "{host_filter:String}"
 )
 
 const (
@@ -47,8 +49,8 @@ const tiesTable = "CREATE TABLE IF NOT EXISTS " + TiesTable + ` (
     version UInt64,
     worker_role String,
     found_by String,
-    started_at DateTime64(3, 'UTC'),
-    ended_at Nullable(DateTime64(3, 'UTC')),
+    started_at DateTime64(9, 'UTC'),
+    ended_at Nullable(DateTime64(9, 'UTC')),
     periods Array(Tuple(Int64, Int64))
 ) ENGINE = ReplicatedMergeTree
 ORDER BY (issue_key, host, session_id)
@@ -81,8 +83,8 @@ var tieColumns = []viewColumn{
 	{"session_id", "String", "session_id"},
 	{"worker_role", "String", "worker_role"},
 	{"found_by", "String", "found_by"},
-	{"started_at", "DateTime64(3, 'UTC')", "started_at"},
-	{"ended_at", "Nullable(DateTime64(3, 'UTC'))", "ended_at"},
+	{"started_at", "DateTime64(9, 'UTC')", "started_at"},
+	{"ended_at", "Nullable(DateTime64(9, 'UTC'))", "ended_at"},
 	{"version", "UInt64", "version"},
 	{"periods", "Array(Tuple(from_ms Int64, to_ms Int64))", "arraySort(periods)"},
 }
@@ -114,8 +116,9 @@ func tiesSource(hostPredicate string) string {
          WHERE issue_key IN ` + issuesParameter + hostPredicate + `
              AND splitByChar('-', issue_key)[1] IN (SELECT project_key FROM events.public_projects)
              AND ` + onPage("session_id") + `
-             AND started_at < ` + untilParameter + `
-             AND (ended_at IS NULL OR ended_at >= ` + sinceParameter + `)) AS page,
+             AND ` + tiesSinceParameter + ` < ` + tiesUntilParameter + `
+             AND started_at < ` + tiesUntilParameter + `
+             AND ifNull(ended_at, started_at) >= ` + tiesSinceParameter + `) AS page,
         readable AS (
             SELECT row.1 AS issue_key, row.2 AS host, row.3 AS session_id, row.4 AS worker_role, row.5 AS found_by,
                 row.6 AS started_at, row.7 AS ended_at, row.8 AS version, row.9 AS periods
@@ -134,13 +137,13 @@ func tiesSource(hostPredicate string) string {
 }
 
 func hoursSource(hostArgument string) string {
-	keptTies := TiesView + "(issues = " + issuesParameter + ", since = " + sinceParameter + ", until = " + untilParameter +
+	keptTies := TiesView + "(issues = " + issuesParameter + ", since = " + hourSinceParameter + ", until = " + hourUntilParameter +
 		", first_id = " + firstIDParameter + ", end_id = " + endIDParameter + hostArgument + ")"
 	return "FROM " + HoursTable + ` AS hours
 INNER JOIN (SELECT host, session_id, issue_key, version FROM ` + keptTies + `) AS ties
     ON hours.host = ties.host AND hours.session_id = ties.session_id
-WHERE hours.hour_utc < ` + untilParameter + `
-    AND hours.hour_utc > ` + sinceParameter + ` - INTERVAL 1 HOUR
+WHERE hours.hour_utc < ` + hourUntilParameter + `
+    AND hours.hour_utc > ` + hourSinceParameter + ` - INTERVAL 1 HOUR
     AND ` + onPage("hours.session_id") + `
     AND (hours.session_id, hours.host) IN (SELECT session_id, host FROM ` + keptTies + `)`
 }
@@ -204,9 +207,9 @@ func UseTimedCalls(t testing.TB, store *telemetrytest.Store) {
 	exec(t, store, "ALTER TABLE "+HoursTable+`
     ADD COLUMN model_facts Array(Tuple(DateTime64(3, 'UTC'), Float64)),
     ADD COLUMN tool_facts Array(Tuple(String, DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))`)
-	models := "arrayFilter(call -> call.1 >= " + sinceParameter + " AND call.1 < " + untilParameter + ", hours.model_facts)"
-	tools := "arrayFilter(call -> call.2 < " + untilParameter + " AND call.3 > " + sinceParameter + ", hours.tool_facts)"
-	duration := "dateDiff('millisecond', greatest(call.2, " + sinceParameter + "), least(call.3, " + untilParameter + "))"
+	models := "arrayFilter(call -> call.1 >= " + hourSinceParameter + " AND call.1 < " + hourUntilParameter + ", hours.model_facts)"
+	tools := "arrayFilter(call -> call.2 < " + hourUntilParameter + " AND call.3 > " + hourSinceParameter + ", hours.tool_facts)"
+	duration := "dateDiff('millisecond', greatest(call.2, " + hourSinceParameter + "), least(call.3, " + hourUntilParameter + "))"
 	columns := slices.Clone(hourColumns)
 	for i := range columns {
 		switch columns[i].name {
@@ -215,7 +218,7 @@ func UseTimedCalls(t testing.TB, store *telemetrytest.Store) {
 		case "model_calls":
 			columns[i].value = "length(" + models + ")"
 		case "tools":
-			columns[i].value = "arrayMap(call -> (call.1, toUInt64(" + duration + "), toUInt64(call.2 >= " + sinceParameter + ")), " + tools + ")"
+			columns[i].value = "arrayMap(call -> (call.1, toUInt64(" + duration + "), toUInt64(call.2 >= " + hourSinceParameter + ")), " + tools + ")"
 		}
 	}
 	exec(t, store, viewStatement(HoursView, columns, false, hoursSource(hostFilterArgument)))

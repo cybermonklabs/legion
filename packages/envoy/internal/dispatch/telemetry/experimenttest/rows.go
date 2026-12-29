@@ -72,6 +72,7 @@ type Hour struct {
 const (
 	millisecondLayout = "2006-01-02 15:04:05.000"
 	microsecondLayout = "2006-01-02 15:04:05.000000"
+	nanosecondLayout  = "2006-01-02 15:04:05.000000000"
 	secondLayout      = "2006-01-02 15:04:05"
 )
 
@@ -117,11 +118,11 @@ func WriteTies(t testing.TB, store *telemetrytest.Store, ties ...Tie) {
 		}
 		var ended *string
 		if tie.EndedAt != nil {
-			at := tie.EndedAt.UTC().Format(millisecondLayout)
+			at := tie.EndedAt.UTC().Format(nanosecondLayout)
 			ended = &at
 		}
 		rows[i] = tieRow{IssueKey: tie.IssueKey, Host: tie.Host, SessionID: tie.SessionID, WorkerRole: tie.WorkerRole,
-			FoundBy: tie.FoundBy, StartedAt: tie.StartedAt.UTC().Format(millisecondLayout), EndedAt: ended,
+			FoundBy: tie.FoundBy, StartedAt: tie.StartedAt.UTC().Format(nanosecondLayout), EndedAt: ended,
 			Version: tie.Version, Periods: periods}
 	}
 	insert(t, store, "INSERT INTO events.experiment_session_ties_fixture FORMAT JSONEachRow\n", rows)
@@ -203,7 +204,7 @@ func WriteSessions(t testing.TB, store *telemetrytest.Store, fill Fill) {
 	tie := fill.Tie
 	ended := "NULL"
 	if tie.EndedAt != nil {
-		ended = storeTime(*tie.EndedAt, 3, millisecondLayout)
+		ended = storeTime(*tie.EndedAt, 9, nanosecondLayout)
 	}
 	periods := make([]string, len(tie.Periods))
 	for i, period := range tie.Periods {
@@ -211,7 +212,7 @@ func WriteSessions(t testing.TB, store *telemetrytest.Store, fill Fill) {
 	}
 	exec(t, store, "INSERT INTO events.experiment_session_ties_fixture\nSELECT "+
 		strings.Join([]string{id, quote(tie.Host), quote(tie.IssueKey), strconv.FormatUint(tie.Version, 10), quote(tie.WorkerRole),
-			quote(tie.FoundBy), storeTime(tie.StartedAt, 3, millisecondLayout), ended,
+			quote(tie.FoundBy), storeTime(tie.StartedAt, 9, nanosecondLayout), ended,
 			"[" + strings.Join(periods, ", ") + "]"}, ", ")+from)
 	if fill.Hour.HourUTC.IsZero() {
 		return

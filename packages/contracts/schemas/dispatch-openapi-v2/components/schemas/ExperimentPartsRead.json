@@ -4,141 +4,141 @@
     "agent_wait": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "build_wait": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "cause_unknown": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "ci_wait": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "command_wait": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "failed_model_request": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "failed_request_in_model": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "idle": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "interrupted": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "interrupted_other": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "merge_queue_wait": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "model_work": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "outside_classifier": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "person_wait": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "refused_model_call": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "residual_gap": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "stalled": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "unknown": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "waiting": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "work": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     }
   },

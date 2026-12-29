@@ -4256,19 +4256,30 @@ Legion defines neither view below: the transcript store does.
 The store's contract with Dispatch is the two view names, with the parameters, rules and columns this page records.
 Migration `20261227130620_experiment_views_grant` grants `SELECT` on the two views to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which reads neither.
 A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the views, and takes effect once they exist.
-No check of this repository holds the parameters, rules and columns below to the views, since Legion's migrations make neither: they are the store's contract, element names of each tuple included.
-`TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists` holds this section to the stand-ins of the two views that Dispatch's reader is tested against (package `experimenttest`), which take the same parameters and declare the same columns.
+`TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists` compares the parameters and columns below with the stand-ins used by Dispatch's reader tests in package `experimenttest`.
 A read of either view answers each tuple column without its element names (as `Array(Tuple(Int64, Int64))`, for example), because the store's view bodies build unnamed tuples, so a JSON format writes each tuple as an array.
 
-Each view takes six named parameters, and a read gives each of them.
+Each read supplies the four shared named parameters and the two timestamps for its view.
 
 ```
 issues      Array(String)          issue keys, each one whole, no pattern
-since       DateTime64(3, 'UTC')   the window's start, included
-until       DateTime64(3, 'UTC')   the window's end, excluded
 first_id    String                 the page's first session id, included
 end_id      String                 the session id after the page, excluded, or '' on the last page
 host_filter String                 the exact host to read, or '' for an intentional read across hosts
+```
+
+### events.experiment_session_ties_public timestamps
+
+```
+since DateTime64(9, 'UTC') the exact start of the window, included
+until DateTime64(9, 'UTC') the exact end of the window, excluded
+```
+
+### events.experiment_session_hours_public timestamps
+
+```
+since DateTime64(3, 'UTC') the first included millisecond tick
+until DateTime64(3, 'UTC') the first excluded millisecond tick
 ```
 
 The views apply these rules:
@@ -4283,9 +4294,9 @@ The views apply these rules:
 
 - A tie is in the window when its `started_at` is before `until` and its `ended_at` is at or after `since`; a tie with no `ended_at` is in it only when its `started_at` is at or after `since`.
 
-- A tie with no period left in the window is left out.
+- A claim period must intersect the requested window before the ties view projects it to milliseconds. An eligible tie can return `periods=[]` when its projected periods contain no millisecond tick.
 
-- An hour that a period's edge or the window's edge cuts is read at that exact edge, not prorated.
+- The hours view cuts the edge aggregates at millisecond ticks from the projected periods and applies the publication cutoff. Its rows do not supply the original interval endpoints or an independent list of all published hours.
 
 - `priced_usd` is NULL when every model call of the hour is unpriced, an hour with no call among them.
 
@@ -4306,8 +4317,11 @@ A reader of the views does these itself:
 - It passes the same `host_filter` to rank discovery, midpoint discovery, ties, hours and any prior-hour read for one selection.
   The fixed reader queries also apply that filter to the rows returned by each view.
 
-- It passes as `since` and `until` the window's exact bounds, as Dispatch's experiment routes take them from the reader, each as the first whole millisecond at or after it, since the parameters are `DateTime64(3)`: a row at millisecond t is then read when `since <= t < until`.
-  The views cut each edge hour and each tie's period at those bounds, so the reader reads no timed call or interval itself.
+- It binds the exact window to rank discovery, midpoint discovery and tie data reads.
+
+- For point measurements from the hours view it rounds both bounds up to the next whole millisecond when needed, so a stored tick `t` is selected exactly when `since <= t < until` for the requested bounds.
+  When the lower bound is fractional, it also reads the preceding millisecond in the same sums statement for hour presence only.
+  The first and last returned UTC hour identities can establish the presence of those boundary hours for the same issue and tie version. A missing identity leaves presence unknown.
 
 - It reads a session with no row, an hour with no row and an empty `states` list as unknown, never as zero: none of them is a measured time or split.
   An issue of a project not marked public has no row in either view.
@@ -4324,19 +4338,19 @@ host        String                                    the machine the session ra
 session_id  String                                    the session
 worker_role String                                    the role the session worked as
 found_by    String                                    how the store found the tie, such as claim
-started_at  DateTime64(3, 'UTC')                      the session's start
-ended_at    Nullable(DateTime64(3, 'UTC'))            its end; NULL where the store holds none
+started_at  DateTime64(9, 'UTC')                      the session's exact start
+ended_at    Nullable(DateTime64(9, 'UTC'))            the session's exact end, or NULL if unknown
 version     UInt64                                    the newer of the tie's version and its claim root's
 periods     Array(Tuple(from_ms Int64, to_ms Int64))  the tie's periods in the window, Unix milliseconds, merged and in order
 ```
 
-A tie with no claim root that the store found other than by claim has the whole window as its one period.
-A tie that is its own claim root has its claim's periods, and a descendant session, whose claim root is another session, has its root's.
-A tie found by claim with no claim root has no period, so it is left out.
+A tie found without a claim has the whole window before millisecond projection.
+A claim root uses its own claim periods, and a descendant uses its root's periods.
+A tie found by claim with no claim root is left out.
 
 ### events.experiment_session_hours_public
 
-The hours of each session `events.experiment_session_ties_public` gives for the same arguments, from the session's newest build alone, within the periods of its ties, one row for each host, session, hour and issue.
+The hours of each session `events.experiment_session_ties_public` gives for the same issue keys, host, page and millisecond bounds, from the session's newest build alone, within the projected periods of its ties, one row for each host, session, hour and issue.
 
 ```
 host          String                                                 as events.experiment_session_ties_public

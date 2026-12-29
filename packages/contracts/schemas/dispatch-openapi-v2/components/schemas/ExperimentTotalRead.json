@@ -17,8 +17,8 @@
     "open_ms": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "open_ms_unknown": {

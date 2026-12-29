@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -57,18 +59,17 @@ func experimentNumbersUnder(answer map[string]any, tops ...string) []string {
 	return numbers
 }
 
-// TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero checks the item after the hours grant is
-// revoked and the collection after the ties grant is revoked. ClickHouse error 497 leaves the
-// affected figures null beside a reason. The collection can still count its ties without the hours
-// grant, and reaches only rank discovery and the tie read.
+// TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero distinguishes a denied hours read from a
+// denied ties page after successful rank discovery.
 //
 //nolint:paralleltest // it starts the event store (telemetrytest.Start), which on the servers the environment names drops the store another test of them holds, and otherwise starts a ClickHouse.
 func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
 	rig := newExperimentRig(t, "SBX")
 	label, _ := storeSplitFixture(t, rig)
-	fed := []string{"total", "roles", "cost", "others"}
+	query := experimentDayWindow()
+	query.Set("include", "sessions")
 	counted := []string{"total.sessions", "total.hours", "total.unmeasured", "cost.model_calls", "cost.unpriced", "cost.uncosted", "others.sessions"}
-	_, body := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
+	_, body := experimentRead(t, rig.handler, "alice", "SBX", label, query)
 	before := experimentDecoded(t, body)
 	for _, path := range counted {
 		if _, number := experimentAt(before, path).(float64); !number {
@@ -87,43 +88,78 @@ func TestAStoreThatRefusesTheSessionsReadGivesNullNeverZero(t *testing.T) {
 	}
 	checkCollection()
 
-	revoke := func(view string) {
-		t.Helper()
+	revoke := func(ctx context.Context, view string) error {
 		statement := "REVOKE ON CLUSTER events SELECT ON " + view + " FROM " + telemetry.RoleDispatchReader
-		if err := rig.events.Client(telemetrytest.Schema).Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+		return rig.events.Client(telemetrytest.Schema).Exec(ctx, statement)
 	}
-	revoke(experimenttest.HoursView)
-	refused, body := experimentRead(t, rig.handler, "alice", "SBX", label, experimentDayWindow())
-	note := refused.Telemetry.Note
-	if refused.Telemetry.State != telemetryFailed || note == nil || !strings.Contains(*note, "497") {
-		t.Fatalf("telemetry = %s, want %s beside the store's code 497", experimentJSON(t, refused.Telemetry), telemetryFailed)
+	requireStoreRefusal := func(sent []experimentSent, kind string) {
+		t.Helper()
+		var rankOK bool
+		for _, read := range sent {
+			switch experimentStatementKind(read) {
+			case "rank":
+				rankOK = rankOK || read.status == http.StatusOK
+			case kind:
+				if rankOK && read.status == http.StatusForbidden && read.exception == "497" {
+					return
+				}
+			}
+		}
+		t.Fatalf("UNKNOWN: no HTTP 403 with exception 497 for %s after successful rank discovery", kind)
+	}
+	if err := revoke(t.Context(), experimenttest.HoursView); err != nil {
+		t.Fatal(err)
+	}
+	start := len(rig.proxy.statements())
+	refused, body := experimentRead(t, rig.handler, "alice", "SBX", label, query)
+	requireStoreRefusal(rig.proxy.statements()[start:], "hours")
+	const hoursReason = "could not read the session hours: clickhouse answered 403 (exception 497)"
+	if refused.Telemetry.State != telemetryFailed || deref(refused.Telemetry.Note) != "telemetry read failed: "+hoursReason {
+		t.Fatalf("telemetry = %s, want the hours refusal", experimentJSON(t, refused.Telemetry))
 	}
 	answer := experimentDecoded(t, body)
-	if numbers := experimentNumbersUnder(answer, fed...); len(numbers) > 0 {
-		t.Errorf("the refused read sends numbers at %v, want each null beside its reason", numbers)
+	if numbers := experimentNumbersUnder(answer, "cost"); len(numbers) > 0 {
+		t.Errorf("the refused hours read sends cost numbers at %v", numbers)
 	}
-	for _, reason := range []string{
-		"total.sessions_unknown", "total.hours_unknown", "total.open_ms_unknown", "total.tools_unknown",
-		"cost.usd_unknown", "cost.calls_unknown", "others.sessions_unknown", "others.usd_unknown",
-	} {
-		if got := experimentAt(answer, reason); got != *note {
-			t.Errorf("%s = %v, want the store's note %q", reason, got, *note)
+	for _, reason := range []string{"total.hours_unknown", "total.open_ms_unknown", "total.tools_unknown", "cost.usd_unknown", "cost.calls_unknown"} {
+		if got := experimentAt(answer, reason); got != hoursReason {
+			t.Errorf("%s = %v, want %q", reason, got, hoursReason)
 		}
 	}
-	if roles, _ := answer["roles"].([]any); len(roles) != 0 || len(refused.Total.PartsUnknown) == 0 {
-		t.Errorf("roles %v and total.parts_unknown %s, want no role and each part named beside its reason",
-			answer["roles"], experimentJSON(t, refused.Total.PartsUnknown))
+	if experimentN(refused.Total.Sessions) != 3 || refused.Total.SessionsUnknown != nil || refused.Total.Hours != nil ||
+		refused.Sessions == nil || len(*refused.Sessions) != 3 || len(refused.Roles) != 2 {
+		t.Fatalf("hours refusal did not retain three known ties and two roles: %s", body)
+	}
+	for role, count := range map[string]int64{"architect": 1, "implementer": 2} {
+		row := experimentRoleOf(t, refused, role)
+		if experimentN(row.Sessions) != count || row.SessionsUnknown != nil || row.Hours != nil || deref(row.HoursUnknown) != hoursReason {
+			t.Errorf("role %s = %s, want its known ties and the hours refusal", role, experimentJSON(t, row))
+		}
+	}
+	for _, row := range *refused.Sessions {
+		if row.Hours != nil || deref(row.HoursUnknown) != hoursReason {
+			t.Errorf("session %s = %s, want the hours refusal", row.SessionID, experimentJSON(t, row))
+		}
 	}
 
-	start := len(rig.proxy.statements())
+	start = len(rig.proxy.statements())
 	checkCollection()
 	sent := rig.proxy.statements()[start:]
 	checkExperimentPageStatements(t, sent, "", "", "rank", "ties")
 	checkExperimentActivityStatementCount(t, sent, 2)
 
-	revoke(experimenttest.TiesView)
+	ties := rig.proxy.holdPages("ties", 1, nil, func(ctx context.Context) error {
+		return revoke(ctx, experimenttest.TiesView)
+	})
+	start = len(rig.proxy.statements())
+	tieRefused, body := experimentRead(t, rig.handler, "alice", "SBX", label, query)
+	ties.requireMade(t, "ties grant revoked after rank discovery")
+	requireStoreRefusal(rig.proxy.statements()[start:], "ties")
+	const tieReason = "could not read the session ties: clickhouse answered 403 (exception 497)"
+	if tieRefused.Telemetry.State != telemetryFailed || tieRefused.Total.Sessions != nil || deref(tieRefused.Total.SessionsUnknown) != tieReason ||
+		tieRefused.Sessions == nil || len(*tieRefused.Sessions) != 0 || len(tieRefused.Roles) != 0 {
+		t.Fatalf("ties refusal = %s, want unknown membership and no rows", body)
+	}
 	listed := experimentList(t, rig.handler, "alice", "SBX", experimentDayWindow())
 	if listed.Telemetry.State != telemetryFailed || listed.Telemetry.Note == nil ||
 		!strings.Contains(*listed.Telemetry.Note, "497") || len(listed.Items) != 1 || listed.Items[0].Label != "experiment:exp-xb" {

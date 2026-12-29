@@ -46,12 +46,25 @@
       "type": "string"
     },
     "sessions": {
-      "type": "integer"
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "sessions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ExperimentSessionCountUnknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "states": {
       "additionalProperties": {
         "minimum": 0,
-        "type": "integer"
+        "type": "number"
       },
       "type": "object"
     },
@@ -108,6 +121,7 @@
   "required": [
     "role",
     "sessions",
+    "sessions_unknown",
     "hours",
     "hours_unknown",
     "parts",

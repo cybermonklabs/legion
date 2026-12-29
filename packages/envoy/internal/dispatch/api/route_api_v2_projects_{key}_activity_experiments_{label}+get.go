@@ -41,9 +41,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"INVALID_QUERY naming the rule. from and to are required RFC3339 times exact to a nanosecond. Lowercase t and z are accepted. " +
 			"A leap second returns 400 INVALID_QUERY with the reason leap seconds are not supported. The window includes from and excludes to. " +
 			"from must precede to and the window must be at most " + experimentWindowDaysText + ", or the route returns 400 INVALID_QUERY. " +
-			"The store's experiment views take " +
-			"the window's bounds and cut its edge hours themselves, and Dispatch keeps each merge, commit and graded run by its " +
-			"own time. The store's scoped merge facts and grade reads take whole hours, at most " + experimentPieceHoursText +
+			"A tie qualifies when its start is before to and its end is at or after from. The lower comparison uses its " +
+			"start when its end is null. Dispatch keeps each merge, commit and graded run by its own time. " +
+			"The store's scoped merge facts and grade reads take whole hours, at most " + experimentPieceHoursText +
 			" a request, so Dispatch asks each for the whole hours that cover what it reads, from the start of the hour that " +
 			"holds the start to the first whole hour at or after the end, in adjacent pieces of at most " +
 			experimentPieceHoursText + ", one request each. " +
@@ -154,10 +154,13 @@ var _ = declareRow(func(s *server) routeRow {
 			role("Top") + " is its " +
 			countInWords(experimentTopSessions, "session") + " with the most " + member("Total", "Parts", "Work") + ", the most " +
 			"first, a session whose work is unknown last, and the lower session id then host first between equals, each " +
-			"in the shape of a row of " + member("Sessions") + ". Each role and session row's " + role("Hours") +
-			" counts published rows that intersect the exact requested window. It is null beside " + role("HoursUnknown") +
-			" if a tied session in that row has no published hour. A session with no hour in the window, with a model " +
-			"call the store has no price " +
+			"in the shape of a row of " + member("Sessions") + ". The total, role and session " + role("Hours") +
+			" fields count confirmed published hour rows for exact ties in the window, independently of measured work. " +
+			"The session-hour view takes millisecond bounds and returns millisecond measurements. Dispatch uses exact " +
+			"clipped values when the source establishes them and sends durations as decimal milliseconds. When a " +
+			"publication cut can hide an hour or a rounded bound can change a duration, the affected field is unknown " +
+			"with reason source_precision. Independently known call counts and cost remain available. " +
+			"A session with no hour in the window, with a model call the store has no price " +
 			"for, or with tool calls and no model call in the window or the hour before it has no known cost, and makes its " +
 			"group's cost unknown, not lower: " + role("USD") + " is null, " + role("USDUnknown") + " says why, and " +
 			member("Cost", "Uncosted") + " counts those sessions when their call counts are known. Missing hours leave " +
@@ -183,17 +186,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"an hour whose state list is empty. " +
 			"The store is read page by page over the session ids, and before each page Dispatch selects the authorized issue " +
 			"keys and the caller's projects again. A withheld page contributes no row or boundary. Earlier authorized " +
-			"session and role rows remain visible. The affected totals, costs and per-proof figures are null with a reason " +
-			"that counts the withheld pages. " + member("Pages") + " counts successful page reads. It gives the empty " +
+			"session and role measurements remain visible. The affected whole-window totals, costs and per-proof figures " +
+			"are null with a reason that counts the withheld pages. Each affected role has null " + role("Sessions") + " and an object in " +
+			role("SessionsUnknown") + " with a reason and detail. A known role count has a null reason. " +
+			member("Pages") + " counts successful tie page reads. It gives the empty " +
 			"first marker and only starts the authorized page actually returned. On a store read-limit refusal, " +
 			"Dispatch retries each half of the page. It fails the read if there is no interior split or a one-session page " +
 			"still fails. Every store read uses a constant statement with bound parameters. " +
 			member("Telemetry", "State") + " is " + telemetryConfigured + " when the store answered, " + telemetryNotConfigured +
 			" when the deployment sets no telemetry reader, and " + telemetryFailed + " when a read failed, with the error in " +
-			member("Telemetry", "Note") + ". These replies have status 200. When the experiment's read fails or is absent, " +
-			"its session, hour and call counts are null beside their reasons, and " + member("Roles") + " is empty. " +
-			"When only the other-issue read fails, its counts are null beside their reasons and the experiment's figures " +
-			"remain available. " +
+			member("Telemetry", "Note") + ". These replies have status 200. A failed tie page leaves membership counts " +
+			"null and keeps other authorized rows. A failed hours page keeps the known ties and leaves the affected hours, " +
+			"durations and cost unknown. A failure of the other-issue read leaves its affected figures unknown. " +
 			"It writes nothing, and a read-only token may call it. 400 INVALID_PROJECT for a key that is not a project key, " +
 			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller does not see, and 404 NOT_FOUND for a " +
 			"label that no issue of the project the caller may read carries.",

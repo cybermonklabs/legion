@@ -274,6 +274,39 @@ test("parity keeps mismatched cutoffs unknown with both payloads populated", asy
   expect(result.stdout).toContain("verdict per_proof UNKNOWN: needs sessions, calls and merges");
 });
 
+test("parity keeps calls comparable when the held view cannot establish duration", async () => {
+  const base = answer(window);
+  const held = {
+    ...base,
+    sources: {
+      ...base.sources,
+      sessions: { ...base.sources.sessions, reason: "source_precision" },
+    },
+    total: { ...base.total, open_ms: null, open_ms_unknown: "source_precision" },
+  };
+  const exact = { ...base, total: { ...base.total, open_ms: 0.000001, open_ms_unknown: null } };
+  const unavailable = await compare(held, exact);
+  expect(unavailable.exitCode).toBe(2);
+  expect(unavailable.stdout).toContain("verdict sessions UNKNOWN:");
+  expect(unavailable.stdout).toContain("source_precision");
+  expect(unavailable.stdout).toContain("verdict calls EQUAL:");
+
+  const changed = await compare(held, { ...exact, cost: { ...exact.cost, model_calls: 1 } });
+  expect(changed.exitCode).toBe(1);
+  expect(changed.stdout).toContain("verdict calls DIFFERENT:");
+  expect(changed.stdout).toContain("/cost/model_calls: Dispatch 0, prototype 1");
+});
+
+test("parity distinguishes one nanosecond from two", async () => {
+  const base = answer(window);
+  const one = { ...base, total: { ...base.total, open_ms: 0.000001 } };
+  const two = { ...base, total: { ...base.total, open_ms: 0.000002 } };
+  const result = await compare(one, two);
+  expect(result.exitCode).toBe(1);
+  expect(result.stdout).toContain("verdict sessions DIFFERENT:");
+  expect(result.stdout).toContain("/total/open_ms:");
+});
+
 test.each([0, null])("parity checks a prototype tool work value of %j", async (workMS) => {
   const dispatch = answer(window);
   const prototype = answer(window);

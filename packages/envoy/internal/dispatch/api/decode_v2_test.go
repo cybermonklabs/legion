@@ -255,6 +255,9 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 		{name: "offset hour out of range", value: "2026-11-17T09:00:00+24:00"},
 		{name: "offset minute out of range", value: "2026-11-17T09:00:00+00:60"},
 		{name: "one-digit hour", value: "2026-11-17T9:00:00Z"},
+		{name: "invalid calendar with a leap second", value: "2026-02-30T23:59:60Z"},
+		{name: "invalid clock with a leap second", value: "2026-02-28T24:00:60Z"},
+		{name: "invalid offset with a leap second", value: "2026-02-28T23:59:60+00:60"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -293,7 +296,12 @@ func TestTheV2DecoderKeepsExactTimePrecision(t *testing.T) {
 			}
 		})
 	}
-	for _, value := range []string{"2016-12-31T23:59:60Z", "2016-12-31t23:59:60.1z"} {
+	for _, value := range []string{
+		"2016-12-31T23:59:60Z",
+		"2016-12-31t23:59:60.1z",
+		"2026-02-28T23:59:60.1234567890Z",
+		"2026-02-28T23:59:60.1234567891Z",
+	} {
 		response := httptest.NewRecorder()
 		readQuery(response, httptest.NewRequest(http.MethodGet, "/api/v2/widgets?from="+url.QueryEscape(value), nil))
 		refusal := decodeBody[apiErrorBody](t, response)

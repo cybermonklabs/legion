@@ -94,7 +94,8 @@ func TestTheExperimentAnswersHaveTheAgreedMembers(t *testing.T) {
 		"total.sessions", "total.sessions_unknown", "total.hours", "total.hours_unknown", "total.open_ms", "total.open_ms_unknown", "total.parts_unknown.part",
 		"total.parts_unknown.reason", "total.unmeasured", "total.tools.class", "total.tools.ms", "total.tools.starts",
 		"total.tools_unknown",
-		"roles.role", "roles.sessions", "roles.hours", "roles.hours_unknown", "roles.parts_unknown.part", "roles.parts_unknown.reason", "roles.states",
+		"roles.role", "roles.sessions", "roles.sessions_unknown.detail", "roles.sessions_unknown.reason",
+		"roles.hours", "roles.hours_unknown", "roles.parts_unknown.part", "roles.parts_unknown.reason", "roles.states",
 		"roles.tools.class", "roles.tools.ms", "roles.tools.starts", "roles.tools_unknown", "roles.model_calls", "roles.calls_unknown",
 		"roles.usd", "roles.usd_unknown", "roles.unpriced", "roles.unmeasured",
 		"cost.usd", "cost.usd_unknown", "cost.model_calls", "cost.unpriced", "cost.uncosted", "cost.calls_unknown",
@@ -209,6 +210,21 @@ func TestPerProofDividesTheWorkAndTheCostByTheWindowsDeliveredProofs(t *testing.
 			t.Errorf("%s: per_proof = %s, want %s", check.name, got, check.want)
 		}
 	}
+	t.Run("exact duration wire", func(t *testing.T) {
+		row := experimentSessionRead{
+			OpenMS: new(experimentMilliseconds(0, 1)),
+			Parts:  experimentPartsRead{Work: new(experimentMilliseconds(2, 0))},
+			Tools:  []experimentToolRead{{Class: "shell", MS: experimentMilliseconds(0, 2), Starts: 1}},
+			States: map[string]experimentDuration{"tool_work": experimentMilliseconds(0, 1)},
+		}
+		wire := experimentWireAs[experimentWire](t, []byte(experimentJSON(t, row)))
+		requireExperimentFields(t, "duration", wire, map[string]string{
+			"open_ms": "0.000001",
+			"tools":   `[{"class":"shell","ms":0.000002,"work_ms":null,"starts":1}]`,
+			"states":  `{"tool_work":0.000001}`,
+		})
+		requireExperimentFields(t, "work", experimentWireAs[experimentWire](t, wire["parts"]), map[string]string{"work": "2"})
+	})
 }
 
 // TestEveryExperimentDollarAmountIsRoundedToSixPlacesHalfAwayFromZero holds the one rounding of a
@@ -297,7 +313,7 @@ func TestNoToolHasWorkByClassAndNoPartMayIncludeMore(t *testing.T) {
 	sessions := sums.sessionReads(sums.order)
 	var answer map[string]any
 	if err := json.Unmarshal([]byte(experimentJSON(t, map[string]any{
-		"sessions": sessions, "roles": sums.roleReads(), "others": experimentOthersOf([]string{"h1"}, read, nil),
+		"sessions": sessions, "roles": sums.roleReads(nil, false), "others": experimentOthersOf([]string{"h1"}, read, nil),
 	})), &answer); err != nil {
 		t.Fatal(err)
 	}

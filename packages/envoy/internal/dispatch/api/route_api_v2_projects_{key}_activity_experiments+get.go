@@ -16,7 +16,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"label whose id is not a lowercase letter and then 1 to 29 lowercase letters, digits or hyphens), " + item("Issues") +
 			", the number of the project's issues the caller may read that carry it, and " + item("Sessions") +
 			", the number of sessions the store's " + experimentTiesSource +
-			" ties to those issues within the window. from and to are required RFC3339 times exact to a nanosecond. " +
+			" ties to those issues. A tie qualifies when its start is before to and its end is at or after from. " +
+			"The lower comparison uses the start when the end is null. Session counts come from exact ties. " +
+			"The item counts published hours independently of measured duration. It clips durations exactly when the " +
+			"source supplies precise bounds and uses source_precision when the held hours view cannot establish a figure. " +
+			"from and to are required RFC3339 times exact to a nanosecond. " +
 			"Lowercase t and z are accepted. A leap second returns 400 INVALID_QUERY with the reason leap seconds are not supported. " +
 			"The window includes from and excludes to. from must precede to and the window must be at most " +
 			experimentWindowDaysText + ", or the route returns 400 INVALID_QUERY. limit 1 to 200 (default 50) and offset page the labels (400 INVALID_LIMIT and 400 " +

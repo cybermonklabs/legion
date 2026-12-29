@@ -282,7 +282,7 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 	late := experimentIssue(t, rig.handler, "SBX", label)
 	held := experimentPagesAtOnce
 	const bulkWork, bulkUSD, lateWork, lateUSD = 10, 0.25, 7000, 5.0
-	lateTools := experimentToolRead{Class: "bash", MS: 300, Starts: 2}
+	lateTools := experimentToolRead{Class: "bash", MS: "300", Starts: 2}
 	fill := experimenttest.Fill{
 		Count: held*telemetry.ExperimentPageRank + 1, Digits: 6, Prefix: "s",
 		Tie: experimentTie(bulk, "h1", "", "implementer"),
@@ -294,7 +294,7 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 	experimenttest.WriteTies(t, rig.events, experimentTie(late, "h1", "t-late", "reviewer"))
 	experimenttest.WriteHours(t, rig.events, experimentHour("h1", "t-late", 2, experimentHourShape{
 		states: []experimenttest.StateTime{{State: "model", MS: lateWork}},
-		tools:  []experimenttest.ToolTime{{Class: lateTools.Class, MS: lateTools.MS, Starts: lateTools.Starts}}, usd: new(lateUSD), calls: 1,
+		tools:  []experimenttest.ToolTime{{Class: lateTools.Class, MS: 300, Starts: lateTools.Starts}}, usd: new(lateUSD), calls: 1,
 	}))
 	segment := experimentSegment("pages", "c-throughput", 4002, "example/pages")
 	experimenttest.WriteLaunch(t, rig.events, "SBX", "pages", segment.RunKey)
@@ -305,20 +305,17 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 	bounds := []string{"", "s012000", "s024000", "s036000", "s048000"}
 	type carried struct {
 		sessions, hours, calls int64
-		reviewers              int
-		work                   uint64
+		reviewers, work        int64
 		usd                    string
 		reviewerTools          []experimentToolRead
 	}
 	carriedBy := func(answer experimentActivityRead) carried {
 		got := carried{sessions: experimentN(answer.Total.Sessions), hours: experimentN(answer.Total.Hours), calls: experimentN(answer.Cost.ModelCalls),
 			usd: usdText(answer.Cost.USD), reviewerTools: []experimentToolRead{}}
-		if answer.Total.Parts.Work != nil {
-			got.work = *answer.Total.Parts.Work
-		}
+		got.work = experimentN(answer.Total.Parts.Work)
 		for _, role := range answer.Roles {
 			if role.Role == "reviewer" {
-				got.reviewers, got.reviewerTools = role.Sessions, role.Tools
+				got.reviewers, got.reviewerTools = experimentN(role.Sessions), role.Tools
 			}
 		}
 		return got
@@ -405,9 +402,11 @@ func TestAnExperimentReadSelectsItsKeysAgainBeforeEachPage(t *testing.T) {
 			t.Errorf("delivered proof counts = %d and %d, want 1 in both fields",
 				experimentN(answer.Delivered.Proofs), experimentN(answer.PerProof.Proofs))
 		}
-		if len(answer.Roles) != 1 || answer.Roles[0].Role != "implementer" || answer.Roles[0].Sessions != 48000 ||
+		if len(answer.Roles) != 1 || answer.Roles[0].Role != "implementer" || answer.Roles[0].Sessions != nil ||
+			answer.Roles[0].SessionsUnknown == nil || answer.Roles[0].SessionsUnknown.Reason != "page_withheld" ||
+			answer.Roles[0].SessionsUnknown.Detail != "1 page was withheld because the caller could no longer read the project" ||
 			experimentN(answer.Roles[0].Parts.Work) != 480000 || usdText(answer.Roles[0].USD) != "12000" {
-			t.Errorf("roles = %s, want the implementer with all 48000 authorized sessions, 480000 ms and $12000",
+			t.Errorf("roles = %s, want the implementer with an unknown session count and the authorized 480000 ms and $12000",
 				experimentJSON(t, answer.Roles))
 		}
 		if answer.Sessions == nil || len(*answer.Sessions) != 48000 {

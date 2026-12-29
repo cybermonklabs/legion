@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -50,7 +52,7 @@ func experimentFixture(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 			StartedAt: experimentTime(14, 1, 0), Version: 7,
 			Periods: []experimenttest.Period{{FromMS: 1797210000000, ToMS: 1797213600000}, {FromMS: 1797217200000, ToMS: 1797220800000}}},
 		experimenttest.Tie{IssueKey: "XA-1", Host: "h2", SessionID: "s-bbb", WorkerRole: "prover", FoundBy: "assign",
-			StartedAt: experimentTime(15, 2, 0), EndedAt: new(experimentTime(15, 5, 30)), Version: 9,
+			StartedAt: experimentTime(15, 2, 0).Add(time.Nanosecond), EndedAt: new(experimentTime(15, 5, 30).Add(3 * time.Nanosecond)), Version: 9,
 			Periods: []experimenttest.Period{{FromMS: 1797300000000, ToMS: 1797312600000}}},
 		experimenttest.Tie{IssueKey: "XA-2", Host: "h1", SessionID: "s-ccc", WorkerRole: "reviewer", FoundBy: "claim",
 			StartedAt: experimentTime(16, 3, 0), EndedAt: new(experimentTime(16, 4, 0)), Version: 2,
@@ -168,12 +170,12 @@ func experimentWholeSums(t *testing.T, store *telemetrytest.Store, login telemet
 	t.Helper()
 	const layout = "2006-01-02 15:04:05.000"
 	answer, err := store.Client(login).Query(t.Context(),
-		"SELECT host, session_id, any(issue_key) AS issue_key, max(tie_version) AS tie_version, count() AS hours,\n"+
+		"SELECT host, session_id, issue_key, tie_version, count() AS hours,\n"+
 			"countIf(empty(states)) AS unmeasured, sum(open_ms) AS open_ms, groupArrayArray(states) AS all_states,\n"+
 			"groupArrayArray(tools) AS all_tools, sum(ifNull(priced_usd, 0)) AS priced_usd, sum(model_calls) AS model_calls,\n"+
 			"sum(unpriced) AS unpriced, toString(max(published_at)) AS published_at\nFROM "+experimenttest.HoursView+
 			"(issues = ['"+issue+"'], since = '"+since.UTC().Format(layout)+"', until = '"+until.UTC().Format(layout)+
-			"', first_id = '', end_id = '', host_filter = '')\nGROUP BY host, session_id\nORDER BY session_id, host\nFORMAT JSONEachRow")
+			"', first_id = '', end_id = '', host_filter = '')\nGROUP BY host, session_id, issue_key, tie_version\nORDER BY session_id, host, issue_key, tie_version\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +258,55 @@ func experimentPage(first, end string) telemetry.ExperimentPage {
 	return telemetry.ExperimentPage{FirstID: first, EndID: end}
 }
 
+func testExperimentTieRequestsBindTheExactWindow(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read statement: %v", err)
+			return
+		}
+		statement := string(body)
+		params := r.URL.Query()
+		if params.Get("param_since") != "2026-12-24 20:00:00.000000002" || params.Get("param_until") != "2026-12-24 20:00:00.001000002" || params.Has("param_exact_since") {
+			t.Errorf("bound window = %q to %q, extra lower cutoff present = %v", params.Get("param_since"), params.Get("param_until"), params.Has("param_exact_since"))
+		}
+		if !strings.Contains(statement, "{since:DateTime64(9, 'UTC')}") || !strings.Contains(statement, "{until:DateTime64(9, 'UTC')}") || !strings.Contains(statement, experimenttest.TiesView+"(") {
+			t.Errorf("expected the fixed scale-9 ties statement, got %s", statement)
+		}
+		switch {
+		case strings.Contains(statement, "count() OVER ()"):
+			_, _ = io.WriteString(w, `{"session_id":"t-20","ids":2}`+"\n")
+		case strings.Contains(statement, "row_number()"):
+			_, _ = io.WriteString(w, `{"session_id":"t-10"}`+"\n")
+		default:
+			_, _ = io.WriteString(w, `{"session_id":"t-10","host":"host","issue_key":"XA-1","worker_role":"worker","found_by":"cwd","version":1,"started_at":"2026-12-24 19:59:59.999999999","ended_at":"2026-12-24 20:00:00.000000003","periods":[]}`+"\n")
+		}
+	}))
+	t.Cleanup(server.Close)
+	reader := telemetry.NewReader(telemetry.Config{URL: server.URL, Read: telemetry.Login{User: "fixture", Password: "fixture"}})
+	from := time.Date(2026, 12, 24, 20, 0, 0, 2, time.UTC)
+	to := from.Add(time.Millisecond)
+	issues := []string{"XA-1"}
+	pages, err := reader.ExperimentPageBounds(t.Context(), experimentsScope, issues, from, to, "host")
+	if err != nil || !slices.Equal(pages, []telemetry.ExperimentPage{experimentPage("", "t-10"), experimentPage("t-10", "")}) {
+		t.Fatalf("bounds = %v, %v", pages, err)
+	}
+	midpoint, count, err := reader.ExperimentPageMidpoint(t.Context(), experimentsScope, issues, from, to, pages[1], "host")
+	if err != nil || count != 2 || midpoint != "t-20" {
+		t.Fatalf("midpoint = %s, %d, %v", midpoint, count, err)
+	}
+	ties, err := reader.ExperimentSessionTies(t.Context(), experimentsScope, issues, from, to, pages[1], "host")
+	if err != nil || len(ties) != 1 || ties[0].SessionID != "t-10" || ties[0].Periods == nil || len(ties[0].Periods) != 0 ||
+		!ties[0].StartedAt.Equal(from.Add(-3*time.Nanosecond)) || ties[0].EndedAt == nil || !ties[0].EndedAt.Equal(from.Add(time.Nanosecond)) {
+		t.Fatalf("ties = %+v, %v", ties, err)
+	}
+	if requests.Load() != 3 {
+		t.Fatalf("store requests = %d, want three", requests.Load())
+	}
+}
+
 // The experiment reads, over a fixture of two projects marked public, XA, which the viewer sees,
 // and XB, which it does not, in the window 2026-12-14 to 2026-12-21. XA-1 holds two sessions, s-aaa
 // on h1, still open, with two periods and two hours, and s-bbb on h2, ended, with one period and one
@@ -270,6 +321,7 @@ func experimentPage(first, end string) telemetry.ExperimentPage {
 // each read whole. Each check has a control beside it that must hold for the check to be able to
 // fail.
 func TestExperimentReads(t *testing.T) {
+	t.Run("tie requests bind the exact window", testExperimentTieRequestsBindTheExactWindow)
 	store, reader := experimentFixture(t)
 	ctx := t.Context()
 	issues := []string{"XA-1", "XA-2"}
@@ -281,7 +333,7 @@ func TestExperimentReads(t *testing.T) {
 		}
 		want := strings.Join([]string{
 			"s-aaa h1 XA-1 architect claim 2026-12-14T01:00:00Z open v7 [1797210000000-1797213600000 1797217200000-1797220800000]",
-			"s-bbb h2 XA-1 prover assign 2026-12-15T02:00:00Z 2026-12-15T05:30:00Z v9 [1797300000000-1797312600000]",
+			"s-bbb h2 XA-1 prover assign 2026-12-15T02:00:00.000000001Z 2026-12-15T05:30:00.000000003Z v9 [1797300000000-1797312600000]",
 			"s-ccc h1 XA-2 reviewer claim 2026-12-16T03:00:00Z 2026-12-16T04:00:00Z v2 [1797390000000-1797393600000]",
 		}, "\n")
 		if got := experimentTieLines(ties); got != want {
@@ -297,6 +349,10 @@ func TestExperimentReads(t *testing.T) {
 		}, "\n")
 		if got := experimentSumLines(sums); got != wantSums {
 			t.Errorf("the summed hours read answers\n%s\nwant\n%s", got, wantSums)
+		}
+		if len(sums) != 2 || sums[0].FirstHour != experimentTime(14, 1, 0) || sums[0].LastHour != experimentTime(14, 2, 0) ||
+			sums[1].FirstHour != experimentTime(15, 2, 0) || sums[1].LastHour != experimentTime(15, 2, 0) {
+			t.Errorf("the summed hours have unexpected first and last UTC hour identities: %+v", sums)
 		}
 		pages, err := reader.ExperimentPageBounds(ctx, experimentsScope, issues, experimentsSince, experimentsUntil, "")
 		if err != nil {
@@ -420,7 +476,6 @@ func TestExperimentReads(t *testing.T) {
 		}
 		want := map[string]string{
 			"param_issues": "['XA-1']", "param_project": "XA", "param_visible": "['XA']",
-			"param_since": "2026-12-14 00:00:00.000", "param_until": "2026-12-21 00:00:00.000",
 			"param_host_filter": "h1",
 		}
 		values := []string{"XA", "2026-12-14", "2026-12-21", "s-a", "s-c", "h1"}
@@ -432,6 +487,11 @@ func TestExperimentReads(t *testing.T) {
 			if !strings.Contains(one.statement, "host_filter = {host_filter:String}") {
 				t.Errorf("read %d does not pass host_filter as a named String view argument: %s", i, one.statement)
 			}
+			since, until := "2026-12-14 00:00:00.000000000", "2026-12-21 00:00:00.000000000"
+			if i == 1 {
+				since, until = "2026-12-14 00:00:00.000", "2026-12-21 00:00:00.000"
+			}
+			want["param_since"], want["param_until"] = since, until
 			var keys []string
 			for key := range one.params {
 				if strings.HasPrefix(key, "param_") {
@@ -468,16 +528,19 @@ func TestExperimentReads(t *testing.T) {
 				t.Errorf("the read of XA-1 alone names %s of session %s", tie.IssueKey, tie.SessionID)
 			}
 		}
-		both, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince.Add(time.Hour), experimentsUntil, telemetry.ExperimentPage{}, "")
+		both, err := wire.ExperimentSessionTies(ctx, experimentsScope, issues, experimentsSince.Add(time.Hour+time.Nanosecond), experimentsUntil, telemetry.ExperimentPage{}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !slices.ContainsFunc(both, func(tie telemetry.ExperimentSessionTie) bool { return tie.IssueKey == "XA-2" }) {
 			t.Error("control: the read of XA-1 and XA-2 names no XA-2 row either, so the check above cannot fail")
 		}
+		if slices.Contains(experimentIDs(both), "s-aaa") {
+			t.Error("the later read includes s-aaa, whose null end compares at its start one nanosecond before the window")
+		}
 		last := sent()[4]
-		if last.statement != first[0].statement || last.params.Get("param_issues") != "['XA-1','XA-2']" || last.params.Get("param_since") != "2026-12-14 01:00:00.000" {
-			t.Errorf("control: the ties read of XA-1 and XA-2 an hour later sends %s with %v, want the same text with both keys and the later start bound",
+		if last.statement != first[0].statement || last.params.Get("param_issues") != "['XA-1','XA-2']" || last.params.Get("param_since") != "2026-12-14 01:00:00.000000001" {
+			t.Errorf("control: the ties read of XA-1 and XA-2 sends %s with %v, want the same text with both keys and the exact later start bound",
 				last.statement, last.params)
 		}
 		if got := last.params["param_host_filter"]; !slices.Equal(got, []string{""}) {
@@ -533,6 +596,48 @@ func TestExperimentReads(t *testing.T) {
 		}
 		if len(open) == 0 || open[0].EndedAt != nil {
 			t.Errorf("s-aaa, a session the store has seen no end of, reads the end %v, want none", open[0].EndedAt)
+		}
+	})
+
+	t.Run("presence-only hours supply identities without contributing metrics", func(t *testing.T) {
+		hour := experimentTime(16, 9, 0)
+		experimenttest.WriteTies(t, store, experimenttest.Tie{
+			IssueKey: "XA-7", Host: "h7", SessionID: "edge", WorkerRole: "worker", FoundBy: "cwd",
+			StartedAt: hour.Add(-time.Hour), EndedAt: new(hour.Add(time.Hour)), Version: 5,
+		})
+		experimenttest.WriteHours(t, store,
+			experimenttest.Hour{Host: "h7", SessionID: "edge", HourUTC: hour.Add(-time.Hour), OpenMS: 1, ModelCalls: 1, PublishedAt: experimentsPublished},
+			experimenttest.Hour{Host: "h7", SessionID: "edge", HourUTC: hour, OpenMS: 1, PublishedAt: experimentsPublished},
+			experimenttest.Hour{Host: "h7", SessionID: "edge", HourUTC: hour.Add(time.Hour), OpenMS: 30, PublishedAt: experimentsPublished})
+		issues := []string{"XA-7"}
+		from, to := hour.Add(-time.Nanosecond), hour.Add(time.Nanosecond)
+		wire, sent, _ := experimentWire(t, store)
+		sums, err := wire.ExperimentSessionSums(ctx, experimentsScope, issues, from, to, telemetry.ExperimentPage{}, "h7")
+		if err != nil || len(sums) != 1 {
+			t.Fatalf("straddling sums = %+v, %v", sums, err)
+		}
+		got := sums[0]
+		if got.IssueKey != "XA-7" || got.TieVersion != 5 || got.Hours != 2 || got.EdgeHours != 1 ||
+			got.FirstHour != hour.Add(-time.Hour) || got.LastHour != hour || got.OpenMS != 1 || got.ModelCalls != 0 {
+			t.Errorf("straddling sums = %+v, want two UTC hour identities with only the later hour measured", got)
+		}
+		presence, err := wire.ExperimentSessionSums(ctx, experimentsScope, issues, from.Add(-time.Nanosecond), from, telemetry.ExperimentPage{}, "h7")
+		if err != nil || len(presence) != 1 {
+			t.Fatalf("presence-only sums = %+v, %v", presence, err)
+		}
+		got = presence[0]
+		if got.Hours != 1 || got.EdgeHours != 1 || got.FirstHour != hour.Add(-time.Hour) || got.LastHour != got.FirstHour || got.OpenMS != 0 || got.ModelCalls != 0 {
+			t.Errorf("presence-only sums = %+v, want the previous UTC hour with no metrics", got)
+		}
+		requests := sent()
+		if len(requests) != 2 {
+			t.Fatalf("two sums send %d requests, want one per sum", len(requests))
+		}
+		for i, wantUntil := range []string{"2026-12-16 09:00:00.001", "2026-12-16 09:00:00.000"} {
+			got := requests[i].params
+			if got.Get("param_edge_since") != "2026-12-16 08:59:59.999" || got.Get("param_since") != "2026-12-16 09:00:00.000" || got.Get("param_until") != wantUntil {
+				t.Errorf("sums request %d binds %v, want the floor edge and ceiled metric bounds at millisecond precision", i, got)
+			}
 		}
 	})
 
@@ -655,8 +760,8 @@ func TestExperimentReads(t *testing.T) {
 	})
 
 	t.Run("the tuple columns decode as objects too", func(t *testing.T) {
-		periods := "SELECT periods\nFROM " + experimenttest.TiesView + "(issues = ['XA-1'], since = '2026-12-14 00:00:00.000'," +
-			" until = '2026-12-21 00:00:00.000', first_id = '', end_id = '', host_filter = '')\nORDER BY session_id, host\nLIMIT 1"
+		periods := "SELECT periods\nFROM " + experimenttest.TiesView + "(issues = ['XA-1'], since = '2026-12-14 00:00:00.000000000'," +
+			" until = '2026-12-21 00:00:00.000000000', first_id = '', end_id = '', host_filter = '')\nORDER BY session_id, host\nLIMIT 1"
 		asArrays, err := store.Client(telemetrytest.DispatchReader).Query(ctx, periods+"\nFORMAT JSONEachRow")
 		if err != nil {
 			t.Fatal(err)
@@ -679,7 +784,7 @@ func TestExperimentReads(t *testing.T) {
 		}
 		want := strings.Join([]string{
 			"s-aaa h1 XA-1 architect claim 2026-12-14T01:00:00Z open v7 [1797210000000-1797213600000 1797217200000-1797220800000]",
-			"s-bbb h2 XA-1 prover assign 2026-12-15T02:00:00Z 2026-12-15T05:30:00Z v9 [1797300000000-1797312600000]",
+			"s-bbb h2 XA-1 prover assign 2026-12-15T02:00:00.000000001Z 2026-12-15T05:30:00.000000003Z v9 [1797300000000-1797312600000]",
 			"s-ccc h1 XA-2 reviewer claim 2026-12-16T03:00:00Z 2026-12-16T04:00:00Z v2 [1797390000000-1797393600000]",
 		}, "\n")
 		if got := experimentTieLines(ties); got != want {
@@ -740,6 +845,21 @@ func TestExperimentReads(t *testing.T) {
 	})
 
 	t.Run("a page past the read limit is refused, and its halves at its midpoint each read whole", func(t *testing.T) {
+		// Keep the physical reads comparable while calibrating and enforcing the byte limit.
+		admin := store.Client(telemetrytest.Admin)
+		for _, table := range []string{experimenttest.TiesTable, experimenttest.HoursTable} {
+			if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES "+table); err != nil {
+				t.Fatalf("stop merges on %s: %v", table, err)
+			}
+			t.Cleanup(func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := admin.Exec(ctx, "SYSTEM START MERGES "+table); err != nil {
+					t.Errorf("restart merges on %s: %v", table, err)
+				}
+			})
+		}
+
 		const hours = 8
 		since, until := experimentTime(20, 0, 0), experimentTime(20, hours, 0)
 		fill := experimenttest.Fill{Count: 1024, Digits: 4, Prefix: "o-", Hours: hours,
@@ -767,8 +887,9 @@ func TestExperimentReads(t *testing.T) {
 		halves := []telemetry.ExperimentPage{experimentPage("", middle), experimentPage(middle, "")}
 		var most uint64
 		for _, half := range halves {
-			if _, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, ""); err != nil {
-				t.Fatal(err)
+			rows, err := reader.ExperimentSessionSums(ctx, experimentsScope, paged, since, until, half, "")
+			if err != nil || len(rows) != fill.Count/2 {
+				t.Fatalf("unrestricted half [%q, %q) answers %d sessions (%v), want %d", half.FirstID, half.EndID, len(rows), err, fill.Count/2)
 			}
 			most = max(most, experimenttest.LastReadBytes(t, store, telemetrytest.DispatchReader, experimenttest.HoursView))
 		}
@@ -782,8 +903,8 @@ func TestExperimentReads(t *testing.T) {
 			t.Fatalf("control: the page, which reads %d bytes, answers %v to a reader within %d, want ClickHouse's refusal past the read limit (code 307), so its halves prove nothing",
 				bytes, err, limit)
 		}
-		if again, _, err := limited.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, ""); err != nil || again != middle {
-			t.Fatalf("the page's midpoint under the limit is %q (%v), want %q", again, err, middle)
+		if again, count, err := limited.ExperimentPageMidpoint(ctx, experimentsScope, paged, since, until, telemetry.ExperimentPage{}, ""); err != nil || again != middle || count != ids {
+			t.Fatalf("the page's midpoint under the limit is %q of %d ids (%v), want %q of %d ids", again, count, err, middle, ids)
 		}
 		var sums []telemetry.ExperimentSessionSum
 		for _, half := range halves {

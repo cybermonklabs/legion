@@ -62,14 +62,14 @@ func TestTheExperimentStandInsAnswerTheColumnsTheReferencePageLists(t *testing.T
 	store.GrantReaders(t)
 	experimenttest.Create(t, store)
 	byName := func(a, b experimentViewItem) int { return cmp.Compare(a.name, b.name) }
-	listedParameters := slices.SortedFunc(slices.Values(parameters), byName)
 	definitionOf := func(t *testing.T, view string) string {
 		t.Helper()
 		return tabSeparatedUnescape.Replace(store.Query(t, telemetrytest.Admin, "SELECT create_table_query FROM system.tables WHERE database = 'events' AND name = '"+strings.TrimPrefix(view, "events.")+"'"))
 	}
 	parameterProblems := func(view, definition string) []string {
 		taken, problems := viewParameters(view, definition)
-		return append(problems, experimentViewDifferences(view+" parameter", "the stand-in's declaration", listedParameters, slices.SortedFunc(slices.Values(taken), byName))...)
+		listed := slices.SortedFunc(slices.Values(parameters[view]), byName)
+		return append(problems, experimentViewDifferences(view+" parameter", "the stand-in's declaration", listed, slices.SortedFunc(slices.Values(taken), byName))...)
 	}
 	report := func(problems []string) {
 		t.Helper()
@@ -127,7 +127,7 @@ func experimentViewsControls(t *testing.T, page string, views []string, listed [
 	}
 }
 
-func experimentViewsReference(page string, views []string) ([]experimentViewItem, map[string][]experimentViewItem, []string) {
+func experimentViewsReference(page string, views []string) (map[string][]experimentViewItem, map[string][]experimentViewItem, []string) {
 	lines := strings.Split(page, "\n")
 	start := slices.Index(lines, experimentViewsSection)
 	if start < 0 {
@@ -189,9 +189,11 @@ func experimentViewsReference(page string, views []string) ([]experimentViewItem
 		}
 		return items
 	}
-	parameters := read("", "the views' parameters")
+	shared := read("", "the shared view parameters")
+	parameters := map[string][]experimentViewItem{}
 	columns := map[string][]experimentViewItem{}
 	for _, view := range views {
+		parameters[view] = append(slices.Clone(shared), read(view+" timestamps", "the timestamps of "+view)...)
 		columns[view] = read(view, view+"'s columns")
 	}
 	return parameters, columns, problems

@@ -46,8 +46,8 @@
     "open_ms": {
       "minimum": 0,
       "type": [
-        "null",
-        "integer"
+        "number",
+        "null"
       ]
     },
     "open_ms_unknown": {
@@ -84,7 +84,7 @@
     "states": {
       "additionalProperties": {
         "minimum": 0,
-        "type": "integer"
+        "type": "number"
       },
       "type": "object"
     },

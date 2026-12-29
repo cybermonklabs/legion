@@ -764,22 +764,14 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 		}
 		into.Set(reflect.ValueOf(QuerySort{Field: name, Descending: descending}))
 	case into.Type() == TimeType():
-		raw = strings.ToUpper(raw)
-		hasRFC3339Shape := queryRFC3339Shape.MatchString(raw)
-		if hasRFC3339Shape && raw[17:19] == "60" {
+		at, leap := parseQueryTime(raw)
+		if leap {
 			return queryRefusalf(apicode.InvalidQuery, "leap seconds are not supported")
 		}
-		_, fraction, _ := strings.Cut(raw, ".")
-		if zone := strings.IndexAny(fraction, "Z+-"); zone >= 0 {
-			fraction = fraction[:zone]
+		if at == nil {
+			return queryRefusalf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.Key)
 		}
-		if hasRFC3339Shape && len(strings.TrimRight(fraction, "0")) <= 9 {
-			if at, err := time.Parse(time.RFC3339, raw); err == nil {
-				into.Set(reflect.ValueOf(at.UTC()))
-				return nil
-			}
-		}
-		return queryRefusalf(apicode.InvalidQuery, "%s must be an RFC3339 time, such as 2026-11-17T09:00:00Z", field.Key)
+		into.Set(reflect.ValueOf(at.UTC()))
 	case into.Kind() == reflect.String:
 		if field.Enum != nil && !slices.Contains(field.Enum, raw) {
 			return queryRefusalf(apicode.InvalidQuery, "%s takes %s; %q is none of them", field.Key, strings.Join(field.Enum, ", "), raw)
@@ -800,6 +792,29 @@ func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 		into.SetInt(number)
 	}
 	return nil
+}
+func parseQueryTime(raw string) (*time.Time, bool) {
+	raw = strings.ToUpper(raw)
+	if !queryRFC3339Shape.MatchString(raw) {
+		return nil, false
+	}
+	leap := raw[17:19] == "60"
+	clock := raw
+	if leap {
+		clock = raw[:17] + "59" + raw[19:]
+	}
+	at, err := time.Parse(time.RFC3339, clock)
+	if err != nil || leap {
+		return nil, err == nil && leap
+	}
+	_, fraction, _ := strings.Cut(raw, ".")
+	if zone := strings.IndexAny(fraction, "Z+-"); zone >= 0 {
+		fraction = fraction[:zone]
+	}
+	if len(strings.TrimRight(fraction, "0")) > 9 {
+		return nil, false
+	}
+	return &at, false
 }
 
 func (field QueryField) integerRange() string {
