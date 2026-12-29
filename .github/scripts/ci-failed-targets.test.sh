@@ -102,6 +102,45 @@ class FailedTargets(unittest.TestCase):
         ])
         self.assertEqual(record['unjudged_targets'][0]['status'], 'TOOL_HALTED_BEFORE_TESTING')
 
+    def test_fail_fast_marker_keeps_the_attempt_and_later_aborts(self):
+        for status in ('FAILED', 'TIMEOUT'):
+            with self.subTest(status=status):
+                uri = 'file:///runner/bazel-out/opt/testlogs/demo/failed/test.xml'
+                path = 'failed-tests/demo/failed/' + hashlib.sha256(b'cfg').hexdigest() + '/test.xml'
+                attempt = test_attempt('//demo:failed', uri, configuration={'id': 'cfg'})
+                attempt['testResult']['status'] = status
+                identity = attempt['id']['testResult']
+                summary = event('testSummary', {'overallStatus': status}, id={'testSummary': identity})
+                marker = event('testResult', {'status': 'FAILED_TO_BUILD', 'executionInfo': {}}, id=attempt['id'])
+                aborted = {'id': {'testSummary': {'label': '//demo:unrun'}}, 'aborted': {}}
+                events = [start('test'), attempt, summary, marker, finish('TESTS_FAILED', 3) | {'lastMessage': False},
+                          aborted | {'lastMessage': True}]
+                xml = '<testsuite><testcase name="one"><failure/></testcase></testsuite>'
+                record = self.record('test', 'exited', 3, events, producer='github-actions',
+                                     archived={path: xml}, report_index={uri: path})
+                self.assertEqual(record['event_file'], 'complete')
+                self.assertEqual(record['tests_judged'], 1)
+                self.assertEqual([row['status'] for row in record['failed_targets']], [status])
+                result, = record['test_attempts']
+                self.assertEqual((result['status'], result['outputs']), (status, {'test.xml': uri}))
+                self.assertEqual((result['case_evidence'], result['xml_path']), ('case_failure', path))
+                self.assertEqual(record['unjudged_targets'], [
+                    {'label': '//demo:unrun', 'configuration': None, 'status': 'ABORTED:UNKNOWN'},
+                ])
+
+    def test_duplicate_attempts_still_stop_the_reader(self):
+        attempt = test_attempt('//demo:failed', 'file:///test.xml')
+        attempt['testResult']['status'] = 'FAILED'
+        summary = event('testSummary', {'overallStatus': 'FAILED'}, '//demo:failed')
+        marker = event('testResult', {'status': 'FAILED_TO_BUILD', 'executionInfo': {}}, '//demo:failed')
+        timed = event('testResult', marker['testResult'] | {'testAttemptDurationMillis': '1'}, '//demo:failed')
+        for events in ([attempt, summary, attempt], [attempt, marker], [attempt, summary, timed],
+                       [test_attempt('//demo:failed', 'file:///test.xml'), summary, marker],
+                       [attempt, summary, marker, marker]):
+            with self.subTest(events=events):
+                record = self.record('test', 'exited', 3, [start('test'), *events, finish('TESTS_FAILED', 3)])
+                self.assertEqual(record['event_file'], 'incomplete')
+
     def test_completed_build_failure_is_not_a_test_failure(self):
         failed = event('completed', {}, '//demo:broken')
         unrun = {'id': {'targetCompleted': {'label': '//demo:unrun'}}, 'aborted': {'reason': 'INCOMPLETE'}}
