@@ -767,9 +767,9 @@ func (r *stepModelsLive) run(name string, body func()) {
 			at := r.failedAt
 			if t.Failed() && r.watching {
 				r.watching = false
-				if failed, why := r.joinWatches(); failed != "" {
-					t.Errorf("%s", why)
-					at = failed
+				if chosen := r.joinWatches(); chosen != nil {
+					t.Errorf("%s", chosen.why)
+					at = chosen.failed
 				}
 			}
 			r.t, r.d.t, r.dispatch.t = parent, parent, parent
@@ -797,8 +797,6 @@ var (
 	stepModelsPrinting sync.Mutex
 	stepModelsSlots    = make(chan struct{}, stepModelsControlsAtOnce)
 )
-
-var stepModelsFaultArmed atomic.Bool
 
 func (r *stepModelsLive) runControls(controls ...stepModelsControl) {
 	r.t.Run("controls", func(t *testing.T) {
@@ -852,10 +850,10 @@ func (r *stepModelsLive) fails(assertion, format string, args ...any) {
 	r.t.Helper()
 	if r.watching {
 		r.watching = false
-		if failed, why := r.joinWatches(); failed != "" {
+		if chosen := r.joinWatches(); chosen != nil {
 			r.t.Logf("the chain also failed at %s: %s", assertion, fmt.Sprintf(format, args...))
-			r.failedAt = failed
-			r.t.Fatalf("%s", why)
+			r.failedAt = chosen.failed
+			r.t.Fatalf("%s", chosen.why)
 		}
 	}
 	r.failedAt = assertion
@@ -1813,7 +1811,8 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 		r.fails("the stop of the task", "%s", why)
 	}
 	grant := r.architectGrant(issue)
-	asked := time.Now().UTC()
+	clock := time.Now()
+	asked := clock.UTC()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/stop",
 		api.TaskStopRequest{GrantID: grant, Issue: issue.key, Task: task}, false)
 	answered := time.Now().UTC()
@@ -1826,7 +1825,7 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 	r.note("%s's step %d ended its turn, and the claim sat idle with its stand-in settled: the architect stopped %s's task %s",
 		event.token, event.step+1, issue.key, task)
 	r.stops = append(r.stops, stepModelsStop{issue: issue, token: event.token, task: task, attempt: before.Attempt, launch: before.Launch,
-		session: before.Session, binding: binding, outside: outside, launches: launches.keys(task), asked: asked})
+		session: before.Session, binding: binding, outside: outside, launches: launches.keys(task), asked: asked, clock: clock})
 	r.watchStop(r.stops[len(r.stops)-1])
 	needs := "same-issue work, so the stop needs its matched end and its retirement"
 	if outside {
@@ -1860,6 +1859,7 @@ type stepModelsStop struct {
 	outside       bool
 	launches      []stepModelsLaunchKey
 	asked         time.Time
+	clock         time.Time
 }
 
 type stepModelsLaunchKey struct {
@@ -1887,42 +1887,35 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}
 	r.watches[stop.issue.name] = watch
 	r.watching = true
-	if len(r.watches) == 2 {
-		stepModelsFaultArmed.Store(true)
-	}
-	deadline := stop.asked.Add(stepModelsWait)
+	deadline := stop.clock.Add(stepModelsWait)
 	go func() {
 		defer close(watch.done)
 		for {
-			asked := time.Now().UTC()
-			if !asked.Before(deadline) {
+			asked := time.Now()
+			if stepModelsPastBound(stop.clock, asked) {
 				return
 			}
 			read, cancel := context.WithDeadline(context.Background(), deadline)
 			var snapshot stepModelsTaskLaunches
 			err := r.readWorkflow(read, stop.issue, &snapshot)
-			answered := time.Now().UTC()
+			answered := time.Now()
 			cancel()
-			if !answered.Before(deadline) {
+			if stepModelsPastBound(stop.clock, answered) {
 				return
 			}
 			if err != nil {
 				watch.failed, watch.why = "the stopped launch's read", err.Error()
 				return
 			}
-			if stepModelsFaultArmed.Load() {
-				watch.failed, watch.why = "the stopped launch's read", "probe: the same injected read failure on both stops"
-				return
-			}
-			watch.last, watch.counted = asked.Sub(stop.asked), true
+			watch.last, watch.counted = asked.Sub(stop.clock), true
 			seen, state, assertion, why := stepModelsStoppedLaunch(stop, snapshot)
-			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked, answered
+			seen.Claim, seen.AskedAt, seen.AnsweredAt = string(stop.token), asked.UTC(), answered.UTC()
 			if assertion != "" {
 				watch.failed, watch.why = assertion, why
 				return
 			}
 			if state != watch.state {
-				watch.notes = append(watch.notes, stepModelsStopNote(stop, state, answered.Sub(stop.asked)))
+				watch.notes = append(watch.notes, stepModelsStopNote(stop, state, answered.Sub(stop.clock)))
 			}
 			watch.state = state
 			if seen.Ended || seen.Retired {
@@ -1936,8 +1929,12 @@ func (r *stepModelsLive) watchStop(stop stepModelsStop) {
 	}()
 }
 
-func (r *stepModelsLive) watchFailure(wait bool) (string, string) {
-	failed, why := "", ""
+func stepModelsPastBound(clock, at time.Time) bool {
+	return !at.Before(clock.Add(stepModelsWait))
+}
+
+func (r *stepModelsLive) watchFailure(wait bool) *stepModelsStopWatch {
+	var chosen *stepModelsStopWatch
 	for _, stop := range r.stops {
 		watch := r.watches[stop.issue.name]
 		if watch == nil {
@@ -1955,32 +1952,32 @@ func (r *stepModelsLive) watchFailure(wait bool) (string, string) {
 		if watch.failed == "" {
 			continue
 		}
-		if failed == "" || (failed != stepModelsStopOrder && watch.failed == stepModelsStopOrder) {
-			failed, why = watch.failed, watch.why
+		if chosen == nil || (chosen.failed != stepModelsStopOrder && watch.failed == stepModelsStopOrder) {
+			chosen = watch
 		}
 	}
-	return failed, why
+	return chosen
 }
 
 func (r *stepModelsLive) reportWatches(wait bool) {
 	r.t.Helper()
-	if failed, _ := r.watchFailure(wait); failed == "" {
+	if r.watchFailure(wait) == nil {
 		return
 	}
 	r.watching = false
-	failed, why := r.joinWatches()
-	r.fails(failed, "%s", why)
+	chosen := r.joinWatches()
+	r.fails(chosen.failed, "%s", chosen.why)
 }
 
-func (r *stepModelsLive) joinWatches() (string, string) {
+func (r *stepModelsLive) joinWatches() *stepModelsStopWatch {
 	r.t.Helper()
-	failed, why := r.watchFailure(true)
+	chosen := r.watchFailure(true)
 	for _, stop := range r.stops {
-		if watch := r.watches[stop.issue.name]; watch != nil && watch.failed != "" && watch.why != why {
+		if watch := r.watches[stop.issue.name]; watch != nil && watch != chosen && watch.failed != "" {
 			r.t.Logf("another stop watcher also failed at %s: %s", watch.failed, watch.why)
 		}
 	}
-	return failed, why
+	return chosen
 }
 
 func stepModelsStopNote(stop stepModelsStop, state string, since time.Duration) string {
@@ -2017,7 +2014,7 @@ func (r *stepModelsLive) awaitStopRecordedLocally() {
 	r.t.Helper()
 	var deadline time.Time
 	for _, stop := range r.stops {
-		if at := stop.asked.Add(stepModelsLocalStopBound); at.After(deadline) {
+		if at := stop.clock.Add(stepModelsLocalStopBound); at.After(deadline) {
 			deadline = at
 		}
 	}
@@ -2068,7 +2065,7 @@ func (r *stepModelsLive) localStopEnd(stop stepModelsStop) (time.Time, bool) {
 
 func (r *stepModelsLive) awaitStopEnded() {
 	r.t.Helper()
-	if failed, _ := r.watchFailure(true); failed == "" {
+	if r.watchFailure(true) == nil {
 		for _, stop := range r.stops {
 			for _, note := range r.watches[stop.issue.name].notes {
 				r.note("%s", note)
@@ -2231,6 +2228,24 @@ func TestStepModelsStopJudgesSyntheticOutsideWork(t *testing.T) {
 		_, state, assertion, why := stepModelsStoppedLaunch(c.stop, workflow(c.team, c.launches...))
 		if state != c.state || assertion != c.assertion {
 			t.Errorf("%s: state %q, refused at %q (%s); want state %q, refused at %q", c.name, state, assertion, why, c.state, c.assertion)
+		}
+	}
+}
+
+func TestStepModelsStopBoundCountsElapsedTime(t *testing.T) {
+	asked := time.Now()
+	for _, c := range []struct {
+		name string
+		at   time.Time
+		past bool
+	}{
+		{name: "an answer 30.3s after the stop request", at: asked.Add(30300 * time.Millisecond), past: true},
+		{name: "an answer at the bound", at: asked.Add(stepModelsWait), past: true},
+		{name: "an answer 1ms inside the bound", at: asked.Add(stepModelsWait - time.Millisecond), past: false},
+		{name: "an answer at the stop request", at: asked, past: false},
+	} {
+		if past := stepModelsPastBound(asked, c.at); past != c.past {
+			t.Errorf("%s: past the bound %t, want %t", c.name, past, c.past)
 		}
 	}
 }
